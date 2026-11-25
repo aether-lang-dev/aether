@@ -12,7 +12,14 @@
   message behind an asking actor's batched ones used to wait for the ask to
   end. A taken message is out of the channel for every thread that looks
   (a channel keeps the consumer's own index beside the head it gives back),
-  and a run gives its slots back every eighth of the channel. bench-core on
+  and a run gives its slots back every eighth of the channel. A pass's runs
+  take only what a channel held when the core came to it: what comes in
+  while they step waits for the next pass, and the pass goes on to the
+  other channels. Read again after every step, the core's own channel
+  gave a pass each self-send of an actor whose sends to itself were queued
+  there behind a message from main, and the pass never came to main's
+  channel: the actor never got the message (test_actor_self_send hung).
+  bench-core on
   Windows (i7-13700K, MinGW, interleaved, a machine in use): fanin_8_actors
   19 to 30% faster; fanin_main_burst, the send rows and the cross-language
   counting, fork-join, ping-pong, skynet and thread-ring benchmarks

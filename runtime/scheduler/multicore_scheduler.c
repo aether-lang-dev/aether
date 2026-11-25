@@ -2985,15 +2985,28 @@ static inline int deliverable_here(const Scheduler* sched, ActorBase* actor) {
  * at another actor's message, at `budget`, and wherever the actor stops
  * being one the loop may deliver to here: the rest goes the batch's way.
  * The run is uncounted at its end, every message of it the actor's, as the
- * batch's delivery uncounts its runs (#3090). Returns how many it took. */
-static int deliver_from_channel(Scheduler* sched, LockFreeQueue* q, int budget) {
-    QueueItem* it = queue_peek(q);
+ * batch's delivery uncounts its runs (#3090). Returns how many it took.
+ *
+ * It takes only what came before `end`, the channel's tail as the pass
+ * first read it: what the channel held when the pass came to it, as the
+ * batch takes it with one read. What comes in during the run's steps waits
+ * for the next pass, the batch's take included, and the pass goes on to
+ * the other channels; the next pass finds it at the channel's head, for
+ * this path again. A step's sends can go into this very channel: a core's
+ * own, where an actor's sends to itself go while a message for it from
+ * another sender is counted in flight (#3093). Read again after each step,
+ * the channel gave the pass the step's self-send, whose step sent the next
+ * one, until the pass's budget was spent on it, on every pass: a channel
+ * after it was never read, and the message from main the actor's
+ * self-sends waited behind never came. */
+static int deliver_from_channel(Scheduler* sched, LockFreeQueue* q, int budget, int end) {
+    QueueItem* it = queue_peek_before(q, end);
     if (!it) return 0;
     ActorBase* actor = (ActorBase*)it->actor;
     if (!deliverable_here(sched, actor)) return 0;
     int placed = 0;
     while (placed < budget) {
-        int took = queue_deliver_run(q, actor, &actor->mailbox, budget - placed);
+        int took = queue_deliver_run(q, actor, &actor->mailbox, budget - placed, end);
         if (took > 0) {
             placed += took;
             if (((queue_next(q) - atomic_load_explicit(&q->head, memory_order_relaxed)) & QUEUE_MASK) >=
@@ -3001,7 +3014,7 @@ static int deliver_from_channel(Scheduler* sched, LockFreeQueue* q, int budget) 
                 queue_give_back(q);
             continue;
         }
-        it = queue_peek(q);
+        it = queue_peek_before(q, end);
         if (!it || it->actor != (void*)actor) break;
         if (!make_room(sched, actor) || !deliverable_here(sched, actor)) break;
     }
@@ -3098,20 +3111,28 @@ void* AETHER_HOT scheduler_thread(void* arg) {
             for (int q = 0; q <= MAX_CORES && total + direct < batch_size; q++) {
                 LockFreeQueue* fq = &sched->from_queues[q];
                 // Most channels are empty on most passes: one look each.
-                if (queue_peek(fq) == NULL) continue;
+                // The pass takes what the look found, no more: what comes
+                // in while its runs step waits for the next pass
+                // (deliver_from_channel).
+                int end = queue_tail(fq);
+                if (end == queue_next(fq)) continue;
                 if (total == 0) {
                     int took, before = direct;
                     while (direct < batch_size &&
-                           (took = deliver_from_channel(sched, fq, batch_size - direct)) > 0)
+                           (took = deliver_from_channel(sched, fq, batch_size - direct, end)) > 0)
                         direct += took;
                     if (direct > before) queue_give_back(fq);
                     if (direct >= batch_size) break;
                 }
+                int want = batch_size - total - direct;
+                int left = queue_left_before(fq, end);
+                if (left < want) want = left;
+                if (want == 0) continue;
                 int got = queue_dequeue_batch(
                     &sched->from_queues[q],
                     sched->coalesce_buffer.actors + total,
                     sched->coalesce_buffer.messages + total,
-                    batch_size - total - direct);
+                    want);
                 total += got;
             }
             sched->coalesce_buffer.count = total;

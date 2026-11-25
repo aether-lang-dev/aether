@@ -143,16 +143,38 @@ static inline int queue_dequeue_batch(LockFreeQueue* q, void** actors, Message* 
     return count;
 }
 
-// The consumer's run of `actor`'s items at the front of the queue, as many
-// as follow one another for it (at most `max`, and what `mbox` has room
-// for), copied from their slots straight into the mailbox in their order
-// and taken (#3867). Their slots stay the consumer's until
-// queue_give_back. 0 when the next item is another actor's, the queue is
-// empty or the mailbox full.
-static inline int queue_deliver_run(LockFreeQueue* q, const void* actor, Mailbox* mbox, int max) {
+// The producer's tail, read by the consumer: the end of what the queue holds
+// now. Acquire: the items before it are read after their writes.
+static inline int queue_tail(LockFreeQueue* q) {
+    return atomic_load_explicit(&q->tail, memory_order_acquire);
+}
+
+// How many of the items before `end`, a tail the consumer read
+// (queue_tail), it has not taken yet: what the queue held then, less what was
+// taken since. 0 once next is at end or past it (a relief can take past it,
+// #3197). Past it, end - next wraps to more than the queue holds now: what
+// came in since end was read is less than a queue, so tail - end is too.
+static inline int queue_left_before(LockFreeQueue* q, int end) {
+    int next = queue_next(q);
+    int left = (end - next) & QUEUE_MASK;
+    int held = (atomic_load_explicit(&q->tail, memory_order_relaxed) - next) & QUEUE_MASK;
+    return left <= held ? left : 0;
+}
+
+// The consumer's next item if it is before `end`, else NULL.
+static inline QueueItem* queue_peek_before(LockFreeQueue* q, int end) {
+    return queue_left_before(q, end) > 0 ? &q->items[queue_next(q)] : NULL;
+}
+
+// The consumer's run of `actor`'s items at the front of the queue, of those
+// before `end` (queue_left_before), as many as follow one another for it (at
+// most `max`, and what `mbox` has room for), copied from their slots
+// straight into the mailbox in their order and taken (#3867). Their slots
+// stay the consumer's until queue_give_back. 0 when the next item is another
+// actor's, none is left before end or the mailbox is full.
+static inline int queue_deliver_run(LockFreeQueue* q, const void* actor, Mailbox* mbox, int max, int end) {
     int head = queue_next(q);
-    int tail = atomic_load_explicit(&q->tail, memory_order_acquire);
-    int n = (tail - head) & QUEUE_MASK;
+    int n = queue_left_before(q, end);
     if (n > max) n = max;
     int room = MAILBOX_SIZE - atomic_load_explicit(&mbox->count, memory_order_relaxed);
     if (n > room) n = room;
