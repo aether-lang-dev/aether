@@ -113,6 +113,13 @@ negate_(x: int) -> int {
     return 0 - x
 }
 
+// Its name as the program knows it, which C's own `__func__` is not: the
+// body C inlines is emitted under a C name of its own.
+@inline
+named() -> string {
+    return __func__
+}
+
 apply_ptr(f: fn(int) -> int, x: int) -> int {
     return f(x)
 }
@@ -155,5 +162,6 @@ main() {
     check(apply_value(cube, 4) == 64, "passed as a closure value")
     check(apply_ptr(negate_ as fn(int) -> int, 6) == -6 && negate_(2) == -2, "an internal @inline function's address")
     check(apply_value(negate_, 3) == -3, "an internal @inline function as a closure value")
+    check(named() == "named", "__func__ names the @inline function (got ${named()})")
     println("OK")
 }

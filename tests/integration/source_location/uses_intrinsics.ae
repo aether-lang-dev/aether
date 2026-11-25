@@ -5,7 +5,7 @@
 //
 //   __LINE__ -> int literal of the AST node's source line
 //   __FILE__ -> string literal of the source file path
-//   __func__ -> the C99 __func__ identifier (enclosing C function name)
+//   __func__ -> string literal of the enclosing function's name
 //
 // Caller-site capture via default arguments is deferred to a
 // follow-up; for now callers pass them explicitly. The test

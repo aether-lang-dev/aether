@@ -3276,8 +3276,10 @@ static int abi_is_struct_value(Type* t) {
 
 /* #2665: is `fn` the definition a --emit=lib export is made from? A
  * function written as several clauses is one export, made from its first
- * clause; every other definition is one of its own (an `export`-wrapped
- * function is outside the program index, and single). */
+ * clause; every other definition is one of its own. A legacy `export`
+ * wraps none of them by now: the entry file's wrappers come off before the
+ * checker runs (module_unwrap_entry_exports, #2699) and a module's at the
+ * merge. */
 static int lib_fn_is_export_head(ASTNode* program, ASTNode* fn) {
     ASTNode* first = find_function_definition_by_name(program, fn->value);
     return !first || first == fn;

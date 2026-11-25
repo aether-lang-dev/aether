@@ -16,14 +16,20 @@
 #      definition stays weak); stacking with @pure and @c_callback in either
 #      order. Built at -O0 and -O2, no function calls any of them; a plain
 #      function stays a call at -O0 (the check sees calls).
-#   2. The program prints what it prints with every `@inline` taken out.
+#   2. The program prints what it prints with every `@inline` taken out;
+#      `export @inline` and `@inline export` are one function, in a module
+#      and in the file being compiled, where neither is called at -O0 or
+#      -O2; `__func__` and a contract's message name the function, with
+#      @inline as without.
 #   3. An effect tag stacked with @inline, in either order, is still checked.
-#   4. Each case @inline cannot apply to is a compile error that says why.
+#   4. Each case @inline cannot apply to is a compile error that says why,
+#      an exported function of the file being compiled included.
 #   5. A function marked @inline in a module imported at @target("avx2") is
 #      inlined within that copy, the copy inlines the build's own @inline
 #      helpers, and a call to it from outside the copy is refused.
-#   6. An --emit=lib library keeps the export of an @inline function: the
-#      library defines aether_<name>, and a C host links and calls it.
+#   6. An --emit=lib library keeps the export of an @inline function, one
+#      written with `export` too: the library defines aether_<name>, a C
+#      host links and calls it, and no call to it is left in the library.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -216,6 +222,98 @@ else
     [ "$got" = "5 8" ] || bad "the export @inline program printed '$got'"
 fi
 
+# ---- 2c. a function's name, as __func__ and in a contract's message ----
+# A program function's body is emitted under a C name of its own
+# (`<name>__aether_inline`); what the program prints names the function.
+mkdir -p "$tmp/fname" "$tmp/fname_plain"
+cat > "$tmp/fname/namem.ae" <<'AE'
+exports (who)
+
+@inline
+who() -> string {
+    return __func__
+}
+AE
+cat > "$tmp/fname/main.ae" <<'AE'
+import namem
+
+@inline
+helper() -> string {
+    return __func__
+}
+
+@inline
+guard(n: int) -> int requires n > 0 {
+    return n
+}
+
+main() {
+    println("${helper()} ${namem.who()} ${guard(1)}")
+    k = 0
+    i = 0
+    while i < 2 {
+        k = k - 1
+        i = i + 1
+    }
+    println("${guard(k)}")
+}
+AE
+for f in namem.ae main.ae; do
+    grep -v "^@inline\$" "$tmp/fname/$f" > "$tmp/fname_plain/$f"
+done
+fname_run() {   # <dir>: the name line and the contract's message
+    (cd "$1" && "$AE" run main.ae 2>&1) | tr -d '\r' | grep -E "^helper |^[a-z_]+__aether_inline |violation"
+}
+with="$(fname_run "$tmp/fname")"
+without="$(fname_run "$tmp/fname_plain")"
+case "$with" in
+    "helper namem_who 1"*"precondition_violation: n > 0 in guard"*) ;;
+    *) bad "__func__ or a contract's message did not name the @inline function: '$with'" ;;
+esac
+[ "$with" = "$without" ] || bad "a function's name printed '$with' with @inline and '$without' without"
+
+# ---- 2d. `export @inline` in the file being compiled ----
+# The entry file's `export` wrappers are taken off before the checker runs
+# (#2699), so an exported @inline function there is checked and inlined as
+# any other, whichever side of `export` @inline stands.
+mkdir -p "$tmp/entry"
+cat > "$tmp/entry/main.ae" <<'AE'
+export @inline hot(x: int) -> int {
+    return x * 3 + 1
+}
+
+@inline export warm(x: int) -> int {
+    return x + 5
+}
+
+main() {
+    println("${hot(4)} ${warm(4)}")
+}
+AE
+if ! (cd "$tmp/entry" && "$AETHERC" main.ae "$tmp/entry/out.c" >"$tmp/entry/c.log" 2>&1); then
+    bad "aetherc refused \`export @inline\` in the entry file:"
+    head -5 "$tmp/entry/c.log" | sed 's/^/        /'
+else
+    for fn in hot warm; do
+        n=$(grep -c "^static AETHER_ALWAYS_INLINE AETHER_MAYBE_UNUSED int ${fn}__aether_inline(" "$tmp/entry/out.c")
+        [ "$n" = "2" ] || bad "the entry file's exported $fn should have an always-inline body (found $n)"
+        grep -q "^int $fn(int _arg0) {" "$tmp/entry/out.c" || bad "the entry file's exported $fn lost its external definition"
+    done
+    for lvl in -O0 -O2; do
+        s="$tmp/entry/out$lvl.s"
+        if ! "$CC_BIN" $lvl -fwrapv -S -o "$s" $("$AE" cflags --cflags 2>/dev/null) "$tmp/entry/out.c" 2>"$tmp/entry/s.err"; then
+            bad "the entry file's export @inline C did not compile at $lvl:"
+            head -5 "$tmp/entry/s.err" | sed 's/^/        /'
+            continue
+        fi
+        for fn in hot hot__aether_inline warm warm__aether_inline; do
+            calls_to "$s" "$fn" && bad "the entry file's exported $fn is still called from main at $lvl"
+        done
+    done
+    got="$(cd "$tmp/entry" && "$AE" run main.ae 2>&1 | tr -d '\r' | tail -1)"
+    [ "$got" = "13 9" ] || bad "the entry file's export @inline program printed '$got'"
+fi
+
 # ---- 3 and 4. compile errors ----
 expect_error() {   # <case> <message substring>
     if (cd "$tmp/$1" && "$AE" build main.ae -o "$tmp/$1/main" >"$tmp/$1/build.log" 2>&1); then
@@ -338,6 +436,25 @@ guarded(x: int) -> int {
 main() { println("${guarded(3)}") }
 AE
 expect_error try_body "@inline function 'guarded' holds a \`try\`"
+# The same refusals on an exported function of the entry file, either order:
+# Aether's message, not a C compiler's on the generated code.
+case_src export_try <<'AE'
+export @inline guarded(x: int) -> int {
+    try {
+        if x < 0 { panic("negative") }
+    } catch e {
+        return 0
+    }
+    return x
+}
+main() { println("${guarded(3)}") }
+AE
+expect_error export_try "@inline function 'guarded' holds a \`try\`"
+case_src export_variadic <<'AE'
+@inline export count_args(n: int, ...) -> int { return n }
+main() { println("${count_args(1, 2)}") }
+AE
+expect_error export_variadic "@inline function 'count_args' takes a variable argument list"
 
 # ---- 5. @target("avx2") ----
 x86=0
@@ -444,31 +561,61 @@ twice(n: int) -> int {
 quad(n: int) -> int {
     return twice(twice(n))
 }
+
+// Written as an export, either order (#2699 takes the wrapper off).
+export @inline thrice(n: int) -> int {
+    return n * 3
+}
+
+@inline export sixfold(n: int) -> int {
+    return twice(thrice(n))
+}
 AE
 cat > "$tmp/lib/host.c" <<'C'
 #include <stdio.h>
 #include <stdint.h>
 int32_t aether_twice(int32_t n);
 int32_t aether_quad(int32_t n);
+int32_t aether_thrice(int32_t n);
+int32_t aether_sixfold(int32_t n);
 int main(void) {
-    printf("OK %d %d\n", (int)aether_twice(3), (int)aether_quad(3));
+    printf("OK %d %d %d %d\n", (int)aether_twice(3), (int)aether_quad(3),
+           (int)aether_thrice(3), (int)aether_sixfold(3));
     return 0;
 }
 C
+if ! (cd "$tmp/lib" && "$AETHERC" --emit=lib calc.ae "$tmp/lib/calc.c" >c.log 2>&1); then
+    bad "aetherc --emit=lib of the @inline exports failed:"
+    head -5 "$tmp/lib/c.log" | sed 's/^/        /'
+else
+    for lvl in -O0 -O2; do
+        s="$tmp/lib/calc$lvl.s"
+        if ! "$CC_BIN" $lvl -fwrapv -S -o "$s" $("$AE" cflags --cflags 2>/dev/null) "$tmp/lib/calc.c" 2>"$tmp/lib/s.err"; then
+            bad "the library's C did not compile at $lvl:"
+            head -5 "$tmp/lib/s.err" | sed 's/^/        /'
+            continue
+        fi
+        for fn in twice twice__aether_inline thrice thrice__aether_inline sixfold sixfold__aether_inline; do
+            calls_to "$s" "$fn" && bad "the library still calls $fn at $lvl"
+        done
+    done
+fi
 if ! (cd "$tmp/lib" && "$AE" build --emit=lib calc.ae -o "libcalc$SO_EXT" >build.log 2>&1); then
     bad "ae build --emit=lib of an @inline function failed:"
     head -8 "$tmp/lib/build.log" | sed 's/^/        /'
 else
     if command -v nm >/dev/null 2>&1; then
-        nm "$tmp/lib/libcalc$SO_EXT" 2>/dev/null | grep -Eq " T _?aether_twice\$" ||
-            bad "the library does not define aether_twice"
+        for fn in twice thrice sixfold; do
+            nm "$tmp/lib/libcalc$SO_EXT" 2>/dev/null | grep -Eq " T _?aether_$fn\$" ||
+                bad "the library does not define aether_$fn"
+        done
     fi
     if ! (cd "$tmp/lib" && "$CC_BIN" host.c "./libcalc$SO_EXT" -Wl,-rpath,"$tmp/lib" -o "host$EXE" >cc.log 2>&1); then
         bad "a C host does not link against the @inline export:"
         head -5 "$tmp/lib/cc.log" | sed 's/^/        /'
     else
         got="$(cd "$tmp/lib" && "./host$EXE" 2>&1 | tr -d '\r')"
-        [ "$got" = "OK 6 12" ] || bad "the host called the @inline export and got '$got'"
+        [ "$got" = "OK 6 12 9 18" ] || bad "the host called the @inline exports and got '$got'"
     fi
 fi
 

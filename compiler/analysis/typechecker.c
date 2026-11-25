@@ -2440,11 +2440,9 @@ static int param_has_default(ASTNode* param) {
 //   __FILE__  — codegen reads `gen->source_file` (per-TU global), not
 //               `expr->line`, so no per-node rewrite needed; the
 //               value is naturally the file holding the call.
-//   __func__  — codegen emits the literal C99 `__func__` keyword,
-//               which the C compiler resolves to the enclosing C
-//               function. Since codegen mirrors Aether function
-//               names, this is the calling Aether function's name —
-//               exactly the caller-site semantics we want. No
+//   __func__  : codegen emits the name of the function it is
+//               generating, which at the call is the calling
+//               function: the caller-site semantics we want. No
 //               rewrite needed.
 static void rewrite_caller_site_intrinsics(ASTNode* node, int call_line, int call_column) {
     if (!node) return;

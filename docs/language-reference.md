@@ -1039,7 +1039,7 @@ Three globally-visible identifiers expand at codegen time:
 |---|---|---|
 | `__LINE__` | `int` | The literal source line of the AST node |
 | `__FILE__` | `string` | The source-file path |
-| `__func__` | `string` | The enclosing C/Aether function name |
+| `__func__` | `string` | The enclosing function's name (a module's functions carry the module's prefix, as in a contract's message; a closure's body gives its generated C function's) |
 
 Used at an explicit call site, the values reflect that site:
 
@@ -1114,7 +1114,9 @@ main() {
   `@c_callback` (still weak) and an `--emit=lib` export (`aether_<name>`).
   Its body is then an always-inline function of its own,
   `<name>__aether_inline`, which every call in the unit takes in, and the
-  external definition calls it.
+  external definition calls it. What the program prints names the function
+  as without `@inline`: `__func__` and a contract's message give its own
+  name.
 - Its address can be taken: passed as a `fn` value or a C function pointer,
   it is the out-of-line copy C keeps for that.
 - It changes where code is emitted, never what it owns: the arguments and

@@ -10615,8 +10615,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
             }
             // Source-location intrinsics (#265) — `__LINE__` / `__FILE__` /
             // `__func__` substitute literal AST-node line, source-file path,
-            // and C-side function name (which mirrors the Aether function
-            // name in most cases). No call syntax — they're spelled as
+            // and the enclosing function's name. No call syntax: they're spelled as
             // identifiers but produce literal values at codegen.
             //
             // Caller-site capture (Phase A2.2): when used as a default
@@ -10646,12 +10645,23 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 break;
             }
             if (strcmp(expr->value, "__func__") == 0) {
-                /* C99 `__func__` — expands at compile time to the enclosing
-                 * function's name. Since codegen mirrors Aether function
-                 * names to C, this gives the Aether-side function name in
-                 * the common case. Closure / arrow-function bodies get the
-                 * generated wrapper's name; acceptable for v1. */
-                fprintf(gen->output, "__func__");
+                /* The enclosing function's own name, the one a contract's
+                 * message gives it (emit_contract_check). C99's `__func__`
+                 * names the C function the body is emitted as, which is
+                 * codegen's choice and not always the function's name: an
+                 * @inline function's body (`<name>__aether_inline`, #3849),
+                 * a slice view (#3029), a clause of a set, a @c_callback's
+                 * bound symbol, main under --emit=lib. A closure or
+                 * arrow-function body has no name of its own and keeps C's,
+                 * its generated wrapper's. */
+                ASTNode* fn = gen->current_function;
+                if (fn && fn->value && (fn->type == AST_FUNCTION_DEFINITION ||
+                                        fn->type == AST_BUILDER_FUNCTION ||
+                                        fn->type == AST_MAIN_FUNCTION)) {
+                    fprintf(gen->output, "\"%s\"", fn->value);
+                } else {
+                    fprintf(gen->output, "__func__");
+                }
                 break;
             }
             // Route 1: promoted captures are `int* name` — dereference on read.
