@@ -714,22 +714,18 @@ static inline AetherSlice aether_slice_copy(AetherSlice s) {
     return s;
 }
 
-/* aether_slice_release of a place that holds something to give back: a
- * string's reference or a counted buffer's (#3853). Out of line and cold,
- * so the inline release below is the flag test and the place's clearing. */
-AETHER_SLICE_COLD_PATH void aether_slice_release_counted(AetherSlice* p) {
-    aether_slice_unref(aether_slice_take(p));
-}
-
 /* The release of a place: the reference it held given back, the last
  * giving back the buffer and what its elements hold, and the place left
  * empty. An uncounted slice (a view, `ptr as T[]`, a parameter, a slice of
  * a slice), the empty slice and a moved-from place release nothing: for
  * them this is the flag test and the clearing, inline wherever a place dies
- * (#3853). Everything that gives back a reference is one call. */
+ * (#3853). A slice that holds a reference goes through aether_slice_unref,
+ * whose common case (a reference that is not the last) is a load and a
+ * store and the rest a cold call: sending every counted release out of line
+ * cost slice_append64 5%. */
 AETHER_SLICE_HOT_PATH void aether_slice_release(AetherSlice* p) {
     if (p->flags & (AETHER_SLICE_MADE | AETHER_SLICE_STRING)) {
-        aether_slice_release_counted(p);
+        aether_slice_unref(aether_slice_take(p));
         return;
     }
     p->ptr = NULL;

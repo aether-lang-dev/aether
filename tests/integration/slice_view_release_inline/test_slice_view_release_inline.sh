@@ -7,8 +7,8 @@
 # aether_slice_release out of line in a program of this size (40 calls on
 # 0.945.0), a call per view per return, though a view owns nothing. Built
 # at -O2 the program must make no call to it: a view's release is the flag
-# test and the clearing of the place, always inline, and only a counted
-# slice's release is out of line (aether_slice_release_counted).
+# test and the clearing of the place, always inline; a slice holding a
+# reference goes through aether_slice_unref, whose rare paths are cold.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"

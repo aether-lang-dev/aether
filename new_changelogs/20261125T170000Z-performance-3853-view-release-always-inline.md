@@ -7,7 +7,8 @@
   every one of them (about 1% of a physics step). The release is now always
   inline, and for an uncounted slice (a view, a parameter, a slice of a
   slice, the empty slice) it is the flag test and the clearing of the place;
-  a string's reference and a counted buffer's go to one cold out-of-line
-  call, `aether_slice_release_counted`. A program of ten routines with four
+  a slice that holds a reference keeps the unref of 0.944 (a reference that
+  is not the last is a load and a store, the rest one cold call). A program
+  of ten routines with four
   views and thirty returns each made 40 calls to `aether_slice_release` at
   -O2 on 0.945.0 and makes none now (`slice_view_release_inline`).
