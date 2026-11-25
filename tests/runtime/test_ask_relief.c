@@ -239,6 +239,7 @@ typedef struct {
     ActorBase* poke;        // sent an EMIT of `poke_count` on the first number
     int poke_count;
     ActorBase* ask;         // asked with a HOLD on an ASK
+    int ask_at;             // and on the number that equals it, when set
     ActorBase* watch;       // what a HOLD waits on, read when the ask returns
     int want;               // a HOLD waits until `watch` has this many
     int hold_first;         // the first number waits for `release_first`
@@ -268,6 +269,18 @@ static void ov_send(void* to, int type, int value) {
     aether_send_message(to, &m, sizeof m);
 }
 
+/* `self` asks its `ask` with a HOLD, and notes what it watches once the
+ * reply comes. */
+static void ov_ask(OvActor* self) {
+    ReliefMsg q = { OV_HOLD, 0 };
+    int* r = (int*)scheduler_ask_message(self->ask, &q, sizeof q, 6000);
+    free(r);
+    OvActor* w = (OvActor*)self->watch;
+    atomic_store(&self->watched, atomic_load(&w->got));
+    atomic_store(&self->watched_dead, atomic_load(&w->dead) != 0);
+    atomic_store(&self->done, 1);
+}
+
 static void ov_step(OvActor* self) {
     Message msg;
     if (!mailbox_receive(&self->mailbox, &msg)) {
@@ -291,16 +304,11 @@ static void ov_step(OvActor* self) {
         if (m.value != atomic_load(&self->last) + 1) atomic_fetch_add(&self->disorder, 1);
         atomic_store(&self->last, m.value);
         atomic_fetch_add(&self->got, 1);
+        if (self->ask_at && m.value == self->ask_at) ov_ask(self);
     } else if (m.type == OV_EMIT) {
         for (int k = 0; k < m.value; k++) ov_send(self->to, OV_NUMBER, ++self->next);
     } else if (m.type == OV_ASK) {
-        ReliefMsg q = { OV_HOLD, 0 };
-        int* r = (int*)scheduler_ask_message(self->ask, &q, sizeof q, 6000);
-        free(r);
-        OvActor* w = (OvActor*)self->watch;
-        atomic_store(&self->watched, atomic_load(&w->got));
-        atomic_store(&self->watched_dead, atomic_load(&w->dead) != 0);
-        atomic_store(&self->done, 1);
+        ov_ask(self);
     } else if (m.type == OV_HOLD) {
         atomic_store(&self->asked, 1);
         OvActor* w = (OvActor*)self->watch;
@@ -444,7 +452,62 @@ static void test_ask_relief_overflow_panic_drains(void) {
     free(d);
 }
 
+/* #3867: a run the core puts in its actor's mailbox straight from the
+ * channel, the actor asking in the middle of it. H holds core 0 on its
+ * first number while main queues 100 numbers for D and then one for E, all
+ * in core 0's channel from main. Released, H's step ends and the core takes
+ * D's run from the channel, stepping D to make room in its mailbox; on its
+ * 40th number D asks B, on core 2, which holds its reply until E has
+ * handled its number. E's number is behind the rest of D's run in the
+ * channel: the relief takes both, in order (D's into its mailbox and then
+ * its overflow, #3241), and moves E to a core that runs it. D then handles
+ * the rest of its numbers in order. The core used to copy what the channel
+ * held into its batch, as much as the batch's size took (it shrinks under a
+ * light load): the rest of D's numbers and E's stayed in the channel, the
+ * relief takes no message of a channel for an actor the batch still holds
+ * one of, and so E's waited behind them for B's hold to run out. */
+static void test_ask_relief_direct_run_asks(void) {
+    scheduler_init(3);
+    OvActor* h = ov_actor(0);
+    OvActor* d = ov_actor(0);
+    OvActor* e = ov_actor(0);
+    OvActor* b = ov_actor(2);
+    h->hold_first = 1;
+    d->ask = (ActorBase*)b;
+    d->ask_at = 40;
+    d->watch = (ActorBase*)e;
+    b->watch = (ActorBase*)e;
+    b->want = 1;
+    scheduler_start();
+
+    ov_send(h, OV_NUMBER, 1);
+    int holding = ov_wait(&h->in_first, 1, 3000);
+    for (int i = 1; i <= 100; i++) ov_send(d, OV_NUMBER, i);
+    ov_send(e, OV_NUMBER, 1);
+    atomic_store(&h->release_first, 1);
+    int done = ov_wait(&d->done, 1, 12000);
+    int all = ov_wait(&d->got, 100, 6000);
+    scheduler_shutdown();
+    scheduler_cleanup();
+
+    ASSERT_TRUE(holding);
+    ASSERT_TRUE(done);
+    ASSERT_TRUE(all);
+    ASSERT_EQ(1, atomic_load(&d->watched));   // E ran while D waited
+    ASSERT_EQ(1, atomic_load(&b->asked));
+    ASSERT_EQ(100, atomic_load(&d->got));
+    ASSERT_EQ(100, atomic_load(&d->last));
+    ASSERT_EQ(0, atomic_load(&d->disorder));
+    ASSERT_EQ(1, atomic_load(&e->got));
+    free(h);
+    free(d);
+    free(e);
+    free(b);
+}
+
 void register_ask_relief_tests(void) {
+    register_test_with_category("Ask relief: an actor asking in a run taken from the channel",
+        test_ask_relief_direct_run_asks, TEST_CATEGORY_RUNTIME);
     register_test_with_category("Ask relief: an actor with more queued than its mailbox moves",
         test_ask_relief_overflow_moves_actor, TEST_CATEGORY_RUNTIME);
     register_test_with_category("Ask relief: messages that come later go behind the overflow",

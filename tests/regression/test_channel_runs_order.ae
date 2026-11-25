@@ -1,0 +1,97 @@
+// Regression (#3867): a core puts a run of one actor's messages into its
+// mailbox straight from the channel they came through, without copying
+// them into its batch first. What the batch kept is kept: each sender's
+// messages arrive in the order it sent them, every one of them, whether the
+// run is longer than the mailbox (the core steps the actor to make room),
+// one message long (a fan-out from main alternating between actors), or
+// one of several senders' runs to the same actor at once.
+
+extern exit(code: int)
+
+message Num { src: int, n: int }
+message Go { sink: ptr, src: int, count: int }
+
+actor Sink {
+    state got = 0
+    state bad = 0
+    state l0 = -1
+    state l1 = -1
+    state l2 = -1
+    state l3 = -1
+    state l4 = -1
+    receive {
+        Num(src, n) -> {
+            got = got + 1
+            if src == 0 {
+                if n != l0 + 1 { bad = bad + 1 }
+                l0 = n
+            } else if src == 1 {
+                if n != l1 + 1 { bad = bad + 1 }
+                l1 = n
+            } else if src == 2 {
+                if n != l2 + 1 { bad = bad + 1 }
+                l2 = n
+            } else if src == 3 {
+                if n != l3 + 1 { bad = bad + 1 }
+                l3 = n
+            } else {
+                if n != l4 + 1 { bad = bad + 1 }
+                l4 = n
+            }
+        }
+    }
+}
+
+actor Producer {
+    receive {
+        Go(sink, src, count) -> {
+            for i in 0..count {
+                sink ! Num { src: src, n: i }
+            }
+        }
+    }
+}
+
+fn check(cond: bool, msg: string) {
+    if !cond {
+        println("FAIL #3867: ${msg}")
+        exit(1)
+    }
+}
+
+main() {
+    // One long run from main: many times the mailbox.
+    a = spawn(Sink())
+    for i in 0..20000 {
+        a ! Num { src: 0, n: i }
+    }
+    wait_for_idle()
+    check(a.got == 20000, "a long run from main: ${a.got} of 20000 handled")
+    check(a.bad == 0, "a long run from main: ${a.bad} out of order")
+
+    // Runs of one: main alternates between two actors.
+    b = spawn(Sink())
+    c = spawn(Sink())
+    for i in 0..10000 {
+        b ! Num { src: 0, n: i }
+        c ! Num { src: 0, n: i }
+    }
+    wait_for_idle()
+    check(b.got == 10000 && c.got == 10000, "alternating sends: ${b.got} and ${c.got} of 10000 handled")
+    check(b.bad == 0 && c.bad == 0, "alternating sends: ${b.bad} and ${c.bad} out of order")
+
+    // Four actors and main send to one actor at once.
+    d = spawn(Sink())
+    for p in 1..5 {
+        pr = spawn(Producer())
+        pr ! Go { sink: d, src: p, count: 20000 }
+    }
+    for i in 0..20000 {
+        d ! Num { src: 0, n: i }
+    }
+    wait_for_idle()
+    check(d.got == 100000, "five senders: ${d.got} of 100000 handled")
+    check(d.bad == 0, "five senders: ${d.bad} out of order")
+    check(d.l0 == 19999 && d.l1 == 19999 && d.l4 == 19999, "five senders: a sender's last message is missing")
+    println("ok")
+}
