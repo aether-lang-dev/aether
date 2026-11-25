@@ -5554,7 +5554,13 @@ static int relief_place(Scheduler* sched, ActorBase* actor, Message* msg) {
 
 static int relief_deliver(Scheduler* sched) {
     // The slots a run from a channel took while it was cut short by this
-    // ask, back to their producers now (#3867): a core waiting holds none.
+    // ask, back to their producers now (#3867): from its first relief on,
+    // about ASK_RELIEF_NS into the ask, a core waiting holds none. Before
+    // that, and while a handler of a run blocks on anything but an ask (a
+    // join, a blocking C call), the core holds up to a run's part of the
+    // channel, QUEUE_SIZE / 8 - 1 slots, taken but not given back: a
+    // producer to it finds the channel full that much sooner. Giving the
+    // slots back after each step instead cost fanin_main_burst 7 to 11%.
     for (int q = 0; q <= MAX_CORES; q++) queue_give_back(&sched->from_queues[q]);
     int claimed = relief_claim_batch(sched);
     int budget = ASK_RELIEF_DELIVER_MAX;
