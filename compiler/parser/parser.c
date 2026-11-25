@@ -5273,15 +5273,28 @@ ASTNode* parse_cfn_type_def(Parser* parser) {
 // Syntax: export func_name
 // Syntax: export struct Point { ... }
 // Syntax: export actor Worker { ... }
+static int parse_inline_marks(Parser* parser);
+static void mark_inline(Parser* parser, Token* at, ASTNode* node);
+
 ASTNode* parse_export_statement(Parser* parser) {
     Token* export_token = advance_token(parser);  // consume 'export'
-    
+
     ASTNode* export_stmt = create_ast_node(AST_EXPORT_STATEMENT, NULL,
                                           export_token->line, export_token->column);
-    
+
     Token* next = peek_token(parser);
     if (!next) return NULL;
-    
+
+    /* #3849: `export @inline f()`, as `@inline export f()` is: the marks
+     * after `export` go to what it exports, through the same check. */
+    Token* inline_at = next->type == TOKEN_AT ? next : NULL;
+    if (inline_at && parse_inline_marks(parser)) {
+        next = peek_token(parser);
+        if (!next) return NULL;
+    } else {
+        inline_at = NULL;
+    }
+
     ASTNode* exported_item = NULL;
     
     switch (next->type) {
@@ -5354,7 +5367,8 @@ ASTNode* parse_export_statement(Parser* parser) {
     if (exported_item) {
         add_child(export_stmt, exported_item);
     }
-    
+    if (inline_at) mark_inline(parser, inline_at, export_stmt);
+
     return export_stmt;
 }
 

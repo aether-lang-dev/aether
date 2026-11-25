@@ -186,6 +186,36 @@ case "$with" in
 esac
 [ "$with" = "$without" ] || bad "the program printed '$with' with @inline and '$without' without"
 
+# ---- 2b. `export @inline` marks the function as `@inline export` does ----
+mkdir -p "$tmp/ord"
+cat > "$tmp/ord/ordm.ae" <<'AE'
+export @inline first(x: int) -> int {
+    return x + 1
+}
+
+@inline export second(x: int) -> int {
+    return x * 2
+}
+AE
+cat > "$tmp/ord/main.ae" <<'AE'
+import ordm
+
+main() {
+    println("${ordm.first(4)} ${ordm.second(4)}")
+}
+AE
+if ! (cd "$tmp/ord" && "$AETHERC" main.ae "$tmp/ord/out.c" >"$tmp/ord/c.log" 2>&1); then
+    bad "aetherc refused \`export @inline\` or \`@inline export\`:"
+    head -5 "$tmp/ord/c.log" | sed 's/^/        /'
+else
+    for fn in ordm_first ordm_second; do
+        n=$(grep -c "^static AETHER_ALWAYS_INLINE AETHER_MAYBE_UNUSED [A-Za-z0-9_]* $fn(" "$tmp/ord/out.c")
+        [ "$n" = "2" ] || bad "$fn should be always-inline whichever side of export @inline stands (found $n)"
+    done
+    got="$(cd "$tmp/ord" && "$AE" run main.ae 2>&1 | tr -d '\r' | tail -1)"
+    [ "$got" = "5 8" ] || bad "the export @inline program printed '$got'"
+fi
+
 # ---- 3 and 4. compile errors ----
 expect_error() {   # <case> <message substring>
     if (cd "$tmp/$1" && "$AE" build main.ae -o "$tmp/$1/main" >"$tmp/$1/build.log" 2>&1); then

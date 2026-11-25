@@ -1098,6 +1098,9 @@ main() {
 }
 ```
 
+- It stacks with the other function annotations in either order, and with
+  `export` on either side: `export @inline f()` and `@inline export f()`
+  are the same function.
 - The function is emitted `static` with `AETHER_ALWAYS_INLINE`: `inline`
   and `__attribute__((always_inline))` under GCC and Clang, which honour it
   at every -O level, -O0 included, and `__forceinline` under MSVC. It is the
