@@ -171,12 +171,16 @@ static inline QueueItem* queue_peek_before(LockFreeQueue* q, int end) {
 // most `max`, and what `mbox` has room for), copied from their slots
 // straight into the mailbox in their order and taken (#3867). Their slots
 // stay the consumer's until queue_give_back. 0 when the next item is another
-// actor's, none is left before end or the mailbox is full.
+// actor's, none is left before end or the mailbox is full. A full mailbox is
+// looked at first, before the producer's tail: the run that filled it asks
+// again at once (deliver_from_channel), and that ask read the tail, a line
+// the producer writes, for nothing.
 static inline int queue_deliver_run(LockFreeQueue* q, const void* actor, Mailbox* mbox, int max, int end) {
+    int room = MAILBOX_SIZE - atomic_load_explicit(&mbox->count, memory_order_relaxed);
+    if (room <= 0) return 0;
     int head = queue_next(q);
     int n = queue_left_before(q, end);
     if (n > max) n = max;
-    int room = MAILBOX_SIZE - atomic_load_explicit(&mbox->count, memory_order_relaxed);
     if (n > room) n = room;
     int k = 0;
     while (k < n && q->items[(head + k) & QUEUE_MASK].actor == actor) k++;
