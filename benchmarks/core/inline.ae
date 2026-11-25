@@ -1,0 +1,186 @@
+// `@inline` (#3849): a lane-heavy helper called from a loop, the same
+// function in two forms. The helper is a gather in the shape of aephysics'
+// gather_bodies (Box3D's b3GatherBodies): sixteen eight-float loads, two 8x8
+// transposes (std.lanes unpack, pairs and halves), and a result struct of
+// sixteen f32x8 rows. Without @inline GCC leaves it a call at -O2, its
+// result going through memory each time; with @inline it is put in the
+// loop. Two rows, since a program using @inline does not build on a tree
+// without it:
+//
+//   inline_gather_call    the helper as a plain function
+//   inline_gather_inline  the same helper marked @inline
+//
+// Prints `row <name> <value> <unit>` lines for benchmarks/core/run.ae.
+
+import std.os
+import std.lanes
+
+struct Rows {
+    a0: f32x8
+    a1: f32x8
+    a2: f32x8
+    a3: f32x8
+    a4: f32x8
+    a5: f32x8
+    a6: f32x8
+    a7: f32x8
+    b0: f32x8
+    b1: f32x8
+    b2: f32x8
+    b3: f32x8
+    b4: f32x8
+    b5: f32x8
+    b6: f32x8
+    b7: f32x8
+}
+
+per_op(t0: long, t1: long, ops: int) -> float {
+    return (t1 - t0) as float / ops as float
+}
+
+gather_call(buf: ptr, at: long) -> Rows {
+    t0 = lanes.unpacklo8(lanes.load8(buf, at), lanes.load8(buf, at + 8))
+    t1 = lanes.unpackhi8(lanes.load8(buf, at), lanes.load8(buf, at + 8))
+    t2 = lanes.unpacklo8(lanes.load8(buf, at + 16), lanes.load8(buf, at + 24))
+    t3 = lanes.unpackhi8(lanes.load8(buf, at + 16), lanes.load8(buf, at + 24))
+    t4 = lanes.unpacklo8(lanes.load8(buf, at + 32), lanes.load8(buf, at + 40))
+    t5 = lanes.unpackhi8(lanes.load8(buf, at + 32), lanes.load8(buf, at + 40))
+    t6 = lanes.unpacklo8(lanes.load8(buf, at + 48), lanes.load8(buf, at + 56))
+    t7 = lanes.unpackhi8(lanes.load8(buf, at + 48), lanes.load8(buf, at + 56))
+    u0 = lanes.pairs_lo8(t0, t2)
+    u1 = lanes.pairs_hi8(t0, t2)
+    u2 = lanes.pairs_lo8(t1, t3)
+    u3 = lanes.pairs_hi8(t1, t3)
+    u4 = lanes.pairs_lo8(t4, t6)
+    u5 = lanes.pairs_hi8(t4, t6)
+    u6 = lanes.pairs_lo8(t5, t7)
+    u7 = lanes.pairs_hi8(t5, t7)
+    s0 = lanes.unpacklo8(lanes.load8(buf, at + 64), lanes.load8(buf, at + 72))
+    s1 = lanes.unpackhi8(lanes.load8(buf, at + 64), lanes.load8(buf, at + 72))
+    s2 = lanes.unpacklo8(lanes.load8(buf, at + 80), lanes.load8(buf, at + 88))
+    s3 = lanes.unpackhi8(lanes.load8(buf, at + 80), lanes.load8(buf, at + 88))
+    s4 = lanes.unpacklo8(lanes.load8(buf, at + 96), lanes.load8(buf, at + 104))
+    s5 = lanes.unpackhi8(lanes.load8(buf, at + 96), lanes.load8(buf, at + 104))
+    s6 = lanes.unpacklo8(lanes.load8(buf, at + 112), lanes.load8(buf, at + 120))
+    s7 = lanes.unpackhi8(lanes.load8(buf, at + 112), lanes.load8(buf, at + 120))
+    v0 = lanes.pairs_lo8(s0, s2)
+    v1 = lanes.pairs_hi8(s0, s2)
+    v2 = lanes.pairs_lo8(s1, s3)
+    v3 = lanes.pairs_hi8(s1, s3)
+    v4 = lanes.pairs_lo8(s4, s6)
+    v5 = lanes.pairs_hi8(s4, s6)
+    v6 = lanes.pairs_lo8(s5, s7)
+    v7 = lanes.pairs_hi8(s5, s7)
+    return Rows {
+        a0: lanes.halves_lo8(u0, u4), a1: lanes.halves_lo8(u1, u5),
+        a2: lanes.halves_lo8(u2, u6), a3: lanes.halves_lo8(u3, u7),
+        a4: lanes.halves_hi8(u0, u4), a5: lanes.halves_hi8(u1, u5),
+        a6: lanes.halves_hi8(u2, u6), a7: lanes.halves_hi8(u3, u7),
+        b0: lanes.halves_lo8(v0, v4), b1: lanes.halves_lo8(v1, v5),
+        b2: lanes.halves_lo8(v2, v6), b3: lanes.halves_lo8(v3, v7),
+        b4: lanes.halves_hi8(v0, v4), b5: lanes.halves_hi8(v1, v5),
+        b6: lanes.halves_hi8(v2, v6), b7: lanes.halves_hi8(v3, v7)
+    }
+}
+
+@inline
+gather_inline(buf: ptr, at: long) -> Rows {
+    t0 = lanes.unpacklo8(lanes.load8(buf, at), lanes.load8(buf, at + 8))
+    t1 = lanes.unpackhi8(lanes.load8(buf, at), lanes.load8(buf, at + 8))
+    t2 = lanes.unpacklo8(lanes.load8(buf, at + 16), lanes.load8(buf, at + 24))
+    t3 = lanes.unpackhi8(lanes.load8(buf, at + 16), lanes.load8(buf, at + 24))
+    t4 = lanes.unpacklo8(lanes.load8(buf, at + 32), lanes.load8(buf, at + 40))
+    t5 = lanes.unpackhi8(lanes.load8(buf, at + 32), lanes.load8(buf, at + 40))
+    t6 = lanes.unpacklo8(lanes.load8(buf, at + 48), lanes.load8(buf, at + 56))
+    t7 = lanes.unpackhi8(lanes.load8(buf, at + 48), lanes.load8(buf, at + 56))
+    u0 = lanes.pairs_lo8(t0, t2)
+    u1 = lanes.pairs_hi8(t0, t2)
+    u2 = lanes.pairs_lo8(t1, t3)
+    u3 = lanes.pairs_hi8(t1, t3)
+    u4 = lanes.pairs_lo8(t4, t6)
+    u5 = lanes.pairs_hi8(t4, t6)
+    u6 = lanes.pairs_lo8(t5, t7)
+    u7 = lanes.pairs_hi8(t5, t7)
+    s0 = lanes.unpacklo8(lanes.load8(buf, at + 64), lanes.load8(buf, at + 72))
+    s1 = lanes.unpackhi8(lanes.load8(buf, at + 64), lanes.load8(buf, at + 72))
+    s2 = lanes.unpacklo8(lanes.load8(buf, at + 80), lanes.load8(buf, at + 88))
+    s3 = lanes.unpackhi8(lanes.load8(buf, at + 80), lanes.load8(buf, at + 88))
+    s4 = lanes.unpacklo8(lanes.load8(buf, at + 96), lanes.load8(buf, at + 104))
+    s5 = lanes.unpackhi8(lanes.load8(buf, at + 96), lanes.load8(buf, at + 104))
+    s6 = lanes.unpacklo8(lanes.load8(buf, at + 112), lanes.load8(buf, at + 120))
+    s7 = lanes.unpackhi8(lanes.load8(buf, at + 112), lanes.load8(buf, at + 120))
+    v0 = lanes.pairs_lo8(s0, s2)
+    v1 = lanes.pairs_hi8(s0, s2)
+    v2 = lanes.pairs_lo8(s1, s3)
+    v3 = lanes.pairs_hi8(s1, s3)
+    v4 = lanes.pairs_lo8(s4, s6)
+    v5 = lanes.pairs_hi8(s4, s6)
+    v6 = lanes.pairs_lo8(s5, s7)
+    v7 = lanes.pairs_hi8(s5, s7)
+    return Rows {
+        a0: lanes.halves_lo8(u0, u4), a1: lanes.halves_lo8(u1, u5),
+        a2: lanes.halves_lo8(u2, u6), a3: lanes.halves_lo8(u3, u7),
+        a4: lanes.halves_hi8(u0, u4), a5: lanes.halves_hi8(u1, u5),
+        a6: lanes.halves_hi8(u2, u6), a7: lanes.halves_hi8(u3, u7),
+        b0: lanes.halves_lo8(v0, v4), b1: lanes.halves_lo8(v1, v5),
+        b2: lanes.halves_lo8(v2, v6), b3: lanes.halves_lo8(v3, v7),
+        b4: lanes.halves_hi8(v0, v4), b5: lanes.halves_hi8(v1, v5),
+        b6: lanes.halves_hi8(v2, v6), b7: lanes.halves_hi8(v3, v7)
+    }
+}
+
+// What a solver pass does with the rows: every one of them read, so none
+// is dead code. @inline in both loops, so the rows are compared only in
+// how they come back from the gather.
+@inline
+use_rows(acc: f32x8, r: Rows) -> f32x8 {
+    lo = r.a0 * r.b0 + r.a1 * r.b1 + r.a2 * r.b2 + r.a3 * r.b3
+    hi = r.a4 * r.b4 + r.a5 * r.b5 + r.a6 * r.b6 + r.a7 * r.b7
+    return acc + lo + hi
+}
+
+main() {
+    n = 4096
+    buf = malloc(n * 4)
+    s = buf as f32[]
+    i = 0
+    while i < n {
+        s[i] = ((i * 7919) % 1000) as f32 * 0.001
+        i = i + 1
+    }
+    reps = 4000
+    calls = reps * (n / 128)
+    keep = 0.0
+
+    acc = lanes.splat8(0.0)
+    t0 = os.now_monotonic_ns()
+    r = 0
+    while r < reps {
+        j = 0
+        while j < n {
+            acc = use_rows(acc, gather_call(buf, j))
+            j = j + 128
+        }
+        r = r + 1
+    }
+    println("row inline_gather_call ${per_op(t0, os.now_monotonic_ns(), calls)} ns/op")
+    keep = keep + lanes.sum8(acc)
+
+    acc2 = lanes.splat8(0.0)
+    t0 = os.now_monotonic_ns()
+    r = 0
+    while r < reps {
+        j = 0
+        while j < n {
+            acc2 = use_rows(acc2, gather_inline(buf, j))
+            j = j + 128
+        }
+        r = r + 1
+    }
+    println("row inline_gather_inline ${per_op(t0, os.now_monotonic_ns(), calls)} ns/op")
+    keep = keep + lanes.sum8(acc2)
+
+    if lanes.sum8(acc) != lanes.sum8(acc2) { println("the two forms disagree") }
+    if keep == 12345.0 { println("unlikely") }
+    free(buf)
+}
