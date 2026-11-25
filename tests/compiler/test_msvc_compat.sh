@@ -357,7 +357,8 @@ done
 # from another (written as its value), a function's closure as a module
 # constant (an initializer list), `1.0 / 0.0` (INFINITY and NAN), an array
 # of strings handed to `void*` (C4090), functions named `min` and `max`
-# (MSVC's macros), `ssize_t`, and getpid and isatty (io.h, process.h). Each
+# (MSVC's macros), `ssize_t`, getpid and isatty (io.h, process.h), and an
+# `@inline` function (`static __forceinline`, #3849). Each
 # compiles under cl; under gcc as strict C11, with arithmetic on `void*` an
 # error, so a regression in that shows on any platform. Generated from the
 # program's own directory when it has a lib/ beside it.
@@ -390,7 +391,7 @@ MSVC_PROGS="std/mem/test_mem_accessors.ae std/message/test_message.ae
     tests/regression/test_array_field_bound_from_array.ae tests/regression/test_string_seq_literal.ae
     tests/syntax/test_message_array_fields.ae tests/syntax/test_nested_functions.ae
     tests/syntax/test_functions_advanced.ae tests/regression/test_c_abi_scalar_aliases.ae
-    tests/regression/test_extern_libc_headers.ae"
+    tests/regression/test_extern_libc_headers.ae tests/regression/test_inline_annotation.ae"
 for path in $MSVC_PROGS; do
     prog="msvc_$(basename "$path" .ae)"
     generate_prog "$path" "$prog"

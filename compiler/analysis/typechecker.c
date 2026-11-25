@@ -6279,6 +6279,8 @@ static void check_param_modes(ASTNode* program, ASTNode* decl);
 static const char* with_article(const char* name);
 // #481: validate `@pure`/`@no_fs`/`@no_net`/`@no_os` effect tags.
 static void check_effect_tags(ASTNode* program);
+// #3849: refuse an `@inline` function C cannot inline.
+static void check_inline_functions(ASTNode* program);
 // #522: fold `__pure(fn)` queries to compile-time bool constants.
 /* Replace a node's type, releasing the one it already had.
  *
@@ -8647,6 +8649,8 @@ static int typecheck_program_checked(ASTNode* program) {
 
     // #481: validate effect tags over the whole-program call graph.
     check_effect_tags(program);
+    // #3849: what `@inline` cannot be, over the same call graph.
+    check_inline_functions(program);
 
     free_symbol_table(global_table);
 
@@ -12819,6 +12823,169 @@ static void check_effect_tags(ASTNode* program) {
             g_tc_file = NULL;
         }
     }
+}
+
+/* ---- #3849: what `@inline` cannot be ----
+ *
+ * C inlines a function by putting its body at each call site, so an
+ * `@inline` function the C compiler cannot treat that way would fail the
+ * build with a C diagnostic about generated code (GCC reports each one as an
+ * error under always_inline). Each is refused here, saying why: a function
+ * written as several clauses (its dispatcher picks a clause at run time), a
+ * variadic function, a body holding a `try` (it saves its place with
+ * setjmp), and a cycle of @inline calls (a body put inside itself never
+ * ends). A call through a closure's body or a function value is no inline
+ * site, so neither is followed. Main, an extern, a builder and an actor are
+ * the parser's to refuse (mark_inline); a call into an @inline function of
+ * a module imported at @target from outside that copy is codegen's, beside
+ * the other checks of calls between the copies (lane_region_check_body). */
+
+static void inline_refuse(ASTNode* fn, const char* msg) {
+    g_tc_file = fn->source_file;
+    type_error(msg, fn->line, fn->column);
+    g_tc_file = NULL;
+}
+
+/* The first `try` in `node` outside a closure, or NULL. */
+static ASTNode* inline_find_try(ASTNode* node) {
+    if (!node || node->type == AST_CLOSURE) return NULL;
+    if (node->type == AST_TRY_STATEMENT) return node;
+    for (int i = 0; i < node->child_count; i++) {
+        ASTNode* t = inline_find_try(node->children[i]);
+        if (t) return t;
+    }
+    return NULL;
+}
+
+/* The @inline functions the body `node` calls directly (not from inside a
+ * closure), each once, appended to `out` (`*n` of them, room for `cap`). */
+static void inline_callees(ASTNode* program, ASTNode* node, ASTNode*** out, int* n, int* cap) {
+    if (!node || node->type == AST_CLOSURE) return;
+    if (node->type == AST_FUNCTION_CALL && node->value) {
+        ASTNode* def = effect_resolve_callee(program, node->value);
+        if (def && def->type == AST_FUNCTION_DEFINITION && def->is_inline) {
+            int seen = 0;
+            for (int i = 0; i < *n && !seen; i++) seen = (*out)[i] == def;
+            if (!seen) {
+                if (*n == *cap) {
+                    *cap = *cap ? *cap * 2 : 8;
+                    *out = (ASTNode**)aether_xrealloc(*out, sizeof(ASTNode*) * (size_t)*cap);
+                }
+                (*out)[(*n)++] = def;
+            }
+        }
+    }
+    for (int i = 0; i < node->child_count; i++) inline_callees(program, node->children[i], out, n, cap);
+}
+
+typedef struct {
+    ASTNode* program;
+    StrMap mark;          /* fn->value -> 1 on the walk's path, 2 done */
+    ASTNode** path;       /* the path, at most one entry per @inline function */
+    int depth;
+} InlineWalk;
+
+static void inline_cycle_dfs(InlineWalk* w, ASTNode* fn) {
+    strmap_put(&w->mark, fn->value, (void*)(intptr_t)1);
+    w->path[w->depth++] = fn;
+    ASTNode** callees = NULL;
+    int n = 0, cap = 0;
+    if (fn->child_count > 0) inline_callees(w->program, fn->children[fn->child_count - 1], &callees, &n, &cap);
+    for (int i = 0; i < n; i++) {
+        ASTNode* g = callees[i];
+        intptr_t m = (intptr_t)strmap_get(&w->mark, g->value);
+        if (m == 2) continue;
+        if (m == 1) {
+            char shown[160];
+            const char* name = ast_source_name(g, shown, sizeof(shown));
+            const char* msg;
+            if (g == fn) {
+                msg = aether_internf("@inline function '%s' calls itself: C cannot put a body "
+                                     "inside itself without end; write the repetition as a loop, "
+                                     "or drop @inline", name);
+            } else {
+                int start = w->depth - 1;
+                while (start > 0 && w->path[start] != g) start--;
+                const char* cycle = "";
+                for (int k = start; k < w->depth; k++) {
+                    char buf[160];
+                    cycle = aether_internf("%s%s -> ", cycle, ast_source_name(w->path[k], buf, sizeof(buf)));
+                }
+                msg = aether_internf("@inline function '%s' reaches itself through @inline calls: "
+                                     "%s%s; C cannot put a body inside itself without end, so drop "
+                                     "@inline from one of them", name, cycle, name);
+            }
+            inline_refuse(fn, msg);
+            continue;
+        }
+        inline_cycle_dfs(w, g);
+    }
+    free(callees);
+    w->depth--;
+    strmap_put(&w->mark, fn->value, (void*)(intptr_t)2);
+}
+
+static void check_inline_functions(ASTNode* program) {
+    if (!program) return;
+    int inline_count = 0;
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* fn = program->children[i];
+        if (fn && fn->type == AST_FUNCTION_DEFINITION && fn->is_inline && fn->value) inline_count++;
+    }
+    if (inline_count == 0) return;
+
+    /* How many definitions carry each name: a clause set has several. */
+    StrMap defs;
+    strmap_init(&defs);
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* fn = program->children[i];
+        if (!fn || fn->type != AST_FUNCTION_DEFINITION || !fn->value) continue;
+        intptr_t k = (intptr_t)strmap_get(&defs, fn->value);
+        strmap_put(&defs, fn->value, (void*)(k + 1));
+    }
+
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* fn = program->children[i];
+        if (!fn || fn->type != AST_FUNCTION_DEFINITION || !fn->is_inline || !fn->value) continue;
+        char shown[160];
+        const char* name = ast_source_name(fn, shown, sizeof(shown));
+        if ((intptr_t)strmap_get(&defs, fn->value) > 1) {
+            inline_refuse(fn, aether_internf(
+                "@inline on '%s', but '%s' is written as several clauses: a call chooses its "
+                "clause at run time, so no one body is the function's; write it as one "
+                "definition with a `match`", name, name));
+            continue;
+        }
+        if (annotation_has_marker(fn->annotation, "varargs")) {
+            inline_refuse(fn, aether_internf(
+                "@inline function '%s' takes a variable argument list: C cannot inline a "
+                "variadic function, whose va_start reads its own frame", name));
+            continue;
+        }
+        ASTNode* body = fn->child_count > 0 ? fn->children[fn->child_count - 1] : NULL;
+        if (inline_find_try(body)) {
+            inline_refuse(fn, aether_internf(
+                "@inline function '%s' holds a `try`, which saves its place with setjmp: C "
+                "cannot inline a function that calls setjmp; move the `try` into a function "
+                "that is not @inline", name));
+            continue;
+        }
+    }
+    strmap_free(&defs);
+
+    InlineWalk w;
+    w.program = program;
+    strmap_init(&w.mark);
+    w.path = (ASTNode**)aether_xrealloc(NULL, sizeof(ASTNode*) * (size_t)inline_count);
+    w.depth = 0;
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* fn = program->children[i];
+        if (!fn || fn->type != AST_FUNCTION_DEFINITION || !fn->is_inline || !fn->value) continue;
+        if (strmap_get(&w.mark, fn->value)) continue;
+        inline_cycle_dfs(&w, fn);
+    }
+    free(w.path);
+    strmap_free(&w.mark);
 }
 
 /* #522 purity inference. A function is PURE when it (transitively) reaches no

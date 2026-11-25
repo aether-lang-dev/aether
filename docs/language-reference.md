@@ -1076,6 +1076,59 @@ the default expression into the call's argument list and rewrites
 any embedded `__LINE__` / `__FILE__` / `__func__` to use the call
 site's metadata.
 
+### `@inline` inline a function at every call site
+
+`@inline` before a function definition, at the top level or in a module,
+asks the C compiler to put the function's body at every call site (#3849):
+
+```aether
+import std.lanes
+
+@inline
+dot8(ax: f32x8, ay: f32x8, bx: f32x8, by: f32x8) -> f32x8 {
+    return ax * bx + ay * by
+}
+
+@pure @inline
+sq(x: int) -> int { return x * x }
+
+main() {
+    a = lanes.splat8(2.0)
+    println("${lanes.sum8(dot8(a, a, a, a))} ${sq(7)}")
+}
+```
+
+- The function is emitted `static` with `AETHER_ALWAYS_INLINE`: `inline`
+  and `__attribute__((always_inline))` under GCC and Clang, which honour it
+  at every -O level, -O0 included, and `__forceinline` under MSVC. It is the
+  programmer's statement, like Rust's `#[inline(always)]` or Zig's
+  `inline fn`, not a hint a heuristic weighs against a budget.
+- It stacks with the other function annotations, in either order: the
+  effect tags (`@pure`, `@no_fs`, `@no_net`, `@no_os`, each still checked),
+  `@c_callback` and `@quotable`.
+- A function that keeps an external symbol keeps it, with its name, linkage
+  and ABI: a program's own function (a C header may declare it), a
+  `@c_callback` (still weak) and an `--emit=lib` export (`aether_<name>`).
+  Its body is then an always-inline function of its own,
+  `<name>__aether_inline`, which every call in the unit takes in, and the
+  external definition calls it.
+- Its address can be taken: passed as a `fn` value or a C function pointer,
+  it is the out-of-line copy C keeps for that.
+- It changes where code is emitted, never what it owns: the arguments and
+  the result are owned as they are without it.
+- In a module imported at `@target("avx2")`, an `@inline` function inlines
+  into the functions of its copy, and the copy inlines the build's own
+  `@inline` helpers. A call to it from outside the copy is an error: C does
+  not inline code compiled for AVX2 into code compiled without it.
+- What C cannot inline is a compile error that says why: a function that
+  calls itself, or reaches itself through `@inline` calls; one written as
+  several clauses (a call chooses its clause at run time); a variadic one;
+  one holding a `try` (it saves its place with setjmp); `main`; an extern;
+  a builder function; an actor or its handlers.
+- An interpreter's dispatch loop in an `@inline` function is its plain
+  `switch`, not the computed goto table it gets elsewhere (C does not inline
+  a computed goto).
+
 ### Calling a function value
 
 Parentheses after any expression whose value is a function call it: a
