@@ -1,0 +1,12 @@
+// Fixture for test_emitted_c_determinism.sh (#3890): literals_b.ae is this
+// program with one string literal added ahead of the others.
+
+import std.string
+
+main() {
+    greeting = "hello"
+    target = "world"
+    joined = "${greeting}, ${target}"
+    println(joined)
+    println("${string.length(joined)}")
+}

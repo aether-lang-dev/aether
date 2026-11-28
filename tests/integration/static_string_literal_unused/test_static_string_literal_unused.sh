@@ -1,10 +1,10 @@
 #!/bin/sh
-# A string literal's static pinned AetherString (`_ae_slit_<i>`, R1 of the
+# A string literal's static pinned AetherString (`_ae_slit_<name>`, R1 of the
 # ownership model) is written only when the C names it.
 #
 # Since 0.818 every literal of the program got one, even a literal every use
 # of which is written as plain C characters: `println("x")` is `puts("x")`.
-# The unused `static const _AeStaticStr _ae_slit_<i>` is
+# The unused `static const _AeStaticStr _ae_slit_<name>` is
 # -Wunused-const-variable, which -Wall turns on for C on gcc and clang, so a
 # program built with -Wall -Werror failed to compile (found by
 # fight-flash-fraud-port's bump to 0.823). The definitions now go in once the
@@ -70,17 +70,17 @@ fi
 
 # mixed.ae: "kept" as a pinned string, "a\0b" as its bytes only, "plain" not
 # at all.
-if ! grep -qE '^static const char _ae_slit_[0-9]+_bytes\[\] = "kept";' "$TMP/mixed.c" ||
-   ! grep -qE '^static const _AeStaticStr _ae_slit_[0-9]+ = \{.*, 4, 5, ' "$TMP/mixed.c"; then
+if ! grep -qE '^static const char _ae_slit_[0-9a-f_]+_bytes\[\] = "kept";' "$TMP/mixed.c" ||
+   ! grep -qE '^static const _AeStaticStr _ae_slit_[0-9a-f_]+ = \{.*, 4, 5, ' "$TMP/mixed.c"; then
     echo "  [FAIL] $NAME: mixed.ae's C lost the pinned string of \"kept\""
     fail=1
 fi
-nul=$(grep -cE '^static const char _ae_slit_[0-9]+_bytes\[\] = "a\\000b";' "$TMP/mixed.c")
-if [ "$nul" != "1" ] || grep -qE '^static const _AeStaticStr _ae_slit_[0-9]+ = \{.*, 3, 4, ' "$TMP/mixed.c"; then
+nul=$(grep -cE '^static const char _ae_slit_[0-9a-f_]+_bytes\[\] = "a\\000b";' "$TMP/mixed.c")
+if [ "$nul" != "1" ] || grep -qE '^static const _AeStaticStr _ae_slit_[0-9a-f_]+ = \{.*, 3, 4, ' "$TMP/mixed.c"; then
     echo "  [FAIL] $NAME: mixed.ae's C should hold the NUL-holding literal's bytes and not its pinned string"
     fail=1
 fi
-if grep -qE '_ae_slit_[0-9]+_bytes\[\] = "plain";' "$TMP/mixed.c"; then
+if grep -qE '_ae_slit_[0-9a-f_]+_bytes\[\] = "plain";' "$TMP/mixed.c"; then
     echo "  [FAIL] $NAME: mixed.ae's C defines a static for \"plain\", written as puts(\"plain\")"
     fail=1
 fi

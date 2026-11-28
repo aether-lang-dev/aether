@@ -52,7 +52,7 @@ exports(
     fs_release_read_binary, fs_read_binary_tuple,
     dir_list_count, dir_list_get, dir_list_kind, dir_list_free,
     path_join, path_dirname, path_basename, path_extension, path_is_absolute,
-    path_separator,
+    path_separator, path_list_separator,
     clean, is_within_base, rel, join_clean, first_element,
     fs_pread_raw, fs_pread_into_raw, fs_get_pread, fs_get_pread_length,
     fs_release_pread, fs_ftruncate_raw, fs_fsync_raw,
@@ -384,6 +384,9 @@ extern path_is_within_base(base: string, target: string) -> int
 extern path_rel(base: string, target: string) -> string @heap
 // Platform path separator ("/" POSIX, "\\" Windows) — #1369.
 extern path_separator() -> string
+// The separator between entries of a PATH-style list (PATH, SSL_CERT_DIR):
+// ":" on POSIX, ";" on Windows, where ":" follows the drive letter (#3890).
+extern path_list_separator() -> string
 
 // Positional I/O (#640).
 extern fs_pwrite_raw(file: ptr, data: ptr, length: int, offset: long) -> long

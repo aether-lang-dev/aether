@@ -2466,6 +2466,8 @@ void print_help(const char* program_name) {
     printf("  -D SYMBOL                        Define a build symbol for `when defined(SYMBOL)`\n");
     printf("                                   and select(). Present or absent; no value.\n");
     printf("  --no-contracts                   Skip runtime emission of `requires`/`ensures` checks (#348)\n");
+    printf("  --file-prefix-map=OLD=NEW        Write source paths starting OLD with NEW instead, in #line\n");
+    printf("                                   and every other path the C carries (#3890). Repeatable.\n");
     printf("  --dump-ast                       Print AST and exit (no code generation)\n");
     printf("  --diagnose=ownership             Print string-ownership verdicts and exit (no code generation)\n");
     printf("  --audit-mem                      List every raw std.mem offset access + implied width, then exit\n");
@@ -2667,6 +2669,13 @@ static int aetherc_main(int argc, char *argv[]) {
             arg_offset++;
         } else if (strcmp(argv[arg_offset], "--no-contracts") == 0) {
             no_contracts_mode = true;
+            arg_offset++;
+        } else if (strncmp(argv[arg_offset], "--file-prefix-map=", 18) == 0) {
+            if (!codegen_add_file_prefix_map(argv[arg_offset] + 18)) {
+                fprintf(stderr, "error: --file-prefix-map wants OLD=NEW with a non-empty OLD (at most 16), got '%s'\n",
+                        argv[arg_offset] + 18);
+                return 1;
+            }
             arg_offset++;
         } else if (strcmp(argv[arg_offset], "--diagnose=ownership") == 0) {
             diagnose_ownership_mode = true;

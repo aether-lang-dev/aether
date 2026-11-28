@@ -1,0 +1,36 @@
+// #3890: path.list_separator() (and fs.path_list_separator) is the separator
+// between entries of a PATH-style list: ":" on POSIX, ";" on Windows, where
+// ":" follows the drive letter. It is decided in the C runtime, so the stdlib
+// needs no `when target.os` for it and its generated C is the same for every
+// target; tls13_client splits SSL_CERT_DIR with it. The `when` here is the
+// test's own, which is fine: only shipped stdlib code avoids one.
+
+import std.path
+import std.fs
+import std.string
+
+extern exit(code: int)
+
+main() {
+    want = ":"
+    when target.os == "windows" { want = ";" }
+
+    fails = 0
+    got = path.list_separator()
+    if string.equals(got, want) != 1 {
+        println("FAIL: path.list_separator() is '${got}', want '${want}'")
+        fails = fails + 1
+    }
+    via_fs = fs.path_list_separator()
+    if string.equals(via_fs, want) != 1 {
+        println("FAIL: fs.path_list_separator() is '${via_fs}', want '${want}'")
+        fails = fails + 1
+    }
+    // Never the directory separator: the two must split different things.
+    if string.equals(got, path.separator()) == 1 {
+        println("FAIL: list_separator equals separator ('${got}')")
+        fails = fails + 1
+    }
+    if fails > 0 { exit(1) }
+    println("path.list_separator: '${got}'")
+}

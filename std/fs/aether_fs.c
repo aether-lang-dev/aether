@@ -149,6 +149,13 @@ const char* path_separator(void) {
     return "/";
 #endif
 }
+const char* path_list_separator(void) {
+#ifdef _WIN32
+    return ";";
+#else
+    return ":";
+#endif
+}
 char* path_clean(const char* p) { (void)p; return NULL; }
 int path_is_within_base(const char* base, const char* target) { (void)base; (void)target; return 0; }
 char* path_rel(const char* base, const char* target) { (void)base; (void)target; return NULL; }
@@ -4237,6 +4244,18 @@ const char* path_separator(void) {
     return "\\";
 #else
     return "/";
+#endif
+}
+
+/* #3890: the separator between entries of a PATH-style list (PATH,
+ * SSL_CERT_DIR): ":" on POSIX, ";" on Windows, where ":" follows the drive
+ * letter. Decided here rather than by a `when target.os` in Aether, so the C
+ * aetherc emits for a stdlib module is the same for every target. */
+const char* path_list_separator(void) {
+#ifdef _WIN32
+    return ";";
+#else
+    return ":";
 #endif
 }
 

@@ -17,7 +17,7 @@
 exports(
     // Short aliases (the std.fs surface uses these bare names too).
     join, dirname, basename, extension, is_absolute,
-    clean, rel, is_within_base, separator, join_clean
+    clean, rel, is_within_base, separator, list_separator, join_clean
 )
 
 @c_include("aether_string_inline.h")
@@ -44,6 +44,12 @@ extern path_is_within_base(base: string, target: string) -> int
 // instead of hardcoding "/" when a separator is genuinely needed. (#1369)
 extern path_separator() -> string
 
+// The separator between entries of a PATH-style list (PATH, SSL_CERT_DIR):
+// ":" on POSIX, ";" on Windows, where ":" follows the drive letter. Decided
+// in the C runtime, not by a `when`, so the C aetherc emits is the same for
+// every target (#3890).
+extern path_list_separator() -> string
+
 // ---- short-name aliases -----------------------------------------------------
 // Mirror the bare names std.fs exposes, so `path.clean(...)` reads naturally.
 
@@ -56,6 +62,7 @@ clean(p: string) -> string { return path_clean(p) }
 rel(base: string, target: string) -> string { return path_rel(base, target) }
 is_within_base(base: string, target: string) -> int { return path_is_within_base(base, target) }
 separator() -> string { return path_separator() }
+list_separator() -> string { return path_list_separator() }
 
 // Lexically-cleaned join: append `b` to `a`, then collapse `.` and `..`.
 // Use this rather than `join` wherever `b` is caller-supplied (an object
