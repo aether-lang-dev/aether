@@ -42,6 +42,20 @@ int tree_test_alive(int pid) {
     char* rp = strrchr(buf, ')');
     return !(rp && rp[1] == ' ' && rp[2] == 'Z');
 }
+#elif defined(__APPLE__) && defined(__has_include) && __has_include(<libproc.h>)
+#include <libproc.h>
+#include <sys/proc.h>
+/* macOS: an escaper the supervisor ended is launchd's child by then, and
+ * stays a zombie until launchd reaps it, which on a loaded machine can be
+ * after the token has reaped; kill(pid, 0) still answers for it. A zombie
+ * has no BSD info (proc_pidinfo fails, as the supervisor's own tree_started
+ * reads it), or reports SZOMB. */
+int tree_test_alive(int pid) {
+    if (kill((pid_t)pid, 0) != 0 && errno != EPERM) return 0;
+    struct proc_bsdinfo bi;
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bi, (int)sizeof bi) != (int)sizeof bi) return 0;
+    return bi.pbi_status != SZOMB;
+}
 #else
 int tree_test_alive(int pid) { return kill((pid_t)pid, 0) == 0 || errno == EPERM; }
 #endif
