@@ -180,6 +180,62 @@ peak(pcm: string, n: int, from: int, to: int) -> int {
 
 ms_frames(ms: int) -> int { return ms * RATE / 1000 }
 
+// The largest absolute sample over frames [from, to) of one channel
+// (0 left, 1 right) of interleaved 16-bit stereo PCM.
+channel_peak(pcm: string, n: int, c: int, from: int, to: int) -> int {
+    frames = n / 4
+    if to > frames { to = frames }
+    best = 0
+    f = from
+    while f < to {
+        at = f * 4 + c * 2
+        lo = string.char_at_n(pcm, n, at) & 255
+        hi = string.char_at_n(pcm, n, at + 1) & 255
+        v = lo | (hi << 8)
+        if v >= 32768 { v = 65536 - v }
+        if v > best { best = v }
+        f = f + 1
+    }
+    return best
+}
+
+// The number of frames whose left and right samples differ.
+lr_differ(pcm: string, n: int) -> int {
+    count = 0
+    f = 0
+    while f < n / 4 {
+        same = true
+        k = 0
+        while k < 2 {
+            if string.char_at_n(pcm, n, f * 4 + k) != string.char_at_n(pcm, n, f * 4 + 2 + k) { same = false }
+            k = k + 1
+        }
+        if !same { count = count + 1 }
+        f = f + 1
+    }
+    return count
+}
+
+// The number of bytes at which two renders differ, over the shorter one.
+bytes_differ(a: string, an: int, b: string, bn: int) -> int {
+    n = an
+    if bn < n { n = bn }
+    count = 0
+    i = 0
+    while i < n {
+        if string.char_at_n(a, an, i) != string.char_at_n(b, bn, i) { count = count + 1 }
+        i = i + 1
+    }
+    return count
+}
+
+// Start the player and render the whole song once.
+render_song(p: ptr) -> (string, int) {
+    _ = xmp.start(p, RATE)
+    pcm, _ = xmp.render_all(p)
+    return pcm, string.length(pcm)
+}
+
 // Renders from where the player stands to the end in blocks of `block`
 // frames, the way a caller feeding a device does, and returns it all.
 render_blocks(p: ptr, block: int) -> (string, int) {
@@ -401,6 +457,94 @@ main() {
             xmp.looping(p, false)
             _, _ = render_blocks(p, 8192)
             spec.assert_true(xmp.ended(p), "looping off: ends at the next end")
+            xmp.free(p)
+        }
+    }
+
+    spec.describe(fw, "xmp: playback options") {
+        spec.it(fw, "defaults are libxmp's: linear interpolation, full separation") callback {
+            p, _ = xmp.load(mod, mod_n)
+            spec.assert_eq(xmp.interpolation(p), xmp.INTERP_LINEAR, "linear before start")
+            spec.assert_eq(xmp.stereo(p), 100, "100 before start")
+            _ = xmp.start(p, RATE)
+            spec.assert_eq(xmp.interpolation(p), xmp.INTERP_LINEAR, "linear after start")
+            spec.assert_eq(xmp.stereo(p), 100, "100 after start")
+            xmp.free(p)
+        }
+        spec.it(fw, "nearest, linear and spline render the same length, different PCM") callback {
+            p, _ = xmp.load(mod, mod_n)
+            lin, ln = render_song(p)
+            spec.assert_str_eq(xmp.set_interpolation(p, xmp.INTERP_NEAREST), "", "nearest")
+            near, nn = render_song(p)
+            spec.assert_str_eq(xmp.set_interpolation(p, xmp.INTERP_SPLINE), "", "spline")
+            spl, sn = render_song(p)
+            spec.assert_eq(ln / 4, ms_frames(SONG_MS), "linear is the song's length")
+            spec.assert_eq(nn, ln, "nearest is the same length")
+            spec.assert_eq(sn, ln, "spline is the same length")
+            spec.assert_true(bytes_differ(near, nn, lin, ln) > 1000, "nearest differs from linear")
+            spec.assert_true(bytes_differ(spl, sn, lin, ln) > 1000, "spline differs from linear")
+            spec.assert_true(peak(near, nn, ms_frames(20), ms_frames(900)) > 1000, "nearest still sounds")
+            xmp.free(p)
+        }
+        spec.it(fw, "a mode set before start is kept across start, seek and a restart") callback {
+            a, _ = xmp.load(mod, mod_n)
+            _ = xmp.start(a, RATE)
+            _ = xmp.set_interpolation(a, xmp.INTERP_NEAREST)
+            ref, _ = xmp.render_all(a)
+            refn = string.length(ref)
+            b, _ = xmp.load(mod, mod_n)
+            _ = xmp.set_interpolation(b, xmp.INTERP_NEAREST)
+            first, fn = render_song(b)
+            spec.assert_eq(bytes_differ(first, fn, ref, refn), 0, "set before start: as set after it")
+            again, gn = render_song(b)
+            spec.assert_eq(bytes_differ(again, gn, ref, refn), 0, "a second start keeps it")
+            _ = xmp.seek_ms(b, 0)
+            sought, _ = xmp.render_all(b)
+            spec.assert_eq(bytes_differ(sought, string.length(sought), ref, refn), 0, "a seek keeps it")
+            spec.assert_eq(xmp.interpolation(b), xmp.INTERP_NEAREST, "and reads back")
+            xmp.free(a)
+            xmp.free(b)
+        }
+        spec.it(fw, "stereo 0 is mono; 100 keeps a hard-panned channel to its side") callback {
+            p, _ = xmp.load(mod, mod_n)
+            full, fn = render_song(p)
+            // ProTracker pans channel 0 hard left, and only channel 0 plays.
+            spec.assert_true(channel_peak(full, fn, 0, ms_frames(20), ms_frames(900)) > 1000, "100: the left sounds")
+            spec.assert_eq(channel_peak(full, fn, 1, 0, fn / 4), 0, "100: the right is silent")
+            spec.assert_str_eq(xmp.set_stereo(p, 0), "", "stereo 0")
+            mono, mn = render_song(p)
+            spec.assert_eq(mn, fn, "the same length")
+            spec.assert_true(peak(mono, mn, ms_frames(20), ms_frames(900)) > 1000, "0: it sounds")
+            spec.assert_eq(lr_differ(mono, mn), 0, "0: left and right are equal")
+            spec.assert_eq(xmp.stereo(p), 0, "reads back")
+            xmp.free(p)
+        }
+        spec.it(fw, "stream_open keeps the options") callback {
+            spec.assert_true(audio.open_headless(RATE, 2), "headless engine")
+            p, _ = xmp.load(mod, mod_n)
+            _ = xmp.set_stereo(p, 0)
+            _ = xmp.set_interpolation(p, xmp.INTERP_SPLINE)
+            src, err = xmp.stream_open(p, RATE, 8192)
+            spec.assert_str_eq(err, "", "a stream source")
+            spec.assert_eq(xmp.stereo(p), 0, "stereo kept")
+            spec.assert_eq(xmp.interpolation(p), xmp.INTERP_SPLINE, "interpolation kept")
+            pcm, _ = xmp.render(p, 8192)
+            n = string.length(pcm)
+            spec.assert_true(peak(pcm, n, 0, n / 4) > 1000, "it sounds")
+            spec.assert_eq(lr_differ(pcm, n), 0, "and is mono after stream_open")
+            audio.unload(src)
+            xmp.free(p)
+            audio.close()
+        }
+        spec.it(fw, "refuses an unknown mode and a separation outside 0..100") callback {
+            p, _ = xmp.load(mod, mod_n)
+            spec.assert_true(xmp.set_interpolation(p, 3) != "", "mode 3")
+            spec.assert_true(xmp.set_interpolation(p, -1) != "", "mode -1")
+            spec.assert_true(xmp.set_stereo(p, 101) != "", "101")
+            spec.assert_true(xmp.set_stereo(p, -1) != "", "-1")
+            spec.assert_eq(xmp.interpolation(p), xmp.INTERP_LINEAR, "the mode is unchanged")
+            spec.assert_eq(xmp.stereo(p), 100, "the separation is unchanged")
+            spec.assert_true(xmp.set_stereo(null, 50) != "", "null player")
             xmp.free(p)
         }
     }

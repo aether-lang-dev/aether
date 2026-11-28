@@ -22,6 +22,8 @@
  *   aether_xmp_seek_ms(p, ms) / set_order(p, order) -> int
  *   aether_xmp_position_ms / order / row(p) -> int
  *   aether_xmp_set_looping(p, on) / is_looping / ended(p) -> int
+ *   aether_xmp_set_interp(p, mode) / interp(p) -> int    (0, or -XMP_ERROR_INVALID)
+ *   aether_xmp_set_stereo(p, percent) / stereo(p) -> int
  *
  * PCM is interleaved signed 16-bit stereo in the host's byte order (every
  * target Aether builds for is little-endian: std.audio's FORMAT_S16).
@@ -56,6 +58,11 @@ typedef struct XmpPlayer {
     int looping;       /* 1: wrap at the end; 0: stop there */
     int ended;         /* not looping, and the end was reached */
     int loop_base;     /* libxmp's loop_count when end detection was armed */
+    /* Playback options, kept here because libxmp takes them only while
+     * playing and xmp_start_player resets them to its defaults: start()
+     * applies them again after each start. */
+    int interp;        /* XMP_INTERP_NEAREST, _LINEAR or _SPLINE */
+    int stereo;        /* stereo separation, 0 (mono) to 100 (full) */
     /* The part of libxmp's last frame not yet handed out. */
     const unsigned char* left;
     int left_bytes;
@@ -69,6 +76,9 @@ void* aether_xmp_new(void) {
     if (!p) return NULL;
     p->ctx = xmp_create_context();
     if (!p->ctx) { free(p); return NULL; }
+    /* libxmp's own defaults (mixer.c's libxmp_mixer_on). */
+    p->interp = XMP_INTERP_LINEAR;
+    p->stereo = 100;
     return p;
 }
 
@@ -208,6 +218,8 @@ int aether_xmp_start(void* vp, int rate) {
     if (rc < 0) return rc;
     p->playing = 1;
     p->rate = rate;
+    xmp_set_player(p->ctx, XMP_PLAYER_INTERP, p->interp);
+    xmp_set_player(p->ctx, XMP_PLAYER_MIX, p->stereo);
     p->left = NULL; p->left_bytes = 0;
     xmp_arm_end(p);
     return 0;
@@ -360,4 +372,35 @@ int aether_xmp_is_looping(void* vp) {
 int aether_xmp_ended(void* vp) {
     XmpPlayer* p = (XmpPlayer*)vp;
     return (p && p->ended) ? 1 : 0;
+}
+
+/* Interpolation and stereo separation. Kept on the player and handed to
+ * libxmp now when it is playing; start() hands them over again, since
+ * xmp_start_player resets both to libxmp's defaults. */
+int aether_xmp_set_interp(void* vp, int mode) {
+    XmpPlayer* p = (XmpPlayer*)vp;
+    if (!p) return -XMP_ERROR_INVALID;
+    if (mode < XMP_INTERP_NEAREST || mode > XMP_INTERP_SPLINE) return -XMP_ERROR_INVALID;
+    p->interp = mode;
+    if (p->playing) xmp_set_player(p->ctx, XMP_PLAYER_INTERP, mode);
+    return 0;
+}
+
+int aether_xmp_interp(void* vp) {
+    XmpPlayer* p = (XmpPlayer*)vp;
+    return p ? p->interp : XMP_INTERP_LINEAR;
+}
+
+int aether_xmp_set_stereo(void* vp, int percent) {
+    XmpPlayer* p = (XmpPlayer*)vp;
+    if (!p) return -XMP_ERROR_INVALID;
+    if (percent < 0 || percent > 100) return -XMP_ERROR_INVALID;
+    p->stereo = percent;
+    if (p->playing) xmp_set_player(p->ctx, XMP_PLAYER_MIX, percent);
+    return 0;
+}
+
+int aether_xmp_stereo(void* vp) {
+    XmpPlayer* p = (XmpPlayer*)vp;
+    return p ? p->stereo : 100;
 }
