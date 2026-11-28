@@ -3222,6 +3222,7 @@ help:
 	@echo "  make check-raw-calls     - No file calls or re-declares a raw C binding another module declares"
 	@echo "  make check-warnings      - Every .ae file under std and contrib type-checks without a warning"
 	@echo "  make check-examples      - Every example builds clean and prints the output it says it prints"
+	@echo "  make check-emitted-c     - The stdlib's and examples' generated C is the same from any directory and for every target"
 	@echo "  make check-contrib-modules - Type-check every non-host contrib module"
 	@echo "  make conformance-x509 - x509-limbo and bettertls against tls13_cert (fetched, pinned)"
 	@echo "  make conformance-bogo - BoringSSL BoGo against the pure TLS stack (needs Go 1.27; not in CI)"
@@ -3426,6 +3427,7 @@ ci: clean
 	@echo ""
 	@echo "[6/11] Checking examples..."
 	@$(CI_STAGE) 900 check-examples $(MAKE) check-examples
+	@$(CI_STAGE) 600 check-emitted-c $(MAKE) check-emitted-c
 	@echo ""
 	@echo "[7/11] Install smoke test..."
 	@$(CI_STAGE) 900 test-install $(MAKE) test-install
@@ -3577,6 +3579,19 @@ check-examples: compiler ae stdlib
 	    { cat $(BUILD_DIR)/examples_check/self_test.log; exit 1; }
 	@PATH="$$(pwd)/$(BUILD_DIR):$$PATH" ./$(EXAMPLES_CHECKER) --ae ./$(BUILD_DIR)/ae$(EXE_EXT) \
 	    --timeout $(EXAMPLES_TIMEOUT) --jobs $(NPROC) examples
+
+# The C aetherc emits follows from the source alone (#3890): the stdlib (as one
+# package library) and every example give byte-identical C from another
+# directory under --file-prefix-map, and for every release target. That is
+# what lets a mirror of each release's generated C be regenerated and
+# compared by anyone. The C is target-independent, so the Windows legs, where
+# MSYS rewrites the map's path arguments, leave it to the Linux and macOS ones.
+.PHONY: check-emitted-c
+check-emitted-c: compiler
+	@case "$$(uname -s)" in \
+	    MINGW*|MSYS*|CYGWIN*) echo "  [SKIP] check-emitted-c: checked on the Linux and macOS legs" ;; \
+	    *) sh scripts/check-emitted-c.sh ./$(BUILD_DIR)/aetherc$(EXE_EXT) ;; \
+	esac
 
 # The C a program gets when the C compiler is not GCC-compatible
 # (AETHER_GCC_COMPAT 0, which is what MSVC compiles): strict C11 under gcc,

@@ -6476,6 +6476,39 @@ void emit_c_string_literal(CodeGenerator* gen, const char* str) {
  * always finds its entry; a literal first seen after that pass would name
  * an object the C compiler has not seen, which fails the build rather than
  * cutting the literal. */
+/* #3890: the name of a literal's C objects, `_ae_slit_<name>`: the 64-bit
+ * FNV-1a hash of its bytes in hex. A name taken from the entry's position
+ * changed whenever a literal was added or removed before it, so one new
+ * string renumbered every later one and the diff of the generated C between
+ * two releases, or two targets, ran to thousands of lines for a one-line
+ * change. Hashing the content keeps a literal's name for as long as its
+ * bytes. Two literals with different bytes and the same hash (none is
+ * expected) are told apart by a suffix, `_2`, `_3`, in the order they are
+ * registered, so the names stay unique and still follow from the input. */
+static char* static_string_literal_name(CodeGenerator* gen, const char* bytes, int len) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (int i = 0; i < len; i++) {
+        h ^= (unsigned char)bytes[i];
+        h *= 0x100000001b3ULL;
+    }
+    char base[24];
+    snprintf(base, sizeof base, "%016llx", (unsigned long long)h);
+    int same = 0;
+    for (int i = 0; i < gen->static_str_count; i++) {
+        if (strncmp(gen->static_str_names[i], base, 16) == 0 &&
+            (gen->static_str_names[i][16] == '\0' || gen->static_str_names[i][16] == '_')) same++;
+    }
+    char name[40];
+    if (same == 0) snprintf(name, sizeof name, "%s", base);
+    else snprintf(name, sizeof name, "%s_%d", base, same + 1);
+    char* out = strdup(name);
+    if (!out) {
+        fprintf(stderr, "Fatal: out of memory registering a string literal\n");
+        exit(1);
+    }
+    return out;
+}
+
 int static_string_literal_index(CodeGenerator* gen, const char* bytes, int len) {
     for (int i = 0; i < gen->static_str_count; i++) {
         if (gen->static_str_lens[i] == len &&
@@ -6489,6 +6522,8 @@ int static_string_literal_index(CodeGenerator* gen, const char* bytes, int len) 
                                                gen->static_str_capacity * sizeof(int));
         gen->static_str_used = aether_xrealloc(gen->static_str_used,
                                                (size_t)gen->static_str_capacity);
+        gen->static_str_names = aether_xrealloc(gen->static_str_names,
+                                                gen->static_str_capacity * sizeof(char*));
     }
     char* copy = malloc((size_t)len + 1);
     if (!copy) {
@@ -6500,6 +6535,7 @@ int static_string_literal_index(CodeGenerator* gen, const char* bytes, int len) 
     gen->static_str_bytes[gen->static_str_count] = copy;
     gen->static_str_lens[gen->static_str_count] = len;
     gen->static_str_used[gen->static_str_count] = 0;
+    gen->static_str_names[gen->static_str_count] = static_string_literal_name(gen, bytes, len);
     return gen->static_str_count++;
 }
 
@@ -6515,20 +6551,21 @@ static void collect_static_string_literals(CodeGenerator* gen, ASTNode* node) {
     }
 }
 
-#define AE_SLIT_USED_STRING 1   /* `&_ae_slit_<i>`, the pinned string */
-#define AE_SLIT_USED_BYTES  2   /* `_ae_slit_<i>_bytes` only */
+#define AE_SLIT_USED_STRING 1   /* `&_ae_slit_<name>`, the pinned string */
+#define AE_SLIT_USED_BYTES  2   /* `_ae_slit_<name>_bytes` only */
 
 /* The static string of literal `i`, and its bytes, in the layout of
  * std/string/aether_string.h; the pinned string only when `with_string`. */
 static void emit_static_string_literal(CodeGenerator* gen, int i, int with_string) {
     int len = gen->static_str_lens[i];
-    fprintf(gen->output, "static const char _ae_slit_%d_bytes[] = \"", i);
+    const char* name = gen->static_str_names[i];
+    fprintf(gen->output, "static const char _ae_slit_%s_bytes[] = \"", name);
     emit_c_string_bytes(gen, gen->static_str_bytes[i], (size_t)len, 0);
     fprintf(gen->output, "\";\n");
     if (!with_string) return;
-    fprintf(gen->output, "static const _AeStaticStr _ae_slit_%d = { 0x%Xu, 0x%X, %d, %d, (char*)_ae_slit_%d_bytes };\n",
-            i, (unsigned)AETHER_STRING_MAGIC, (unsigned)AETHER_STRING_PINNED_REFS,
-            len, len + 1, i);
+    fprintf(gen->output, "static const _AeStaticStr _ae_slit_%s = { 0x%Xu, 0x%X, %d, %d, (char*)_ae_slit_%s_bytes };\n",
+            name, (unsigned)AETHER_STRING_MAGIC, (unsigned)AETHER_STRING_PINNED_REFS,
+            len, len + 1, name);
 }
 
 /* The heading and the struct type the literals are written with. */
@@ -6615,7 +6652,7 @@ fail:
 void emit_string_literal_node(CodeGenerator* gen, const ASTNode* lit) {
     int idx = static_string_literal_index(gen, lit->value, ast_literal_length(lit));
     gen->static_str_used[idx] |= AE_SLIT_USED_STRING;
-    fprintf(gen->output, "((const char*)&_ae_slit_%d)", idx);
+    fprintf(gen->output, "((const char*)&_ae_slit_%s)", gen->static_str_names[idx]);
 }
 
 void emit_string_literal_chars(CodeGenerator* gen, const ASTNode* lit) {
@@ -6625,10 +6662,10 @@ void emit_string_literal_chars(CodeGenerator* gen, const ASTNode* lit) {
          * `const`, and passing it where C takes a `void*` (an extern's
          * `ptr`) discarded the qualifier, a -Werror failure. The storage
          * stays read-only, as a C literal's is, and the pinned string
-         * (`_ae_slit_<i>`) is untouched (R1). */
+         * (`_ae_slit_<name>`) is untouched (R1). */
         int idx = static_string_literal_index(gen, lit->value, lit->value_len);
         gen->static_str_used[idx] |= AE_SLIT_USED_BYTES;
-        fprintf(gen->output, "((char*)_ae_slit_%d_bytes)", idx);
+        fprintf(gen->output, "((char*)_ae_slit_%s_bytes)", gen->static_str_names[idx]);
     } else {
         emit_c_string_literal(gen, lit->value);
     }
@@ -6771,7 +6808,7 @@ static int index_literal_within(const ASTNode* idx, int n) {
 }
 
 static void emit_slice_diag_file(CodeGenerator* gen, const ASTNode* n) {
-    const char* path = (n && n->source_file) ? n->source_file : "?";
+    const char* path = (n && n->source_file) ? codegen_output_path(n->source_file) : "?";
     fputc('"', gen->output);
     for (const unsigned char* c = (const unsigned char*)path; *c; c++) {
         if (*c == '\\' || *c == '"') {
@@ -10629,7 +10666,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
             if (strcmp(expr->value, "__FILE__") == 0) {
                 /* Use C string literal escaping for safety against `\` and `"`
                  * in path components (Windows paths in particular). */
-                const char* path = gen->source_file ? gen->source_file : "(unknown)";
+                const char* path = gen->source_file ? codegen_output_path(gen->source_file) : "(unknown)";
                 fputc('"', gen->output);
                 for (const char* p = path; *p; p++) {
                     if (*p == '\\' || *p == '"') fputc('\\', gen->output);

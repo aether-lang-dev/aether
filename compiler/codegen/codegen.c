@@ -718,6 +718,7 @@ CodeGenerator* create_code_generator(FILE* output) {
     gen->opt_type_capacity = 0;
     gen->static_str_bytes = NULL;     // #2520
     gen->static_str_lens = NULL;
+    gen->static_str_names = NULL;     // #3890
     gen->static_str_count = 0;
     gen->static_str_capacity = 0;
     gen->static_str_used = NULL;
@@ -944,9 +945,14 @@ void code_generator_release(CodeGenerator* gen) {
         gen->opt_type_count = 0;
         gen->opt_type_capacity = 0;
         own_reset();   /* #2921 */
-        for (int i = 0; i < gen->static_str_count; i++) free(gen->static_str_bytes[i]);   /* #2520 */
+        for (int i = 0; i < gen->static_str_count; i++) {   /* #2520 */
+            free(gen->static_str_bytes[i]);
+            free(gen->static_str_names[i]);   /* #3890 */
+        }
         free(gen->static_str_bytes);
         free(gen->static_str_lens);
+        free(gen->static_str_names);
+        gen->static_str_names = NULL;
         free(gen->static_str_used);
         gen->static_str_used = NULL;
         gen->static_str_bytes = NULL;
@@ -2552,6 +2558,47 @@ void print_line(CodeGenerator* gen, const char* format, ...) {
     fprintf(gen->output, "\n");
 }
 
+/* #3890: --file-prefix-map=OLD=NEW, the same idea as gcc's: a source path
+ * that starts with OLD is written into the generated C with NEW in its
+ * place. Paths reach the C as given (`#line`, `__FILE__`, a bounds check's
+ * file, the --emit=lib describe tables), and an imported stdlib module's
+ * path is wherever it was installed, so the same program compiled from two
+ * directories, or against two install prefixes, gave two different C files.
+ * Only what is written into the output is mapped; the compiler's own
+ * diagnostics and its file lookups keep the real path. When more than one
+ * OLD matches, the last one given wins, as with gcc. OLD matches whole
+ * leading characters, so map "/src/x/" rather than "/src/x" to keep
+ * "/src/xy" out. */
+#define AE_PREFIX_MAP_MAX 16
+static const char* g_prefix_old[AE_PREFIX_MAP_MAX];
+static const char* g_prefix_new[AE_PREFIX_MAP_MAX];
+static int g_prefix_count = 0;
+
+int codegen_add_file_prefix_map(const char* spec) {
+    const char* eq = spec ? strchr(spec, '=') : NULL;
+    if (!eq || eq == spec || g_prefix_count >= AE_PREFIX_MAP_MAX) return 0;
+    size_t n = (size_t)(eq - spec);
+    char* old = (char*)aether_xrealloc(NULL, n + 1);
+    memcpy(old, spec, n);
+    old[n] = '\0';
+    g_prefix_old[g_prefix_count] = old;
+    g_prefix_new[g_prefix_count] = eq + 1;
+    g_prefix_count++;
+    return 1;
+}
+
+const char* codegen_output_path(const char* path) {
+    if (!path || g_prefix_count == 0) return path;
+    for (int i = g_prefix_count - 1; i >= 0; i--) {
+        size_t n = strlen(g_prefix_old[i]);
+        if (strncmp(path, g_prefix_old[i], n) == 0) {
+            /* Interned for the rest of the compile, as the AST's paths are. */
+            return cg_internf("%s%s", g_prefix_new[i], path + n);
+        }
+    }
+    return path;
+}
+
 // Emit a `#line N "path"` directive when this node sits on a source
 // line different from the last-emitted directive. Idempotent — back-
 // to-back nodes on the same line trigger no output. NULL nodes,
@@ -2570,7 +2617,7 @@ void codegen_maybe_emit_line(CodeGenerator* gen, const ASTNode* node) {
         return;
     }
     fprintf(gen->output, "#line %d \"", node->line);
-    for (const char* p = node->source_file; *p; p++) {
+    for (const char* p = codegen_output_path(node->source_file); *p; p++) {
         if (*p == '\\' || *p == '"') fputc('\\', gen->output);
         fputc(*p, gen->output);
     }
@@ -4859,7 +4906,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         emit_lib_metadata_signature_for(gen, gen->output, fn);
         fprintf(gen->output, "\", ");
         emit_lib_metadata_c_string_literal(gen->output,
-            fn->source_file ? fn->source_file : "");
+            fn->source_file ? codegen_output_path(fn->source_file) : "");
         fprintf(gen->output, ", %d },\n", fn->line);
     }
     fprintf(gen->output, "};\n\n");
@@ -5075,7 +5122,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
                 fputs("NULL", gen->output);
             }
             fprintf(gen->output, ", ");
-            emit_lib_metadata_c_string_literal(gen->output, rec_src[r]);
+            emit_lib_metadata_c_string_literal(gen->output, codegen_output_path(rec_src[r]));
             fprintf(gen->output, ", %d },\n", rec_line[r]);
         }
         fprintf(gen->output, "};\n\n");
@@ -5146,7 +5193,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
                 sd->annotation ? sd->annotation : "");
             fprintf(gen->output, ", %d, _aether_lib_fields_%d, ", nf, i);
             emit_lib_metadata_c_string_literal(gen->output,
-                sd->source_file ? sd->source_file : "");
+                sd->source_file ? codegen_output_path(sd->source_file) : "");
             fprintf(gen->output, ", %d },\n", sd->line);
         }
         fprintf(gen->output, "};\n\n");
@@ -5234,6 +5281,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
             if (consts[i]->source_file) { primary_src = consts[i]->source_file; break; }
         }
     }
+    primary_src = codegen_output_path(primary_src);   /* #3890 */
     fprintf(gen->output,
         "static const struct _AetherLibMeta _aether_lib_meta = {\n");
     /* The schema was the highest feature level present ("1.0" functions,
@@ -5427,7 +5475,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
             if (src_sig_needed && src_sigs[i]) {
                 fputs(", \"source_signature\": ", j); emit_json_string(j, src_sigs[i]);
             }
-            fputs(", \"source_file\": ", j);      emit_json_string(j, fn->source_file ? fn->source_file : "");
+            fputs(", \"source_file\": ", j);      emit_json_string(j, fn->source_file ? codegen_output_path(fn->source_file) : "");
             fprintf(j, ", \"source_line\": %d }", fn->line);
             free(sig);
         }
@@ -5475,7 +5523,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
                 }
             }
             fputs("]", j);
-            fputs(", \"source_file\": ", j);  emit_json_string(j, rec_src[r] ? rec_src[r] : "");
+            fputs(", \"source_file\": ", j);  emit_json_string(j, rec_src[r] ? codegen_output_path(rec_src[r]) : "");
             fprintf(j, ", \"source_line\": %d }", rec_line[r]);
             free(built_sig);
         }
@@ -5524,7 +5572,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
                     fputs(" }", j);
                 }
                 fputs("]", j);
-                fputs(", \"source_file\": ", j);  emit_json_string(j, sd->source_file ? sd->source_file : "");
+                fputs(", \"source_file\": ", j);  emit_json_string(j, sd->source_file ? codegen_output_path(sd->source_file) : "");
                 fprintf(j, ", \"source_line\": %d }", sd->line);
             }
             fputs("\n  ]", j);
@@ -7789,7 +7837,7 @@ static void emit_c_include_dirs(CodeGenerator* gen, ASTNode* program) {
         }
     }
     for (int i = 0; i < dirs.count; i++)
-        fprintf(gen->output, "// aether-include: %s\n", dirs.items[i]);
+        fprintf(gen->output, "// aether-include: %s\n", codegen_output_path(dirs.items[i]));   /* #3890 */
     cg_strset_free(&dirs);
 }
 
@@ -7811,7 +7859,7 @@ static void emit_source_requirements(CodeGenerator* gen, ASTNode* program) {
         }
     }
     for (int i = 0; i < paths.count; i++)
-        fprintf(gen->output, "// aether-source: %s\n", paths.items[i]);
+        fprintf(gen->output, "// aether-source: %s\n", codegen_output_path(paths.items[i]));   /* #3890 */
     cg_strset_free(&paths);
 }
 

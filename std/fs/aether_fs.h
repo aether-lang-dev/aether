@@ -115,6 +115,7 @@ int   fs_is_socket(const char* path);
 // Platform path separator: "/" on POSIX, "\\" on Windows. Static
 // literal, never freed. #1369
 const char* path_separator(void);
+const char* path_list_separator(void);
 
 // Non-atomic binary write to `path` — opens "wb", writes exactly
 // `length` bytes, closes. Binary-safe (embedded NULs OK) because

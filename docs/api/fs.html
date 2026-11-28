@@ -86,6 +86,7 @@
     <li><a href="#path_extension">path_extension</a></li>
     <li><a href="#path_is_absolute">path_is_absolute</a></li>
     <li><a href="#path_separator">path_separator</a></li>
+    <li><a href="#path_list_separator">path_list_separator</a></li>
     <li><a href="#clean">clean</a></li>
     <li><a href="#is_within_base">is_within_base</a></li>
     <li><a href="#rel">rel</a></li>
@@ -650,6 +651,11 @@
       <h3 class="function-name">path_separator <span class="kind">extern</span></h3>
       <pre class="usage"><code>path_separator() <span class="arrow">-&gt;</span> string</code></pre>
       <p class="doc">Platform path separator (&quot;/&quot; POSIX, &quot;\\&quot; Windows) — #1369.</p>
+    </div>
+    <div class="function" id="path_list_separator" data-name="path_list_separator">
+      <h3 class="function-name">path_list_separator <span class="kind">extern</span></h3>
+      <pre class="usage"><code>path_list_separator() <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="doc">The separator between entries of a PATH-style list (PATH, SSL_CERT_DIR): &quot;:&quot; on POSIX, &quot;;&quot; on Windows, where &quot;:&quot; follows the drive letter (#3890).</p>
     </div>
     <div class="function" id="clean" data-name="clean">
       <h3 class="function-name">clean <span class="kind">fn</span></h3>

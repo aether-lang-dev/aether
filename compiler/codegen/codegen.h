@@ -472,10 +472,13 @@ typedef struct {
 
     /* #2520: the string literals of the program that hold a NUL, one entry
      * per distinct byte sequence. Each is emitted once, at file scope, as a
-     * static pinned AetherString `_ae_slit_<i>` (emit_static_string_literals),
-     * and every use of the literal is the address of that object. */
+     * static pinned AetherString `_ae_slit_<name>` (emit_static_string_literals),
+     * and every use of the literal is the address of that object. The name
+     * is a hash of the bytes (static_str_names), not the entry's position,
+     * so adding a literal renames no other (#3890). */
     char** static_str_bytes;
     int* static_str_lens;
+    char** static_str_names;
     int static_str_count;
     int static_str_capacity;
     /* Which of them the C names, the pinned string (bit 1) or only its
@@ -802,6 +805,10 @@ void indent(CodeGenerator* gen);
 void print_indent(CodeGenerator* gen);
 void print_line(CodeGenerator* gen, const char* format, ...);
 void codegen_maybe_emit_line(CodeGenerator* gen, const ASTNode* node);
+// #3890: --file-prefix-map=OLD=NEW; 0 when `spec` has no '=' or an empty OLD.
+int codegen_add_file_prefix_map(const char* spec);
+// `path` as the generated C writes it, after --file-prefix-map.
+const char* codegen_output_path(const char* path);
 void print_expression(CodeGenerator* gen, ASTNode* expr);
 const char* get_c_type(Type* type);
 
