@@ -84,6 +84,20 @@ scan of the main sequence, once through). All are valid from `load` on.
 | `xmp.looping(p, on)`, `xmp.is_looping(p)` | | Wrap at the end (on) or stop there (off, the default). |
 | `xmp.ended(p)` | `bool` | A module that is not looping has played to its end. |
 
+### Playback options
+
+| Call | Returns | |
+|---|---|---|
+| `xmp.set_interpolation(p, mode)` | `string` | `xmp.INTERP_NEAREST` (the raw, aliased sound of a hardware tracker), `xmp.INTERP_LINEAR` (the default) or `xmp.INTERP_SPLINE` (cubic). `""` or the reason. |
+| `xmp.interpolation(p)` | `int` | The mode set. |
+| `xmp.set_stereo(p, percent)` | `string` | Stereo separation, 0 (every channel in the centre, mono) to 100 (the default: each channel panned as the module says). `""` or the reason. |
+| `xmp.stereo(p)` | `int` | The separation set. |
+
+Both may be set before `start` and are kept across `start`, seeking and
+`stream_open`. libxmp itself takes them only while playing and resets them
+at every start, so the player keeps them and hands them over again each
+time.
+
 The PCM is std.audio's `FORMAT_S16`: signed 16-bit, two channels
 interleaved, in the machine's byte order (little-endian on every target).
 
@@ -174,7 +188,8 @@ The spec writes its own modules, byte by byte: a four-channel ProTracker MOD
 and a two-channel Fast Tracker II XM, each one looped square-wave sample that
 sounds for the first half of the song and is silenced for the second. It
 asserts on the rendered PCM (sound where the note plays, silence where it
-does not, the song's exact length, where seeking and looping land) and runs
+does not, the song's exact length, where seeking and looping land, what interpolation and stereo separation
+change) and runs
 its std.audio half on std.audio's headless engine, so it needs no sound
 card. No third-party music is in the tree.
 

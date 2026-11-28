@@ -26,6 +26,12 @@
 //   xmp.position_ms(p), order(p), row(p) -> int
 //   xmp.looping(p, on), xmp.is_looping(p), xmp.ended(p)
 //
+// Playback options (kept across start, seek and stream_open):
+//   xmp.set_interpolation(p, mode) -> string  // INTERP_NEAREST, _LINEAR (default), _SPLINE
+//   xmp.interpolation(p)          -> int
+//   xmp.set_stereo(p, percent)    -> string   // separation, 0 (mono) to 100 (full, default)
+//   xmp.stereo(p)                 -> int
+//
 // Through std.audio:
 //   xmp.sound(p, sample_rate)               -> ptr!  // a std.audio source of the whole module
 //   xmp.stream_open(p, sample_rate, frames) -> ptr!  // a std.audio stream source
@@ -58,17 +64,25 @@ import std.string
 @link("-laether_xmp -lxmp -lm")
 
 exports(
-    FRAME_BYTES,
+    FRAME_BYTES, INTERP_NEAREST, INTERP_LINEAR, INTERP_SPLINE,
     load, load_file, free,
     title, format, channels, patterns, orders, instruments, samples, duration_ms,
     start, render, render_all,
     seek_ms, set_order, position_ms, order, row,
     looping, is_looping, ended,
+    set_interpolation, interpolation, set_stereo, stereo,
     sound, stream_open, pump
 )
 
 // Bytes per rendered frame: two channels of signed 16-bit.
 const FRAME_BYTES = 4
+
+// How a sample is resampled to the output rate: nearest neighbour (the
+// raw, aliased sound of a hardware tracker), linear (libxmp's default) or
+// cubic spline. libxmp's XMP_INTERP_* values.
+const INTERP_NEAREST = 0
+const INTERP_LINEAR = 1
+const INTERP_SPLINE = 2
 
 // ---- substrate externs (aether_xmp.c) ----
 extern aether_xmp_new() -> ptr
@@ -99,6 +113,10 @@ extern aether_xmp_row(p: ptr) -> int
 extern aether_xmp_set_looping(p: ptr, on: int) -> int
 extern aether_xmp_is_looping(p: ptr) -> int
 extern aether_xmp_ended(p: ptr) -> int
+extern aether_xmp_set_interp(p: ptr, mode: int) -> int
+extern aether_xmp_interp(p: ptr) -> int
+extern aether_xmp_set_stereo(p: ptr, percent: int) -> int
+extern aether_xmp_stereo(p: ptr) -> int
 
 // Length-aware AetherString constructor, from std.string: the PCM holds NULs.
 extern string_new_with_length(data: ptr, length: size_t) -> string @heap
@@ -209,6 +227,29 @@ looping(p: ptr, on: bool) {
 is_looping(p: ptr) -> bool { return aether_xmp_is_looping(p) == 1 }
 // True once a module that is not looping has played to its end.
 ended(p: ptr) -> bool { return aether_xmp_ended(p) == 1 }
+
+// ---- playback options ----
+
+// Choose the interpolation: INTERP_NEAREST, INTERP_LINEAR (the default) or
+// INTERP_SPLINE. Takes effect from the next rendered frame and is kept
+// across start, seeking and stream_open; it may be set before start.
+// Returns "" or the reason (a mode that is none of the three).
+set_interpolation(p: ptr, mode: int) -> string {
+    rc = aether_xmp_set_interp(p, mode)
+    if rc != 0 { return aether_xmp_strerror(rc) }
+    return ""
+}
+interpolation(p: ptr) -> int { return aether_xmp_interp(p) }
+
+// Set the stereo separation in percent: 0 mixes every channel to the
+// centre (mono), 100 (the default) pans each channel as the module says.
+// Kept like set_interpolation. Returns "" or the reason (outside 0..100).
+set_stereo(p: ptr, percent: int) -> string {
+    rc = aether_xmp_set_stereo(p, percent)
+    if rc != 0 { return aether_xmp_strerror(rc) }
+    return ""
+}
+stereo(p: ptr) -> int { return aether_xmp_stereo(p) }
 
 // ---- through std.audio ----
 
