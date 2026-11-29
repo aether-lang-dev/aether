@@ -269,6 +269,11 @@ static int g_with_outer = 0;
 /* Set by frame_view_store: the value it judged is a view of an enclosing
  * frame's storage only, not of the closure's own. */
 static int g_store_outer_only = 0;
+/* Set while kept_params walks a function with a slice parameter taken for
+ * a view: the parameter, or a sub-slice of it, views the caller's storage,
+ * an element read out of it does not (a closure or a row it holds is a
+ * value of its own, copied as it is read). */
+static int g_probe_param = 0;
 
 /* Is `name` the closure frame's own: a parameter or a name it declares with
  * a written type? A bare binding of a name the enclosing frame has is a
@@ -449,6 +454,7 @@ static int frame_view(Frame* f, const Views* v, ASTNode* e) {
             /* A field or an element is a view only when it can hold one:
              * an int read out of a slice views nothing. */
             if (!may_hold_view(e->node_type)) return 0;
+            if (g_probe_param && e->type == AST_ARRAY_ACCESS) return 0;
             const char* path = NULL;
             int whole;
             return value_path(e, &path, &whole) && holds_view(f, v, path);
@@ -1683,7 +1689,9 @@ static void kept_params(Esc* esc, ASTNode* program) {
                 views_set(&v, p->value);
                 esc->probe = 1;
                 esc->probe_hits = 0;
+                g_probe_param = 1;
                 flow(esc, &f, body, &v, 1);
+                g_probe_param = 0;
                 esc->probe = 0;
                 strmap_free(&v);
                 frame_free(&f);
