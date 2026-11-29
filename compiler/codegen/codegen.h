@@ -606,6 +606,8 @@ typedef struct {
         Type** capture_types;    // captured variable types
         int capture_count;
         char* parent_func;       // enclosing function name (for nested context)
+        const char* origin_module; // the module its function was merged from, as
+                                   // gen->current_origin_module was at discovery
     }* closures;
     int closure_count;
     int closure_capacity;

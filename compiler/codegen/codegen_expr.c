@@ -4065,6 +4065,7 @@ static void discover_closures_scoped(CodeGenerator* gen, ASTNode* node, const ch
         gen->closures[gen->closure_count].capture_types = NULL; // resolved during emit
         gen->closures[gen->closure_count].capture_count = cap_count;
         gen->closures[gen->closure_count].parent_func = enclosing_func ? strdup(enclosing_func) : NULL;
+        gen->closures[gen->closure_count].origin_module = gen->current_origin_module;
         gen->closure_count++;
     }
 
@@ -5364,6 +5365,7 @@ void emit_closure_definitions(CodeGenerator* gen) {
      * cleared here rather than relying on emission position. */
     Type* saved_ret = gen->current_func_return_type;
     gen->current_func_return_type = NULL;
+    const char* saved_origin = gen->current_origin_module;
 
     // Pass 2: bodies and constructors.
     for (int ci = 0; ci < gen->closure_count; ci++) {
@@ -5372,6 +5374,11 @@ void emit_closure_definitions(CodeGenerator* gen) {
         char** captures = gen->closures[ci].captures;
         int cap_count = gen->closures[ci].capture_count;
         const char* parent_func = gen->closures[ci].parent_func;
+        /* The body reaches the globals its function does: in a function
+         * merged from a module, a name the program also declares as a
+         * `var` is the closure's own local (is_module_global_var). Emitted
+         * after every function, it read them as the program's. */
+        gen->current_origin_module = gen->closures[ci].origin_module;
 
         // Look up the parent function's promoted names — captures matching
         // them get a pointer-typed env slot and pointer-typed body alias.
@@ -5809,6 +5816,7 @@ void emit_closure_definitions(CodeGenerator* gen) {
     }
 
     gen->current_func_return_type = saved_ret;
+    gen->current_origin_module = saved_origin;
 }
 
 // Look up a message field definition by name. Returns NULL if missing.
