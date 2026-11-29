@@ -1389,3 +1389,21 @@ jobs:
           echo "::warning::sync on its daily schedule instead. Response:"
           sed 's/^/  /' /tmp/dispatch.out | head -5
         fi
+
+  # The release's emitted C, to aether-lang-dev/aether-emitted-c (#3890).
+  # From main only: the mirror's credential is in an environment only main
+  # may use, so a release a tag push made is published by running the
+  # workflow by hand. It builds and checks the corpus either way, and skips
+  # only the push while the credential is not configured; a release is
+  # already out when it runs, so a failure here never stops one.
+  emitted-c:
+    name: Emitted C mirror
+    needs: [tag, publish]
+    if: |
+      always() && needs.publish.result == 'success' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      attestations: read
+    uses: ./.github/workflows/emitted-c-mirror.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}

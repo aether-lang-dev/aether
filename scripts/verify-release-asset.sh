@@ -57,6 +57,21 @@ release_signed() {
 }
 
 have gh || die "the gh CLI is needed"
+
+# The oldest gh that can make every check: 2.74.0 is the first whose
+# `release view --json assets` gives an asset's digest (2.49.0 brought
+# `attestation verify`). Distributions ship older ones (Debian's is 2.23),
+# and with one of those the digest came back empty and the script said the
+# release listed no such asset, which blamed the release for the tool.
+gh_floor=2.74.0
+gh_version="$(gh --version 2>/dev/null | sed -n '1s/^gh version \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')"
+[ -n "$gh_version" ] || die "cannot tell which gh this is ($(gh --version 2>/dev/null | head -n 1)); gh $gh_floor or newer is needed"
+awk -v v="$gh_version" -v f="$gh_floor" 'BEGIN {
+    split(v, a, "."); split(f, b, ".")
+    for (i = 1; i <= 3; i++) if (a[i] + 0 != b[i] + 0) exit (a[i] + 0 > b[i] + 0) ? 0 : 1
+    exit 0
+}' || die "gh $gh_version is too old: gh $gh_floor or newer is needed for the asset digests and \`gh attestation verify\`. Upgrade gh (https://github.com/cli/cli#installation; distribution packages lag behind)"
+
 [ -f "$file" ] || die "$file does not exist"
 
 sha256_of() {

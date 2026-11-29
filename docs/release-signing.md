@@ -84,6 +84,13 @@ inside the job that builds the next one.
 
 ## Verifying by hand
 
+You need **gh 2.74.0 or newer**: it's the first that reports an asset's
+sha256 digest, and `gh attestation verify` arrived in 2.49.0. You also need
+cosign for the signature. Check `gh --version` first: distribution packages
+lag well behind (Debian's gh is 2.23), so install gh from
+https://github.com/cli/cli#installation when yours is older.
+`scripts/verify-release-asset.sh` refuses an older gh up front.
+
 ```sh
 tag=v0.930.0
 gh release download "$tag" --repo aether-lang-dev/aether \
@@ -107,5 +114,5 @@ gh attestation verify aether-*-linux-x86_64.tar.gz --repo aether-lang-dev/aether
     --cert-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-Or, with `gh` alone: `sh scripts/verify-release-asset.sh aether-lang-dev/aether
+Or, with gh (2.74.0 or newer) alone: `sh scripts/verify-release-asset.sh aether-lang-dev/aether
 "$tag" aether-*-linux-x86_64.tar.gz`.

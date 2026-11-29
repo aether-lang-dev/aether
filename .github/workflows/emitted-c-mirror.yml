@@ -1,0 +1,181 @@
+# Publish a release's emitted C to aether-lang-dev/aether-emitted-c (#3890).
+#
+# release.yml calls this after it publishes a release from main; run it by
+# hand (Actions → Emitted C mirror → Run workflow, from main) to publish a
+# release that predates it, 0.952.0 first, or one a tag push released.
+#
+# Every run builds the corpus (scripts/emit-c-corpus.sh, from this
+# workflow's commit) in a checkout of the release's tag with that release's
+# own verified aetherc, twice, in two directories, and refuses to publish
+# unless the trees are byte-identical and the stdlib's C compiles. Only the
+# push needs the mirror's credential: a GitHub App installed on
+# aether-emitted-c alone, whose client ID (variable MIRROR_APP_CLIENT_ID)
+# and private key (secret MIRROR_APP_KEY) are in the `emitted-c-mirror`
+# environment, which only main may use. Until they are there the run does
+# everything but the push and says so, so a release does not fail for it.
+#
+# A tag the mirror already has is never rewritten: a rerun that builds the
+# same tree does nothing, and one that builds a different tree fails, since
+# that means the C did not follow from the source.
+
+name: Emitted C mirror
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release tag (vX.Y.Z)
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release tag to publish (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    name: Publish the emitted C of ${{ inputs.tag }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    environment: emitted-c-mirror
+    concurrency:
+      group: emitted-c-mirror
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      attestations: read
+
+    steps:
+    - name: Check the tag
+      env:
+        TAG: ${{ inputs.tag }}
+      run: |
+        set -eu
+        printf '%s\n' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+' ||
+          { echo "::error::'$TAG' is not a release tag (vX.Y.Z)"; exit 1; }
+
+    # The scripts come from this workflow's commit; the sources from the tag,
+    # which can predate the scripts (the rule release.yml's build job keeps).
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        path: wf
+        persist-credentials: false
+
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ inputs.tag }}
+        path: src
+        persist-credentials: false
+
+    - name: Install cosign
+      uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+
+    # The compiler is the release's own, checked as any download of it is.
+    - name: Download and verify the release's aetherc
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ inputs.tag }}
+        REPO: ${{ github.repository }}
+      run: |
+        set -eu
+        asset="aether-${TAG#v}-linux-x86_64.tar.gz"
+        mkdir -p "$RUNNER_TEMP/rel"
+        gh release download "$TAG" --repo "$REPO" --pattern "$asset" --dir "$RUNNER_TEMP/rel"
+        sh wf/scripts/verify-release-asset.sh "$REPO" "$TAG" "$RUNNER_TEMP/rel/$asset"
+        tar xzf "$RUNNER_TEMP/rel/$asset" -C "$RUNNER_TEMP/rel" bin/aetherc
+        "$RUNNER_TEMP/rel/bin/aetherc" --version
+
+    - name: Build the corpus twice and compare
+      run: |
+        set -eu
+        cp wf/scripts/emit-c-corpus.sh src/scripts/emit-c-corpus.sh
+        mkdir -p "$RUNNER_TEMP/elsewhere/deeper"
+        cp -a src "$RUNNER_TEMP/elsewhere/deeper/aether"
+        (cd src && sh scripts/emit-c-corpus.sh "$RUNNER_TEMP/rel/bin/aetherc" "$RUNNER_TEMP/corpus")
+        (cd "$RUNNER_TEMP/elsewhere/deeper/aether" &&
+          sh scripts/emit-c-corpus.sh "$RUNNER_TEMP/rel/bin/aetherc" "$RUNNER_TEMP/corpus-again")
+        if ! diff -r "$RUNNER_TEMP/corpus" "$RUNNER_TEMP/corpus-again" > "$RUNNER_TEMP/corpus.diff"; then
+          echo "::error::the corpus depends on the directory it was built in"
+          head -40 "$RUNNER_TEMP/corpus.diff"
+          exit 1
+        fi
+        echo "Byte-identical from two directories."
+
+    # With the command PROVENANCE gives, in the corpus alone. Not -Werror:
+    # the stdlib's C defines constants nothing names (#3892).
+    - name: Compile the stdlib's C from the corpus
+      working-directory: ${{ runner.temp }}/corpus
+      run: |
+        set -eu
+        cmd="$(sed -n '/^  cc -c/,/emitted\/stdlib\.c$/p' PROVENANCE | tr -d '\\\n')"
+        [ -n "$cmd" ] || { echo "::error::PROVENANCE gives no compile command"; exit 1; }
+        eval "$cmd -o \"$RUNNER_TEMP/stdlib.o\""
+        cat PROVENANCE
+
+    - name: Is the mirror's credential here?
+      id: gate
+      env:
+        CLIENT_ID: ${{ vars.MIRROR_APP_CLIENT_ID }}
+        HAS_KEY: ${{ secrets.MIRROR_APP_KEY != '' }}
+        TAG: ${{ inputs.tag }}
+      run: |
+        if [ -n "$CLIENT_ID" ] && [ "$HAS_KEY" = true ]; then
+          echo "go=1" >> "$GITHUB_OUTPUT"
+        else
+          echo "go=0" >> "$GITHUB_OUTPUT"
+          echo "::notice::The emitted-c-mirror environment has no MIRROR_APP_CLIENT_ID and MIRROR_APP_KEY yet: $TAG's corpus was built and checked, and not pushed (#3890)."
+          echo "### $TAG's emitted C was built and checked, not published" >> "$GITHUB_STEP_SUMMARY"
+          echo "The emitted-c-mirror environment has no mirror credential yet (#3890)." >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Mint a token for the mirror
+      if: steps.gate.outputs.go == '1'
+      id: token
+      uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+      with:
+        client-id: ${{ vars.MIRROR_APP_CLIENT_ID }}
+        private-key: ${{ secrets.MIRROR_APP_KEY }}
+        owner: aether-lang-dev
+        repositories: aether-emitted-c
+
+    - name: Commit and tag the corpus in the mirror
+      if: steps.gate.outputs.go == '1'
+      env:
+        TOKEN: ${{ steps.token.outputs.token }}
+        TAG: ${{ inputs.tag }}
+      run: |
+        set -eu
+        mirror="$RUNNER_TEMP/mirror"
+        url="https://x-access-token:$TOKEN@github.com/aether-lang-dev/aether-emitted-c.git"
+        git clone --quiet "$url" "$mirror"
+        cd "$mirror"
+        git config user.name "Aether release workflow"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+        # Everything the release workflow owns is replaced; the mirror's own
+        # files (README.md, .github/) are kept.
+        git ls-files -z | grep -zvE '^(README\.md$|\.github/)' | xargs -0r git rm -q --
+        cp -a "$RUNNER_TEMP/corpus/." .
+        git add -A
+
+        if git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
+          if git diff --quiet --cached "$TAG" -- . ':(exclude)README.md' ':(exclude).github'; then
+            echo "The mirror already has $TAG, with this tree: nothing to do."
+            exit 0
+          fi
+          echo "::error::The mirror already has $TAG with a different tree. A tag is never rewritten, and a rebuilt corpus that differs means the C did not follow from the source."
+          git diff --cached --stat "$TAG" -- . ':(exclude)README.md' ':(exclude).github' | tail -20
+          exit 1
+        fi
+
+        commit="$(sed -n 's|^source: *https://github.com/aether-lang-dev/aether at \([0-9a-f]*\).*|\1|p' PROVENANCE)"
+        git commit --quiet -m "Aether $TAG" -m "The C that Aether $TAG's aetherc emits, from aether-lang-dev/aether@$commit. See PROVENANCE."
+        git tag -a "$TAG" -m "Aether $TAG, from aether-lang-dev/aether@$commit"
+        git push --quiet origin HEAD:main "refs/tags/$TAG"
+        echo "Published $TAG to aether-lang-dev/aether-emitted-c."
+        echo "### Published $TAG's emitted C to aether-lang-dev/aether-emitted-c" >> "$GITHUB_STEP_SUMMARY"
