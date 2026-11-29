@@ -14,6 +14,40 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.954.0]
+
+### Fixed
+
+- **A module's local slice no longer lands on the program's `var` of the
+  same name.** In a function merged from a module (a glob import as much as
+  a named one), `out = make([]int, 0)` was taken by the slice-ownership pass
+  for a store to the importing program's `var out: int[]`: it released what
+  the program's var held and the program crashed. A closure's body, emitted
+  after every function, read the name as the program's too, and pushed onto
+  its slice. Both now follow the rule codegen already kept for a function's
+  own body: the program's globals are not in a module's scope.
+
+- **An array pushed onto a slice of slices builds, and a slice of a
+  function's storage handed to a function that keeps it is refused.**
+  `rows.push([1.0, 2.0])` on a `float[][]` (or of an array bound to a name)
+  emitted C's `{1.0, 2.0}` where a slice was wanted, and did not compile;
+  the array is now a slice of it, as in any slice slot. And E0900 now sees
+  the views that left a frame through a push onto a module-level slice, a
+  push through a pointer, and a call to a function that stores its slice
+  parameter where it outlives the call (or hands it to one that does):
+  `keep([1, 2, 3])` with `keep(xs: long[]) { kept.push(xs) }` read its rows
+  back as stack addresses once the caller returned. The check also no
+  longer takes a module function's local for the importing program's
+  `var` of the same name.
+
+- **A module-level `var` or `const` named like a C library function
+  builds.** `var index = 3` was emitted as `static int index`, beside
+  <strings.h>'s `index()`, and the C compile failed ("redefinition of
+  'index' as different kind of symbol"); `var clock`, `var remove` and
+  `const abs` the same. The program's own globals on the C library list
+  are given C names of their own (`ae_index`), as its functions of those
+  names already were.
+
 ## [0.953.0]
 
 ### Added
