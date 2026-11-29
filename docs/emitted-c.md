@@ -67,3 +67,51 @@ compiles the stdlib as above, plus every example, from the repo root, then:
 
 It fails on any byte difference, naming the file and the first lines of
 the diff.
+
+## The mirror
+
+[aether-lang-dev/aether-emitted-c](https://github.com/aether-lang-dev/aether-emitted-c)
+holds, under a tag `vX.Y.Z` for each release from 0.952.0 on, what
+`scripts/emit-c-corpus.sh` builds in a checkout of that tag with that
+release's own `aetherc`:
+- the stdlib's C, header and catalog (as above);
+- each example's C;
+- the runtime, std and example sources the `#line` directives name;
+- `LICENSE` and `PROVENANCE`, which records the source commit, the compiler's
+  version and sha256, the exact commands, and how to compile the C.
+
+To check a tag yourself:
+
+```sh
+git clone --branch vX.Y.Z --depth 1 https://github.com/aether-lang-dev/aether
+cd aether
+gh release download vX.Y.Z --pattern 'aether-X.Y.Z-linux-x86_64.tar.gz'
+sh scripts/verify-release-asset.sh aether-lang-dev/aether vX.Y.Z aether-X.Y.Z-linux-x86_64.tar.gz
+tar xzf aether-X.Y.Z-linux-x86_64.tar.gz bin/aetherc
+sh scripts/emit-c-corpus.sh "$PWD/bin/aetherc" ../corpus
+git clone --branch vX.Y.Z --depth 1 https://github.com/aether-lang-dev/aether-emitted-c ../mirror
+diff -r --exclude=.git --exclude=README.md --exclude=.github ../corpus ../mirror
+```
+
+A tag older than the script needs the script from a newer checkout, copied
+into `scripts/`. That's what the release job does.
+
+`.github/workflows/emitted-c-mirror.yml` publishes it. `release.yml` calls it
+after publishing a release from `main`, and it can be run by hand for a
+given tag. Each run:
+
+1. **verifies the release's `aetherc`** with `scripts/verify-release-asset.sh`;
+2. **builds the corpus twice, from two directories,** and refuses to publish
+   unless the trees are byte-identical;
+3. **compiles the stdlib's C** with the command `PROVENANCE` gives;
+4. **commits the corpus to the mirror and tags it.** The mirror's own
+   `README.md` and `.github/` are kept.
+
+A tag the mirror already has is never rewritten. A rerun that builds the same
+tree does nothing, and one that builds a different tree fails.
+
+The push uses a GitHub App installed on the mirror alone. Its client ID is the
+variable `MIRROR_APP_CLIENT_ID` and its private key the secret
+`MIRROR_APP_KEY`, both in the `emitted-c-mirror` environment, which only
+`main` may use. Until both are set, a run builds and checks the corpus and
+skips only the push, saying so in the job summary.
