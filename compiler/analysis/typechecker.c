@@ -10848,6 +10848,17 @@ static int call_arg_mode(ASTNode* program, ASTNode* call, int i) {
     return is_into_param(p) ? FN_MODE_INTO : FN_MODE_BORROWED;
 }
 
+ASTNode* tc_call_aether_param(ASTNode* program, ASTNode* call, int i, int* keep) {
+    if (keep) *keep = 0;
+    if (!call || call->type != AST_FUNCTION_CALL || !call->value || call_value_type(call))
+        return NULL;
+    ASTNode* def = effect_resolve_callee(program, call->value);
+    if (!def || def->type == AST_EXTERN_FUNCTION) return NULL;
+    ASTNode* p = call_param_of(def, call, i);
+    if (p && keep) *keep = is_keep_param(p);
+    return p;
+}
+
 /* #1300: what the callee of `call` does to the memory its argument `i`
  * points at: TC_ARG_FREES (C's `free`, `heap.free`, a `@frees` parameter),
  * TC_ARG_MOVES (a `@moves` parameter: the storage may move) or 0; *into
@@ -22240,6 +22251,11 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
             free_type(st);
             return 0;
         }
+        /* A slice of slices takes an array as a slice of it, as any slice
+         * slot does: left an array, its row was C's `{1, 2}` where a slice
+         * was wanted, and did not build. */
+        if (type_is_slice(st->element_type))
+            slice_coerce_slot(&call->children[1], st->element_type, 0);
         Type* vt = NULL;
         if (st->element_type->kind == TYPE_FUNCTION && st->element_type->is_fnptr &&
             fn_name_matches_signature(table, call->children[1], st->element_type)) {

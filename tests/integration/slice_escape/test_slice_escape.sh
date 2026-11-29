@@ -1051,5 +1051,132 @@ case "$out" in
        fails=$((fails + 1)) ;;
 esac
 
+# `xs.push(v)` stores `v`: onto a module-level slice of slices it leaves
+# the frame as a store to the global does. An array pushed onto a slice of
+# slices is a slice of it, as in any slice slot (left an array, its row was
+# C's `{1, 2}` where a slice was wanted, and did not build).
+cat > "$TMP/push_global.ae" <<'AE'
+var rows: long[][] = []
+
+fill() {
+    rows.push([1, 2, 3])
+}
+
+main() {
+    fill()
+    println("${rows.len}")
+}
+AE
+refused push_global 4:15 "the module-level \`rows\` is given a slice of the storage of 'fill' (an array literal)"
+
+# A function that stores its slice parameter where it outlives the call
+# keeps what it is given, and so does one that hands it to such a function:
+# a slice of the caller's storage given to either dangled once the caller
+# returned (the rows read back as stack addresses).
+cat > "$TMP/kept_param.ae" <<'AE'
+var kept: long[][] = []
+
+keep(xs: long[]) {
+    kept.push(xs)
+}
+
+pass_on(ys: long[]) {
+    keep(ys)
+}
+
+fill() {
+    pass_on([4, 5, 6])
+}
+
+main() {
+    fill()
+    println("${kept.len}")
+}
+AE
+refused kept_param 12:13 "'fill' gives \`pass_on\` a slice of its own storage (an array literal), and \`pass_on\` keeps it past the call"
+
+cat > "$TMP/kept_field.ae" <<'AE'
+struct Box {
+    rows: long[][]
+}
+
+put(b: *Box, xs: long[]) {
+    b.rows.push(xs)
+}
+
+fill(b: *Box) {
+    long[2] arr = [7, 8]
+    put(b, arr)
+}
+
+main() {
+    b = Box { rows: [] }
+    fill(&b)
+    println("${b.rows.len}")
+}
+AE
+refused kept_field 11:12 "'fill' gives \`put\` a slice of its own storage (the array \`arr\`), and \`put\` keeps it past the call"
+
+cat > "$TMP/push_returned.ae" <<'AE'
+rows() -> long[][] {
+    long[][] out
+    out.push([1, 2])
+    return out
+}
+
+main() {
+    r = rows()
+    println("${r.len}")
+}
+AE
+refused push_returned 4:12 "'rows' returns a slice of its own storage (\`out\`, which holds a slice of it)"
+
+# Rows pushed onto a local and used while the function runs, a literal given
+# to a function that only reads it, and a `make` buffer given to one that
+# keeps it, compile and run.
+cat > "$TMP/push_local.ae" <<'AE'
+var kept: long[][] = []
+
+keep(xs: long[]) {
+    kept.push(xs)
+}
+
+total(xs: long[]) -> long {
+    long t = 0
+    for x in xs {
+        t = t + x
+    }
+    return t
+}
+
+sum_rows() -> float {
+    float[][] out
+    out.push([1.0, 2.0])
+    p = [3.0, 4.0]
+    out.push(p)
+    t = 0.0
+    for r in out {
+        for x in r {
+            t = t + x
+        }
+    }
+    return t
+}
+
+main() {
+    m = make([]long, 3)
+    m[0] = 4
+    keep(m)
+    println("push ok ${sum_rows()} ${total([1, 2, 3])} ${kept[0][0]}")
+}
+AE
+out=$(cd "$TMP" && AETHER_HOME="$ROOT" "$AE" run push_local.ae 2>&1)
+case "$out" in
+    *"push ok 10 6 4"*) ;;
+    *) echo "  [FAIL] push_local: not \"push ok 10 6 4\":"
+       echo "$out" | sed 's/^/        /'
+       fails=$((fails + 1)) ;;
+esac
+
 [ "$fails" -eq 0 ] || exit 1
 echo "  [PASS] slice_escape: a slice of a function's own storage stays in it"
