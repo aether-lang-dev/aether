@@ -142,7 +142,21 @@ typedef struct {
     StrMap structs;     /* struct name -> its definition */
     StrMap cells;       /* the slice cells of the frames a closure being checked is
                          * written in, by name (#3549) */
+    const char* origin; /* the module the definition being walked was merged
+                         * from, NULL for the program's own */
 } Ctx;
+
+/* Is `name`, bare, a module-level `var` where the walk stands? The
+ * program's own vars are not a module's: in a function merged from a
+ * module a bare `out` is that function's local, as codegen has it
+ * (module_global_var_index). Read as the program's var, a module's
+ * `out = make(...)` was stored as the program's, and its first store
+ * released what the local never held. */
+static int is_global(const Ctx* c, const char* name) {
+    ASTNode* d = (ASTNode*)strmap_get(&c->globals, name);
+    if (!d) return 0;
+    return !(c->origin && !d->origin_module);
+}
 
 typedef struct Frame {
     ASTNode* owner;
@@ -483,7 +497,7 @@ static void resolve_scoped(R* r, Scope* s, ASTNode* n) {
  * frame: a module-level `var`, an actor's state field, a variable of a
  * frame a closure is written in? */
 static int store_elsewhere(R* r, const char* name) {
-    return strmap_has(&r->c->globals, name) || strmap_has(&r->c->state, name) ||
+    return is_global(r->c, name) || strmap_has(&r->c->state, name) ||
            (r->f->outer && strmap_has(r->f->outer, name));
 }
 
@@ -1662,7 +1676,7 @@ static int holds_reference(Ctx* c, Frame* f, ASTNode* e) {
             Local* l = pm_get(&f->uses, e);
             if (l) return holds(l) || l->kind == K_CELL;
             return e->value && (strmap_has(&c->cells, e->value) ||
-                                strmap_has(&c->globals, e->value) ||
+                                is_global(c, e->value) ||
                                 strmap_has(&c->state, e->value));
         }
         case AST_MEMBER_ACCESS: case AST_ARRAY_ACCESS:
@@ -1721,7 +1735,7 @@ static void rewrite_call(Ctx* c, Frame* f, ASTNode* n) {
          * its lock, which an emptying of the var in place would not be, and
          * the store of the result swaps the new buffer in under the lock. */
         int module_var = (*xs)->type == AST_IDENTIFIER && (*xs)->value &&
-                         !pm_get(&f->uses, *xs) && strmap_has(&c->globals, (*xs)->value);
+                         !pm_get(&f->uses, *xs) && is_global(c, (*xs)->value);
         if (!holds_reference(c, f, *xs) || module_var) {
             wrap(xs, "__slice_copy");
             return;
@@ -1838,7 +1852,7 @@ static int shared_place(Ctx* c, ASTNode* place) {
         place = place->children[0];
     }
     return place && place->type == AST_IDENTIFIER && place->value &&
-           (strmap_has(&c->globals, place->value) || strmap_has(&c->state, place->value));
+           (is_global(c, place->value) || strmap_has(&c->state, place->value));
 }
 
 static void rewrite_binding(Ctx* c, Frame* f, ASTNode* n) {
@@ -1853,7 +1867,7 @@ static void rewrite_binding(Ctx* c, Frame* f, ASTNode* n) {
     int store;
     if (l) store = (holds(l) || l->kind == K_CELL) && n != l->decl;
     else store = n->type_inferred && type_is_slice(n->node_type) &&
-                 (strmap_has(&c->cells, n->value) || strmap_has(&c->globals, n->value) ||
+                 (strmap_has(&c->cells, n->value) || is_global(c, n->value) ||
                   strmap_has(&c->state, n->value));
     if (!store) return;
     ASTNode* v = n->children[0];
@@ -1865,7 +1879,7 @@ static void rewrite_binding(Ctx* c, Frame* f, ASTNode* n) {
     place->node_type = clone_type(n->node_type ? n->node_type : (l ? l->type : NULL));
     if (n->source_file) place->source_file = strdup(n->source_file);
     if (l) pm_put(&f->uses, place, l);
-    int shared = !l && (strmap_has(&c->globals, n->value) || strmap_has(&c->state, n->value));
+    int shared = !l && (is_global(c, n->value) || strmap_has(&c->state, n->value));
     n->children[0] = mk_store(shared ? "__slice_set_shared" : "__slice_set", place->node_type,
                               place, v);
 }
@@ -2192,7 +2206,12 @@ int check_slice_ownership(ASTNode* program) {
             if (strcmp(d->value, "append") == 0) c.has_append = 1;
         }
     }
-    for (int i = 0; i < program->child_count; i++) walk_program(&c, program->children[i]);
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* d = unwrap_export(program->children[i]);
+        c.origin = d ? d->origin_module : NULL;
+        walk_program(&c, program->children[i]);
+    }
+    c.origin = NULL;
     strmap_free(&c.globals);
     strmap_free(&c.state);
     strmap_free(&c.fns);

@@ -1,0 +1,28 @@
+// A module whose slice and string locals share names with the importing
+// program's top-level slice and string `var`s (see the driving test).
+exports(fill, fill_in_closure, label)
+
+// `out` is this function's local slice.
+fill() -> int {
+    out = make([]int, 0)
+    out.push(1)
+    out.push(2)
+    return out.len
+}
+
+// `out` is a closure's own local slice.
+fill_in_closure() -> int {
+    f = || {
+        out = make([]int, 0)
+        out.push(5)
+        return out.len
+    }
+    return f()
+}
+
+// `name` is this function's local string.
+label() -> string {
+    name = "gs"
+    name = "${name}!"
+    return name
+}

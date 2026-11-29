@@ -1,0 +1,15 @@
+// The program's slice and string globals are named like the module's
+// locals; imported with a glob, as well as by name.
+import gs(*)
+
+var out: int[] = []
+var name: string = "main"
+
+main() {
+    out.push(7)
+    n = fill()
+    k = fill_in_closure()
+    s = label()
+    println("fill=${n} closure=${k} label=${s}")
+    println("out=${out.len}:${out[0]} name=${name}")
+}

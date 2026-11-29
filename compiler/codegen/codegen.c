@@ -6729,6 +6729,69 @@ static void mangle_keyword_value_idents(ASTNode* program) {
     mangle_value_idents_in(program, program);
 }
 
+/* A module-level `var` or `const` of the program's own is a file-scope C
+ * name, beside the C library's: one spelled like a libc function
+ * (is_c_reserved_word: `index`, `clock`, `remove`) was emitted as `static int
+ * index`, which C refused beside <strings.h>'s index(), so the program did
+ * not build. A module's are prefixed with the module's name when merged; a
+ * function's local of the name is in a scope of its own, and keeps its
+ * spelling. So only the program's own: renamed `ae_<name>` where it is
+ * declared and at every value node of the name in the program's own
+ * definitions, a local of the name included (renamed alike, C's scoping
+ * keeps them apart as before). Fields, struct literals' field names and
+ * calls keep theirs. */
+static void rename_global_value_idents(ASTNode* node, const StrMap* names) {
+    if (!node) return;
+    switch (node->type) {
+        case AST_IDENTIFIER:
+        case AST_VARIABLE_DECLARATION:
+        case AST_PATTERN_VARIABLE:
+        case AST_COMPOUND_ASSIGNMENT:
+        case AST_CLOSURE_PARAM: {
+            const char* to = node->value ? (const char*)strmap_get(names, node->value) : NULL;
+            if (to) {
+                free(node->value);
+                node->value = strdup(to);
+            }
+            break;
+        }
+        default:
+            break;
+    }
+    if (node->type == AST_SUM_TYPE_DEF) return;  // children are type names
+    for (int i = 0; i < node->child_count; i++) rename_global_value_idents(node->children[i], names);
+}
+
+static void mangle_libc_named_globals(ASTNode* program) {
+    StrMap names;
+    strmap_init(&names);
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* d = program->children[i];
+        if (d && d->type == AST_EXPORT_STATEMENT && d->child_count > 0) d = d->children[0];
+        if (!d || d->type != AST_CONST_DECLARATION || !d->value || d->origin_module) continue;
+        if (d->annotation && strcmp(d->annotation, "c_import_const") == 0) continue;
+        if (!is_c_reserved_word(d->value) || strmap_has(&names, d->value)) continue;
+        strmap_put(&names, d->value, prefixed_name("ae_", d->value));
+    }
+    if (strmap_count(&names) > 0) {
+        for (int i = 0; i < program->child_count; i++) {
+            ASTNode* d = program->children[i];
+            if (!d || d->origin_module) continue;
+            if (d->type == AST_EXPORT_STATEMENT && d->child_count > 0 && d->children[0] &&
+                d->children[0]->origin_module)
+                continue;
+            if (d->type == AST_CONST_DECLARATION && d->value && strmap_has(&names, d->value)) {
+                char* to = strdup((const char*)strmap_get(&names, d->value));
+                free(d->value);
+                d->value = to;
+            }
+            rename_global_value_idents(d, &names);
+        }
+    }
+    for (int i = 0; i < strmap_count(&names); i++) free((void*)strmap_value_at(&names, i));
+    strmap_free(&names);
+}
+
 /* #2683: a local's scope starts after its initializer. In
  *
  *     helper = helper() + 1
@@ -9743,6 +9806,7 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     // any codegen pass reads their names (must run before escape analysis and
     // emission, which both key off the identifier names).
     mangle_keyword_value_idents(program);
+    mangle_libc_named_globals(program);
     rename_leading_underscore_functions(program);
     rename_extern_colliding_functions(program);
     /* #2683: after the function renames, so a call's name is the one its
