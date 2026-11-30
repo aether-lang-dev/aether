@@ -39,6 +39,14 @@ AETHERC="$ROOT/build/aetherc"
 [ -f "$AETHERC.exe" ] && AETHERC="$AETHERC.exe"
 CC_BIN="${CC:-cc}"
 command -v "$CC_BIN" >/dev/null 2>&1 || CC_BIN=gcc
+# The -O levels the call checks compile at. Under test-tsan the compiler is
+# a wrapper that appends -O1 after the caller's flags (TSan wants an
+# optimised build, tests/scripts/sanitizer_sweep.sh), so no -O0 build exists
+# there: a plain function is inlined at "-O0" and the check that proves the
+# call detector sees calls cannot hold. Those runs check -O2 (built -O1),
+# where always_inline is checked the same way.
+LEVELS="-O0 -O2"
+[ "${AETHER_SANITIZER:-}" = tsan ] && LEVELS="-O2"
 
 if [ ! -f "$AE" ] || [ ! -f "$AETHERC" ]; then
     echo "  [SKIP] inline_annotation: ae or aetherc not built"
@@ -162,7 +170,7 @@ else
     done
     grep -q "AETHER_ALWAYS_INLINE.* plain(" "$c" && bad "a function without @inline became always-inline"
     grep -q "static.* plain(" "$c" && bad "a program function without @inline became static"
-    for lvl in -O0 -O2; do
+    for lvl in $LEVELS; do
         s="$tmp/gen/out$lvl.s"
         if ! "$CC_BIN" $lvl -fwrapv -S -o "$s" $("$AE" cflags --cflags 2>/dev/null) "$c" 2>"$tmp/gen/s.err"; then
             bad "the generated C did not compile at $lvl:"
@@ -299,7 +307,7 @@ else
         [ "$n" = "2" ] || bad "the entry file's exported $fn should have an always-inline body (found $n)"
         grep -q "^int $fn(int _arg0) {" "$tmp/entry/out.c" || bad "the entry file's exported $fn lost its external definition"
     done
-    for lvl in -O0 -O2; do
+    for lvl in $LEVELS; do
         s="$tmp/entry/out$lvl.s"
         if ! "$CC_BIN" $lvl -fwrapv -S -o "$s" $("$AE" cflags --cflags 2>/dev/null) "$tmp/entry/out.c" 2>"$tmp/entry/s.err"; then
             bad "the entry file's export @inline C did not compile at $lvl:"
@@ -588,7 +596,7 @@ if ! (cd "$tmp/lib" && "$AETHERC" --emit=lib calc.ae "$tmp/lib/calc.c" >c.log 2>
     bad "aetherc --emit=lib of the @inline exports failed:"
     head -5 "$tmp/lib/c.log" | sed 's/^/        /'
 else
-    for lvl in -O0 -O2; do
+    for lvl in $LEVELS; do
         s="$tmp/lib/calc$lvl.s"
         if ! "$CC_BIN" $lvl -fwrapv -S -o "$s" $("$AE" cflags --cflags 2>/dev/null) "$tmp/lib/calc.c" 2>"$tmp/lib/s.err"; then
             bad "the library's C did not compile at $lvl:"
