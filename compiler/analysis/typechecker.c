@@ -4794,9 +4794,33 @@ static Type* infer_member_access(ASTNode* expr, SymbolTable* table, Type* obj) {
 
 static ASTNode* numeric_literal_operand(ASTNode* n);   /* defined below */
 
+/* #1046 `card(s)`, the cardinality of a bit_set, is parsed as the call it
+ * looks like; which `card` it calls is decided here, where names resolve
+ * (#3898). A `card` in scope (a function of the program's or a module's own,
+ * one imported by name, a local) is called as any other name is; only when
+ * the name resolves to nothing is the call the built-in. The parser decided
+ * it before, without the program's declarations, and took every `card(` for
+ * the built-in. A receiver call `s.card()` (UFCS) keeps its own path. The
+ * node becomes AST_BITSET_CARD in place, once, so every later pass sees the
+ * built-in. Returns 1 when it did. */
+static int resolve_builtin_card(ASTNode* call, SymbolTable* table) {
+    if (!call || call->type != AST_FUNCTION_CALL || !call->value ||
+        strcmp(call->value, "card") != 0)
+        return 0;
+    if (call->annotation && strcmp(call->annotation, "ufcs") == 0) return 0;
+    if (lookup_symbol(table, "card")) return 0;
+    free(call->value);
+    call->value = NULL;
+    call->type = AST_BITSET_CARD;
+    if (call->node_type) free_type(call->node_type);
+    call->node_type = create_type(TYPE_INT);
+    return 1;
+}
+
 // Type inference functions
 Type* infer_type(ASTNode* expr, SymbolTable* table) {
     if (!expr) return NULL;
+    if (resolve_builtin_card(expr, table)) return create_type(TYPE_INT);
 
     switch (expr->type) {
         case AST_LITERAL:
@@ -18024,11 +18048,29 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
 
         case AST_BITSET_CARD: {
             // #1046 `card(s)`: s must be a bit_set; the count is an int.
-            if (expr->child_count < 1) return 0;
+            /* #3898: the call is the built-in only when no `card` is in
+             * scope, so a call of any shape reaches this check: say what the
+             * built-in takes, and that a function of that name would be the
+             * one called. */
+            if (expr->child_count != 1 || !expr->children[0] ||
+                expr->children[0]->type == AST_NAMED_ARG) {
+                type_error_hint("card(s) takes one argument, a bit_set",
+                                "no function named `card` is in scope, so this is the "
+                                "bit_set built-in; declare or import a `card` to call your own",
+                                expr->line, expr->column);
+                set_node_type(expr, create_type(TYPE_INT));
+                return 0;
+            }
             typecheck_expression(expr->children[0], table);
             Type* at = infer_type(expr->children[0], table);
             if (!at || at->kind != TYPE_BITSET) {
-                type_error("card() requires a bit_set argument", expr->line, expr->column);
+                const char* msg = "";
+                msg = aether_internf("card(s) requires a bit_set argument, but this one is %s",
+                                     at ? type_spelled(at) : "of no known type");
+                type_error_hint(msg,
+                                "no function named `card` is in scope, so this is the "
+                                "bit_set built-in; declare or import a `card` to call your own",
+                                expr->line, expr->column);
                 if (at) free_type(at);
                 set_node_type(expr, create_type(TYPE_INT));
                 return 0;
@@ -22188,6 +22230,9 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
             }
         }
     }
+
+    /* #3898: `card(s)` with no `card` in scope is the bit_set built-in. */
+    if (resolve_builtin_card(call, table)) return typecheck_expression(call, table);
 
     // heap.free(p) — the counterpart to heap.new(T) (issue #564). Not a
     // real function symbol; codegen lowers it to free(p). Validate the

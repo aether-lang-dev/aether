@@ -1,0 +1,13 @@
+// Regression: #3898. A program's own one-argument `card` was type-checked as
+// the bit_set built-in (#1046), "card() requires a bit_set argument". The
+// function in scope is the one called.
+card(n: int) -> int { return n * 10 }
+
+main() {
+    got = card(7)
+    if got != 70 {
+        println("FAIL: card(7) = ${got}, want 70")
+        exit(1)
+    }
+    println("PASS: card_user_one_arg ${card(7)}")
+}

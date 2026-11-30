@@ -1,0 +1,28 @@
+// Regression: #3898. `card` resolves by scope, as any name does: a local
+// closure named `card` is called where it is in scope, and a function with
+// no `card` in scope gets the bit_set built-in (#1046).
+enum Color { Red, Green, Blue }
+
+count_colors() -> int {
+    s = bit_set[Color] { Color.Red, Color.Blue }
+    return card(s)
+}
+
+check_int(got: int, want: int, lbl: string) -> int {
+    if got != want { println("FAIL ${lbl}: ${got} != ${want}"); return 1 }
+    return 0
+}
+
+main() {
+    var fails = 0
+    fails = fails + check_int(count_colors(), 2, "built-in card with none in scope")
+    card = | n: int | { return n + 2 }
+    fails = fails + check_int(card(4), 6, "local closure named card")
+    fails = fails + check_int(count_colors(), 2, "built-in card again")
+    if fails == 0 {
+        println("PASS: card_local_shadows_builtin")
+    } else {
+        println("FAILED: ${fails}")
+        exit(1)
+    }
+}

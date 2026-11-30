@@ -1,0 +1,32 @@
+// Regression: #3898. The bit_set cardinality built-in `card(s)` (#1046) was
+// taken by the parser for every `card(` call, so a program's own `card`
+// could not be called: with two arguments the call did not parse ("Expected
+// RIGHT_PAREN, got COMMA"), and a module's `card` broke the module the same
+// way. Which `card` a call names is decided where names resolve: a `card` in
+// scope is called, and only with none is the call the built-in.
+import cardgame
+import cardperms
+
+// The program's own `card`, two arguments.
+card(a: int, b: int) -> int { return a * 100 + b }
+
+check_int(got: int, want: int, lbl: string) -> int {
+    if got != want { println("FAIL ${lbl}: ${got} != ${want}"); return 1 }
+    return 0
+}
+
+main() {
+    var fails = 0
+    fails = fails + check_int(card(1, 2), 102, "program card(a, b)")
+    fails = fails + check_int(card(3, 4) + card(0, 5), 309, "program card in an expression")
+    fails = fails + check_int(cardgame.card(7), 70, "module cardgame.card(n)")
+    fails = fails + check_int(cardgame.hand(1, 2), 30, "module calling its own card")
+    fails = fails + check_int(cardperms.count(cardperms.all()), 3, "built-in card in a module")
+    fails = fails + check_int(cardperms.count(cardperms.some()), 1, "built-in card, one member")
+    if fails == 0 {
+        println("PASS: card_user_function")
+    } else {
+        println("FAILED: ${fails}")
+        exit(1)
+    }
+}

@@ -1,0 +1,11 @@
+// A module with no `card` of its own: inside it `card(s)` is the bit_set
+// built-in, even when the program importing it has a `card` (#3898).
+exports(Perm, all, some, count)
+
+enum Perm { Read, Write, Exec }
+
+all() -> bit_set[Perm] { return bit_set[Perm] { Perm.Read, Perm.Write, Perm.Exec } }
+
+some() -> bit_set[Perm] { return bit_set[Perm] { Perm.Write } }
+
+count(s: bit_set[Perm]) -> int { return card(s) }
