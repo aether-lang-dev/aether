@@ -1,0 +1,11 @@
+// #3902: the method-call form on a call result falls back to the plain
+// call `helper(p())`, a struct where a bit_set goes.
+enum Suit { Hearts, Spades }
+
+struct P { x: int }
+
+helper(s: bit_set[Suit]) -> int { return card(s) }
+
+p() -> P { return P { x: 1 } }
+
+main() { println("${p().helper()}") }

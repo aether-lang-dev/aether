@@ -23455,22 +23455,39 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                     reject_ptr_for_string_argument(symbol->node, call, darg, da, param_type,
                                                    arg_slot + 1, param->value);
                     reject_sized_array_argument(call, darg, da, param_type, arg_slot + 1, param->value);
+                    /* #3902: a bit_set is nominal too (#1046, is_type_compatible):
+                     * only a bit_set over the same enum goes in or comes out.
+                     * Left out here, a struct, an int or another enum's set
+                     * passed where a bit_set goes (and a bit_set where they
+                     * go) reached C as an incompatible argument; the
+                     * method-call form `p().helper()`, which falls back to
+                     * the plain call `helper(p())`, did so unseen. */
+                    int bitset = param_type->kind == TYPE_BITSET || (da && da->kind == TYPE_BITSET);
                     int nominal = param_type->distinct_name || (da && da->distinct_name) ||
                                   param_type->kind == TYPE_BITSTRUCT ||
-                                  (da && da->kind == TYPE_BITSTRUCT);
+                                  (da && da->kind == TYPE_BITSTRUCT) || bitset;
                     if (da && da->kind != TYPE_UNKNOWN && nominal &&
                         !is_type_compatible(da, param_type)) {
                         int bs = (param_type->kind == TYPE_BITSTRUCT ||
                                   da->kind == TYPE_BITSTRUCT);
-                        char emsg[340];
-                        snprintf(emsg, sizeof(emsg),
-                            "Argument %d '%s' of '%s': expected %s, got %s, a "
-                            "%s type needs an explicit `as` cast at the "
-                            "boundary", arg_slot + 1,
-                            param->value ? param->value : "?",
-                            call->value ? call->value : "?",
-                            type_name(param_type), type_name(da),
-                            bs ? "bitstruct" : "distinct");
+                        char want[160];
+                        snprintf(want, sizeof(want), "%s", type_spelled(param_type));
+                        const char* emsg = "";
+                        if (bitset && !bs && !param_type->distinct_name && !da->distinct_name)
+                            emsg = aether_internf(
+                                "Argument %d '%s' of '%s': expected %s, got %s; a bit_set "
+                                "takes and gives only a bit_set over the same enum",
+                                arg_slot + 1, param->value ? param->value : "?",
+                                call->value ? call->value : "?", want, type_spelled(da));
+                        else
+                            emsg = aether_internf(
+                                "Argument %d '%s' of '%s': expected %s, got %s, a "
+                                "%s type needs an explicit `as` cast at the "
+                                "boundary", arg_slot + 1,
+                                param->value ? param->value : "?",
+                                call->value ? call->value : "?",
+                                type_name(param_type), type_name(da),
+                                bs ? "bitstruct" : "distinct");
                         type_error(emsg, darg->line, darg->column);
                     }
                     if (da) free_type(da);
