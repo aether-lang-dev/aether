@@ -472,6 +472,10 @@ typedef struct {
          * (#3197). `count` once the batch is through. */
         int next;
     } coalesce_buffer;
+    // The channel the core's next pass over from_queues starts at: the one
+    // after where the last pass that took a whole batch stopped (#3867).
+    // The core's thread's alone.
+    int channel_first;
 
     AdaptiveBatchState batch_state;   // Adaptive batching (small, embedded)
 

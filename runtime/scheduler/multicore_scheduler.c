@@ -3110,8 +3110,20 @@ void* AETHER_HOT scheduler_thread(void* arg) {
             // [next, count) empty), the runs of one actor's after another
             // at a channel's head go straight into their mailboxes (#3867);
             // `direct` counts them against the batch's size.
+            //
+            // The pass starts at channel_first, the channel after the one
+            // the last pass that took the batch's size stopped in. A pass
+            // ends once it has taken that size (at most 512), and a channel
+            // holds up to QUEUE_SIZE - 1: started at channel 0 every time,
+            // a sender that kept more than a batch queued in a low channel
+            // at every look kept every pass from the channels after it,
+            // main's (the last) among them. Each channel is still read in
+            // its order, the only order a channel's messages have.
             int total = 0, direct = 0;
-            for (int q = 0; q <= MAX_CORES && total + direct < batch_size; q++) {
+            int first = sched->channel_first, at = first;
+            for (int i = 0; i <= MAX_CORES && total + direct < batch_size; i++) {
+                int q = first + i <= MAX_CORES ? first + i : first + i - (MAX_CORES + 1);
+                at = q;
                 LockFreeQueue* fq = &sched->from_queues[q];
                 // Most channels are empty on most passes: one look each.
                 // The pass takes what the look found, no more: what comes
@@ -3138,6 +3150,10 @@ void* AETHER_HOT scheduler_thread(void* arg) {
                     want);
                 total += got;
             }
+            // Stopped at the batch's size: what this pass did not come to
+            // comes first in the next.
+            if (total + direct >= batch_size)
+                sched->channel_first = at < MAX_CORES ? at + 1 : 0;
             sched->coalesce_buffer.count = total;
             sched->coalesce_buffer.next = 0;   // the step sites below say how far
             received = total + direct;
@@ -3675,6 +3691,7 @@ void scheduler_init(int cores) {
         schedulers[i].control_cap = 0;
         schedulers[i].control_closed = 0;
         schedulers[i].relief_cursor = 0;
+        schedulers[i].channel_first = 0;
         schedulers[i].coalesce_buffer.count = 0;
         schedulers[i].coalesce_buffer.next = 0;
         // The ready list and the timer heap (#3540): made here with room for

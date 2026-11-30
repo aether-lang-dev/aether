@@ -144,3 +144,144 @@ TEST_CATEGORY(channel_pass_relief_short_of_look, TEST_CATEGORY_RUNTIME) {
     }
     cp_assert_nothing_left(q, end);
 }
+
+/* ---------------------------------------------------------------------------
+ * The pass over the channels reaches every one of them.
+ *
+ * A pass ends once it has taken the batch's size (512), and a channel holds
+ * up to QUEUE_SIZE - 1 (1023). Every pass started at channel 0: a producer
+ * on core 0 that kept more than a batch queued for core 1 at every look
+ * kept core 1's passes from going past channel 0, and main's channel, the
+ * last, was never read while it did. Here a flooder on core 0 keeps core 1's
+ * channel 0 about full for a sink on core 1 that takes 50 us a message (a
+ * pass's 512 take some 25 ms, the flooder refills in microseconds), and
+ * main sends one message to another actor of core 1. It must arrive while
+ * the flood goes on.
+ * ------------------------------------------------------------------------- */
+
+#include "../../runtime/actors/aether_send_message.h"
+#include "../../runtime/scheduler/multicore_scheduler.h"
+#include "../../runtime/utils/aether_thread.h"
+#include <stdlib.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#define cp_sleep_ms(ms) Sleep(ms)
+#else
+#include <unistd.h>
+#define cp_sleep_ms(ms) usleep((ms) * 1000)
+#endif
+
+typedef struct {
+    int type;   // the message id comes first, as in every typed payload
+    int value;
+} CpMsg;
+
+enum { CP_FLOOD = 1, CP_WORK = 2, CP_MARK = 3 };
+
+typedef struct {
+    AETHER_ACTOR_BASE_FIELDS
+    ActorBase* to;          // a flooder's sink
+    int cost_us;            // a sink's time per message
+    atomic_int stop;        // a flooder floods until this is set
+    atomic_int flooding;    // and has this set while it does
+    atomic_int got;
+} CpActor;
+
+static void cp_step(CpActor* self) {
+    Message msg;
+    if (!mailbox_receive(&self->mailbox, &msg)) {
+        atomic_store_explicit(&self->active, 0, memory_order_relaxed);
+        return;
+    }
+    CpMsg m = *(CpMsg*)aether_message_payload(&msg);
+    aether_message_free_payload(&msg);
+    if (m.type == CP_FLOOD) {
+        /* Sends while the channel has a slot free, as its producer sees it
+         * (the consumer gives slots back in parts, so fewer than it has not
+         * taken), so none waits in this core's overflow, which goes out only
+         * after this step; until told to stop or 10 s. */
+        LockFreeQueue* ch = &schedulers[1].from_queues[0];
+        uint64_t until = aether_now_ns() + 10000ULL * 1000000ULL;
+        atomic_store(&self->flooding, 1);
+        while (!atomic_load(&self->stop) && aether_now_ns() < until) {
+            int head = atomic_load_explicit(&ch->head, memory_order_acquire);
+            int tail = atomic_load_explicit(&ch->tail, memory_order_relaxed);
+            if (((head - tail - 1) & QUEUE_MASK) > 0) {
+                CpMsg w = { CP_WORK, 0 };
+                aether_send_message(self->to, &w, sizeof w);
+            }
+        }
+        atomic_store(&self->flooding, 0);
+    } else if (self->cost_us) {
+        uint64_t until = aether_now_ns() + (uint64_t)self->cost_us * 1000ULL;
+        while (aether_now_ns() < until) {}
+    }
+    atomic_fetch_add(&self->got, 1);
+    atomic_store_explicit(&self->active, self->mailbox.count > 0, memory_order_relaxed);
+}
+
+static CpActor* cp_actor(int core) {
+    CpActor* a = calloc(1, sizeof(CpActor));
+    static int next_id = 9400;
+    a->id = next_id++;
+    a->step = (void (*)(void*))cp_step;
+    atomic_init(&a->assigned_core, -1);
+    atomic_init(&a->migrate_to, -1);
+    atomic_init(&a->reply_slot, NULL);
+    atomic_flag_clear_explicit(&a->step_lock, memory_order_relaxed);
+    mailbox_init(&a->mailbox);
+    scheduler_register_actor((ActorBase*)a, core);
+    return a;
+}
+
+static int cp_wait(atomic_int* v, int want, int limit_ms) {
+    uint64_t until = aether_now_ns() + (uint64_t)limit_ms * 1000000ULL;
+    while (atomic_load(v) < want && aether_now_ns() < until) cp_sleep_ms(1);
+    return atomic_load(v) >= want;
+}
+
+TEST_CATEGORY(channel_pass_reaches_main_channel_under_flood, TEST_CATEGORY_RUNTIME) {
+    scheduler_init(2);
+    CpActor* flooder = cp_actor(0);
+    CpActor* sink = cp_actor(1);
+    CpActor* mark = cp_actor(1);
+    flooder->to = (ActorBase*)sink;
+    sink->cost_us = 50;
+    scheduler_start();
+
+    CpMsg go = { CP_FLOOD, 0 };
+    aether_send_message(flooder, &go, sizeof go);
+    int flooding = cp_wait(&flooder->flooding, 1, 3000);
+    /* The flood is under way once core 1 has taken from it and the channel
+     * still holds more than a pass takes. */
+    uint64_t until = aether_now_ns() + 3000ULL * 1000000ULL;
+    while ((atomic_load(&sink->got) < 64 ||
+            queue_size(&schedulers[1].from_queues[0]) < SCHEDULER_DRAIN_BATCH + 64) &&
+           aether_now_ns() < until)
+        cp_sleep_ms(1);
+    int full = queue_size(&schedulers[1].from_queues[0]) >= SCHEDULER_DRAIN_BATCH + 64;
+
+    CpMsg m = { CP_MARK, 0 };
+    aether_send_message(mark, &m, sizeof m);
+    uint64_t t0 = aether_now_ns();
+    int arrived = cp_wait(&mark->got, 1, 2000);
+    long took_ms = (long)((aether_now_ns() - t0) / 1000000ULL);
+    int still_flooding = atomic_load(&flooder->flooding);
+    int sink_core = atomic_load(&sink->assigned_core);
+
+    atomic_store(&flooder->stop, 1);
+    cp_wait(&mark->got, 1, 5000);
+    scheduler_shutdown();
+    scheduler_cleanup();
+
+    ASSERT_TRUE(flooding);
+    ASSERT_TRUE(full);
+    ASSERT_EQ(1, sink_core);        // the flood stayed a channel's, core 0 to core 1
+    ASSERT_TRUE(still_flooding);    // and lasted until the mark was looked for
+    if (!arrived) printf("    main's message waited %ld ms behind the flood\n", took_ms);
+    ASSERT_TRUE(arrived);
+    free(flooder);
+    free(sink);
+    free(mark);
+}
