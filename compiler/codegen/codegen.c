@@ -3323,8 +3323,10 @@ static int abi_is_struct_value(Type* t) {
 
 /* #2665: is `fn` the definition a --emit=lib export is made from? A
  * function written as several clauses is one export, made from its first
- * clause; every other definition is one of its own (an `export`-wrapped
- * function is outside the program index, and single). */
+ * clause; every other definition is one of its own. A legacy `export`
+ * wraps none of them by now: the entry file's wrappers come off before the
+ * checker runs (module_unwrap_entry_exports, #2699) and a module's at the
+ * merge. */
 static int lib_fn_is_export_head(ASTNode* program, ASTNode* fn) {
     ASTNode* first = find_function_definition_by_name(program, fn->value);
     return !first || first == fn;
@@ -4037,7 +4039,9 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
          * the symbol its annotation binds (#2666), and a name a libc
          * symbol takes is renamed (safe_c_name). */
         ASTNode* cb_def = fn_c_callback_def(gen, fn);
-        fprintf(gen->output, "%s(", cb_def ? c_callback_symbol(cb_def) : safe_c_name(fn->value));
+        /* An @inline export's always-inline body, which C puts here (#3849). */
+        fprintf(gen->output, "%s(", fn_inline_split(fn) ? fn_inline_body_name(fn)
+                                    : cb_def ? c_callback_symbol(cb_def) : safe_c_name(fn->value));
         for (int k = 0; k < param_count; k++) {
             if (k > 0) fprintf(gen->output, ", ");
             /* Cast the opaque AetherValue* back to the real `Struct*` the
@@ -9051,6 +9055,21 @@ static void lane_region_check_body(CodeGenerator* gen, ASTNode* program, ASTNode
         if (callee) {
             const char* ct = decl_lane_target(callee);
             int same = (!ct && !target) || (ct && target && strcmp(ct, target) == 0);
+            /* #3849: C inlines a function only into one compiled for at
+             * least its instruction set (GCC refuses always_inline across
+             * the mismatch, Clang too). From the copy into the build's own
+             * code is that; into the copy from outside it is not. */
+            if (ct && !same && fn_is_forced_inline(callee)) {
+                /* Named as written after its module: the call's module part
+                 * is the copy's registered name by now, not its alias. */
+                const char* dot = strrchr(node->value, '.');
+                const char* msg = aether_internf(
+                    "'%s' is @inline in a module imported at @target(\"%s\") and is called from outside that copy",
+                    dot ? dot + 1 : node->value, ct);
+                lane_region_error(node, msg,
+                                  "C cannot inline code compiled for the target into code compiled without it: "
+                                  "call it from inside the copy, or through a function of the copy that is not @inline");
+            }
             if (!same && sig_holds_lanes8(gen, program, callee)) {
                 const char* msg = "";
                 msg = aether_internf("'%s' passes eight-lane values between a module imported at @target(\"%s\") and the build's own code",
@@ -9892,6 +9911,18 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     print_line(gen, "#    define AETHER_MAYBE_UNUSED __attribute__((unused))");
     print_line(gen, "#  else");
     print_line(gen, "#    define AETHER_MAYBE_UNUSED");
+    print_line(gen, "#  endif");
+    print_line(gen, "#endif");
+    /* #3849: an `@inline` function, inlined at every call site whatever the
+       optimisation level (GCC and Clang honour always_inline at -O0 too);
+       a compiler with neither form gets C99 `inline`, a hint. */
+    print_line(gen, "#ifndef AETHER_ALWAYS_INLINE");
+    print_line(gen, "#  if defined(__GNUC__) || defined(__clang__)");
+    print_line(gen, "#    define AETHER_ALWAYS_INLINE inline __attribute__((always_inline))");
+    print_line(gen, "#  elif defined(_MSC_VER)");
+    print_line(gen, "#    define AETHER_ALWAYS_INLINE __forceinline");
+    print_line(gen, "#  else");
+    print_line(gen, "#    define AETHER_ALWAYS_INLINE inline");
     print_line(gen, "#  endif");
     print_line(gen, "#endif");
     /* #3377: every allocation the generated code makes for itself (a
@@ -11735,52 +11766,63 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
         // (#279) match the same `static` rule. A clause set is @c_callback
         // when one of its clauses is (#2664), as its dispatcher is.
         ASTNode* cb_def = fn_c_callback_def(gen, child);
-        if (!cb_def && fn_has_internal_linkage(child)) {
-            fprintf(gen->output, fn_is_inline_candidate(child) ? "static inline AETHER_MAYBE_UNUSED "
-                                                               : "static AETHER_MAYBE_UNUSED ");
-        } else if (!cb_def && lib_fn_is_local(gen, child)) {
-            fprintf(gen->output, "AETHER_LIB_LOCAL ");
-        }
-
-        // The return type and the parameters exactly as the definition
-        // spells them (emit_function), so the two always agree: decided
-        // once over every clause of a set, whose prototype is its
-        // dispatcher's (#2645; the first clause alone declared a set whose
-        // first clause returns nothing `void` against an `int` definition).
-        emit_fn_result_c_type(gen, child);
-        const char* cb_sym = cb_def ? c_callback_symbol(cb_def) : NULL;
-        fprintf(gen->output, " %s(", cb_sym ? cb_sym : safe_c_name(child->value));
-
-        // Generate parameter types
-        int param_count = fn_param_count(child);
-        for (int j = 0; j < param_count; j++) {
-            if (j > 0) fprintf(gen->output, ", ");
-            /* A list pattern's position is a slice, as the definition and a
-             * set's dispatcher spell it (#2898). */
-            Type* pt = fn_param_type_at(gen, child, j);
-            /* #750: fn-ptr param → abstract declarator `R (*)(T1,T2)`
-             * so the prototype matches the definition. */
-            if (is_fnptr_type(pt)) {
-                emit_fnptr_decl(gen, pt, NULL);
-            } else {
-                generate_type(gen, pt);
+        /* #3849: an @inline function keeping an external symbol is declared
+         * twice: its always-inline body, then its external definition. */
+        int split = fn_inline_split(child);
+        for (int pass = split ? 0 : 1; pass < 2; pass++) {
+            const char* cb_sym = cb_def ? c_callback_symbol(cb_def) : NULL;
+            const char* cname = cb_sym ? cb_sym : safe_c_name(child->value);
+            if (pass == 0) {
+                fprintf(gen->output, "static AETHER_ALWAYS_INLINE AETHER_MAYBE_UNUSED ");
+                cname = fn_inline_body_name(child);
+            } else if (fn_is_forced_inline(child) && !split) {
+                fprintf(gen->output, "static AETHER_ALWAYS_INLINE AETHER_MAYBE_UNUSED ");
+            } else if (!cb_def && fn_has_internal_linkage(child)) {
+                fprintf(gen->output, fn_is_inline_candidate(child) ? "static inline AETHER_MAYBE_UNUSED "
+                                                                   : "static AETHER_MAYBE_UNUSED ");
+            } else if (!cb_def && lib_fn_is_local(gen, child)) {
+                fprintf(gen->output, "AETHER_LIB_LOCAL ");
             }
+
+            // The return type and the parameters exactly as the definition
+            // spells them (emit_function), so the two always agree: decided
+            // once over every clause of a set, whose prototype is its
+            // dispatcher's (#2645; the first clause alone declared a set whose
+            // first clause returns nothing `void` against an `int` definition).
+            emit_fn_result_c_type(gen, child);
+            fprintf(gen->output, " %s(", cname);
+
+            // Generate parameter types
+            int param_count = fn_param_count(child);
+            for (int j = 0; j < param_count; j++) {
+                if (j > 0) fprintf(gen->output, ", ");
+                /* A list pattern's position is a slice, as the definition and a
+                 * set's dispatcher spell it (#2898). */
+                Type* pt = fn_param_type_at(gen, child, j);
+                /* #750: fn-ptr param → abstract declarator `R (*)(T1,T2)`
+                 * so the prototype matches the definition. */
+                if (is_fnptr_type(pt)) {
+                    emit_fnptr_decl(gen, pt, NULL);
+                } else {
+                    generate_type(gen, pt);
+                }
+            }
+            // Builder functions get hidden void* _builder as last parameter
+            if (child->type == AST_BUILDER_FUNCTION) {
+                if (param_count > 0) fprintf(gen->output, ", ");
+                fprintf(gen->output, "void*");
+                param_count++;
+            }
+            // C-variadic function: trailing `...` in the prototype, matching
+            // the definition (see generate_function_definition).
+            if (annotation_has_marker(child->annotation, "varargs")
+                && param_count > 0) {
+                fprintf(gen->output, ", ...");
+            } else if (param_count == 0) {
+                fprintf(gen->output, "void");
+            }
+            fprintf(gen->output, ");\n");
         }
-        // Builder functions get hidden void* _builder as last parameter
-        if (child->type == AST_BUILDER_FUNCTION) {
-            if (param_count > 0) fprintf(gen->output, ", ");
-            fprintf(gen->output, "void*");
-            param_count++;
-        }
-        // C-variadic function: trailing `...` in the prototype, matching
-        // the definition (see generate_function_definition).
-        if (annotation_has_marker(child->annotation, "varargs")
-            && param_count > 0) {
-            fprintf(gen->output, ", ...");
-        } else if (param_count == 0) {
-            fprintf(gen->output, "void");
-        }
-        fprintf(gen->output, ");\n");
     }
     lane_region_close(gen);   /* #2607 */
 

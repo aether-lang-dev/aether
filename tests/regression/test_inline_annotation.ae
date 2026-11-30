@@ -1,0 +1,167 @@
+// `@inline` on a function definition (#3849): the C compiler inlines it at
+// every call site (always_inline under GCC and Clang, __forceinline under
+// MSVC), at every -O level.
+//
+// Before #3849 there was no such annotation: a hot helper that GCC's
+// heuristics left out of line (aephysics' gather_bodies, 18 calls in its wide
+// contact solver) could not be asked for inline, and `@inline` was an
+// unknown attribute, so this file did not compile.
+//
+// The test locks in that the annotation changes where code is emitted, not
+// what it computes or owns: each @inline function gives what the same
+// function without it gives, on scalars, a struct, a fresh string it returns
+// (freed by its caller as before), a program function (which keeps its
+// external symbol), a trailing-underscore one (internal linkage), a loop, a
+// slice the body indexes, a `defer`, and an interpreter's dispatch loop
+// (which C would get as a computed goto, something it cannot inline). It
+// also stacks with an effect tag in either order, and a function marked
+// @inline still has an address: passed as a C function pointer and as a
+// closure value, it computes the same.
+
+extern exit(code: int)
+
+struct V2 {
+    x: float
+    y: float
+}
+
+@inline
+lerp(a: float, b: float, t: float) -> float {
+    return a + (b - a) * t
+}
+
+lerp_plain(a: float, b: float, t: float) -> float {
+    return a + (b - a) * t
+}
+
+@inline
+add_v(a: V2, b: V2) -> V2 {
+    return V2 { x: a.x + b.x, y: a.y + b.y }
+}
+
+@inline @pure
+sq(x: int) -> int {
+    return x * x
+}
+
+@pure @inline
+cube(x: int) -> int {
+    return x * sq(x)
+}
+
+@inline
+clamp_(x: int, lo: int, hi: int) -> int {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}
+
+@inline
+greet(name: string) -> string {
+    return "hi ${name}"
+}
+
+// A loop in an @inline function: inlined whole into each caller.
+@inline
+sum_to(n: int) -> int {
+    s = 0
+    i = 1
+    while i <= n {
+        s = s + i
+        i = i + 1
+    }
+    return s
+}
+
+// A slice the body indexes: C gets a checked body and an unchecked view of
+// it (#3029), and both are inlined.
+@inline
+sum3(xs: int[]) -> int {
+    return xs[0] + xs[1] + xs[2]
+}
+
+var g_deferred = 0
+
+// A `defer`, run as the inlined body leaves.
+@inline
+with_defer(x: int) -> int {
+    defer g_deferred = g_deferred + 1
+    return x + 1
+}
+
+// An interpreter's dispatch loop, which C would otherwise get as a computed
+// goto table (threaded dispatch), something C cannot inline: in an @inline
+// function it is the plain loop and switch.
+@inline
+step(code: int[]) -> int {
+    acc = 0
+    pc = 0
+    op = 0
+    while true {
+        op = code[pc]
+        pc = pc + 1
+        switch op {
+            case 1: { acc = acc + 1 continue }
+            case 2: { return acc }
+        }
+    }
+}
+
+// Internal linkage and its address taken: C keeps an out-of-line copy.
+@inline
+negate_(x: int) -> int {
+    return 0 - x
+}
+
+// Its name as the program knows it, which C's own `__func__` is not: the
+// body C inlines is emitted under a C name of its own.
+@inline
+named() -> string {
+    return __func__
+}
+
+apply_ptr(f: fn(int) -> int, x: int) -> int {
+    return f(x)
+}
+
+apply_value(f: fn, x: int) -> int {
+    return f(x)
+}
+
+check(ok: bool, what: string) {
+    if !ok {
+        println("FAIL: ${what}")
+        exit(1)
+    }
+}
+
+main() {
+    check(lerp(2.0, 10.0, 0.25) == lerp_plain(2.0, 10.0, 0.25), "lerp agrees with its plain twin")
+    check(lerp(2.0, 10.0, 0.25) == 4.0, "lerp value")
+    v = add_v(V2 { x: 1.0, y: 2.0 }, V2 { x: 0.5, y: -4.0 })
+    check(v.x == 1.5 && v.y == -2.0, "struct by value in and out")
+    check(sq(7) == 49, "@inline @pure")
+    check(cube(3) == 27, "@pure @inline calling @inline @pure")
+    check(clamp_(-5, 0, 10) == 0 && clamp_(15, 0, 10) == 10 && clamp_(4, 0, 10) == 4, "internal-linkage @inline")
+    total = 0
+    i = 0
+    while i < 100 {
+        total = total + clamp_(sq(i % 13) - 20, 0, 100)
+        i = i + 1
+    }
+    check(total == 3139, "@inline calls in a loop (got ${total})")
+    g = greet("there")
+    check(g == "hi there", "fresh string returned by an @inline function")
+    check(sum_to(10) == 55, "a loop inside an @inline function")
+    int[3] three = [4, 5, 6]
+    check(sum3(three) == 15, "a slice parameter, view and checked body")
+    check(with_defer(1) == 2 && with_defer(2) == 3 && g_deferred == 2, "a defer in an @inline function")
+    int[5] code = [1, 1, 1, 1, 2]
+    check(step(code) == 4, "a dispatch loop in an @inline function")
+    check(apply_ptr(sq as fn(int) -> int, 9) == 81, "address taken as a C function pointer")
+    check(apply_value(cube, 4) == 64, "passed as a closure value")
+    check(apply_ptr(negate_ as fn(int) -> int, 6) == -6 && negate_(2) == -2, "an internal @inline function's address")
+    check(apply_value(negate_, 3) == -3, "an internal @inline function as a closure value")
+    check(named() == "named", "__func__ names the @inline function (got ${named()})")
+    println("OK")
+}

@@ -68,6 +68,30 @@ int fn_is_inline_candidate(ASTNode* func) {
     return fn_body_inlinable(func);
 }
 
+/* #3849: `@inline` is the programmer's statement, not a heuristic's: the
+ * function is `static AETHER_ALWAYS_INLINE` (inline + always_inline under
+ * GCC and Clang, __forceinline under MSVC), which C honours at every -O
+ * level. Internal linkage is what lets C drop the out-of-line copy where no
+ * one takes the function's address. */
+int fn_is_forced_inline(const ASTNode* func) {
+    return func && func->type == AST_FUNCTION_DEFINITION && func->is_inline;
+}
+
+/* An @inline function that keeps an external symbol: a program's own
+ * function (#703: a force-included C header may declare it), a @c_callback
+ * (C binds it by name; weak, which C does not inline) or a library's
+ * export. Its body is a static always-inline function of its own, and its
+ * name an external definition that calls it, so the symbol, its linkage
+ * and its ABI are what they were. */
+int fn_inline_split(ASTNode* func) {
+    return fn_is_forced_inline(func) && !fn_has_internal_linkage(func);
+}
+
+const char* fn_inline_body_name(ASTNode* func) {
+    const char* cb = c_callback_symbol(func);
+    return cg_internf("%s__aether_inline", cb ? cb : safe_c_name(func->value));
+}
+
 // Returns the C symbol bound by a `@c_callback` annotation.
 //   `@c_callback("name") foo(...)` — uses "name" verbatim.
 //   `@c_callback foo(...)`         — falls back to func->value, which
@@ -1833,11 +1857,17 @@ static void emit_function(CodeGenerator* gen, ASTNode* func, const char* clause_
     // A clause function is static whatever its set's linkage: only the
     // set's dispatcher calls it.
     if (gen->fn_cname_override) {
-        // A function's view body (#3029): only its own entry calls it.
-        fprintf(gen->output, "static AETHER_MAYBE_UNUSED ");
+        // A function's view body (#3029): only its own entry calls it, and
+        // an @inline function's entry takes it in with the rest (#3849).
+        fprintf(gen->output, fn_is_forced_inline(func) ? "static AETHER_ALWAYS_INLINE AETHER_MAYBE_UNUSED "
+                                                       : "static AETHER_MAYBE_UNUSED ");
     } else if (as_clause) {
         fprintf(gen->output, fn_body_inlinable(func) ? "static inline AETHER_MAYBE_UNUSED "
                                                      : "static AETHER_MAYBE_UNUSED ");
+    } else if (fn_is_forced_inline(func)) {
+        // #3849: the function, or, where it keeps an external symbol, its
+        // body (fn_inline_split; emit_inline_export follows it).
+        fprintf(gen->output, "static AETHER_ALWAYS_INLINE AETHER_MAYBE_UNUSED ");
     } else if (fn_has_internal_linkage(func)) {
         fprintf(gen->output, fn_is_inline_candidate(func) ? "static inline AETHER_MAYBE_UNUSED "
                                                           : "static AETHER_MAYBE_UNUSED ");
@@ -1877,6 +1907,7 @@ static void emit_function(CodeGenerator* gen, ASTNode* func, const char* clause_
     const char* cb_sym = c_callback_symbol(func);
     fprintf(gen->output, " %s(", gen->fn_cname_override ? gen->fn_cname_override
                                  : as_clause ? clause_cname
+                                 : fn_inline_split(func) ? fn_inline_body_name(func)
                                  : (cb_sym ? cb_sym : safe_c_name(func->value)));
 
     // Generate parameters - handle pattern matching. A parameter's C name
@@ -2450,6 +2481,39 @@ static int slice_view_params(CodeGenerator* gen, ASTNode* func, const char** out
     return n;
 }
 
+/* #3849: the external definition of an @inline function that keeps its
+ * symbol (fn_inline_split). Its own name, linkage and signature, spelled as
+ * its prototype spells them (generate_program), and a body that calls the
+ * always-inline one, which C puts in it. Calls in the unit name the body
+ * (call_c_name); a C caller, the function's address and a library's alias
+ * reach this one. It owns nothing of its own: the arguments go to the body
+ * as they came and the result comes back as it left. */
+static void emit_inline_export(CodeGenerator* gen, ASTNode* func) {
+    if (is_c_callback(func)) fprintf(gen->output, "AETHER_WEAK_DEF ");
+    else if (lib_fn_is_local(gen, func)) fprintf(gen->output, "AETHER_LIB_LOCAL ");
+    emit_fn_result_c_type(gen, func);
+    const char* cb_sym = c_callback_symbol(func);
+    fprintf(gen->output, " %s(", cb_sym ? cb_sym : safe_c_name(func->value));
+    int npos = fn_param_count(func);
+    for (int p = 0; p < npos; p++) {
+        if (p > 0) fprintf(gen->output, ", ");
+        Type* t = fn_param_type_at(gen, func, p);
+        if (is_fnptr_type(t)) {
+            emit_fnptr_decl(gen, t, cg_internf("_arg%d", p));
+        } else if (is_sized_array_param(t)) {
+            fprintf(gen->output, "%s _arg%d[%d]", get_c_type(t->element_type), p, t->array_size);
+        } else {
+            generate_type(gen, t);
+            fprintf(gen->output, " _arg%d", p);
+        }
+    }
+    if (npos == 0) fprintf(gen->output, "void");
+    fprintf(gen->output, ") {\n    %s%s(", fn_result_type(gen, func) ? "return " : "",
+            fn_inline_body_name(func));
+    for (int p = 0; p < npos; p++) fprintf(gen->output, "%s_arg%d", p ? ", " : "", p);
+    fprintf(gen->output, ");\n}\n\n");
+}
+
 void generate_function_definition(CodeGenerator* gen, ASTNode* func) {
     /* Every slice parameter the body indexes (#3574): 8 slots versioned
      * the first 8 and left the rest to the plain copy. */
@@ -2475,10 +2539,12 @@ void generate_function_definition(CodeGenerator* gen, ASTNode* func) {
         gen->slice_view_dispatch = NULL;
         gen->slice_view_dispatch_count = 0;
         free(views);
+        if (fn_inline_split(func)) emit_inline_export(gen, func);
         return;
     }
     free(views);
     emit_function(gen, func, NULL);
+    if (fn_inline_split(func)) emit_inline_export(gen, func);
 }
 
 /* Does `expr` name `name`, as a value or as the function it calls? */

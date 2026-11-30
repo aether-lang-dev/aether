@@ -6279,6 +6279,14 @@ static ASTNode* td_loop_switch(CodeGenerator* gen, ASTNode* loop) {
     env.program = gen->program;
     if (!cond || contract_eval_predicate(cond, &env) != CONTRACT_TRUE) return NULL;
     /* From here the loop has the shape; anything that stops it is worth saying. */
+    if (fn_is_forced_inline(gen->current_function)) {
+        /* #3849: C does not inline a function holding a computed goto (its
+         * labels' addresses are its own), and an @inline function is one C
+         * inlines. The plain loop and switch are what the table falls back
+         * to anyway. */
+        td_explain(loop, "the function is @inline, and C cannot inline a computed goto");
+        return NULL;
+    }
     ASTNode* sel = sw->children[0];
     if (!sel || !td_type_is_int(sel->node_type)) {
         td_explain(loop, "the switch selector is not an integer");

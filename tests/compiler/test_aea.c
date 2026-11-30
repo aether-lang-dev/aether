@@ -368,7 +368,7 @@ TEST_CATEGORY(aea_decode_rejects_damage, TEST_CATEGORY_COMPILER) {
 TEST_CATEGORY(aea_decode_rejects_a_well_hashed_but_malformed_payload, TEST_CATEGORY_COMPILER) {
     /* A payload whose hash matches but whose grammar does not: the decoder
      * must fail cleanly rather than trust the hash. */
-    static const char body[] = "N 1 1 1 0 0 0 0 0 0 ~ 0 ~ ~ 5\n";
+    static const char body[] = "N 1 1 1 0 0 0 0 0 0 0 ~ 0 ~ ~ 5\n";
     char header[512];
     AeaConsumer c = consumer_for(RICH_SOURCE);
     int hn = snprintf(header, sizeof(header),
@@ -434,7 +434,11 @@ TEST_CATEGORY(aea_codec_covers_every_ast_field, TEST_CATEGORY_COMPILER) {
      * Type grew to 152 with `param_modes` (#2980), a function type's
      * `@keep` / `@into` per parameter (`fn(@keep ptr, float)`). That is
      * parse state, so the codec carries it and AEA_FORMAT_VERSION went to
-     * 5. */
+     * 5.
+     *
+     * ASTNode kept its 152 bytes with `is_inline` (#3849), a function's
+     * `@inline`, which sits in the padding after `warned`. It is parse
+     * state, so the codec carries it and AEA_FORMAT_VERSION went to 6. */
     if (sizeof(void*) == 8 && sizeof(int) == 4) {
         ASSERT_EQ(152, (int)sizeof(ASTNode));
         ASSERT_EQ(152, (int)sizeof(Type));
@@ -471,6 +475,40 @@ TEST_CATEGORY(aea_round_trip_keeps_parameter_modes, TEST_CATEGORY_COMPILER) {
     ASSERT_EQ(FN_MODE_BORROWED, fn_type_param_mode(tick, 1));
     ASSERT_EQ(FN_MODE_INTO, fn_type_param_mode(mk, 0));
     ASSERT_TRUE(annotation_has_marker(fn->children[0]->annotation, "keep_param"));
+    free(data);
+    free_ast_node(back);
+    free_ast_node(ast);
+}
+
+TEST_CATEGORY(aea_round_trip_keeps_inline, TEST_CATEGORY_COMPILER) {
+    /* #3849: `@inline`, alone and stacked with an effect tag; an artifact
+     * that dropped it would have the importer emit the function as a plain
+     * one, out of line. */
+    static const char src[] =
+        "@inline\nhot(x: int) -> int { return x + 1 }\n"
+        "@pure @inline\nhot2(x: int) -> int { return x * 2 }\n"
+        "cold(x: int) -> int { return x - 1 }\n";
+    ASTNode* ast = parse_text(src);
+    ASSERT_NOT_NULL(ast);
+    AeaProducer p = producer_for(src);
+    size_t len = 0;
+    const char* err = NULL;
+    char* data = aea_encode(ast, &p, &len, &err);
+    ASSERT_NOT_NULL(data);
+    AeaConsumer c = consumer_for(src);
+    ASTNode* back = aea_decode(data, len, &c, NULL);
+    ASSERT_NOT_NULL(back);
+    ASTNode* hot = find_top(back, AST_FUNCTION_DEFINITION, "hot");
+    ASTNode* hot2 = find_top(back, AST_FUNCTION_DEFINITION, "hot2");
+    ASTNode* cold = find_top(back, AST_FUNCTION_DEFINITION, "cold");
+    ASSERT_NOT_NULL(hot);
+    ASSERT_NOT_NULL(hot2);
+    ASSERT_NOT_NULL(cold);
+    ASSERT_EQ(1, hot->is_inline);
+    ASSERT_EQ(1, hot2->is_inline);
+    ASSERT_NOT_NULL(hot2->annotation);
+    ASSERT_TRUE(strstr(hot2->annotation, "effect:") != NULL);
+    ASSERT_EQ(0, cold->is_inline);
     free(data);
     free_ast_node(back);
     free_ast_node(ast);
@@ -519,10 +557,10 @@ static const char* decode_payload(const char* body, size_t n) {
 
 TEST_CATEGORY(aea_decode_rejects_a_value_len_that_disagrees, TEST_CATEGORY_COMPILER) {
     /* value_len is 0 or the byte count of a value holding a NUL. */
-    static const char good[] = "N 1 1 1 0 0 0 0 0 0 3:a\0b 3 ~ ~ 0\n";
-    static const char count_without_nul[] = "N 1 1 1 0 0 0 0 0 0 2:ab 2 ~ ~ 0\n";
-    static const char nul_without_count[] = "N 1 1 1 0 0 0 0 0 0 3:a\0b 0 ~ ~ 0\n";
-    static const char wrong_count[] = "N 1 1 1 0 0 0 0 0 0 3:a\0b 2 ~ ~ 0\n";
+    static const char good[] = "N 1 1 1 0 0 0 0 0 0 0 3:a\0b 3 ~ ~ 0\n";
+    static const char count_without_nul[] = "N 1 1 1 0 0 0 0 0 0 0 2:ab 2 ~ ~ 0\n";
+    static const char nul_without_count[] = "N 1 1 1 0 0 0 0 0 0 0 3:a\0b 0 ~ ~ 0\n";
+    static const char wrong_count[] = "N 1 1 1 0 0 0 0 0 0 0 3:a\0b 2 ~ ~ 0\n";
     ASSERT_STREQ("decoded", decode_payload(good, sizeof(good) - 1));
     ASSERT_STREQ("artifact payload is malformed",
                  decode_payload(count_without_nul, sizeof(count_without_nul) - 1));

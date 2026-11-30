@@ -14,6 +14,105 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.955.0]
+
+### Added
+
+- **`@inline`: a function the C compiler inlines at every call site
+  (#3849).** Written before a function definition, at the top level or in a
+  module, it emits the function `static` with `inline` and
+  `__attribute__((always_inline))` under GCC and Clang (`__forceinline`
+  under MSVC), prototype and definition alike, so it is inlined at every
+  -O level, -O0 included, whatever the compiler's heuristics would decide.
+  It is a flag of its own on the function and stacks with `@pure`,
+  `@no_fs`, `@no_net`, `@no_os`, `@c_callback` and `@quotable`, in either
+  order. A function that keeps an external symbol (a program's own
+  function, a `@c_callback`, an `--emit=lib` export) keeps it, with its name,
+  linkage and ABI: its body is an always-inline function of its own, which
+  the calls in the unit take in, and the external definition calls it. Its
+  address can still be taken. Refused with a compile error that says why: a
+  function that calls itself or reaches itself through `@inline` calls, one
+  written as several clauses, a variadic one, one holding a `try`, `main`,
+  an extern, a builder function, an actor, and a call into an `@inline`
+  function of a module imported at `@target("avx2")` from outside that copy
+  (C does not inline AVX2 code into code compiled without it). Inside one
+  copy, and from the copy into the build's own `@inline` helpers, it
+  inlines. An interpreter's dispatch loop in an `@inline` function lowers to
+  its plain `switch`, not the computed goto C cannot inline. Ownership is
+  untouched: where code is emitted changes, not what it owns. Artifacts
+  (`.aea`) carry the flag, format 6. A bench-core pair,
+  `inline_gather_call` and `inline_gather_inline`, measures a lane-heavy
+  helper called from a loop, without and with it.
+
+### Fixed
+
+- **`__func__` names the function it is written in, not the C function its
+  body became.** It was C's own `__func__`, which names whatever codegen
+  emitted the body as: `_aether_clause0_pick` in a function written as
+  several clauses, `first__aether_view` in the unchecked view of a function
+  indexing a slice, the bound symbol of a `@c_callback`, `aether_main` in
+  the main of an `--emit=lib` build, and `helper__aether_inline` in a
+  program's `@inline` function, so adding `@inline` changed what a program
+  printed. It is now the function's own name, the one a contract's message
+  gives it (a module's functions carry the module's prefix, as before). A
+  closure's body keeps the name of its generated C function.
+
+- **A core reaches every sender's channel while one of them floods it.** A
+  core's pass over the channels its senders write ends once it has taken a
+  batch (512 messages), and a channel holds up to 1023. Every pass started
+  at the first channel, so a sender on a low core that kept more than a
+  batch queued for the core kept every pass from the channels after it,
+  main's (the last) among them: a message from main to an actor of that
+  core waited until the flood stopped. A pass that takes a whole batch now
+  has the next start at the channel after the one it stopped in. Each
+  sender's order is kept.
+
+### Performance
+
+- **A core puts a run of one actor's messages into its mailbox straight
+  from the channel they came in by (#3867).** Every message from another
+  core or from main was copied out of the channel into the core's batch
+  and then from the batch into the mailbox. While the batch holds nothing,
+  the runs at a channel's head now go from the channel's slots into their
+  mailboxes, the core stepping an actor to make room as before; a message
+  the batch has a rule for (a dead actor, another core's, one with a thread
+  of its own, one behind an overflow) still goes the batch's way. Each
+  sender's order is kept. An ask in the middle of such a run is relieved
+  as before (#3197), and better: the rest of the run is still in the
+  channel, in order, and the relief takes it and what is behind it, where a
+  message behind an asking actor's batched ones used to wait for the ask to
+  end. A taken message is out of the channel for every thread that looks
+  (a channel keeps the consumer's own index beside the head it gives back),
+  and a run gives its slots back every eighth of the channel. A pass's runs
+  take only what a channel held when the core came to it: what comes in
+  while they step waits for the next pass, and the pass goes on to the
+  other channels, also when an ask's relief during a run takes past what
+  the core looked at and the producer fills the channel again behind it
+  (the look counts the channel's takes). Read again after every step, the core's own channel
+  gave a pass each self-send of an actor whose sends to itself were queued
+  there behind a message from main, and the pass never came to main's
+  channel: the actor never got the message (test_actor_self_send hung).
+  bench-core on
+  Windows (i7-13700K, MinGW, interleaved, a machine in use): fanin_8_actors
+  19 to 30% faster; fanin_main_burst, the send rows and the cross-language
+  counting, fork-join, ping-pong, skynet and thread-ring benchmarks
+  unchanged within their noise.
+
+- **A view's release is inline everywhere, large functions included
+  (#3853).** 0.944 put the flag test first in `aether_slice_unref`, but
+  `aether_slice_release` (the take of the place, then the unref) stayed a
+  plain `static inline`, and in a program of any size GCC left it out of line
+  in large functions: aephysics' collision and solver routines, which
+  release three views (`ptr as T[]`) at each of their returns, called it from
+  every one of them (about 1% of a physics step). The release is now always
+  inline, and for an uncounted slice (a view, a parameter, a slice of a
+  slice, the empty slice) it is the flag test and the clearing of the place;
+  a slice that holds a reference keeps the unref of 0.944 (a reference that
+  is not the last is a load and a store, the rest one cold call). A program
+  of ten routines with four
+  views and thirty returns each made 40 calls to `aether_slice_release` at
+  -O2 on 0.945.0 and makes none now (`slice_view_release_inline`).
+
 ## [0.954.0]
 
 ### Fixed

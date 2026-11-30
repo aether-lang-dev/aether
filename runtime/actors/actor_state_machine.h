@@ -219,10 +219,13 @@ static inline int AETHER_HOT mailbox_receive_batch(
 
 /* The core's delivery puts a run of one actor's messages in with this
  * (#3858), so it keeps what mailbox_send keeps: the producer guard of a
- * debug build and the profile's count, by message. */
-static inline int AETHER_HOT mailbox_send_batch(
+ * debug build and the profile's count, by message. The messages are
+ * `stride` bytes apart: a Message's size in an array of them, a slot's
+ * when they are read in the cross-core channel's slots (#3867). */
+static inline int AETHER_HOT mailbox_send_strided(
     Mailbox* AETHER_RESTRICT mbox,
-    const Message* AETHER_RESTRICT msgs,
+    const Message* AETHER_RESTRICT first,
+    size_t stride,
     int count)
 {
     PROFILE_START();
@@ -235,8 +238,9 @@ static inline int AETHER_HOT mailbox_send_batch(
         fprintf(stderr, "CONCURRENT mailbox_send_batch! count=%d tail=%d\n", have, mbox->tail);
     }
 #endif
+    const char* at = (const char*)first;
     for (int i = 0; i < sent; i++) {
-        mbox->messages[mbox->tail] = msgs[i];
+        mbox->messages[mbox->tail] = *(const Message*)(at + (size_t)i * stride);
         mbox->tail = (mbox->tail + 1) & MAILBOX_MASK;  // Fast power-of-2 masking
     }
     atomic_store_explicit(&mbox->count, have + sent, memory_order_release);
@@ -245,6 +249,14 @@ static inline int AETHER_HOT mailbox_send_batch(
 #endif
     PROFILE_END_BATCH_SEND(0, sent);
     return sent;
+}
+
+static inline int AETHER_HOT mailbox_send_batch(
+    Mailbox* AETHER_RESTRICT mbox,
+    const Message* AETHER_RESTRICT msgs,
+    int count)
+{
+    return mailbox_send_strided(mbox, msgs, sizeof(Message), count);
 }
 
 // Zero-copy message helpers

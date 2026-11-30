@@ -3508,6 +3508,14 @@ static ASTNode* parse_statement_inner(Parser* parser) {
             // annotation today is `@scoped`.
             advance_token(parser); // consume '@'
             Token* attr = peek_token(parser);
+            if (attr && attr->type == TOKEN_IDENTIFIER && attr->value &&
+                strcmp(attr->value, "inline") == 0) {
+                /* #3849: here is inside a function or an actor. */
+                parser_error(parser, "@inline goes on a function definition at the top level or in a module, "
+                                     "not inside a function or an actor (an actor's handlers run when a "
+                                     "message arrives, never at a call site)");
+                return NULL;
+            }
             if (!attr || attr->type != TOKEN_IDENTIFIER || !attr->value ||
                 strcmp(attr->value, "scoped") != 0) {
                 parser_error(parser, "unknown statement annotation, only `@scoped` is supported on a binding");
@@ -5252,15 +5260,28 @@ ASTNode* parse_cfn_type_def(Parser* parser) {
 // Syntax: export func_name
 // Syntax: export struct Point { ... }
 // Syntax: export actor Worker { ... }
+static int parse_inline_marks(Parser* parser);
+static void mark_inline(Parser* parser, Token* at, ASTNode* node);
+
 ASTNode* parse_export_statement(Parser* parser) {
     Token* export_token = advance_token(parser);  // consume 'export'
-    
+
     ASTNode* export_stmt = create_ast_node(AST_EXPORT_STATEMENT, NULL,
                                           export_token->line, export_token->column);
-    
+
     Token* next = peek_token(parser);
     if (!next) return NULL;
-    
+
+    /* #3849: `export @inline f()`, as `@inline export f()` is: the marks
+     * after `export` go to what it exports, through the same check. */
+    Token* inline_at = next->type == TOKEN_AT ? next : NULL;
+    if (inline_at && parse_inline_marks(parser)) {
+        next = peek_token(parser);
+        if (!next) return NULL;
+    } else {
+        inline_at = NULL;
+    }
+
     ASTNode* exported_item = NULL;
     
     switch (next->type) {
@@ -5333,7 +5354,8 @@ ASTNode* parse_export_statement(Parser* parser) {
     if (exported_item) {
         add_child(export_stmt, exported_item);
     }
-    
+    if (inline_at) mark_inline(parser, inline_at, export_stmt);
+
     return export_stmt;
 }
 
@@ -8065,6 +8087,60 @@ static ASTNode* parse_bitstruct_definition(Parser* parser) {
     return def;
 }
 
+/* #3849: `@inline` before a function definition. Consumes every `@inline`
+ * at the parser's position and returns 1 when there was one. The other
+ * function annotations (an effect tag, @c_callback, @quotable) call this
+ * where a further annotation may stand, and `@inline` parses what follows
+ * it as a declaration of its own, so the two stack in either order. */
+static int parse_inline_marks(Parser* parser) {
+    int seen = 0;
+    while (peek_token(parser) && peek_token(parser)->type == TOKEN_AT) {
+        Token* t = peek_ahead(parser, 1);
+        if (!t || t->type != TOKEN_IDENTIFIER || !t->value || strcmp(t->value, "inline") != 0) break;
+        advance_token(parser);   // '@'
+        advance_token(parser);   // 'inline'
+        seen = 1;
+    }
+    return seen;
+}
+
+/* #3849: mark the declaration `@inline` stood before (`at`). An `export`
+ * wraps its function. Anything but a function definition Aether compiles
+ * is an error that says why; what C cannot inline in a function is refused
+ * by the checker, which sees the whole program (check_inline_functions). */
+static void mark_inline(Parser* parser, Token* at, ASTNode* node) {
+    ASTNode* fn = node;
+    if (fn && fn->type == AST_EXPORT_STATEMENT && fn->child_count > 0) fn = fn->children[0];
+    if (!fn) return;   /* the parse of it reported already */
+    const char* why;
+    switch (fn->type) {
+        case AST_FUNCTION_DEFINITION:
+            fn->is_inline = 1;
+            return;
+        case AST_MAIN_FUNCTION:
+            why = "@inline on main: main is the program's entry, which the runtime calls once, "
+                  "so there is no call site to inline it into";
+            break;
+        case AST_EXTERN_FUNCTION:
+            why = "@inline applies to a function Aether defines, not an extern: an extern's body "
+                  "is C compiled apart, which no call site here can take in";
+            break;
+        case AST_BUILDER_FUNCTION:
+            why = "@inline does not apply to a builder function: a call to one runs its block, "
+                  "then the function with what the block filled in, a sequence and not one call "
+                  "to put a body in";
+            break;
+        case AST_ACTOR_DEFINITION:
+            why = "@inline applies to a function definition, not an actor: an actor's handlers "
+                  "run when a message arrives, never at a call site";
+            break;
+        default:
+            why = "@inline applies to a function definition, at the top level or in a module";
+            break;
+    }
+    parser_error_at(parser, at, why);
+}
+
 // Parse a single top-level declaration (module / import / func / struct /
 // extern / const / etc.). Returns the parsed node, or NULL when the item
 // was consumed by error recovery (the parser has advanced past it). Factored
@@ -8675,6 +8751,25 @@ ASTNode* parse_top_level_decl(Parser* parser) {
                         return NULL;
                     }
                 }
+                // #3849: `@inline f() { ... }`, inlined by the C compiler at
+                // every call site. What follows is parsed as a declaration
+                // of its own, so another function annotation may come next
+                // (`@inline @pure f()`); mark_inline refuses anything that
+                // is not a function definition.
+                if (attr && attr->type == TOKEN_IDENTIFIER && attr->value &&
+                    strcmp(attr->value, "inline") == 0) {
+                    advance_token(parser);  // consume 'inline'
+                    parse_inline_marks(parser);   // `@inline @inline`: one is enough
+                    Token* next_tok = peek_token(parser);
+                    if (!next_tok || next_tok->type == TOKEN_EOF) {
+                        parser_error_at(parser, at_tok, "@inline must precede a function definition");
+                        return NULL;
+                    }
+                    ASTNode* item = parse_top_level_decl(parser);
+                    mark_inline(parser, at_tok, item);
+                    node = item;
+                    break;
+                }
                 if (attr && attr->type == TOKEN_IDENTIFIER &&
                     attr->value && strcmp(attr->value, "c_callback") == 0) {
                     advance_token(parser);  // consume 'c_callback'
@@ -8686,6 +8781,7 @@ ASTNode* parse_top_level_decl(Parser* parser) {
                         expect_token(parser, TOKEN_RIGHT_PAREN);
                         if (sym && sym->value) explicit_sym = strdup(sym->value);
                     }
+                    int want_inline = parse_inline_marks(parser);   /* #3849 */
                     // Parse the function definition that follows. Any
                     // existing function-def grammar is fine — the
                     // annotation only changes codegen of a normal
@@ -8701,6 +8797,7 @@ ASTNode* parse_top_level_decl(Parser* parser) {
                         if (fdef->annotation) free(fdef->annotation);
                         fdef->annotation =
                             parser_strf("c_callback:%s", explicit_sym ? explicit_sym : "");
+                        if (want_inline) fdef->is_inline = 1;
                     }
                     if (explicit_sym) free(explicit_sym);
                     node = fdef;
@@ -8713,6 +8810,7 @@ ASTNode* parse_top_level_decl(Parser* parser) {
                 if (attr && attr->type == TOKEN_IDENTIFIER && attr->value &&
                     strcmp(attr->value, "quotable") == 0) {
                     advance_token(parser);  // consume 'quotable'
+                    int want_inline = parse_inline_marks(parser);   /* #3849 */
                     if (peek_token(parser) && peek_token(parser)->type == TOKEN_FUNC)
                         advance_token(parser);  // optional 'func'
                     ASTNode* fdef = parse_function_definition(parser);
@@ -8722,6 +8820,7 @@ ASTNode* parse_top_level_decl(Parser* parser) {
                             return NULL;
                         }
                         fdef->annotation = strdup("quotable");
+                        if (want_inline) fdef->is_inline = 1;
                         /* Its body becomes a tree too, which names each call
                          * as written (`dot`, not the merged `shaderlib_dot`),
                          * as a quote's does. */
@@ -8741,12 +8840,16 @@ ASTNode* parse_top_level_decl(Parser* parser) {
                      strcmp(attr->value, "no_net") == 0 ||
                      strcmp(attr->value, "no_os") == 0)) {
                     int no_fs = 0, no_net = 0, no_os = 0;
+                    int want_inline = 0;
                     for (;;) {
                         if (strcmp(attr->value, "pure") == 0) { no_fs = no_net = no_os = 1; }
                         else if (strcmp(attr->value, "no_fs") == 0) no_fs = 1;
                         else if (strcmp(attr->value, "no_net") == 0) no_net = 1;
                         else if (strcmp(attr->value, "no_os") == 0) no_os = 1;
                         advance_token(parser);  // consume the effect keyword
+                        // `@pure @inline f()` (#3849): @inline may stand
+                        // among the tags.
+                        if (parse_inline_marks(parser)) want_inline = 1;
                         // Another stacked `@effect`?
                         if (peek_token(parser) && peek_token(parser)->type == TOKEN_AT) {
                             advance_token(parser);  // consume '@'
@@ -8758,7 +8861,7 @@ ASTNode* parse_top_level_decl(Parser* parser) {
                                  strcmp(attr->value, "no_os") == 0)) {
                                 continue;
                             }
-                            parser_error(parser, "effect tags (@pure/@no_fs/@no_net/@no_os) must directly precede the function definition");
+                            parser_error(parser, "effect tags (@pure/@no_fs/@no_net/@no_os) must directly precede the function definition (@inline may stand among them)");
                             return NULL;
                         }
                         break;
@@ -8778,12 +8881,13 @@ ASTNode* parse_top_level_decl(Parser* parser) {
                         char tag[64];
                         snprintf(tag, sizeof(tag), "effect:%s", caps);
                         fdef->annotation = strdup(tag);
+                        if (want_inline) fdef->is_inline = 1;
                     }
                     node = fdef;
                     break;
                 }
                 if (!attr || attr->type != TOKEN_EXTERN) {
-                    parser_error(parser, "unknown attribute (expected @extern(\"...\"), @c_callback, @derive, @mailbox, @quotable, or an effect tag @pure/@no_fs/@no_net/@no_os)");
+                    parser_error(parser, "unknown attribute (expected @extern(\"...\"), @c_callback, @derive, @mailbox, @quotable, @inline, or an effect tag @pure/@no_fs/@no_net/@no_os)");
                     advance_token(parser);
                     return NULL;
                 }
