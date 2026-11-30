@@ -8,7 +8,11 @@
 // type is left to inference, a void function, one with neither parameters
 // nor a result, a closure-typed parameter passed on as its own type, `null`
 // where a slot gives it a meaning (a part of a tuple literal too), and a
-// bit_set's word with `as`.
+// bit_set's word with `as`. And into an optional slot as into its inner
+// type: a `-> void` function and one of an inferred parameter into a
+// `fn(int)?`, a closure parameter and a closure literal into a
+// `fn(@keep ptr, float)?`; a tuple literal with a `null` part into a
+// `(*P, int)` (emitted as the slot's struct), nested and wrapped too.
 import std.list
 
 enum Suit { Hearts, Spades }
@@ -68,6 +72,34 @@ first_null(t: (string, int)) -> bool {
     return s == null && k == 2
 }
 extern labs(v: long) -> long
+maybe(cb: fn(int)?, n: int) {
+    if cb != none {
+        f = cb!
+        f(n)
+    }
+}
+note(v) -> void { seen = seen + v }
+animate_opt(el: @keep ptr, tick: fn(@keep ptr, float)?) {
+    if tick != none {
+        f = tick!
+        f(el, 0.5)
+    }
+}
+relay_opt(el: @keep ptr, t: fn(@keep ptr, float)) { animate_opt(el, t) }
+ref_k(t: (*P, int)) -> int {
+    p, k = t
+    if p == null { return k }
+    return 0
+}
+ref_k_opt(t: (*P, int)?) -> int {
+    if t == none { return -1 }
+    v = t!
+    return ref_k(v)
+}
+ref_nest(t: ((*P, int), int)) -> int {
+    a, b = t
+    return ref_k(a) + b
+}
 
 mk_long() -> long { return 40000000000 }
 mk_byte() -> byte { return 200 }
@@ -120,6 +152,20 @@ main() {
     fails = fails + check(labs(set as long) == 3, "a bit_set's word with as")
     let back = (set as uint64) as bit_set[Suit]
     fails = fails + check(card(back) == 2 && Suit.Spades in back, "a bit_set of a word with as")
+    seen = 0
+    maybe(bump, 3)
+    maybe(note, 4)
+    maybe(none, 5)
+    fails = fails + check(seen == 7, "a -> void function and an inferred one into fn(int)?")
+    seen = 0
+    relay_opt(s, keep_at)
+    animate_opt(s, | el, t | { seen = seen + (t * 100.0) as int })
+    animate_opt(s, | el: ptr, t: float | { seen = seen + (t * 1000.0) as int })
+    fails = fails + check(seen == 555, "a closure parameter and literals into fn(@keep ptr, float)?")
+    fails = fails + check(ref_k((null, 2)) == 2, "a tuple literal's null part into a *P part")
+    fails = fails + check(ref_k_opt((null, 4)) == 4, "the same wrapped into an optional tuple")
+    fails = fails + check(ref_nest(((null, 1), 2)) == 3, "the same nested")
+    fails = fails + check(pair_sum((5, 6)) == 11, "a plain int tuple literal")
     if fails == 0 {
         println("PASS: argument_c_pass_ok")
     } else {

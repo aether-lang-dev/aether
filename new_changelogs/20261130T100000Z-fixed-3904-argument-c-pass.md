@@ -13,5 +13,11 @@
   int)` goes, as an argument or a binding); `null` goes only where it means
   something (a pointer, a string, a closure, a slice, an optional of one);
   a function goes where a call through the parameter calls it right, a
-  parameter whose type is inferred not judged. A bit_set's word crosses
-  with `as`: `s as uint64`, `w as bit_set[E]`.
+  parameter whose type is inferred not judged, into an optional slot as
+  into its inner type (a `-> void` function into a `fn(int)?` compiles, a
+  closure of another signature into a `fn(@keep ptr, float)?` is refused),
+  a closure literal by the parameters it writes. A C ABI alias is its own C
+  type: an `int8_t` part or parameter no longer goes where an `int` one
+  does. A tuple literal is emitted as the slot's tuple, so `(null, 2)` goes
+  where a `(*P, int)` goes. A bit_set's word crosses with `as`: `s as
+  uint64`, `w as bit_set[E]`.

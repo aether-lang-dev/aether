@@ -7,7 +7,9 @@
 # argument-type error, and none may reach C. The pairs C does pass, and the
 # checker allows, are tests/regression/test_argument_c_pass_ok.ae. So are
 # the pairs the rule's first form let through: a tuple of other parts, `null`
-# where it means nothing, a closure parameter of another signature passed on.
+# where it means nothing, a closure parameter of another signature passed on;
+# and its second form's: an optional closure slot, a closure literal of
+# another signature, an `int8_t` where an `int` part or parameter goes.
 # Pruned from the generic .ae runner (an expected-to-fail source).
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -21,7 +23,7 @@ WANT=$(grep -c '^    n = n + takes_' "$SRC")
 if "$AE" build "$SRC" -o "$TMPDIR/out" >"$TMPDIR/log" 2>&1; then
     echo "  [FAIL] argument_c_pass_reject: reject_pairs.ae compiled (should be rejected)"; exit 1
 fi
-GOT=$(grep -cE "Argument 1 'v' of 'takes_[a-z]+': expected" "$TMPDIR/log")
+GOT=$(grep -cE "Argument 1 'v' of 'takes_[a-z]+': (expected|a closure cannot)" "$TMPDIR/log")
 if [ "$GOT" -ne "$WANT" ] || ! grep -q "Type checking failed" "$TMPDIR/log" ||
    grep -q "incompatible type for argument" "$TMPDIR/log"; then
     echo "  [FAIL] argument_c_pass_reject: $GOT of $WANT pairs refused by the checker"
