@@ -4794,21 +4794,33 @@ static Type* infer_member_access(ASTNode* expr, SymbolTable* table, Type* obj) {
 
 static ASTNode* numeric_literal_operand(ASTNode* n);   /* defined below */
 
-/* #1046 `card(s)`, the cardinality of a bit_set, is parsed as the call it
- * looks like; which `card` it calls is decided here, where names resolve
- * (#3898). A `card` in scope (a function of the program's or a module's own,
- * one imported by name, a local) is called as any other name is; only when
- * the name resolves to nothing is the call the built-in. The parser decided
- * it before, without the program's declarations, and took every `card(` for
- * the built-in. A receiver call `s.card()` (UFCS) keeps its own path. The
- * node becomes AST_BITSET_CARD in place, once, so every later pass sees the
- * built-in. Returns 1 when it did. */
+/* #1046 `card(s)`, the cardinality of a bit_set, is a builtin function of
+ * the global scope, as `free` and `atoi` are (#3898): this is its symbol in
+ * the program being checked. A `card` the program, a module or an import
+ * declares, a parameter or a local shadows it as any name shadows a builtin,
+ * and every rule that decides which function a name calls decides it for
+ * `card` too: a hoisted local does not hide it before its binding (#2683), a
+ * local bound in a branch or loop body left behind still does (#3872), a
+ * module's body finds it beneath the program's own `card` (#3088). The parser
+ * reads `card(...)` as the call it looks like; resolve_builtin_card makes a
+ * call that resolves to this symbol the AST_BITSET_CARD node. */
+static Symbol* g_tc_card_builtin = NULL;
+
+static int tc_local_hides_function(const char* name, ASTNode* call);   /* defined below */
+
+/* Called where the checker resolves a call (typecheck_function_call_inner),
+ * after the receiver forms are rewritten: a method call reaches the builtin
+ * as it reaches any builtin, through the bare call its receiver falls back
+ * to (`str().println()`), never through UFCS, which takes only a function
+ * with a body. A call that resolves to the builtin, with no local hiding it,
+ * becomes AST_BITSET_CARD in place, once. One that does not is left to the
+ * resolution every call gets, with its diagnostics. Returns 1 when it did. */
 static int resolve_builtin_card(ASTNode* call, SymbolTable* table) {
     if (!call || call->type != AST_FUNCTION_CALL || !call->value ||
-        strcmp(call->value, "card") != 0)
+        strcmp(call->value, "card") != 0 || !g_tc_card_builtin)
         return 0;
-    if (call->annotation && strcmp(call->annotation, "ufcs") == 0) return 0;
-    if (lookup_symbol(table, "card")) return 0;
+    if (lookup_symbol(table, "card") != g_tc_card_builtin) return 0;
+    if (tc_local_hides_function("card", call)) return 0;
     free(call->value);
     call->value = NULL;
     call->type = AST_BITSET_CARD;
@@ -4820,7 +4832,6 @@ static int resolve_builtin_card(ASTNode* call, SymbolTable* table) {
 // Type inference functions
 Type* infer_type(ASTNode* expr, SymbolTable* table) {
     if (!expr) return NULL;
-    if (resolve_builtin_card(expr, table)) return create_type(TYPE_INT);
 
     switch (expr->type) {
         case AST_LITERAL:
@@ -7650,15 +7661,19 @@ static void pending_result_from_parameters(ASTNode* fn, SymbolTable* global_tabl
         fn->child_count < 1)
         return;
     ASTNode* ret = first_value_return(fn->children[fn->child_count - 1]);
-    if (!ret || ret->child_count != 1 || !reads_only_parameters(ret->children[0], fn, global_table))
-        return;
+    if (!ret || ret->child_count != 1) return;
+    /* The names in `fn` resolve as they do in its body: a module's function
+     * in its module's scope (#3088), not in that of whatever function is
+     * being checked when it is entered. A module's `card(s)` found the
+     * program's `card` and took its result (#3898). */
     SymbolTable* scope = create_symbol_table(global_table);
+    scope->merged_from = fn->origin_module;
     for (int i = 0; i + 1 < fn->child_count; i++) {
         ASTNode* p = fn->children[i];
         if (p && p->type != AST_GUARD_CLAUSE && p->type != AST_BLOCK && p->value && p->node_type)
             add_symbol(scope, p->value, clone_type(p->node_type), 0, 0, 0);
     }
-    refine_inferred_result(fn, ret, scope);
+    if (reads_only_parameters(ret->children[0], fn, scope)) refine_inferred_result(fn, ret, scope);
     free_symbol_table(scope);
 }
 
@@ -7923,6 +7938,10 @@ static int typecheck_program_checked(ASTNode* program) {
     // Memory builtins
     Type* free_builtin_type = create_type(TYPE_VOID);
     add_symbol(global_table, "free", free_builtin_type, 0, 1, 0);
+
+    // #1046 card(s), a bit_set's cardinality (see g_tc_card_builtin, #3898)
+    add_symbol(global_table, "card", create_type(TYPE_INT), 0, 1, 0);
+    g_tc_card_builtin = lookup_symbol_local(global_table, "card");
 
     // release(X) — explicit refcount-release sugar. Codegen restricts
     // the argument type to `string` (other heap types call their typed
@@ -8559,6 +8578,7 @@ static int typecheck_program_checked(ASTNode* program) {
     // NEW: Run type inference before type checking
     if (!infer_all_types(program, global_table)) {
         free_symbol_table(global_table);
+        g_tc_card_builtin = NULL;   /* a symbol of the table just freed */
         // Clean up namespace strings to avoid leaks on re-runs
         for (int ns = 0; ns < namespace_count; ns++) free(imported_namespaces[ns]);
         namespace_count = 0;
@@ -8758,6 +8778,7 @@ static int typecheck_program_checked(ASTNode* program) {
     check_effect_tags(program);
 
     free_symbol_table(global_table);
+    g_tc_card_builtin = NULL;   /* a symbol of the table just freed */
 
     // Report errors and warnings
     if (error_count > 0) {
@@ -12821,6 +12842,21 @@ static ASTNode* effect_resolve_callee(ASTNode* program, const char* name) {
     return (def && def->is_imported) ? def : NULL;
 }
 
+/* The definition a call in the body of `caller` names, by the rule the
+ * checker resolves it by (lookup_symbol_in, #3088): a module's body does not
+ * see the program's own functions, only its own (merged under its prefix),
+ * what it imports and the builtins. A module's bare `card(s)` beside a
+ * program's `card` is the builtin, and `__pure` followed the program's body
+ * for it (#3898). */
+static ASTNode* effect_resolve_callee_in(ASTNode* program, const ASTNode* caller,
+                                         const char* name) {
+    ASTNode* def = effect_resolve_callee(program, name);
+    if (def && !def->origin_module && caller && caller->origin_module && !strchr(name, '.') &&
+        !module_declares(caller->origin_module, name))
+        return NULL;
+    return def;
+}
+
 /* Walk `node`; return the first forbidden capability reached (recursing into
  * user-function callees), writing the offending `ns.fn` spelling to `outcall`.
  * `forbid` is the comma list of forbidden caps; `visited` guards recursion. */
@@ -12986,7 +13022,7 @@ static int purity_scan(ASTNode* program, ASTNode* fn, ASTNode* node,
         }
         {
             if (!strmap_has(visited, node->value)) {
-                ASTNode* def = effect_resolve_callee(program, node->value);
+                ASTNode* def = effect_resolve_callee_in(program, fn, node->value);
                 if (def && def->child_count > 0) {
                     strmap_put(visited, node->value, NULL);
                     if (purity_scan(program, def, def->children[def->child_count - 1],
@@ -22231,7 +22267,7 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
         }
     }
 
-    /* #3898: `card(s)` with no `card` in scope is the bit_set built-in. */
+    /* #3898: a `card(s)` that resolves to the builtin is the bit_set count. */
     if (resolve_builtin_card(call, table)) return typecheck_expression(call, table);
 
     // heap.free(p) — the counterpart to heap.new(T) (issue #564). Not a

@@ -4,7 +4,8 @@
 # program's, a module's and a local's own `card`). With none in scope, a call
 # that is not one bit_set argument fails with a diagnostic that says what the
 # built-in takes and how to call a `card` of one's own. Before, two arguments
-# were a parse error, "Expected RIGHT_PAREN, got COMMA".
+# were a parse error, "Expected RIGHT_PAREN, got COMMA". A local `card` that
+# hides the builtin is named as one hiding a function.
 # Pruned from the generic .ae runner (these are expected-to-fail sources).
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -33,6 +34,15 @@ check_rejected reject_not_bitset 'card\(s\) requires a bit_set argument, but thi
     'declare or import a `card` to call your own'
 check_rejected reject_two_args 'card\(s\) takes one argument, a bit_set' \
     'declare or import a `card` to call your own'
+# The builtin is a function of the global scope, so a local `card` hides it
+# by the rules a function of the program's own follows: past the branch body
+# it was bound in (#3872; it was the built-in, silently), and after a loop
+# that bound it (#2683; it was "Undefined function 'card'").
+check_rejected reject_local_after_branch \
+    "'card' is a local here, which hides the function 'card'" \
+    'past the loop or branch body it was first bound in'
+check_rejected reject_local_after_loop \
+    "'card' is a local here, which hides the function 'card'"
 
-echo "  [PASS] card_builtin_reject: an int and two arguments to the built-in card, each named"
+echo "  [PASS] card_builtin_reject: an int and two arguments to the built-in card, and a local card hiding it, each named"
 exit 0

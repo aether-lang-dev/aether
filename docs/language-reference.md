@@ -3037,9 +3037,10 @@ let n = card(u)                       // how many members are set
 A bit set is **nominal** and strictly typed: it never implicitly converts to or
 from an integer, and two bit sets interoperate only when they are over the same
 enum. Members must have values in `0..63` (the width of the backing word). `card`
-is not reserved: a call `card(...)` names whatever `card` is in scope (a function
-of the program's or a module's own, one imported by name, a local), and is the
-bit set built-in only when there is none. The built-in takes one bit set.
+is not reserved: it is a builtin function, as `free` is, and a `card` in scope (a
+function of the program's or a module's own, one imported by name, a parameter, a
+local) shadows it by the rules any name follows. A call `card(...)` is the bit set
+built-in only when there is none. The built-in takes one bit set.
 
 ## Bitstructs
 
