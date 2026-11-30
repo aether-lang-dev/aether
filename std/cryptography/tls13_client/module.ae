@@ -3439,8 +3439,7 @@ fn load_cert_dir_if_present(dir: string) -> (ptr, string) {
 // separated by ':' (';' on Windows, where ':' follows the drive letter), as
 // OpenSSL reads the variable. Returns the first error, or "".
 fn add_cert_dir_list(anchors: ptr, list: string) -> string {
-    sep = ":"
-    when target.os == "windows" { sep = ";" }
+    sep = fs.path_list_separator()
     first_err = ""
     n = string.length(list)
     pos = 0

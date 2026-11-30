@@ -15,6 +15,12 @@
 #   probe_module        the same for a module's local (count) and closure-
 #                       captured local (total), beside a module global and a
 #                       program global of one name (hits), which stay apart
+#   probe_slice_var     a program's slice and string `var`s (out, name) named
+#                       like a module's locals, imported with a glob: the
+#                       ownership pass took a module function's `out =
+#                       make(...)` for a store to the program's `out` (a
+#                       segfault), and a closure's body, emitted after every
+#                       function, read `out` as the program's
 #
 # Each probe must print exactly the program's values unchanged.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -55,6 +61,8 @@ check probe_fs_typecheck "n=1"
 check probe_fs_corrupt "ok=42"
 check probe_module "bump=8 closure=3 module_hits=2
 count=5 total=9 hits=100"
+check probe_slice_var "fill=2 closure=1 label=gs!
+out=1:7 name=main"
 
 [ "$fails" -eq 0 ] || exit 1
 echo "  [PASS] $NAME: a program's globals stay out of its modules' scope"

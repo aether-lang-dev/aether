@@ -3271,15 +3271,33 @@ static void reject_tuple_argument(SymbolTable* table, ASTNode* call, ASTNode* ar
         param_type->kind == TYPE_TUPLE || param_type->kind == TYPE_UNKNOWN) {
         return;
     }
-    /* Only a NAME bound to a tuple. A function passed as a value
-     * (`via_fn(pair, 2, 3)`) infers to its return type, and a call in
-     * argument position is typed by the callee's own rules. */
+    if (param_type->kind == TYPE_WILDCARD) return;
+    char spelled[256];
+    char emsg[512];
+    /* A call that returns several values, written straight into a scalar
+     * argument (`takes(list.get(xs, 0))`, `spec.expect_str(pair())`). A
+     * multi-value return is never spread over the parameters, so this is the
+     * same mistake as the bound name below, and it went through to the C
+     * compiler the same way ("passing '_tuple_ptr_string' to parameter of
+     * incompatible type 'const char *'"). */
+    if (arg->type == AST_FUNCTION_CALL) {
+        tuple_type_spell(arg_type, spelled, sizeof(spelled));
+        snprintf(emsg, sizeof(emsg),
+                 "Argument %d '%s' of '%s': expected %s, got the %s returned by "
+                 "'%s' — a multi-value return is not spread over parameters; "
+                 "destructure it first: `value, err = %s(...)`",
+                 index, param_name ? param_name : "?", call->value ? call->value : "?",
+                 type_name(param_type), spelled, arg->value ? arg->value : "?",
+                 arg->value ? arg->value : "f");
+        type_error(emsg, arg->line, arg->column);
+        return;
+    }
+    /* Otherwise only a NAME bound to a tuple. A function passed as a value
+     * (`via_fn(pair, 2, 3)`) infers to its return type. */
     if (arg->type != AST_IDENTIFIER || !arg->value) return;
     Symbol* sym = lookup_symbol(table, arg->value);
     if (!sym || sym->is_function) return;
-    char spelled[256];
     tuple_type_spell(arg_type, spelled, sizeof(spelled));
-    char emsg[512];
     snprintf(emsg, sizeof(emsg),
              "Argument %d '%s' of '%s': expected %s, got the %s tuple bound to "
              "'%s' — a multi-value return bound to one name stays a tuple; "
@@ -6349,6 +6367,73 @@ static Type* g_tc_return_type = NULL;
  * hoist_scope_body, over which a hoisted local's type is joined. */
 static ASTNode* g_tc_fn_body = NULL;
 
+/* #3872: a local lasts from its binding to the end of its function, not of
+ * its block, as the language reference has it and codegen emits it (the
+ * local takes the name `ae_local_<name>` from its first binding to the end
+ * of the body). So a local first bound inside a loop or branch body hides
+ * the function of its name after that body too, where the checker's scope
+ * of it has closed. Is a local named `name` bound in `body` before `call`?
+ * The walk is codegen's: children before the node, so a binding's
+ * initializer comes before the binding, and `helper = helper(t)` calls the
+ * function. A closure's own locals are its own; a trailing block's are the
+ * function's, as codegen runs it in line. `*hit` is set on reaching `call`. */
+static int tc_subtree_has(const ASTNode* node, const ASTNode* target) {
+    if (!node) return 0;
+    if (node == target) return 1;
+    for (int i = 0; i < node->child_count; i++)
+        if (tc_subtree_has(node->children[i], target)) return 1;
+    return 0;
+}
+
+static int tc_local_bound_before(ASTNode* node, const char* name, ASTNode* call, int* hit) {
+    if (!node || *hit) return 0;
+    if (node == call) { *hit = 1; return 0; }
+    /* Into a closure only when the call is in it: its locals are its own. */
+    if (node->type == AST_CLOSURE && !(node->value && strcmp(node->value, "trailing") == 0) &&
+        !tc_subtree_has(node, call))
+        return 0;
+    for (int i = 0; i < node->child_count; i++) {
+        if (tc_local_bound_before(node->children[i], name, call, hit)) return 1;
+        if (*hit) return 0;
+    }
+    /* A local holding a closure is called through: the call is the
+     * local's, not a call of the hidden function. */
+    return node->type == AST_VARIABLE_DECLARATION && node->value &&
+           strcmp(node->value, name) == 0 &&
+           !(node->child_count > 0 && node->children[0] &&
+             node->children[0]->type == AST_CLOSURE) &&
+           !(node->node_type && node->node_type->kind == TYPE_FUNCTION);
+}
+
+/* The names of the locals `body` declares anywhere, kept for the body being
+ * checked, so a call names a function with no walk unless one could hide it. */
+static ASTNode* g_tc_decl_names_body = NULL;
+static StrMap g_tc_decl_names = {0};
+
+static void tc_collect_decl_names(const ASTNode* node) {
+    if (!node) return;
+    if (node->type == AST_VARIABLE_DECLARATION && node->value &&
+        !strmap_has(&g_tc_decl_names, node->value))
+        strmap_put(&g_tc_decl_names, node->value, NULL);
+    for (int i = 0; i < node->child_count; i++) tc_collect_decl_names(node->children[i]);
+}
+
+static int tc_local_hides_function(const char* name, ASTNode* call) {
+    ASTNode* body = g_tc_fn_body;
+    if (!body || !name || strchr(name, '.')) return 0;
+    if (g_tc_decl_names_body != body) {
+        strmap_free(&g_tc_decl_names);
+        memset(&g_tc_decl_names, 0, sizeof(g_tc_decl_names));
+        tc_collect_decl_names(body);
+        g_tc_decl_names_body = body;
+    }
+    /* Actor handlers and the like are checked under no body of their own:
+     * a call not in this body is not this function's. */
+    if (!strmap_has(&g_tc_decl_names, name) || !tc_subtree_has(body, call)) return 0;
+    int hit = 0;
+    return tc_local_bound_before(body, name, call, &hit);
+}
+
 /* #2733: what the `return`s being checked return from: the function, main
  * or closure whose body holds them. */
 static ASTNode* g_tc_return_owner = NULL;
@@ -8768,6 +8853,7 @@ int typecheck_node(ASTNode* node, SymbolTable* table) {
             ASTNode* saved_fn_body = g_tc_fn_body;
             ASTNode* saved_owner = g_tc_return_owner;
             g_tc_fn_body = node->child_count > 0 ? node->children[0] : NULL;
+            g_tc_decl_names_body = NULL;
             g_tc_return_owner = node;
             SymbolTable* main_table = create_symbol_table(table);
             main_table->binds_body = 1;
@@ -10762,6 +10848,17 @@ static int call_arg_mode(ASTNode* program, ASTNode* call, int i) {
         (decl->type == AST_EXTERN_FUNCTION && param_has_mode(p, "retain_param")))
         return FN_MODE_KEEP;
     return is_into_param(p) ? FN_MODE_INTO : FN_MODE_BORROWED;
+}
+
+ASTNode* tc_call_aether_param(ASTNode* program, ASTNode* call, int i, int* keep) {
+    if (keep) *keep = 0;
+    if (!call || call->type != AST_FUNCTION_CALL || !call->value || call_value_type(call))
+        return NULL;
+    ASTNode* def = effect_resolve_callee(program, call->value);
+    if (!def || def->type == AST_EXTERN_FUNCTION) return NULL;
+    ASTNode* p = call_param_of(def, call, i);
+    if (p && keep) *keep = is_keep_param(p);
+    return p;
 }
 
 /* #1300: what the callee of `call` does to the memory its argument `i`
@@ -13860,6 +13957,7 @@ int typecheck_function_definition(ASTNode* func, SymbolTable* table) {
     ASTNode* saved_fn_body = g_tc_fn_body;
     ASTNode* saved_owner = g_tc_return_owner;
     g_tc_fn_body = body;
+    g_tc_decl_names_body = NULL;
     g_tc_return_owner = func;
     declare_if_branch_hoists(body, func_table);   /* #2186 */
     typecheck_statement(body, func_table);
@@ -15013,6 +15111,42 @@ static int check_return_values(ASTNode* ret, Type* rt, const ReturnOwner* own,
         return check_return_value(ret->children[0], rt->tuple_types[0], &at, table);
     }
     if (ret->child_count > 1) {
+        /* An optional tuple result (`-> (int, int)?`) takes the values as
+         * its payload; its count is the tuple's. */
+        Type* shape = rt;
+        if (rt->kind == TYPE_OPTIONAL && rt->element_type &&
+            rt->element_type->kind == TYPE_TUPLE)
+            shape = rt->element_type;
+        int shape_known = shape->kind == TYPE_TUPLE || shape->kind == TYPE_STRING ||
+                          shape->kind == TYPE_PTR || shape->kind == TYPE_BOOL ||
+                          shape->kind == TYPE_BYTE || shape->kind == TYPE_FLOAT ||
+                          shape->kind == TYPE_FLOAT32 || shape->kind == TYPE_STRUCT ||
+                          is_integer_scalar(shape->kind);
+        if (shape != rt && shape->tuple_count == ret->child_count) return 1;
+        if (shape_known &&
+            (shape->kind != TYPE_TUPLE || shape->tuple_count != ret->child_count)) {
+            /* A multi-value `return` whose count is not the result's: one
+             * value first and then two (`return 0` ... `return v, 1`), or
+             * two and then three. It was let through, and codegen built
+             * the result from the first `return`'s shape: a tuple into a
+             * scalar result reached the C compiler, and a longer tuple
+             * than the result lost its extra values (only a C warning,
+             * "excess elements in struct initializer") with no word. */
+            char want[200];
+            const char* msg = aether_internf(
+                "Type mismatch in return: %s%s%s returns %s%s, but this `return` gives %d values",
+                own->fn_name ? "'" : "", own->fn_name ? own->fn_name : "this closure",
+                own->fn_name ? "'" : "", ret_type_spell(rt, want, sizeof(want)),
+                own->inferred ? " (inferred from its first `return`)" : "",
+                ret->child_count);
+            type_error_hint(msg,
+                            own->inferred
+                                ? "give every `return` the same number of values, or write the "
+                                  "result type the function means (`-> (T, U)`)"
+                                : "return as many values as the result type has",
+                            ret->line, ret->column);
+            return 0;
+        }
         if (rt->kind != TYPE_TUPLE || rt->tuple_count != ret->child_count) return 1;
         int ok = 1;
         for (int i = 0; i < ret->child_count; i++) {
@@ -22282,6 +22416,11 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
             free_type(st);
             return 0;
         }
+        /* A slice of slices takes an array as a slice of it, as any slice
+         * slot does: left an array, its row was C's `{1, 2}` where a slice
+         * was wanted, and did not build. */
+        if (type_is_slice(st->element_type))
+            slice_coerce_slot(&call->children[1], st->element_type, 0);
         Type* vt = NULL;
         if (st->element_type->kind == TYPE_FUNCTION && st->element_type->is_fnptr &&
             fn_name_matches_signature(table, call->children[1], st->element_type)) {
@@ -22664,6 +22803,21 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                 return typecheck_function_call(call, table);
             symbol = lookup_qualified_symbol(table, call->value);
         }
+    }
+
+    /* #3872: a local bound earlier in the function, in a loop or branch body
+     * the checker's scope has left, still hides the function of its name. */
+    if (symbol && symbol->is_function && call->value &&
+        tc_local_hides_function(call->value, call)) {
+        type_error_code_hint(
+            aether_internf("'%s' is a local here, which hides the function '%s'",
+                           call->value, call->value),
+            aether_internf("a local's scope starts after its initializer and lasts to the end "
+                           "of the function, past the loop or branch body it was first bound "
+                           "in, so the function cannot be called as '%s' here; give the local "
+                           "another name", call->value),
+            call->line, call->column, AETHER_ERR_UNDEFINED_FUNC);
+        return 0;
     }
 
     if (!symbol || !symbol->is_function) {

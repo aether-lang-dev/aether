@@ -555,7 +555,7 @@ jobs:
     # MSYS2's libfyaml has no static archive (Makefile #1896).
     - name: Setup (Windows)
       if: matrix.os == 'windows-latest'
-      uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
+      uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
       with:
         msystem: MINGW64
         update: true
@@ -879,6 +879,8 @@ jobs:
         file build/ae
 
     - name: Cross-build (FREEBSD=1)
+      env:
+        WF_SHA: ${{ github.sha }}
       run: |
         make compiler ae stdlib \
           FREEBSD=1 \
@@ -900,6 +902,12 @@ jobs:
         sh scripts/check_regex_engine.sh $X/libaether.a
         # Likewise std.yaml's vendored libfyaml, and none of its symbols unprefixed.
         sh scripts/check_yaml_engine.sh $X/libaether.a
+        # And OpenSSL and zlib, from the base sysroot: every FreeBSD release up
+        # to 0.949.0 shipped both as their stubs. Read from this workflow's
+        # commit, since the tag can predate the script.
+        git cat-file -e "$WF_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$WF_SHA"
+        git show "$WF_SHA:scripts/check_base_libs.sh" > "$RUNNER_TEMP/check_base_libs.sh"
+        sh "$RUNNER_TEMP/check_base_libs.sh" $X/libaether.a
 
     - name: Strip
       run: strip build/.alien/freebsd-x86_64/aetherc build/.alien/freebsd-x86_64/ae 2>/dev/null || true
@@ -910,14 +918,16 @@ jobs:
         TARGET=freebsd-x86_64
         # The cross-built aetherc cannot run here, so no module artifacts:
         # the FreeBSD archive's imports parse the sources. contrib.sqlite's
-        # archives (lib/contrib/libaether_sqlite.a, libsqlite3.a) are built
+        # archives (lib/contrib/libaether_sqlite.a, libsqlite3.a) and
+        # contrib.xmp's (libaether_xmp.a, libxmp.a) are built
         # for FreeBSD with the same zig and sysroot, as the Linux and macOS
         # legs build theirs natively: without them `-laether_sqlite` failed
         # against a FreeBSD release (sae on ghostbsd, 2026-11-11).
         PATH="$(dirname "${{ steps.prov.outputs.zig }}"):$PATH" \
           AETHER_SYSROOT="${{ steps.prov.outputs.sysroot }}" \
           sh scripts/stage-release.sh build/.alien/freebsd-x86_64 release --contrib-target x86_64-freebsd.15.0
-        ls -l release/lib/contrib/libaether_sqlite.a release/lib/contrib/libsqlite3.a
+        ls -l release/lib/contrib/libaether_sqlite.a release/lib/contrib/libsqlite3.a \
+              release/lib/contrib/libaether_xmp.a release/lib/contrib/libxmp.a
         # Note the cross-build in the archive so downstream users know it was
         # not run through the test suite on FreeBSD.
         echo "Cross-built for FreeBSD with zig cc; not run through the test suite on FreeBSD." \
@@ -1177,7 +1187,7 @@ jobs:
 
     steps:
     - name: Download all artifacts
-      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         path: dist
         merge-multiple: true
@@ -1217,7 +1227,7 @@ jobs:
         subject-checksums: dist/SHA256SUMS
 
     - name: Upload SHA256SUMS and its signature
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: aether-sha256sums
         path: |
@@ -1379,3 +1389,21 @@ jobs:
           echo "::warning::sync on its daily schedule instead. Response:"
           sed 's/^/  /' /tmp/dispatch.out | head -5
         fi
+
+  # The release's emitted C, to aether-lang-dev/aether-emitted-c (#3890).
+  # From main only: the mirror's credential is in an environment only main
+  # may use, so a release a tag push made is published by running the
+  # workflow by hand. It builds and checks the corpus either way, and skips
+  # only the push while the credential is not configured; a release is
+  # already out when it runs, so a failure here never stops one.
+  emitted-c:
+    name: Emitted C mirror
+    needs: [tag, publish]
+    if: |
+      always() && needs.publish.result == 'success' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      attestations: read
+    uses: ./.github/workflows/emitted-c-mirror.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}

@@ -316,9 +316,15 @@ ifeq ($(FREEBSD),1)
   # cross-built from a Mac (GNU ar on the Linux release runner did).
   AR := $(ZIG) ar
   RANLIB := $(ZIG) ranlib
-  # Host pkg-config is wrong for the target — force the optional libs off.
-  OPENSSL := 0
-  ZLIB := 0
+  # Host pkg-config is wrong for the target — force the optional libs off,
+  # except OpenSSL and zlib, which are part of FreeBSD's base system: libssl,
+  # libcrypto and libz, with their headers, are in the base sysroot, so the
+  # release links the target's own -lssl -lcrypto -lz (OPENSSL := base and
+  # ZLIB := base, below). With both at 0 the FreeBSD release shipped
+  # std.zlib as its stub and std.http's OpenSSL TLS path out (https only
+  # through the pure-Aether TLS 1.3 client, set by hand; no TLS 1.2).
+  OPENSSL := base
+  ZLIB := base
   NGHTTP2 := 0
   BROTLI := 0
   ZSTD := 0
@@ -522,6 +528,11 @@ ifeq ($(OPENSSL),auto)
 else ifeq ($(OPENSSL),1)
   OPENSSL_CFLAGS := $(shell pkg-config --cflags openssl 2>/dev/null)
   OPENSSL_LDFLAGS := $(shell pkg-config --libs openssl 2>/dev/null)
+else ifeq ($(OPENSSL),base)
+  # A cross build whose target sysroot ships OpenSSL (FREEBSD=1): its headers
+  # are already on the -I path, and the libraries resolve beneath --sysroot.
+  OPENSSL_CFLAGS :=
+  OPENSSL_LDFLAGS := -lssl -lcrypto
 else
   OPENSSL_CFLAGS :=
   OPENSSL_LDFLAGS :=
@@ -551,6 +562,11 @@ ZLIB ?= auto
 ifeq ($(ZLIB),0)
   ZLIB_CFLAGS :=
   ZLIB_LDFLAGS :=
+else ifeq ($(ZLIB),base)
+  # A cross build whose target sysroot ships zlib (FREEBSD=1): its headers
+  # are already on the -I path, and -lz resolves beneath --sysroot.
+  ZLIB_CFLAGS :=
+  ZLIB_LDFLAGS := -lz
 else
   ZLIB_CFLAGS := $(shell pkg-config --cflags zlib 2>/dev/null)
   ZLIB_LDFLAGS := $(shell pkg-config --libs zlib 2>/dev/null)
@@ -876,7 +892,7 @@ endif
 ifeq ($(FREEBSD),1)
 # Cross build: the explicit base-libc link tail replaces the native assembly
 # (which would pull the host's -lm / -pthread / globbed host casper libs).
-AETHER_REQUIRED_LDFLAGS = $(FREEBSD_LDFLAGS)
+AETHER_REQUIRED_LDFLAGS = $(FREEBSD_LDFLAGS) $(OPENSSL_LDFLAGS) $(ZLIB_LDFLAGS)
 else
 AETHER_REQUIRED_LDFLAGS = -lm $(OPENSSL_LDFLAGS) $(ZLIB_LDFLAGS) $(NGHTTP2_LDFLAGS) $(PCRE2_LDFLAGS) $(YAML_LDFLAGS) $(CASPER_LDFLAGS) $(AUDIO_LDFLAGS) $(BROTLI_LDFLAGS) $(ZSTD_LDFLAGS)
 endif
@@ -1904,6 +1920,10 @@ test-release-archive: compiler ae stdlib check-archive-exports
 	test -f "$$verdir/share/aether/tools/ae-fetch/main.ae" || (echo "  FAIL: the package fetcher's source is missing (#1362)"; exit 1) && \
 	test -f "$$verdir/share/aether/contrib/sqlite/amalgamation/sqlite3.c" || (echo "  FAIL: the SQLite amalgamation is missing (#1372)"; exit 1) && \
 	test -f "$$verdir/share/aether/contrib/quickjs/amalgamation/quickjs-amalgam.c" || (echo "  FAIL: the QuickJS amalgamation is missing"; exit 1) && \
+	test -f "$$verdir/share/aether/contrib/xmp/libxmp/sources.txt" || (echo "  FAIL: the libxmp source is missing"; exit 1) && \
+	test -f "$$verdir/share/aether/contrib/xmp/libxmp/src/player.c" || (echo "  FAIL: libxmp's sources were trimmed from the archive"; exit 1) && \
+	test -f "$$verdir/share/aether/contrib/xmp/libxmp/COPYING" || (echo "  FAIL: libxmp's licence is missing"; exit 1) && \
+	test -f "$$verdir/share/aether/contrib/xmp/NOTICE" || (echo "  FAIL: contrib/xmp/NOTICE is missing"; exit 1) && \
 	test -s "$$verdir/share/aether/MANIFEST" || (echo "  FAIL: share/aether/MANIFEST missing; ae cannot build from source without it"; exit 1) && \
 	shipped_specs=$$(find "$$verdir/share/aether" -type f -name 'test_*.ae' | head -5) && \
 	{ test -z "$$shipped_specs" || (echo "  FAIL: co-located specs shipped in the archive (#1584):"; echo "$$shipped_specs" | sed 's/^/        /'; exit 1); } && \
@@ -2985,6 +3005,7 @@ install: $(VERSION_HEADER) release-build ae stdlib
 # Modules covered (v1):
 #   - sqlite                    (-lsqlite3)
 #   - avcodec                   (FFmpeg's decode libraries)
+#   - xmp                       (libxmp: the pinned source, else -lxmp)
 #   - host/stunt                (the test double; dlopens libstunt)
 #   - host/aether               (fork+exec sandboxed child via LD_PRELOAD;
 #                                libc + in-tree sandbox runtime only)
@@ -3201,6 +3222,7 @@ help:
 	@echo "  make check-raw-calls     - No file calls or re-declares a raw C binding another module declares"
 	@echo "  make check-warnings      - Every .ae file under std and contrib type-checks without a warning"
 	@echo "  make check-examples      - Every example builds clean and prints the output it says it prints"
+	@echo "  make check-emitted-c     - The stdlib's and examples' generated C is the same from any directory and for every target"
 	@echo "  make check-contrib-modules - Type-check every non-host contrib module"
 	@echo "  make conformance-x509 - x509-limbo and bettertls against tls13_cert (fetched, pinned)"
 	@echo "  make conformance-bogo - BoringSSL BoGo against the pure TLS stack (needs Go 1.27; not in CI)"
@@ -3405,6 +3427,7 @@ ci: clean
 	@echo ""
 	@echo "[6/11] Checking examples..."
 	@$(CI_STAGE) 900 check-examples $(MAKE) check-examples
+	@$(CI_STAGE) 600 check-emitted-c $(MAKE) check-emitted-c
 	@echo ""
 	@echo "[7/11] Install smoke test..."
 	@$(CI_STAGE) 900 test-install $(MAKE) test-install
@@ -3482,7 +3505,11 @@ check-extern-widths: compiler ae stdlib
 	@./$(EXTERN_WIDTHS_CHECKER) --root tests/extern_widths/fixture --expect 13 tests/extern_widths/fixture \
 	    > $(BUILD_DIR)/extern_widths/self_test.log 2>&1 || \
 	    { cat $(BUILD_DIR)/extern_widths/self_test.log; exit 1; }
-	@./$(EXTERN_WIDTHS_CHECKER) --exclude tests/extern_widths/fixture $(EXTERN_WIDTHS_DIRS)
+	@# contrib/xmp/libxmp is libxmp's fetched release source, which no
+	@# extern binds (contrib/xmp/aether_xmp.c does). Read as text it seems to
+	@# define stb_vorbis_* twice, but its vorbis.h renames those to
+	@# libxmp_vorbis_*, and its tempfile.h its mkstemp to libxmp_mkstemp.
+	@./$(EXTERN_WIDTHS_CHECKER) --exclude tests/extern_widths/fixture --exclude contrib/xmp/libxmp $(EXTERN_WIDTHS_DIRS)
 
 # -----------------------------------------------------------------
 # Raw calls (#3107): a std module binds C through `*_raw` externs and
@@ -3552,6 +3579,19 @@ check-examples: compiler ae stdlib
 	    { cat $(BUILD_DIR)/examples_check/self_test.log; exit 1; }
 	@PATH="$$(pwd)/$(BUILD_DIR):$$PATH" ./$(EXAMPLES_CHECKER) --ae ./$(BUILD_DIR)/ae$(EXE_EXT) \
 	    --timeout $(EXAMPLES_TIMEOUT) --jobs $(NPROC) examples
+
+# The C aetherc emits follows from the source alone (#3890): the stdlib (as one
+# package library) and every example give byte-identical C from another
+# directory under --file-prefix-map, and for every release target. That is
+# what lets a mirror of each release's generated C be regenerated and
+# compared by anyone. The C is target-independent, so the Windows legs, where
+# MSYS rewrites the map's path arguments, leave it to the Linux and macOS ones.
+.PHONY: check-emitted-c
+check-emitted-c: compiler
+	@case "$$(uname -s)" in \
+	    MINGW*|MSYS*|CYGWIN*) echo "  [SKIP] check-emitted-c: checked on the Linux and macOS legs" ;; \
+	    *) sh scripts/check-emitted-c.sh ./$(BUILD_DIR)/aetherc$(EXE_EXT) ;; \
+	esac
 
 # The C a program gets when the C compiler is not GCC-compatible
 # (AETHER_GCC_COMPAT 0, which is what MSVC compiles): strict C11 under gcc,

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "slice_escape.h"
+#include "typechecker.h"
 #include "../aether_error.h"
 #include "../aether_strmap.h"
 
@@ -14,7 +15,26 @@
 typedef struct {
     StrMap globals;   /* module-level `var` names */
     int errors;
+    ASTNode* program;
+    const char* origin; /* the module the definition being walked was merged
+                         * from, NULL for the program's own */
+    /* The slice parameters whose callee keeps what it is given past the
+     * call: one stored into a global, a field it does not own, or passed on
+     * to a parameter that keeps it (kept_params). */
+    ASTNode** kept;
+    int nkept, capkept;
+    int probe;        /* walking for kept_params: an escape is counted, not reported */
+    int probe_hits;
 } Esc;
+
+/* Is `name`, bare, a module-level `var` where the walk stands? The
+ * program's own vars are not in a module's scope: a function merged from a
+ * module binds its own local of that name (as codegen and slice_own have
+ * it). */
+static int is_global(const Esc* esc, const char* name) {
+    ASTNode* d = (ASTNode*)strmap_get(&esc->globals, name);
+    return d && !(esc->origin && !d->origin_module);
+}
 
 /* What holds a view of the frame's storage at one point of the function:
  * a set of paths, `v` for a local as a whole or `h.data` for a field of a
@@ -144,7 +164,7 @@ static int node_column(ASTNode* n) {
  * its own with a written type (a bare binding of a global's name is a store
  * to the global, #701). */
 static int writes_global(Esc* esc, Frame* f, ASTNode* decl) {
-    return decl->value && decl->type_inferred && strmap_has(&esc->globals, decl->value) &&
+    return decl->value && decl->type_inferred && is_global(esc, decl->value) &&
            !strmap_has(&f->typed, decl->value) && !strmap_has(&f->params, decl->value);
 }
 
@@ -249,6 +269,11 @@ static int g_with_outer = 0;
 /* Set by frame_view_store: the value it judged is a view of an enclosing
  * frame's storage only, not of the closure's own. */
 static int g_store_outer_only = 0;
+/* Set while kept_params walks a function with a slice parameter taken for
+ * a view: the parameter, or a sub-slice of it, views the caller's storage,
+ * an element read out of it does not (a closure or a row it holds is a
+ * value of its own, copied as it is read). */
+static int g_probe_param = 0;
 
 /* Is `name` the closure frame's own: a parameter or a name it declares with
  * a written type? A bare binding of a name the enclosing frame has is a
@@ -429,6 +454,7 @@ static int frame_view(Frame* f, const Views* v, ASTNode* e) {
             /* A field or an element is a view only when it can hold one:
              * an int read out of a slice views nothing. */
             if (!may_hold_view(e->node_type)) return 0;
+            if (g_probe_param && e->type == AST_ARRAY_ACCESS) return 0;
             const char* path = NULL;
             int whole;
             return value_path(e, &path, &whole) && holds_view(f, v, path);
@@ -541,11 +567,19 @@ static void report(Esc* esc, Frame* f, ASTNode* at, const char* message) {
     esc->errors++;
 }
 
-typedef enum { LEAVES_BY_RETURN, LEAVES_TO_GLOBAL, LEAVES_TO_FIELD, LEAVES_TO_OUTER } Leaves;
+typedef enum {
+    LEAVES_BY_RETURN, LEAVES_TO_GLOBAL, LEAVES_TO_FIELD, LEAVES_TO_OUTER, LEAVES_TO_CALL
+} Leaves;
 
 /* `value`, a view of the frame's storage, leaves the frame. `target` names
  * the global or the variable whose field takes it. */
 static void report_escape(Esc* esc, Frame* f, ASTNode* value, Leaves how, const char* target) {
+    /* Learning which parameters a function keeps: what is returned is
+     * the caller's to judge (a call's result is taken to hold none). */
+    if (esc->probe) {
+        if (how != LEAVES_BY_RETURN) esc->probe_hits++;
+        return;
+    }
     /* Room for the longest message whole: up to three frame names
      * (Frame.shown, 160 each) and the description (what, 200) beside the
      * text, so no message is cut short (and gcc's -Wformat-truncation,
@@ -580,6 +614,14 @@ static void report_escape(Esc* esc, Frame* f, ASTNode* value, Leaves how, const 
                      target, o ? o->shown : "the frame it is written in", what, target);
             break;
         }
+        case LEAVES_TO_CALL:
+            msg = aether_internf(
+                     "%s gives `%s` a slice of its own storage (%s), and `%s` keeps it past the "
+                     "call (it stores what it is given where that outlives the call, or hands it "
+                     "to a function that does): the storage ends when %s returns, so what it "
+                     "keeps would view memory that is gone",
+                     f->shown, target ? target : "?", what, target ? target : "?", f->shown);
+            break;
         case LEAVES_BY_RETURN:
             msg = aether_internf(
                      "%s returns a slice of its own storage (%s): the storage ends when %s "
@@ -1386,6 +1428,54 @@ static void flow_loop(Esc* esc, Frame* f, ASTNode* n, Views* v, int rep) {
     f->memo = m;
 }
 
+/* Is the slice parameter `p` one its function keeps past the call? */
+static int is_kept(const Esc* esc, const ASTNode* p) {
+    for (int i = 0; i < esc->nkept; i++)
+        if (esc->kept[i] == p) return 1;
+    return 0;
+}
+
+/* A call's arguments that fill a parameter the callee keeps past the call
+ * (kept_params found it stores what it is given where that outlives the
+ * call) leave the frame with the callee: a slice of the frame's storage
+ * among them would be kept past the storage's end. By what the callee does,
+ * not by `@keep`, which says it may take the reference over (free it, grow
+ * it): given a view, that is a named panic at run time, as it is meant to
+ * be. */
+static void flow_call_keeps(Esc* esc, Frame* f, ASTNode* n, Views* v) {
+    for (int i = 0; i < n->child_count; i++) {
+        ASTNode* p = tc_call_aether_param(esc->program, n, i, NULL);
+        if (!p || !type_is_slice(p->node_type) || !is_kept(esc, p)) continue;
+        if (frame_view(f, v, n->children[i]))
+            report_escape(esc, f, n->children[i], LEAVES_TO_CALL, n->value);
+    }
+}
+
+/* `xs.push(v)` stores `v` into a new element of the slice `xs` names: a
+ * local's slice holds it from here, as a store into an element does; a
+ * module-level `var`'s, a parameter's or one reached through a field is
+ * storage that outlives the frame. */
+static void flow_push(Esc* esc, Frame* f, ASTNode* n, Views* v, int rep) {
+    ASTNode* value = n->children[1];
+    const char* path = NULL;
+    int element = 0;
+    ASTNode* root = value_path(n->children[0], &path, &element);
+    if (root && root == n->children[0] && strmap_has(&f->locals, root->value) &&
+        !strmap_has(&f->params, root->value)) {
+        bind_path(f, v, path, 1, value);
+        return;
+    }
+    if (root && root_is_frame_value(f, root)) {
+        bind_path(f, v, path, 1, value);
+        return;
+    }
+    if (!rep || !frame_view_store(f, v, value)) return;
+    if (root && root == n->children[0] && is_global(esc, root->value))
+        report_escape(esc, f, value, LEAVES_TO_GLOBAL, root->value);
+    else
+        report_escape(esc, f, value, LEAVES_TO_FIELD, root ? root->value : NULL);
+}
+
 static void flow(Esc* esc, Frame* f, ASTNode* n, Views* v, int rep) {
     if (!n) return;
     if (n->type == AST_CLOSURE && ast_is_own_function(n)) {
@@ -1476,6 +1566,11 @@ static void flow(Esc* esc, Frame* f, ASTNode* n, Views* v, int rep) {
             /* The arguments run first, then the callee: a closure the frame
              * binds re-binds what it does for sure (#2837). */
             flow_children(esc, f, n, v, rep, 0);
+            if (n->value && strcmp(n->value, "__slice_push") == 0 && n->child_count == 2) {
+                flow_push(esc, f, n, v, rep);
+                return;
+            }
+            if (rep) flow_call_keeps(esc, f, n, v);
             closure_call_rebinds(f, v, n);
             return;
         case AST_RETURN_STATEMENT:
@@ -1516,7 +1611,7 @@ static void flow(Esc* esc, Frame* f, ASTNode* n, Views* v, int rep) {
                 bind_path(f, v, left->value, 0, value);
             else if (rep && outer_name(f, left->value) && frame_view(f, v, value))
                 report_escape(esc, f, value, LEAVES_TO_OUTER, left->value);
-            else if (rep && strmap_has(&esc->globals, left->value) &&
+            else if (rep && is_global(esc, left->value) &&
                      frame_view_store(f, v, value))
                 report_escape(esc, f, value, LEAVES_TO_GLOBAL, left->value);
             return;
@@ -1563,10 +1658,62 @@ static void check_frame(Esc* esc, ASTNode* owner, Frame* parent) {
     frame_free(&f);
 }
 
+/* The slice parameters each function keeps past its call: walked as if
+ * each were a view of the frame's own storage, one at a time, it is kept
+ * when that view leaves the frame (into a global, a field the function does
+ * not own, or a parameter another function keeps), returning it aside. To a
+ * fixed point, as a parameter passed on to a kept one is kept. */
+static int is_function_def(ASTNode* d) {
+    return d && (d->type == AST_FUNCTION_DEFINITION || d->type == AST_BUILDER_FUNCTION);
+}
+
+static void kept_params(Esc* esc, ASTNode* program) {
+    for (int round = 0, changed = 1; changed && round < 64; round++) {
+        changed = 0;
+        for (int i = 0; i < program->child_count; i++) {
+            ASTNode* d = unwrap_export(program->children[i]);
+            if (!is_function_def(d)) continue;
+            ASTNode* body = frame_body(d);
+            if (!body) continue;
+            esc->origin = d->origin_module;
+            for (int c = 0; c < d->child_count; c++) {
+                ASTNode* p = d->children[c];
+                if (!p || p == body || !p->value || !type_is_slice(p->node_type) ||
+                    (p->type != AST_PATTERN_VARIABLE && p->type != AST_VARIABLE_DECLARATION) ||
+                    is_kept(esc, p))
+                    continue;
+                Frame f;
+                frame_init(esc, &f, d, NULL);
+                Views v;
+                strmap_init(&v);
+                views_set(&v, p->value);
+                esc->probe = 1;
+                esc->probe_hits = 0;
+                g_probe_param = 1;
+                flow(esc, &f, body, &v, 1);
+                g_probe_param = 0;
+                esc->probe = 0;
+                strmap_free(&v);
+                frame_free(&f);
+                if (!esc->probe_hits) continue;
+                if (esc->nkept == esc->capkept) {
+                    esc->capkept = esc->capkept ? esc->capkept * 2 : 16;
+                    esc->kept = (ASTNode**)aether_xrealloc(esc->kept,
+                                                           sizeof(ASTNode*) * esc->capkept);
+                }
+                esc->kept[esc->nkept++] = p;
+                changed = 1;
+            }
+        }
+    }
+    esc->origin = NULL;
+}
+
 int check_slice_escapes(ASTNode* program) {
     if (!program) return 0;
     Esc esc;
     memset(&esc, 0, sizeof(esc));
+    esc.program = program;
     strmap_init(&esc.globals);
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* d = unwrap_export(program->children[i]);
@@ -1574,13 +1721,17 @@ int check_slice_escapes(ASTNode* program) {
             strcmp(d->annotation, "global_var") == 0)
             strmap_put(&esc.globals, d->value, d);
     }
+    kept_params(&esc, program);
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* d = unwrap_export(program->children[i]);
         if (!d) continue;
+        esc.origin = d->origin_module;
         if (d->type == AST_FUNCTION_DEFINITION || d->type == AST_BUILDER_FUNCTION ||
             d->type == AST_MAIN_FUNCTION)
             check_frame(&esc, d, NULL);
     }
+    esc.origin = NULL;
+    free(esc.kept);
     strmap_free(&esc.globals);
     return esc.errors;
 }

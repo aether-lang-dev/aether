@@ -14,6 +14,302 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.954.0]
+
+### Fixed
+
+- **A module's local slice no longer lands on the program's `var` of the
+  same name.** In a function merged from a module (a glob import as much as
+  a named one), `out = make([]int, 0)` was taken by the slice-ownership pass
+  for a store to the importing program's `var out: int[]`: it released what
+  the program's var held and the program crashed. A closure's body, emitted
+  after every function, read the name as the program's too, and pushed onto
+  its slice. Both now follow the rule codegen already kept for a function's
+  own body: the program's globals are not in a module's scope.
+
+- **An array pushed onto a slice of slices builds, and a slice of a
+  function's storage handed to a function that keeps it is refused.**
+  `rows.push([1.0, 2.0])` on a `float[][]` (or of an array bound to a name)
+  emitted C's `{1.0, 2.0}` where a slice was wanted, and did not compile;
+  the array is now a slice of it, as in any slice slot. And E0900 now sees
+  the views that left a frame through a push onto a module-level slice, a
+  push through a pointer, and a call to a function that stores its slice
+  parameter where it outlives the call (or hands it to one that does):
+  `keep([1, 2, 3])` with `keep(xs: long[]) { kept.push(xs) }` read its rows
+  back as stack addresses once the caller returned. The check also no
+  longer takes a module function's local for the importing program's
+  `var` of the same name.
+
+- **A module-level `var` or `const` named like a C library function
+  builds.** `var index = 3` was emitted as `static int index`, beside
+  <strings.h>'s `index()`, and the C compile failed ("redefinition of
+  'index' as different kind of symbol"); `var clock`, `var remove` and
+  `const abs` the same. The program's own globals on the C library list
+  are given C names of their own (`ae_index`), as its functions of those
+  names already were.
+
+## [0.953.0]
+
+### Added
+
+- **Each release's emitted C is published to
+  [aether-lang-dev/aether-emitted-c](https://github.com/aether-lang-dev/aether-emitted-c)**
+  (#3890), for review and analysis by people who know C but not Aether.
+  - **`scripts/emit-c-corpus.sh`** builds what a mirror tag holds, in a
+    checkout of the release's tag with that release's `aetherc`:
+    - the stdlib as C, with its header and catalog;
+    - every example's C;
+    - the sources the `#line` directives name;
+    - `PROVENANCE`, recording the source commit, the compiler's sha256, the
+      commands, and how to compile the C.
+
+    Anyone can run it and compare their tree with the mirror's.
+  - **`.github/workflows/emitted-c-mirror.yml`** publishes it after each
+    release, and can be run by hand for an older tag. It verifies the
+    release's `aetherc`, builds the corpus twice from two directories, and
+    publishes only if the trees are identical and the C compiles. It never
+    rewrites a tag. Until the mirror's credential (a GitHub App) is
+    configured, it builds and checks the corpus and skips only the push.
+
+### Fixed
+
+- **`scripts/verify-release-asset.sh` refuses a gh too old to check a
+  release, and says so.** It needs gh 2.74.0, the first that reports an
+  asset's sha256 digest. With an older one, such as Debian's 2.23, the
+  digest came back empty and the script said the release "lists no" asset,
+  blaming the release for the tool. It now names gh's version and the floor
+  before checking anything. `docs/release-signing.md` gives the same minimum
+  for verifying by hand, where it was missing.
+
+## [0.952.0]
+
+### Added
+
+- **The C `aetherc` emits now depends only on the source, not on where it
+  was compiled or for which target** (#3890), so a mirror of each release's
+  generated C can be regenerated and compared by anyone:
+  - **`--file-prefix-map=OLD=NEW`** works like gcc's. A source path starting
+    with OLD is written with NEW in its place, everywhere the C carries one:
+    `#line`, `__FILE__`, bounds-check messages, the `aether-include` and
+    `aether-source` header lines, and the `--emit=lib` describe tables and
+    JSON catalog. A program compiled by absolute path from another
+    directory, against a stdlib installed elsewhere, gives byte-identical C.
+  - **String literals are named by a hash of their content**
+    (`_ae_slit_31c5f470214e1c5a`) instead of their position (`_ae_slit_165`).
+    Adding one literal no longer renames every later one. A one-line change
+    to a test program used to change 63 lines of its C and now changes 1.
+  - **`path.list_separator()` / `fs.path_list_separator()`** return the
+    separator between entries of a PATH-style list: `":"` on POSIX, `";"` on
+    Windows. `tls13_client` now splits `SSL_CERT_DIR` with it instead of a
+    `when target.os`. That was the only place shipped code made the
+    generated C differ by target, and with it gone the stdlib's C is the same
+    for all eight release targets. Before, the Linux and Windows C of the
+    whole stdlib differed by 2,718 lines.
+  - **`make check-emitted-c`**, a new stage of `make ci`, holds both
+    properties. It compiles the whole stdlib as one package library
+    (`--emit=csrc --lib-package=std`: 10 MB of C that compiles with `-Wall`
+    and links) and every example, from a second directory and for every
+    target, and fails on any byte difference.
+
+## [0.951.0]
+
+### Added
+
+- **contrib.xmp: interpolation and stereo separation.** Every player had
+  libxmp's defaults (linear interpolation, full stereo separation) with no
+  way to change them. `xmp.set_interpolation(p, mode)` takes
+  `xmp.INTERP_NEAREST`, `xmp.INTERP_LINEAR` or `xmp.INTERP_SPLINE`, and
+  `xmp.set_stereo(p, percent)` takes a separation from 0 (mono) to 100;
+  `xmp.interpolation(p)` and `xmp.stereo(p)` read them back. libxmp accepts
+  both only while a player is playing and resets them at every start, so
+  the player keeps them and applies them again after each `start` (and so
+  `sound` and `stream_open`); they may be set before `start` and survive
+  seeking.
+
+## [0.950.0]
+
+### Fixed
+
+- **The FreeBSD release links OpenSSL and zlib.** The FreeBSD binary is
+  cross-built on Linux, and that build turned every optional library off
+  because the host's pkg-config answers for the wrong system, OpenSSL and
+  zlib included. So every FreeBSD release up to 0.949.0 shipped `std.zlib`
+  as its stub (`zlib.available()` was 0, gzip refused, and anything decoding
+  a gzipped HTTP body reported zlib unavailable) and had no OpenSSL: an
+  `https://` request worked only through the pure-Aether TLS 1.3 client, set
+  as the backend by hand, TLS 1.2 peers could not be reached, and a program
+  linking `-lssl -lcrypto` itself did not link. Both are part of FreeBSD's
+  base system, so the cross build now links the base sysroot's
+  `-lssl -lcrypto -lz`, as a FreeBSD build from source always has, and the
+  release and pull-request FreeBSD legs fail if the archive is built without
+  them (`scripts/check_base_libs.sh`). The pure-Aether TLS client and server
+  are unchanged.
+
+## [0.949.0]
+
+### Added
+
+- **`std.ipc` shared buffers: memory two processes map, passed as a
+  descriptor.** `ipc.shared_buffer(size)` makes a zeroed buffer and holds its
+  close-on-exec descriptor (`shared_buffer_fd`) to pass with `ipc.send_fd`;
+  the receiver maps it with `shared_buffer_map(fd, size)` (or
+  `shared_buffer_map_readonly`), the size checked against the descriptor, and
+  both sides read and write it through a bounded `byte[]`
+  (`shared_buffer_view`, `shared_buffer_read_view`) while the channel carries
+  only short messages. Each buffer is its own handle, freed with
+  `shared_buffer_free`. Linux and FreeBSD make a memfd whose size is sealed,
+  so no holder can shrink it under another's mapping; macOS and the other
+  BSDs an `shm_open` object unlinked at once. No sandbox grant is needed: a
+  child under `sandbox.spawn_socket` with none maps and makes buffers.
+  Windows reports it unsupported, as it does descriptor passing.
+
+### Fixed
+
+- **`-> f32! { ... }` declares a fallible function, as `-> float! { ... }`
+  does.** A result type whose payload is a scalar spelt as a name (`f32`,
+  `int64`, `uint8`, `uint16`, `uint32`, `size_t`, `int32_t`, `longdouble`)
+  or a struct (`-> Point! { ... }`) was read as the start of an expression
+  body, so the `{` after it was a top-level parse error. Only the type
+  keywords (`int`, `float`, `byte`, ...) worked.
+
+- **A program that ends right after a `worker.run_detached` job finishes no
+  longer exits while that job's thread is still exiting.** The thread was
+  detached at launch, and its job counted as done (`worker.pending()` back
+  to 0) before the thread had freed the job, woken waiters and returned, so
+  `main` could return into process exit with the thread half way out. Wine
+  crashed on that overlap, about once in a thousand runs. Threads std.worker
+  starts outside the pool (`run_detached`, and `run` when the pool cannot
+  start) are now joined once their job is done: at the next launch, and at
+  exit. A job still running at exit is left to end with the process, as
+  before.
+
+- **`string.to_double_raw` is back, as `to_float_raw` under its old name.**
+  0.948.0 made `to_float` the correctly rounded 64-bit parse and kept
+  `to_double`, `try_double` and `get_double` for the code still calling
+  them, but removed `to_double_raw`, so a program calling it failed to
+  link (`_string_to_double_raw` undefined). It fills the same 8-byte
+  `float` slot as `to_float_raw` and returns the same 1 or 0. Like the
+  other old names, it is to be deleted once nothing calls it; new code
+  uses `to_float_raw`.
+
+## [0.948.0]
+
+### Added
+
+- **`contrib.xmp`: a tracker-module player for std.audio.** `import
+  contrib.xmp` loads MOD, S3M, XM, IT, MED and the other formats libxmp
+  reads (full libxmp: every loader, ProWizard and the depackers), from bytes
+  or a path, reports the title, format, channels, patterns, orders and
+  duration, and renders interleaved 16-bit stereo PCM with seeking, order
+  jumps and looping. `xmp.sound` renders a whole module into a std.audio
+  source (`load_pcm`); `xmp.stream_open` and `xmp.pump` feed a std.audio
+  stream source block by block. std.audio stays the only audio output. Each
+  player carries its own libxmp context, and nothing in the module runs on a
+  thread of its own. libxmp 4.7.4 is pinned by URL and SHA-256 in
+  `contrib/xmp/libxmp.lock` and fetched by `scripts/fetch-libxmp.sh`, never
+  committed; `make contrib` compiles it from the source list libxmp's
+  Makefile.vc builds into `build/contrib/libxmp.a`, `ae build --target`
+  compiles it for the target, a binary release ships the source (with
+  libxmp's MIT licence, and `contrib/xmp/NOTICE`) and the archives, and the
+  system libxmp is the fallback when the source cannot be fetched.
+
+### Changed
+
+- **`string.to_float` parses to 64 bits, correctly rounded; `to_double`
+  stays for now as the same function, slated for deletion.** Aether's `float`
+  is 64-bit (C `double`), but `to_float` parsed with `strtof` and widened the
+  32-bit result, so it returned about seven significant digits dressed as a
+  double: `to_float("0.1")` gave 0.10000000149011612 and
+  `to_float("16777217")` gave 16777216. It now parses with `strtod`,
+  correctly rounded to binary64, with the syntax `to_double` accepted
+  (hexadecimal constants, `inf`/`nan` spellings, the same errors), and
+  `from_double`'s text reads back to the same bits; `string_to_float_raw` now
+  writes a `double`. `to_double` (and the externs `string_try_double` /
+  `string_get_double`) now call the same parse; they are kept until nothing
+  in the aether-lang-dev org's repos or in friends-and-family repos uses
+  them, then deleted, so move callers to `to_float`. The extern
+  `string_to_double_raw` is removed. The new
+  `string.to_f32(s) -> (f32, string)` is the 32-bit parse: `strtof`, rounded
+  once, returning a real `f32`, with the f32 range's overflow an error
+  (externs `string_to_f32_raw`, `string_try_f32`, `string_get_f32`).
+
+## [0.947.0]
+
+### Fixed
+
+- **A call that returns several values, passed where a parameter takes one,
+  is the checker's error.** `takes(list.get(xs, 0))` or
+  `spec.expect_str(pair())`, with the multi-value call written straight into
+  the argument, passed `ae check` and failed in the C compiler ("passing
+  '_tuple_ptr_string' to parameter of incompatible type 'const char *'").
+  The same mistake through a name bound to the tuple was already refused; the
+  call form, including a UFCS receiver (`pair().takes()`), now is too (E0200),
+  naming the call and the fix: destructure it first.
+
+- **A multi-value `return` with a different count than the function's result
+  is the checker's error.** A function whose first `return` gives one value
+  and a later one two (`return 0` ... `return v, 1`), or two and then three,
+  or three and then two, was let through and lowered to the first
+  `return`'s shape: a tuple returned into an int result reached the C
+  compiler, a longer tuple silently lost its extra values (a C "excess
+  elements" warning only), and a shorter one left the rest zero. Each is now
+  E0200 at the `return`, naming the result type and how many values the
+  `return` gives; the same for a written result type (`-> (int, string)`
+  returning three values).
+
+- **`os.which` and `os.getcwd` are checked against the sandbox.** `os.which`
+  checked only `env PATH` and then looked at every candidate on it
+  unchecked, so a sandboxed caller with no file-system grant could learn
+  where any program was installed; `os.getcwd` checked nothing. Each
+  candidate `os.which` looks at is now an `fs_read` of its path (a refused
+  one reads as absent and the search goes on), and `os.getcwd` needs
+  `fs_read` on the working directory (refused, it gives ""), as
+  `fs.exists` and `fs.realpath` do. A sandbox that runs a program found
+  with `os.which` now grants `fs_read` on its directory as well.
+
+## [0.946.0]
+
+### Added
+
+- **`tcp.close_reset(sock)` closes a connection with a reset on every
+  platform.** Closing a socket with bytes unread resets the connection on
+  Linux, macOS and Windows, but FreeBSD ends it with an orderly FIN, so a
+  peer written to fail a connection the hard way could not do it there:
+  the reverse proxy's reset test saw a bare close on FreeBSD and its 502 did
+  not name the reset. `close_reset` sets `SO_LINGER` with a zero timeout and
+  closes, so the peer's next read or write fails with "connection reset"
+  wherever it runs.
+
+### Fixed
+
+- **A trailing block on a discarded call runs.** `_ = f() { ... }` emitted
+  the call alone and dropped its block without a word, while the same call
+  bound to a name ran the block with the value as its context. The discard
+  now runs the block the same way, then throws the value away, freeing a
+  fresh string.
+
+- **A module reached only through selective imports keeps its `@extern`s,
+  fault sets, messages and actors.** With `import std.math (math_sin)` and
+  `import a (sq)` in one module, `a`'s own `math.sqrt(x)` failed with E0301
+  "Undefined function"; a fault the module returned was E0300 "Undefined
+  variable", and an actor it spawned "Undefined function 'spawn_X'". A
+  module the program reaches only through other modules' imports is merged
+  by the transitive pass, which kept its own copy of the merge with only
+  functions, constants and types in it. A bare import anywhere on the path
+  merged the module directly and hid the gap. 0.944.0 made std.math's
+  `sqrt`, `floor`, `ceil`, `round`, `abs`, `min`, `max` and `clamp`
+  `@extern`s, which is what exposed it. Both passes now merge a module
+  through one function.
+
+- **A local lasts to the end of its function, and the checker says so
+  (#3872).** A local first bound in a loop or `if` body hid the function of
+  its name to the end of the function in the generated C, but the checker
+  let a call of the function after that body through, and it failed in the
+  C compiler on an undeclared `ae_local_<name>`. Such a call is now E0301,
+  as one after a binding in the function's own body was. A closure's own
+  local no longer hides the function after the closure: codegen renamed the
+  call there too, the same C failure.
+
 ## [0.945.0]
 
 ### Fixed

@@ -718,6 +718,7 @@ CodeGenerator* create_code_generator(FILE* output) {
     gen->opt_type_capacity = 0;
     gen->static_str_bytes = NULL;     // #2520
     gen->static_str_lens = NULL;
+    gen->static_str_names = NULL;     // #3890
     gen->static_str_count = 0;
     gen->static_str_capacity = 0;
     gen->static_str_used = NULL;
@@ -944,9 +945,14 @@ void code_generator_release(CodeGenerator* gen) {
         gen->opt_type_count = 0;
         gen->opt_type_capacity = 0;
         own_reset();   /* #2921 */
-        for (int i = 0; i < gen->static_str_count; i++) free(gen->static_str_bytes[i]);   /* #2520 */
+        for (int i = 0; i < gen->static_str_count; i++) {   /* #2520 */
+            free(gen->static_str_bytes[i]);
+            free(gen->static_str_names[i]);   /* #3890 */
+        }
         free(gen->static_str_bytes);
         free(gen->static_str_lens);
+        free(gen->static_str_names);
+        gen->static_str_names = NULL;
         free(gen->static_str_used);
         gen->static_str_used = NULL;
         gen->static_str_bytes = NULL;
@@ -2552,6 +2558,47 @@ void print_line(CodeGenerator* gen, const char* format, ...) {
     fprintf(gen->output, "\n");
 }
 
+/* #3890: --file-prefix-map=OLD=NEW, the same idea as gcc's: a source path
+ * that starts with OLD is written into the generated C with NEW in its
+ * place. Paths reach the C as given (`#line`, `__FILE__`, a bounds check's
+ * file, the --emit=lib describe tables), and an imported stdlib module's
+ * path is wherever it was installed, so the same program compiled from two
+ * directories, or against two install prefixes, gave two different C files.
+ * Only what is written into the output is mapped; the compiler's own
+ * diagnostics and its file lookups keep the real path. When more than one
+ * OLD matches, the last one given wins, as with gcc. OLD matches whole
+ * leading characters, so map "/src/x/" rather than "/src/x" to keep
+ * "/src/xy" out. */
+#define AE_PREFIX_MAP_MAX 16
+static const char* g_prefix_old[AE_PREFIX_MAP_MAX];
+static const char* g_prefix_new[AE_PREFIX_MAP_MAX];
+static int g_prefix_count = 0;
+
+int codegen_add_file_prefix_map(const char* spec) {
+    const char* eq = spec ? strchr(spec, '=') : NULL;
+    if (!eq || eq == spec || g_prefix_count >= AE_PREFIX_MAP_MAX) return 0;
+    size_t n = (size_t)(eq - spec);
+    char* old = (char*)aether_xrealloc(NULL, n + 1);
+    memcpy(old, spec, n);
+    old[n] = '\0';
+    g_prefix_old[g_prefix_count] = old;
+    g_prefix_new[g_prefix_count] = eq + 1;
+    g_prefix_count++;
+    return 1;
+}
+
+const char* codegen_output_path(const char* path) {
+    if (!path || g_prefix_count == 0) return path;
+    for (int i = g_prefix_count - 1; i >= 0; i--) {
+        size_t n = strlen(g_prefix_old[i]);
+        if (strncmp(path, g_prefix_old[i], n) == 0) {
+            /* Interned for the rest of the compile, as the AST's paths are. */
+            return cg_internf("%s%s", g_prefix_new[i], path + n);
+        }
+    }
+    return path;
+}
+
 // Emit a `#line N "path"` directive when this node sits on a source
 // line different from the last-emitted directive. Idempotent — back-
 // to-back nodes on the same line trigger no output. NULL nodes,
@@ -2570,7 +2617,7 @@ void codegen_maybe_emit_line(CodeGenerator* gen, const ASTNode* node) {
         return;
     }
     fprintf(gen->output, "#line %d \"", node->line);
-    for (const char* p = node->source_file; *p; p++) {
+    for (const char* p = codegen_output_path(node->source_file); *p; p++) {
         if (*p == '\\' || *p == '"') fputc('\\', gen->output);
         fputc(*p, gen->output);
     }
@@ -4863,7 +4910,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         emit_lib_metadata_signature_for(gen, gen->output, fn);
         fprintf(gen->output, "\", ");
         emit_lib_metadata_c_string_literal(gen->output,
-            fn->source_file ? fn->source_file : "");
+            fn->source_file ? codegen_output_path(fn->source_file) : "");
         fprintf(gen->output, ", %d },\n", fn->line);
     }
     fprintf(gen->output, "};\n\n");
@@ -5079,7 +5126,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
                 fputs("NULL", gen->output);
             }
             fprintf(gen->output, ", ");
-            emit_lib_metadata_c_string_literal(gen->output, rec_src[r]);
+            emit_lib_metadata_c_string_literal(gen->output, codegen_output_path(rec_src[r]));
             fprintf(gen->output, ", %d },\n", rec_line[r]);
         }
         fprintf(gen->output, "};\n\n");
@@ -5150,7 +5197,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
                 sd->annotation ? sd->annotation : "");
             fprintf(gen->output, ", %d, _aether_lib_fields_%d, ", nf, i);
             emit_lib_metadata_c_string_literal(gen->output,
-                sd->source_file ? sd->source_file : "");
+                sd->source_file ? codegen_output_path(sd->source_file) : "");
             fprintf(gen->output, ", %d },\n", sd->line);
         }
         fprintf(gen->output, "};\n\n");
@@ -5238,6 +5285,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
             if (consts[i]->source_file) { primary_src = consts[i]->source_file; break; }
         }
     }
+    primary_src = codegen_output_path(primary_src);   /* #3890 */
     fprintf(gen->output,
         "static const struct _AetherLibMeta _aether_lib_meta = {\n");
     /* The schema was the highest feature level present ("1.0" functions,
@@ -5431,7 +5479,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
             if (src_sig_needed && src_sigs[i]) {
                 fputs(", \"source_signature\": ", j); emit_json_string(j, src_sigs[i]);
             }
-            fputs(", \"source_file\": ", j);      emit_json_string(j, fn->source_file ? fn->source_file : "");
+            fputs(", \"source_file\": ", j);      emit_json_string(j, fn->source_file ? codegen_output_path(fn->source_file) : "");
             fprintf(j, ", \"source_line\": %d }", fn->line);
             free(sig);
         }
@@ -5479,7 +5527,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
                 }
             }
             fputs("]", j);
-            fputs(", \"source_file\": ", j);  emit_json_string(j, rec_src[r] ? rec_src[r] : "");
+            fputs(", \"source_file\": ", j);  emit_json_string(j, rec_src[r] ? codegen_output_path(rec_src[r]) : "");
             fprintf(j, ", \"source_line\": %d }", rec_line[r]);
             free(built_sig);
         }
@@ -5528,7 +5576,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
                     fputs(" }", j);
                 }
                 fputs("]", j);
-                fputs(", \"source_file\": ", j);  emit_json_string(j, sd->source_file ? sd->source_file : "");
+                fputs(", \"source_file\": ", j);  emit_json_string(j, sd->source_file ? codegen_output_path(sd->source_file) : "");
                 fprintf(j, ", \"source_line\": %d }", sd->line);
             }
             fputs("\n  ]", j);
@@ -6685,6 +6733,69 @@ static void mangle_keyword_value_idents(ASTNode* program) {
     mangle_value_idents_in(program, program);
 }
 
+/* A module-level `var` or `const` of the program's own is a file-scope C
+ * name, beside the C library's: one spelled like a libc function
+ * (is_c_reserved_word: `index`, `clock`, `remove`) was emitted as `static int
+ * index`, which C refused beside <strings.h>'s index(), so the program did
+ * not build. A module's are prefixed with the module's name when merged; a
+ * function's local of the name is in a scope of its own, and keeps its
+ * spelling. So only the program's own: renamed `ae_<name>` where it is
+ * declared and at every value node of the name in the program's own
+ * definitions, a local of the name included (renamed alike, C's scoping
+ * keeps them apart as before). Fields, struct literals' field names and
+ * calls keep theirs. */
+static void rename_global_value_idents(ASTNode* node, const StrMap* names) {
+    if (!node) return;
+    switch (node->type) {
+        case AST_IDENTIFIER:
+        case AST_VARIABLE_DECLARATION:
+        case AST_PATTERN_VARIABLE:
+        case AST_COMPOUND_ASSIGNMENT:
+        case AST_CLOSURE_PARAM: {
+            const char* to = node->value ? (const char*)strmap_get(names, node->value) : NULL;
+            if (to) {
+                free(node->value);
+                node->value = strdup(to);
+            }
+            break;
+        }
+        default:
+            break;
+    }
+    if (node->type == AST_SUM_TYPE_DEF) return;  // children are type names
+    for (int i = 0; i < node->child_count; i++) rename_global_value_idents(node->children[i], names);
+}
+
+static void mangle_libc_named_globals(ASTNode* program) {
+    StrMap names;
+    strmap_init(&names);
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* d = program->children[i];
+        if (d && d->type == AST_EXPORT_STATEMENT && d->child_count > 0) d = d->children[0];
+        if (!d || d->type != AST_CONST_DECLARATION || !d->value || d->origin_module) continue;
+        if (d->annotation && strcmp(d->annotation, "c_import_const") == 0) continue;
+        if (!is_c_reserved_word(d->value) || strmap_has(&names, d->value)) continue;
+        strmap_put(&names, d->value, prefixed_name("ae_", d->value));
+    }
+    if (strmap_count(&names) > 0) {
+        for (int i = 0; i < program->child_count; i++) {
+            ASTNode* d = program->children[i];
+            if (!d || d->origin_module) continue;
+            if (d->type == AST_EXPORT_STATEMENT && d->child_count > 0 && d->children[0] &&
+                d->children[0]->origin_module)
+                continue;
+            if (d->type == AST_CONST_DECLARATION && d->value && strmap_has(&names, d->value)) {
+                char* to = strdup((const char*)strmap_get(&names, d->value));
+                free(d->value);
+                d->value = to;
+            }
+            rename_global_value_idents(d, &names);
+        }
+    }
+    for (int i = 0; i < strmap_count(&names); i++) free((void*)strmap_value_at(&names, i));
+    strmap_free(&names);
+}
+
 /* #2683: a local's scope starts after its initializer. In
  *
  *     helper = helper() + 1
@@ -6809,10 +6920,22 @@ static void scan_local_shadows(ASTNode* node, LocalShadowScan* s) {
 
 /* Rename `from` to `to` in every value node after the first binding of
  * `from`, and in calls through it. `*active` turns on at that binding,
- * after its initializer. */
+ * after its initializer.
+ *
+ * A closure's own local is its own (#3872): a binding in a closure body
+ * turns the rename on to the end of that closure only, so after it the name
+ * is the function's again, as `ae check` resolves it. A local of the
+ * function bound before the closure is renamed inside it too, captured.
+ * A trailing block runs in line, and its locals are the function's. */
 static void rename_local_after_binding(ASTNode* node, const char* from, const char* to,
                                        int* active) {
     if (!node) return;
+    if (node->type == AST_CLOSURE && !(node->value && strcmp(node->value, "trailing") == 0)) {
+        int inner = *active;
+        for (int i = 0; i < node->child_count; i++)
+            rename_local_after_binding(node->children[i], from, to, &inner);
+        return;
+    }
     for (int i = 0; i < node->child_count; i++)
         rename_local_after_binding(node->children[i], from, to, active);
     if (!node->value || strcmp(node->value, from) != 0) return;
@@ -7781,7 +7904,7 @@ static void emit_c_include_dirs(CodeGenerator* gen, ASTNode* program) {
         }
     }
     for (int i = 0; i < dirs.count; i++)
-        fprintf(gen->output, "// aether-include: %s\n", dirs.items[i]);
+        fprintf(gen->output, "// aether-include: %s\n", codegen_output_path(dirs.items[i]));   /* #3890 */
     cg_strset_free(&dirs);
 }
 
@@ -7803,7 +7926,7 @@ static void emit_source_requirements(CodeGenerator* gen, ASTNode* program) {
         }
     }
     for (int i = 0; i < paths.count; i++)
-        fprintf(gen->output, "// aether-source: %s\n", paths.items[i]);
+        fprintf(gen->output, "// aether-source: %s\n", codegen_output_path(paths.items[i]));   /* #3890 */
     cg_strset_free(&paths);
 }
 
@@ -9702,6 +9825,7 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     // any codegen pass reads their names (must run before escape analysis and
     // emission, which both key off the identifier names).
     mangle_keyword_value_idents(program);
+    mangle_libc_named_globals(program);
     rename_leading_underscore_functions(program);
     rename_extern_colliding_functions(program);
     /* #2683: after the function renames, so a call's name is the one its

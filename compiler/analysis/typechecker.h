@@ -241,6 +241,11 @@ int is_type_compatible(Type* from, Type* to);
 #define TC_ARG_MOVES 1
 int tc_call_arg_effect(ASTNode* program, ASTNode* call, int i, int* into);
 
+/* The parameter of the Aether function a direct `call` names that its
+ * argument `i` fills, or NULL (a call through a value, an extern, a
+ * builtin). `*keep` is set when it is declared `@keep`. */
+ASTNode* tc_call_aether_param(ASTNode* program, ASTNode* call, int i, int* keep);
+
 /* #3142: whether `t` is an owned pointer type (`type T = owned ptr drop f`),
  * and the C function that releases a value of it (NULL when not owned). */
 int tc_type_is_owned(const Type* t);

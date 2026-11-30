@@ -1,0 +1,50 @@
+// Regression: a module-level `var` or `const` of the program's own, named
+// like a C library function, is emitted under another C name. `var index`
+// was emitted as `static int index`, beside <strings.h>'s index(), and the
+// program did not build ("redefinition of 'index' as different kind of
+// symbol"); so was `var clock` beside <time.h>'s clock(). A parameter of
+// the name and a closure that writes the var keep working,
+// and the C library's function, reached through std, is still the library's.
+import std.string
+
+extern exit(code: int)
+
+var index = 3
+var clock: long = 10
+var remove: string[] = []
+const abs = 7
+
+bump() {
+    index = index + 1
+}
+
+count(by: int) -> int {
+    clock += by
+    return clock as int
+}
+
+shadow(index: int) -> int {
+    return index * 2
+}
+
+main() {
+    fails = 0
+    bump()
+    if index != 4 { println("  FAIL index = ${index}"); fails = fails + 1 }
+    if count(5) != 15 { println("  FAIL count(5)"); fails = fails + 1 }
+    f = || { index = index + 10 }
+    f()
+    if index != 14 { println("  FAIL index after the closure = ${index}"); fails = fails + 1 }
+    if shadow(21) != 42 { println("  FAIL shadow(21)"); fails = fails + 1 }
+    if clock != 15 { println("  FAIL clock = ${clock}"); fails = fails + 1 }
+    remove.push("a")
+    remove.push("b")
+    if remove.len != 2 || remove[1] != "b" { println("  FAIL remove"); fails = fails + 1 }
+    if abs != 7 { println("  FAIL abs = ${abs}"); fails = fails + 1 }
+    if string.index_of("hello", "l") != 2 { println("  FAIL string.index_of"); fails = fails + 1 }
+    if fails > 0 {
+        println("FAIL: ${fails} checks failed")
+        exit(1)
+    }
+    println("All PASS")
+}

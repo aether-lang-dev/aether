@@ -239,7 +239,7 @@
     <a href="fs.html" class="module-card">
       <h3>fs</h3>
       <p>std.fs - File System Module Import with: import std.fs Note: fs is otherwise extern-only (no std.string import) to stay a thin syscall layer.</p>
-      <span class="count">176 exports</span>
+      <span class="count">177 exports</span>
     </a>
     <a href="guest.html" class="module-card">
       <h3>guest</h3>
@@ -284,7 +284,7 @@
     <a href="ipc.html" class="module-card">
       <h3>ipc</h3>
       <p>std.ipc — a process's channel to its parent: a report pipe, or a two-way socket that can also pass open file descriptors.</p>
-      <span class="count">40 exports</span>
+      <span class="count">55 exports</span>
     </a>
     <a href="json.html" class="module-card">
       <h3>json</h3>
@@ -389,7 +389,7 @@
     <a href="path.html" class="module-card">
       <h3>path</h3>
       <p>std.path - Path Utilities Pure, lexical path manipulation — no filesystem access, so every function here works on paths that don't exist yet (e.g.</p>
-      <span class="count">10 exports</span>
+      <span class="count">11 exports</span>
     </a>
     <a href="plural.html" class="module-card">
       <h3>plural</h3>
@@ -484,7 +484,7 @@
     <a href="string.html" class="module-card">
       <h3>string</h3>
       <p>std.string - String Module Import with: import std.string Building strings incrementally? Do NOT loop `d = &quot;${d}${piece}&quot;` / `string.concat(d, piece)` — each iteration re-copies the whole prefix, so the loop is O(n²) in total bytes (issue #1346).</p>
-      <span class="count">101 exports</span>
+      <span class="count">105 exports</span>
     </a>
     <a href="supervise.html" class="module-card">
       <h3>supervise</h3>
@@ -504,7 +504,7 @@
     <a href="tcp.html" class="module-card">
       <h3>tcp</h3>
       <p>std.tcp - TCP Socket Operations (alias for std.net) Raw externs end in `_raw` and return NULL/int in C-style.</p>
-      <span class="count">73 exports</span>
+      <span class="count">75 exports</span>
     </a>
     <a href="time.html" class="module-card">
       <h3>time</h3>
@@ -1187,6 +1187,7 @@
       <li class="function-item" data-name="path_extension"><a href="fs.html#path_extension"><span class="fn-name">path_extension</span><span class="fn-module">fs</span></a></li>
       <li class="function-item" data-name="path_is_absolute"><a href="fs.html#path_is_absolute"><span class="fn-name">path_is_absolute</span><span class="fn-module">fs</span></a></li>
       <li class="function-item" data-name="path_separator"><a href="fs.html#path_separator"><span class="fn-name">path_separator</span><span class="fn-module">fs</span></a></li>
+      <li class="function-item" data-name="path_list_separator"><a href="fs.html#path_list_separator"><span class="fn-name">path_list_separator</span><span class="fn-module">fs</span></a></li>
       <li class="function-item" data-name="clean"><a href="fs.html#clean"><span class="fn-name">clean</span><span class="fn-module">fs</span></a></li>
       <li class="function-item" data-name="is_within_base"><a href="fs.html#is_within_base"><span class="fn-name">is_within_base</span><span class="fn-module">fs</span></a></li>
       <li class="function-item" data-name="rel"><a href="fs.html#rel"><span class="fn-name">rel</span><span class="fn-module">fs</span></a></li>
@@ -1639,6 +1640,13 @@
       <li class="function-item" data-name="frame_writer_flush_raw"><a href="ipc.html#frame_writer_flush_raw"><span class="fn-name">frame_writer_flush_raw</span><span class="fn-module">ipc</span></a></li>
       <li class="function-item" data-name="frame_writer_pending_raw"><a href="ipc.html#frame_writer_pending_raw"><span class="fn-name">frame_writer_pending_raw</span><span class="fn-module">ipc</span></a></li>
       <li class="function-item" data-name="frame_writer_free_raw"><a href="ipc.html#frame_writer_free_raw"><span class="fn-name">frame_writer_free_raw</span><span class="fn-module">ipc</span></a></li>
+      <li class="function-item" data-name="shared_buffer_new_raw"><a href="ipc.html#shared_buffer_new_raw"><span class="fn-name">shared_buffer_new_raw</span><span class="fn-module">ipc</span></a></li>
+      <li class="function-item" data-name="shared_buffer_map_raw"><a href="ipc.html#shared_buffer_map_raw"><span class="fn-name">shared_buffer_map_raw</span><span class="fn-module">ipc</span></a></li>
+      <li class="function-item" data-name="shared_buffer_fd_raw"><a href="ipc.html#shared_buffer_fd_raw"><span class="fn-name">shared_buffer_fd_raw</span><span class="fn-module">ipc</span></a></li>
+      <li class="function-item" data-name="shared_buffer_length_raw"><a href="ipc.html#shared_buffer_length_raw"><span class="fn-name">shared_buffer_length_raw</span><span class="fn-module">ipc</span></a></li>
+      <li class="function-item" data-name="shared_buffer_data_raw"><a href="ipc.html#shared_buffer_data_raw"><span class="fn-name">shared_buffer_data_raw</span><span class="fn-module">ipc</span></a></li>
+      <li class="function-item" data-name="shared_buffer_readonly_raw"><a href="ipc.html#shared_buffer_readonly_raw"><span class="fn-name">shared_buffer_readonly_raw</span><span class="fn-module">ipc</span></a></li>
+      <li class="function-item" data-name="shared_buffer_free_raw"><a href="ipc.html#shared_buffer_free_raw"><span class="fn-name">shared_buffer_free_raw</span><span class="fn-module">ipc</span></a></li>
       <li class="function-item" data-name="parent_channel"><a href="ipc.html#parent_channel"><span class="fn-name">parent_channel</span><span class="fn-module">ipc</span></a></li>
       <li class="function-item" data-name="parent_channel_kind"><a href="ipc.html#parent_channel_kind"><span class="fn-name">parent_channel_kind</span><span class="fn-module">ipc</span></a></li>
       <li class="function-item" data-name="stdio_channel"><a href="ipc.html#stdio_channel"><span class="fn-name">stdio_channel</span><span class="fn-module">ipc</span></a></li>
@@ -1659,6 +1667,14 @@
       <li class="function-item" data-name="frame_writer_flush"><a href="ipc.html#frame_writer_flush"><span class="fn-name">frame_writer_flush</span><span class="fn-module">ipc</span></a></li>
       <li class="function-item" data-name="frame_writer_pending"><a href="ipc.html#frame_writer_pending"><span class="fn-name">frame_writer_pending</span><span class="fn-module">ipc</span></a></li>
       <li class="function-item" data-name="frame_writer_free"><a href="ipc.html#frame_writer_free"><span class="fn-name">frame_writer_free</span><span class="fn-module">ipc</span></a></li>
+      <li class="function-item" data-name="shared_buffer"><a href="ipc.html#shared_buffer"><span class="fn-name">shared_buffer</span><span class="fn-module">ipc</span></a></li>
+      <li class="function-item" data-name="shared_buffer_fd"><a href="ipc.html#shared_buffer_fd"><span class="fn-name">shared_buffer_fd</span><span class="fn-module">ipc</span></a></li>
+      <li class="function-item" data-name="shared_buffer_map"><a href="ipc.html#shared_buffer_map"><span class="fn-name">shared_buffer_map</span><span class="fn-module">ipc</span></a></li>
+      <li class="function-item" data-name="shared_buffer_map_readonly"><a href="ipc.html#shared_buffer_map_readonly"><span class="fn-name">shared_buffer_map_readonly</span><span class="fn-module">ipc</span></a></li>
+      <li class="function-item" data-name="shared_buffer_length"><a href="ipc.html#shared_buffer_length"><span class="fn-name">shared_buffer_length</span><span class="fn-module">ipc</span></a></li>
+      <li class="function-item" data-name="shared_buffer_view"><a href="ipc.html#shared_buffer_view"><span class="fn-name">shared_buffer_view</span><span class="fn-module">ipc</span></a></li>
+      <li class="function-item" data-name="shared_buffer_read_view"><a href="ipc.html#shared_buffer_read_view"><span class="fn-name">shared_buffer_read_view</span><span class="fn-module">ipc</span></a></li>
+      <li class="function-item" data-name="shared_buffer_free"><a href="ipc.html#shared_buffer_free"><span class="fn-name">shared_buffer_free</span><span class="fn-module">ipc</span></a></li>
       <li class="function-item" data-name="TIMED_OUT_BETWEEN_FRAMES"><a href="ipc.html#TIMED_OUT_BETWEEN_FRAMES"><span class="fn-name">TIMED_OUT_BETWEEN_FRAMES</span><span class="fn-module">ipc</span></a></li>
       <li class="function-item" data-name="TIMED_OUT_INSIDE_FRAME"><a href="ipc.html#TIMED_OUT_INSIDE_FRAME"><span class="fn-name">TIMED_OUT_INSIDE_FRAME</span><span class="fn-module">ipc</span></a></li>
       <li class="function-item" data-name="parse_raw"><a href="json.html#parse_raw"><span class="fn-name">parse_raw</span><span class="fn-module">json</span></a></li>
@@ -2332,6 +2348,7 @@
       <li class="function-item" data-name="rel"><a href="path.html#rel"><span class="fn-name">rel</span><span class="fn-module">path</span></a></li>
       <li class="function-item" data-name="is_within_base"><a href="path.html#is_within_base"><span class="fn-name">is_within_base</span><span class="fn-module">path</span></a></li>
       <li class="function-item" data-name="separator"><a href="path.html#separator"><span class="fn-name">separator</span><span class="fn-module">path</span></a></li>
+      <li class="function-item" data-name="list_separator"><a href="path.html#list_separator"><span class="fn-name">list_separator</span><span class="fn-module">path</span></a></li>
       <li class="function-item" data-name="join_clean"><a href="path.html#join_clean"><span class="fn-name">join_clean</span><span class="fn-module">path</span></a></li>
       <li class="function-item" data-name="category"><a href="plural.html#category"><span class="fn-name">category</span><span class="fn-module">plural</span></a></li>
       <li class="function-item" data-name="category_decimal"><a href="plural.html#category_decimal"><span class="fn-name">category_decimal</span><span class="fn-module">plural</span></a></li>
@@ -2818,6 +2835,7 @@
       <li class="function-item" data-name="to_int_raw"><a href="string.html#to_int_raw"><span class="fn-name">to_int_raw</span><span class="fn-module">string</span></a></li>
       <li class="function-item" data-name="to_long_raw"><a href="string.html#to_long_raw"><span class="fn-name">to_long_raw</span><span class="fn-module">string</span></a></li>
       <li class="function-item" data-name="to_float_raw"><a href="string.html#to_float_raw"><span class="fn-name">to_float_raw</span><span class="fn-module">string</span></a></li>
+      <li class="function-item" data-name="to_f32_raw"><a href="string.html#to_f32_raw"><span class="fn-name">to_f32_raw</span><span class="fn-module">string</span></a></li>
       <li class="function-item" data-name="to_double_raw"><a href="string.html#to_double_raw"><span class="fn-name">to_double_raw</span><span class="fn-module">string</span></a></li>
       <li class="function-item" data-name="try_int"><a href="string.html#try_int"><span class="fn-name">try_int</span><span class="fn-module">string</span></a></li>
       <li class="function-item" data-name="get_int"><a href="string.html#get_int"><span class="fn-name">get_int</span><span class="fn-module">string</span></a></li>
@@ -2825,6 +2843,8 @@
       <li class="function-item" data-name="get_long"><a href="string.html#get_long"><span class="fn-name">get_long</span><span class="fn-module">string</span></a></li>
       <li class="function-item" data-name="try_float"><a href="string.html#try_float"><span class="fn-name">try_float</span><span class="fn-module">string</span></a></li>
       <li class="function-item" data-name="get_float"><a href="string.html#get_float"><span class="fn-name">get_float</span><span class="fn-module">string</span></a></li>
+      <li class="function-item" data-name="try_f32"><a href="string.html#try_f32"><span class="fn-name">try_f32</span><span class="fn-module">string</span></a></li>
+      <li class="function-item" data-name="get_f32"><a href="string.html#get_f32"><span class="fn-name">get_f32</span><span class="fn-module">string</span></a></li>
       <li class="function-item" data-name="try_double"><a href="string.html#try_double"><span class="fn-name">try_double</span><span class="fn-module">string</span></a></li>
       <li class="function-item" data-name="get_double"><a href="string.html#get_double"><span class="fn-name">get_double</span><span class="fn-module">string</span></a></li>
       <li class="function-item" data-name="to_int_radix_raw"><a href="string.html#to_int_radix_raw"><span class="fn-name">to_int_radix_raw</span><span class="fn-module">string</span></a></li>
@@ -2833,6 +2853,7 @@
       <li class="function-item" data-name="to_int"><a href="string.html#to_int"><span class="fn-name">to_int</span><span class="fn-module">string</span></a></li>
       <li class="function-item" data-name="to_long"><a href="string.html#to_long"><span class="fn-name">to_long</span><span class="fn-module">string</span></a></li>
       <li class="function-item" data-name="to_float"><a href="string.html#to_float"><span class="fn-name">to_float</span><span class="fn-module">string</span></a></li>
+      <li class="function-item" data-name="to_f32"><a href="string.html#to_f32"><span class="fn-name">to_f32</span><span class="fn-module">string</span></a></li>
       <li class="function-item" data-name="to_double"><a href="string.html#to_double"><span class="fn-name">to_double</span><span class="fn-module">string</span></a></li>
       <li class="function-item" data-name="to_int_radix"><a href="string.html#to_int_radix"><span class="fn-name">to_int_radix</span><span class="fn-module">string</span></a></li>
       <li class="function-item" data-name="strip_prefix"><a href="string.html#strip_prefix"><span class="fn-name">strip_prefix</span><span class="fn-module">string</span></a></li>
@@ -2897,6 +2918,7 @@
       <li class="function-item" data-name="receive_raw"><a href="tcp.html#receive_raw"><span class="fn-name">receive_raw</span><span class="fn-module">tcp</span></a></li>
       <li class="function-item" data-name="receive_n_raw"><a href="tcp.html#receive_n_raw"><span class="fn-name">receive_n_raw</span><span class="fn-module">tcp</span></a></li>
       <li class="function-item" data-name="close"><a href="tcp.html#close"><span class="fn-name">close</span><span class="fn-module">tcp</span></a></li>
+      <li class="function-item" data-name="close_reset_raw"><a href="tcp.html#close_reset_raw"><span class="fn-name">close_reset_raw</span><span class="fn-module">tcp</span></a></li>
       <li class="function-item" data-name="listen_raw"><a href="tcp.html#listen_raw"><span class="fn-name">listen_raw</span><span class="fn-module">tcp</span></a></li>
       <li class="function-item" data-name="listen_on_raw"><a href="tcp.html#listen_on_raw"><span class="fn-name">listen_on_raw</span><span class="fn-module">tcp</span></a></li>
       <li class="function-item" data-name="accept_raw"><a href="tcp.html#accept_raw"><span class="fn-name">accept_raw</span><span class="fn-module">tcp</span></a></li>
@@ -2943,6 +2965,7 @@
       <li class="function-item" data-name="wait_writable"><a href="tcp.html#wait_writable"><span class="fn-name">wait_writable</span><span class="fn-module">tcp</span></a></li>
       <li class="function-item" data-name="write_some"><a href="tcp.html#write_some"><span class="fn-name">write_some</span><span class="fn-module">tcp</span></a></li>
       <li class="function-item" data-name="close_drained"><a href="tcp.html#close_drained"><span class="fn-name">close_drained</span><span class="fn-module">tcp</span></a></li>
+      <li class="function-item" data-name="close_reset"><a href="tcp.html#close_reset"><span class="fn-name">close_reset</span><span class="fn-module">tcp</span></a></li>
       <li class="function-item" data-name="connect_until_raw"><a href="tcp.html#connect_until_raw"><span class="fn-name">connect_until_raw</span><span class="fn-module">tcp</span></a></li>
       <li class="function-item" data-name="set_deadline_raw"><a href="tcp.html#set_deadline_raw"><span class="fn-name">set_deadline_raw</span><span class="fn-module">tcp</span></a></li>
       <li class="function-item" data-name="deadline_raw"><a href="tcp.html#deadline_raw"><span class="fn-name">deadline_raw</span><span class="fn-module">tcp</span></a></li>

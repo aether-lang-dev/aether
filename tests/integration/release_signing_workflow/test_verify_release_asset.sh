@@ -11,7 +11,10 @@
 #      (the release workflow, run from main or from the tag), and it says so;
 #   2. a release at or above the floor stripped of SHA256SUMS is refused;
 #   3. one stripped of the bundle alone is refused when cosign is installed;
-#   4. a release below the floor, with no SHA256SUMS, passes on its digest.
+#   4. a release below the floor, with no SHA256SUMS, passes on its digest;
+#   5. a gh older than the script's gh_floor (Debian's 2.23 gives no asset
+#      digest) is refused up front, naming its version and the floor, not
+#      reported as a release that lists no such asset.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -47,6 +50,7 @@ SUM="$(sha256sum "$ASSET" 2>/dev/null | awk '{print $1}')"
 cat > "$TMP/bin/gh" <<EOF
 #!/bin/sh
 echo "gh \$*" >> "$TMP/tools.log"
+[ "\$1" = --version ] && { echo "gh version \$FAKE_GH_VERSION (2026-11-25)"; exit 0; }
 case "\$1 \$2" in
     "release view")
         case "\$*" in
@@ -81,9 +85,9 @@ signed() {
     printf '%s  %s\n' "$SUM" "$(basename "$ASSET")" > "$TMP/rel/SHA256SUMS"
     echo '{}' > "$TMP/rel/SHA256SUMS.sigstore.json"
 }
-verify() {   # $1 = case, $2 = tag, $3 = the directory of tools
+verify() {   # $1 = case, $2 = tag, $3 = the directory of tools, $4 = the fake gh's version
     : > "$TMP/tools.log"
-    PATH="$3:$PATH" sh "$VRA" aether-lang-dev/aether "$2" "$ASSET" > "$TMP/$1.log" 2>&1
+    FAKE_GH_VERSION="${4:-2.106.0}" PATH="$3:$PATH" sh "$VRA" aether-lang-dev/aether "$2" "$ASSET" > "$TMP/$1.log" 2>&1
 }
 
 signed
@@ -116,5 +120,17 @@ rm -f "$TMP/rel/SHA256SUMS"
 verify presigning "$BELOW" "$TMP/nocosign" || fail "a release below the floor was refused" "$TMP/presigning.log"
 grep -q "predates signed checksums" "$TMP/presigning.log" \
     || fail "it did not say the release predates signed checksums" "$TMP/presigning.log"
+
+GH_FLOOR="$(sed -n 's/^gh_floor=\(.*\)$/\1/p' "$VRA")"
+[ -n "$GH_FLOOR" ] || fail "scripts/verify-release-asset.sh sets no gh_floor"
+signed
+for old in 2.23.0 2.73.9; do
+    verify "oldgh-$old" "$ABOVE" "$TMP/bin" "$old" && fail "gh $old was accepted" "$TMP/oldgh-$old.log"
+    grep -q "gh $old is too old: gh $GH_FLOOR or newer is needed" "$TMP/oldgh-$old.log" \
+        || fail "gh $old was refused without naming its version and the floor" "$TMP/oldgh-$old.log"
+done
+verify "floorgh" "$ABOVE" "$TMP/bin" "$GH_FLOOR" || fail "gh $GH_FLOOR, the floor itself, was refused" "$TMP/floorgh.log"
+verify "devgh" "$ABOVE" "$TMP/bin" DEV && fail "a gh with no version was accepted" "$TMP/devgh.log"
+grep -q "cannot tell which gh this is" "$TMP/devgh.log" || fail "an unreadable gh version was not said" "$TMP/devgh.log"
 
 echo "  [PASS] $NAME: the signing floor ($FLOOR) holds in scripts/verify-release-asset.sh"
