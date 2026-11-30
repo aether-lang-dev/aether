@@ -883,6 +883,22 @@ else ifeq ($(shell uname -s),Darwin)
   AUDIO_LDFLAGS := -framework CoreFoundation -framework CoreAudio -framework AudioToolbox
 endif
 
+# dlopen's library, for the toolchain's own binaries (AETHER_SYSTEM_LDFLAGS
+# below): `ae lib-info` opens an artifact with it. glibc before 2.34 and
+# bionic keep it in libdl (glibc's is an empty stub since); macOS, the BSDs
+# and Windows have it in the C library. Chosen
+# by target the way AUDIO_LDFLAGS is, so a cross build takes its target's.
+DL_LDFLAGS :=
+ifeq ($(WINDOWS),1)
+  DL_LDFLAGS :=
+else ifeq ($(ANDROID),1)
+  DL_LDFLAGS := -ldl
+else ifeq ($(FREEBSD),1)
+  DL_LDFLAGS :=
+else ifeq ($(shell uname -s),Linux)
+  DL_LDFLAGS := -ldl
+endif
+
 # The link-side half of the AETHER_REQUIRED_CFLAGS split above, and it has to
 # stay in lockstep with it: feature detection decides BOTH the -I/-D for a
 # dependency and the -l that resolves the symbols that then get emitted. Split
@@ -892,25 +908,32 @@ endif
 ifeq ($(FREEBSD),1)
 # Cross build: the explicit base-libc link tail replaces the native assembly
 # (which would pull the host's -lm / -pthread / globbed host casper libs).
+AETHER_SYSTEM_LDFLAGS = $(FREEBSD_LDFLAGS)
 AETHER_REQUIRED_LDFLAGS = $(FREEBSD_LDFLAGS) $(OPENSSL_LDFLAGS) $(ZLIB_LDFLAGS)
 else
+AETHER_SYSTEM_LDFLAGS = -lm $(DL_LDFLAGS)
 AETHER_REQUIRED_LDFLAGS = -lm $(OPENSSL_LDFLAGS) $(ZLIB_LDFLAGS) $(NGHTTP2_LDFLAGS) $(PCRE2_LDFLAGS) $(YAML_LDFLAGS) $(CASPER_LDFLAGS) $(AUDIO_LDFLAGS) $(BROTLI_LDFLAGS) $(ZSTD_LDFLAGS)
 endif
 
-# The toolchain's own binaries (aetherc, ae, aether-lsp, apkg) link without
-# libfyaml. None of them parses YAML: aetherc leaves std.yaml's object out of
-# its link (below), and the others take std from libaether.a, which pulls it
-# in only for a caller. Linked with it, a release built against libfyaml
-# could not even start on a machine without the library. A program that
-# imports std.yaml links it, through AETHER_YAML_LIBS, and only that program.
-#
-# Cut YAML_LDFLAGS out as the one run of words it was put in as, not word by
-# word: filter-out drops every copy of each word, and pkg-config's libfyaml
-# line on FreeBSD is `-L/usr/local/lib -lpthread -lm -lfyaml -lyaml`, so it
-# took the -L/usr/local/lib that nghttp2, pcre2, brotli and zstd need too, and
-# aetherc no longer linked there.
-AETHER_TOOL_LDFLAGS = $(if $(strip $(YAML_LDFLAGS)),$(subst $(YAML_LDFLAGS),,$(AETHER_REQUIRED_LDFLAGS)),$(AETHER_REQUIRED_LDFLAGS))
-AETHERC_STD_OBJS = $(filter-out $(OBJ_DIR)/std/yaml/aether_yaml.o $(OBJ_DIR)/std/yaml/aether_libfyaml_vendored.o,$(STD_OBJS))
+# The toolchain's own binaries (aetherc, ae, aether-lsp, apkg) link the
+# system's libraries and nothing else (#3899). None of them calls OpenSSL,
+# zlib, nghttp2, PCRE2, libfyaml, brotli or zstd: ae and apkg are their own C,
+# aetherc links only the std code the compiler calls (AETHERC_STD_SRC below),
+# and aether-lsp takes std from libaether.a, which pulls a member in only for
+# a caller. Linked with those libraries all the same, as they were, a binary
+# records every one it names wherever the linker keeps a library nobody calls
+# (macOS's ld does by default): the macOS release ae and aetherc loaded Homebrew's
+# from /opt/homebrew by absolute path and aborted at launch on a machine
+# without the formulae. A program that needs one links it, through the
+# AETHER_*_LIBS ae was built with, and only that program.
+AETHER_TOOL_LDFLAGS = $(AETHER_SYSTEM_LDFLAGS)
+# The std code the compiler calls: strings, the list and map collections,
+# and the allocator they take. A closed set: with the runtime pieces in
+# AETHERC_RUNTIME_SRC it needs nothing more of std. Linked whole before, std
+# brought std.net, std.http, std.regex and the codecs into aetherc, and with
+# them every library they call.
+AETHERC_STD_SRC = std/string/aether_string.c std/collections/aether_collections.c std/alloc/aether_alloc.c
+AETHERC_STD_OBJS = $(patsubst %.c,$(OBJ_DIR)/%.o,$(AETHERC_STD_SRC))
 
 # Tunable link flags: sanitizers and anything else a caller passes. Empty by
 # default, so `make ... LDFLAGS="-fsanitize=address"` adds to the required set
@@ -963,6 +986,7 @@ ifneq ($(PLATFORM),wasm)
 ifneq ($(PLATFORM),embedded)
 ifeq ($(findstring AETHER_NO_THREADING,$(EXTRA_CFLAGS)),)
 AETHER_REQUIRED_LDFLAGS += -pthread
+AETHER_SYSTEM_LDFLAGS += -pthread
 endif
 endif
 endif
@@ -984,12 +1008,16 @@ WIN_LINK_LIBS = -static -lws2_32 -lcrypt32 -lgdi32 -luser32 -ladvapi32 -lbcrypt 
 # was 2 MB and overflowed at about 600 chained operators (#2907).
 ifdef WINDOWS_NATIVE
     AETHER_REQUIRED_LDFLAGS += $(WIN_LINK_LIBS)
+    AETHER_SYSTEM_LDFLAGS += $(WIN_LINK_LIBS)
 else ifneq ($(findstring MINGW,$(DETECTED_OS)),)
     AETHER_REQUIRED_LDFLAGS += $(WIN_LINK_LIBS)
+    AETHER_SYSTEM_LDFLAGS += $(WIN_LINK_LIBS)
 else ifneq ($(findstring MSYS,$(DETECTED_OS)),)
     AETHER_REQUIRED_LDFLAGS += $(WIN_LINK_LIBS)
+    AETHER_SYSTEM_LDFLAGS += $(WIN_LINK_LIBS)
 else ifneq ($(findstring CYGWIN,$(DETECTED_OS)),)
     AETHER_REQUIRED_LDFLAGS += $(WIN_LINK_LIBS)
+    AETHER_SYSTEM_LDFLAGS += $(WIN_LINK_LIBS)
 endif
 
 COMPILER_SRC = compiler/aetherc.c compiler/parser/lexer.c compiler/parser/parser.c compiler/ast.c compiler/analysis/typechecker.c compiler/analysis/contract_eval.c compiler/analysis/derive.c compiler/analysis/actor_reply.c compiler/analysis/missing_return.c compiler/analysis/actor_protocol.c compiler/analysis/free_check.c compiler/analysis/slice_escape.c compiler/analysis/slice_own.c compiler/analysis/hoist.c compiler/analysis/slice_coerce.c compiler/analysis/sandbox_trust.c compiler/analysis/quote.c compiler/analysis/type_layout.c compiler/aether_defines.c compiler/codegen/codegen.c compiler/codegen/codegen_expr.c compiler/codegen/codegen_stmt.c compiler/codegen/codegen_actor.c compiler/codegen/codegen_func.c compiler/codegen/codegen_schema.c compiler/codegen/codegen_own.c compiler/codegen/codegen_layout.c compiler/aether_error.c compiler/aether_module.c compiler/aether_aea.c compiler/analysis/type_inference.c compiler/codegen/optimizer.c compiler/aether_diagnostics.c compiler/aether_strmap.c compiler/aether_compile_stack.c runtime/actors/aether_message_registry.c lsp/aether_lsp.c
@@ -1359,30 +1387,28 @@ compiler: $(BUILD_DIR)/aetherc$(EXE_EXT) $(BUILD_TARGET_STAMP)
 # did the release compiler's, which lost aether_unwind.c once the caps code
 # read the execution frames, so `make install` could not link. std.dl keeps
 # what every Aether library binds to (aether_runtime_abi), and aether_exec.c
-# keeps the host API with it (#3439): the compiler links the std objects
-# whole, so it links those three files too.
+# keeps the host API with it (#3439): the compiler linked the std objects
+# whole then, std.dl among them, so it links those three files too. Its std
+# is AETHERC_STD_SRC now (#3899).
 AETHERC_RUNTIME_SRC = runtime/utils/aether_spawn.c runtime/aether_sandbox.c runtime/sandbox/aether_audit.c runtime/actors/aether_panic.c runtime/actors/aether_unwind.c runtime/aether_resource_caps.c runtime/aether_locale_num.c runtime/aether_callbacks.c runtime/aether_exec.c runtime/aether_host.c runtime/libaether_caps.c
 AETHERC_RUNTIME_OBJS = $(patsubst %.c,$(OBJ_DIR)/%.o,$(AETHERC_RUNTIME_SRC))
 
-$(BUILD_DIR)/aetherc$(EXE_EXT): $(COMPILER_OBJS) $(STD_OBJS) $(COLLECTIONS_OBJS) $(AETHERC_RUNTIME_OBJS) $(IO_POLLER_OBJS) $(MANIFEST_OBJ) | $(VERSION_HEADER) $(STDLIB_SYMS_HEADER) $(FRONTEND_ID_HEADER)
+$(BUILD_DIR)/aetherc$(EXE_EXT): $(COMPILER_OBJS) $(AETHERC_STD_OBJS) $(COLLECTIONS_OBJS) $(AETHERC_RUNTIME_OBJS) $(IO_POLLER_OBJS) $(MANIFEST_OBJ) | $(VERSION_HEADER) $(STDLIB_SYMS_HEADER) $(FRONTEND_ID_HEADER)
 	@echo "Linking compiler..."
 	@$(CC) $(COMPILER_OBJS) $(AETHERC_STD_OBJS) $(COLLECTIONS_OBJS) $(AETHERC_RUNTIME_OBJS) $(IO_POLLER_OBJS) $(MANIFEST_OBJ) -o $(BUILD_DIR)/aetherc$(EXE_EXT) $(AETHER_TOOL_LDFLAGS) $(LDFLAGS)
 	@echo "Compiler built successfully"
 
 # Fast compiler target (monolithic, for clean builds): the same sources and
-# generated headers as the rule above, compiled in one command. The sources
-# compiled with flags of their own (the vendored lzf and miniaudio, which
-# relax warnings for them alone) come from their own rules; one command
-# cannot give one file different flags.
-COMPILER_FAST_OWN_SRC = std/lzf/lzf_c.c std/lzf/lzf_d.c std/lzf/aether_lzf.c std/audio/aether_audio.c
-COMPILER_FAST_OWN_OBJS = $(patsubst %.c,$(OBJ_DIR)/%.o,$(filter $(COMPILER_FAST_OWN_SRC),$(STD_SRC)))
-compiler-fast: $(COMPILER_FAST_OWN_OBJS) $(MANIFEST_OBJ) | $(VERSION_HEADER) $(STDLIB_SYMS_HEADER) $(FRONTEND_ID_HEADER)
+# generated headers as the rule above, compiled in one command. The std
+# sources that took flags of their own (the vendored lzf and miniaudio) are
+# not the compiler's (AETHERC_STD_SRC), so one command compiles them all.
+compiler-fast: $(MANIFEST_OBJ) | $(VERSION_HEADER) $(STDLIB_SYMS_HEADER) $(FRONTEND_ID_HEADER)
 ifdef WINDOWS_NATIVE
 	@if not exist "$(BUILD_DIR)" mkdir "$(BUILD_DIR)"
 else
 	@$(MKDIR) $(BUILD_DIR)
 endif
-	$(CC) $(AETHER_REQUIRED_CFLAGS) $(CFLAGS) $(COMPILER_SRC) $(filter-out $(COMPILER_FAST_OWN_SRC) std/yaml/aether_yaml.c std/yaml/aether_libfyaml_vendored.c,$(STD_SRC)) $(COMPILER_FAST_OWN_OBJS) $(COLLECTIONS_SRC) $(AETHERC_RUNTIME_SRC) $(IO_POLLER_SRC) $(MANIFEST_OBJ) -o $(BUILD_DIR)/aetherc$(EXE_EXT) $(AETHER_TOOL_LDFLAGS) $(LDFLAGS)
+	$(CC) $(AETHER_REQUIRED_CFLAGS) $(CFLAGS) $(COMPILER_SRC) $(AETHERC_STD_SRC) $(COLLECTIONS_SRC) $(AETHERC_RUNTIME_SRC) $(IO_POLLER_SRC) $(MANIFEST_OBJ) -o $(BUILD_DIR)/aetherc$(EXE_EXT) $(AETHER_TOOL_LDFLAGS) $(LDFLAGS)
 
 test: $(TEST_OBJS) $(COMPILER_LIB_OBJS) $(RUNTIME_OBJS) $(STD_OBJS) $(STD_REACTOR_OBJS) $(COLLECTIONS_OBJS)
 	@echo "==================================="
@@ -2705,7 +2731,7 @@ release-build: $(BUILD_DIR)/aetherc-release$(EXE_EXT)
 
 # A file target as well, so `make install` on a current tree does not spend a
 # minute recompiling the whole compiler in one LTO link before copying.
-$(BUILD_DIR)/aetherc-release$(EXE_EXT): $(COMPILER_SRC) $(STD_SRC) $(COLLECTIONS_SRC) $(AETHERC_RUNTIME_SRC) $(STDLIB_SYMS_HEADER) $(FRONTEND_ID_HEADER) $(VERSION_HEADER) $(MANIFEST_OBJ) Makefile
+$(BUILD_DIR)/aetherc-release$(EXE_EXT): $(COMPILER_SRC) $(AETHERC_STD_SRC) $(COLLECTIONS_SRC) $(AETHERC_RUNTIME_SRC) $(STDLIB_SYMS_HEADER) $(FRONTEND_ID_HEADER) $(VERSION_HEADER) $(MANIFEST_OBJ) Makefile
 	@echo "==================================="
 	@echo "Building Optimized Release"
 	@echo "==================================="
@@ -2719,17 +2745,13 @@ $(BUILD_DIR)/aetherc-release$(EXE_EXT): $(COMPILER_SRC) $(STD_SRC) $(COLLECTIONS
 	@# wrong version. The dev-build aetherc (compiled via the standard
 	@# $(CFLAGS) pattern rule on line 133) has the flag and is correct;
 	@# only the release-target hand-rolled gcc invocation was missing it.
-	@# The capability CFLAGS have to come along: this hand-rolled line compiles
-	@# $(STD_SRC) itself rather than reusing the pattern rule, so anything only
-	@# $(AETHER_REQUIRED_CFLAGS) carries is otherwise absent. Missing
-	@# $(PCRE2_CFLAGS) built std/regex as silent no-op stubs — every
-	@# regex.compile in the SHIPPED aetherc failed at runtime while the build
-	@# stayed clean. std.regex now refuses to compile stubs unless asked, which
-	@# is what surfaced this. The matching LDFLAGS are already in $(LDFLAGS).
+	@# No capability CFLAGS: the std this compiles is the compiler's own
+	@# (AETHERC_STD_SRC, #3899), strings, collections and the allocator, and
+	@# none of it is built differently by OpenSSL, PCRE2 or the codecs. It
+	@# compiled the whole of $(STD_SRC) before, and needed them then.
 	@$(CC) -O3 -DNDEBUG $(LTO_FLAG) -Werror -Iinclude -Icompiler -Iruntime -Istd -Istd/collections \
 		-DAETHER_VERSION=\"$(VERSION)\" \
-		$(OPENSSL_CFLAGS) $(ZLIB_CFLAGS) $(NGHTTP2_CFLAGS) $(PCRE2_CFLAGS) $(YAML_CFLAGS) $(BROTLI_CFLAGS) $(ZSTD_CFLAGS) \
-		$(COMPILER_SRC) $(filter-out std/yaml/aether_yaml.c std/yaml/aether_libfyaml_vendored.c,$(STD_SRC)) $(COLLECTIONS_SRC) $(AETHERC_RUNTIME_SRC) $(MANIFEST_OBJ) \
+		$(COMPILER_SRC) $(AETHERC_STD_SRC) $(COLLECTIONS_SRC) $(AETHERC_RUNTIME_SRC) $(MANIFEST_OBJ) \
 		-o $(BUILD_DIR)/aetherc-release$(EXE_EXT) $(AETHER_TOOL_LDFLAGS) $(LDFLAGS)
 ifeq ($(DETECTED_OS),Linux)
 	@echo "Stripping debug symbols..."

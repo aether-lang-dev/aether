@@ -1005,6 +1005,119 @@ static int version_arg_ok(const char* version) {
     return 0;
 }
 
+/* The Homebrew formulae a binary loads by absolute path, space-separated
+ * into out, once each: the load commands of a Mach-O name each library's
+ * path (/opt/homebrew/opt/<formula>/lib/..., /usr/local/opt/<formula>/...
+ * on Intel). Read from the file, so a Mac without Xcode's otool can say
+ * which. The load commands lead the file; its first 512 KB holds them. */
+static void homebrew_formulae(const char* bin, char* out, size_t outsz) {
+    static const char* const prefixes[] = { "/opt/homebrew/opt/", "/usr/local/opt/" };
+    if (!out || outsz == 0) return;
+    out[0] = '\0';
+    FILE* f = fopen(bin, "rb");
+    if (!f) return;
+    size_t cap = 512 * 1024;
+    unsigned char* buf = malloc(cap);
+    if (!buf) { fclose(f); return; }
+    size_t n = fread(buf, 1, cap, f);
+    fclose(f);
+    size_t used = 0;
+    for (size_t i = 0; i < n; i++) {
+        for (int p = 0; p < 2; p++) {
+            size_t pl = strlen(prefixes[p]);
+            if (i + pl >= n || memcmp(buf + i, prefixes[p], pl) != 0) continue;
+            size_t s = i + pl, e = s;
+            while (e < n && e - s < 64) {
+                unsigned char c = buf[e];
+                int name_char = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                                (c >= '0' && c <= '9') || c == '@' || c == '.' ||
+                                c == '_' || c == '+' || c == '-';
+                if (!name_char) break;
+                e++;
+            }
+            if (e == s || e >= n || buf[e] != '/') continue;
+            size_t len = e - s;
+            int seen = 0;
+            const char* q = out;
+            while (*q) {
+                const char* sp = strchr(q, ' ');
+                size_t wl = sp ? (size_t)(sp - q) : strlen(q);
+                if (wl == len && memcmp(q, buf + s, len) == 0) { seen = 1; break; }
+                if (!sp) break;
+                q = sp + 1;
+            }
+            if (seen || used + len + 2 > outsz) continue;
+            if (used) out[used++] = ' ';
+            memcpy(out + used, buf + s, len);
+            used += len;
+            out[used] = '\0';
+        }
+    }
+    free(buf);
+}
+
+/* Does the toolchain just unpacked into ver_dir start on this machine? A
+ * binary that needs a library the machine lacks never reaches main: macOS's
+ * dyld aborts it ("Library not loaded"), as the 0.948.0 to 0.953.0 macOS
+ * releases did without Homebrew's libnghttp2, brotli, openssl@4, pcre2 and
+ * zstd (#3899), and `ae upgrade` switched to them all the same. Each binary
+ * is run once, with an argument that only prints. Returns 1 when both start
+ * (or cannot be asked), 0 after saying why not and, when the binary loads
+ * Homebrew's libraries, which formulae to install. */
+static int toolchain_starts(const char* ver_dir, const char* vtag) {
+    static const char* const tools[][2] = { { "ae", "help" }, { "aetherc", "--version" } };
+    for (int t = 0; t < 2; t++) {
+        char bin[1200];
+        snprintf(bin, sizeof(bin), "%s/bin/%s" EXE_EXT, ver_dir, tools[t][0]);
+        if (!path_exists(bin)) continue;
+        char cmd[1400];
+#ifdef _WIN32
+        snprintf(cmd, sizeof(cmd), "\"%s\" %s 2>&1", bin, tools[t][1]);
+        FILE* pipe = _popen(cmd, "r");
+#else
+        snprintf(cmd, sizeof(cmd), "'%s' %s 2>&1", bin, tools[t][1]);
+        FILE* pipe = popen(cmd, "r");
+#endif
+        if (!pipe) continue;
+        char said[1024];
+        size_t n = 0;
+        char chunk[512];
+        size_t got;
+        while ((got = fread(chunk, 1, sizeof(chunk), pipe)) > 0) {
+            size_t take = got < sizeof(said) - 1 - n ? got : sizeof(said) - 1 - n;
+            memcpy(said + n, chunk, take);
+            n += take;
+        }
+        said[n] = '\0';
+#ifdef _WIN32
+        int status = _pclose(pipe);
+#else
+        int status = pclose(pipe);
+#endif
+        if (status == 0) continue;
+        fprintf(stderr, "Error: Aether %s does not start on this machine: `%s %s` failed",
+                vtag, tools[t][0], tools[t][1]);
+        fprintf(stderr, n ? ":\n" : ".\n");
+        for (const char* line = said; n && *line; ) {
+            const char* nl = strchr(line, '\n');
+            int len = nl ? (int)(nl - line) : (int)strlen(line);
+            fprintf(stderr, "    %.*s\n", len, line);
+            if (!nl) break;
+            line = nl + 1;
+        }
+        char formulae[512];
+        homebrew_formulae(bin, formulae, sizeof(formulae));
+        if (formulae[0]) {
+            fprintf(stderr, "It loads libraries from Homebrew. Install them, then install again:\n");
+            fprintf(stderr, "    brew install %s\n", formulae);
+            fprintf(stderr, "    ae version install %s\n", vtag);
+        }
+        fprintf(stderr, "Nothing was switched; the version in use is unchanged.\n");
+        return 0;
+    }
+    return 1;
+}
+
 static int cmd_version_install(const char* version) {
     if (!version_arg_ok(version)) return 1;
     char vtag[64];
@@ -1281,6 +1394,19 @@ static int cmd_version_install(const char* version) {
         if (dir_exists(bin_sub)) {
             macos_prepare_bin_dir(bin_sub);
         }
+    }
+
+    // #3899: a toolchain that cannot start is not installed, so `ae upgrade`
+    // never switches to one. Removed as a corrupt archive is above.
+    if (!toolchain_starts(ver_dir, vtag)) {
+        char rmc[1024];
+#ifdef _WIN32
+        snprintf(rmc, sizeof(rmc), "rmdir /S /Q \"%s\"", ver_dir);
+#else
+        snprintf(rmc, sizeof(rmc), "rm -rf '%s'", ver_dir);
+#endif
+        if (system(rmc) != 0) { /* cleanup failed: non-fatal */ }
+        return 1;
     }
 
     printf("Installed Aether %s → %s\n", vtag, ver_dir);
