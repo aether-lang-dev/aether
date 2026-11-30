@@ -1,0 +1,6 @@
+// A module function taking a bit_set over the module's own enum (#3902).
+exports(Suit, size)
+
+enum Suit { Hearts, Spades }
+
+size(s: bit_set[Suit]) -> int { return card(s) }

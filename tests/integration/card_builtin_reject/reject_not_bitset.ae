@@ -1,0 +1,5 @@
+// The bit_set built-in given an int: no `card` is in scope.
+main() {
+    x = 3
+    println("${card(x)}")
+}

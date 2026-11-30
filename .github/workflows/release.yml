@@ -778,6 +778,28 @@ jobs:
         sh scripts/stage-release.sh build release --contrib-archives --module-artifacts build/aetherc
         cd release && tar -czf ../aether-${VERSION}-${{ matrix.target }}.tar.gz *
 
+    # A macOS ae and aetherc start on a Mac that has nothing but the OS only
+    # if every library they load is the OS's own, under /usr/lib or /System.
+    # 0.948.0 to 0.953.0 loaded Homebrew's libnghttp2, brotli, openssl@4,
+    # pcre2 and zstd from /opt/homebrew by absolute path, so dyld aborted at
+    # launch on a machine without those formulae and `ae upgrade` left a
+    # toolchain that could not start (#3899). Read from what ships, the
+    # staged release/bin, after the strip. Inline, so an older tag has no
+    # file to lack.
+    - name: Check the shipped toolchain loads only system libraries (macOS)
+      if: startsWith(matrix.os, 'macos')
+      run: |
+        bad=0
+        for b in release/bin/ae release/bin/aetherc; do
+          otool -L "$b"
+          libs="$(otool -L "$b" | tail -n +2 | awk '{print $1}' | grep -vE '^/usr/lib/|^/System/' || true)"
+          if [ -n "$libs" ]; then
+            echo "::error::$b loads libraries a clean macOS lacks: $(echo $libs)"
+            bad=1
+          fi
+        done
+        exit $bad
+
     # -- Package: Windows (MSYS2 shell) ---
     - name: Package (Windows)
       if: matrix.os == 'windows-latest'

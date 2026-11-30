@@ -1,0 +1,14 @@
+// A local `card` bound in a loop body is a local after the loop (#2683),
+// which hides the builtin `card` as it hides a function of that name.
+enum Suit { Hearts, Spades }
+
+count(s: bit_set[Suit]) -> int {
+    var i = 0
+    while i < 2 {
+        card = 1
+        i = i + card
+    }
+    return card(s)
+}
+
+main() { println("${count(bit_set[Suit] { Suit.Hearts })}") }

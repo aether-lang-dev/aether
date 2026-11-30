@@ -2167,24 +2167,11 @@ static ASTNode* parse_primary_expression_inner(Parser* parser) {
                     return lit;
                 }
             }
-            // #1046 card(s), cardinality (popcount) of a bit_set. Intercepted on
-            // the `card(` call shape only (same non-reserving treatment as sizeof).
-            {
-                Token* after = peek_ahead(parser, 1);
-                if (after && after->type == TOKEN_LEFT_PAREN && token->value &&
-                    strcmp(token->value, "card") == 0) {
-                    int line = token->line, column = token->column;
-                    advance_token(parser);                       // consume 'card'
-                    if (!expect_token(parser, TOKEN_LEFT_PAREN)) return NULL;
-                    ASTNode* arg = parse_expression(parser);
-                    if (!arg) return NULL;
-                    if (!expect_token(parser, TOKEN_RIGHT_PAREN)) { free_ast_node(arg); return NULL; }
-                    ASTNode* node = create_ast_node(AST_BITSET_CARD, NULL, line, column);
-                    node->node_type = create_type(TYPE_INT);
-                    add_child(node, arg);
-                    return node;
-                }
-            }
+            // #1046 card(s), the cardinality of a bit_set, is parsed as the
+            // ordinary call it looks like. Which `card` it calls is a question
+            // of names, so the type checker answers it where names resolve
+            // (#3898): a `card` of the program's own in scope is called, and
+            // only with none does the call become the built-in.
             // Could be identifier or struct literal
             Token* next = peek_ahead(parser, 1);
 

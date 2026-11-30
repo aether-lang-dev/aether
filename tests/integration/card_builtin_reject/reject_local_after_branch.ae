@@ -1,0 +1,14 @@
+// A local `card` bound in a branch body lasts to the end of the function
+// (#3872), so it hides the builtin `card` after the branch, as it hides a
+// function of that name.
+enum Suit { Hearts, Spades }
+
+count(s: bit_set[Suit], d: bool) -> int {
+    if d {
+        card = 5
+        println("${card}")
+    }
+    return card(s)
+}
+
+main() { println("${count(bit_set[Suit] { Suit.Hearts }, true)}") }

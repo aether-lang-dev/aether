@@ -1,0 +1,12 @@
+// #3902: the method-call form on a field, `h.p.helper()`, is `helper(h.p)`.
+enum Suit { Hearts, Spades }
+
+struct P { x: int }
+struct H { p: P }
+
+helper(s: bit_set[Suit]) -> int { return card(s) }
+
+main() {
+    h = H { p: P { x: 1 } }
+    println("${h.p.helper()}")
+}

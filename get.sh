@@ -431,6 +431,33 @@ gh_release_download() {
     return 0
 }
 
+# Does the toolchain in bin directory $1 start on this machine? A binary that
+# needs a library the machine lacks never reaches main: macOS's dyld aborts
+# it ("Library not loaded"), as the 0.948.0 to 0.953.0 macOS releases did
+# without Homebrew's libnghttp2, brotli, openssl@4, pcre2 and zstd (#3899).
+# Each binary is run once, with an argument that only prints. On failure it
+# says why and, when the binary loads Homebrew's libraries (their paths are
+# plain text in its load commands), which formulae to install.
+toolchain_starts() {
+    for _ts in "ae help" "aetherc --version"; do
+        _tsb="$1/${_ts%% *}"
+        [ -f "$_tsb" ] || continue
+        # shellcheck disable=SC2086 # the argument is one word
+        if ! _tso="$("$_tsb" ${_ts#* } 2>&1)"; then
+            say "$_tsb does not start on this machine:"
+            printf '%s\n' "$_tso" | head -5 | sed 's/^/    /'
+            _tsf="$(LC_ALL=C grep -aoE '/(opt/homebrew|usr/local)/opt/[A-Za-z0-9@._+-]+/' "$_tsb" 2>/dev/null \
+                    | sed -E 's|.*/opt/([^/]+)/$|\1|' | sort -u | tr '\n' ' ')"
+            if [ -n "$_tsf" ]; then
+                say "it loads libraries from Homebrew; install them, then run this again:"
+                say "    brew install ${_tsf% }"
+            fi
+            return 1
+        fi
+    done
+    return 0
+}
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
@@ -459,6 +486,9 @@ if [ "$install_prebuilt" = "1" ]; then
     tar -xzf "$tmp/aether-bin.tar.gz" -C "$tmp" || die "extract failed (prebuilt)."
     # The tarball is flat: bin/ lib/ include/ share/ VERSION LICENSE at top.
     [ -x "$tmp/bin/ae" ] || die "prebuilt archive missing bin/ae — is the asset correct?"
+    # Run where it was unpacked, before anything is copied into PREFIX.
+    toolchain_starts "$tmp/bin" \
+        || die "refusing the prebuilt $asset: it does not start on this machine (above). Nothing was installed."
     mkdir -p "$PREFIX" || die "cannot create PREFIX ($PREFIX)."
     say "installing prebuilt @ $REF  ->  PREFIX=$PREFIX"
     # Copy the four prefix trees; -R preserves the layout `make install` uses.

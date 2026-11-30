@@ -1,0 +1,46 @@
+// Regression: #3898 review. Inside a module with no `card` of its own,
+// `card(s)` is the bit_set builtin even beside a program's `card` (a
+// module's body does not see the program's functions, #3088). Two analyses
+// that read the module's code before it is checked looked `card` up as the
+// program's: the result of the module's `count`, which writes no result
+// type, was inferred from the program's `card` (string, then "returns
+// string ... but this value is int"), and `__pure` followed the program's
+// `card`, which writes a global, into an impure verdict.
+import cardcount
+
+var writes = 0
+
+// The program's own `card`: another result type, and impure.
+card(a: int) -> string {
+    writes = writes + a
+    return "program ${a}"
+}
+
+// Reaches only the module's `count`, which only counts.
+wrapper(s: bit_set[cardcount.Perm]) -> int { return cardcount.count(s) }
+
+check_int(got: int, want: int, lbl: string) -> int {
+    if got != want { println("FAIL ${lbl}: ${got} != ${want}"); return 1 }
+    return 0
+}
+
+check_bool(got: bool, want: bool, lbl: string) -> int {
+    if got != want { println("FAIL ${lbl}: ${got} != ${want}"); return 1 }
+    return 0
+}
+
+main() {
+    var fails = 0
+    n = cardcount.count(cardcount.all())
+    fails = fails + check_int(n + 1, 4, "inferred result of the module's count")
+    fails = fails + check_int(wrapper(cardcount.all()), 3, "wrapper")
+    fails = fails + check_bool(__pure(wrapper), true, "__pure through the module's card")
+    fails = fails + check_bool(__pure(card), false, "__pure of the program's card")
+    if card(2) != "program 2" || writes != 2 { println("FAIL program card"); fails = fails + 1 }
+    if fails == 0 {
+        println("PASS: card_module_scope")
+    } else {
+        println("FAILED: ${fails}")
+        exit(1)
+    }
+}

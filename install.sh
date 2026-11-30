@@ -89,6 +89,18 @@ verify_installed_toolchain() {
     _vbin="$1"
     if ! _vout="$("$_vbin" --version 2>&1)"; then
         error "  binary at $_vbin did not respond to '--version'"
+        printf '%s\n' "$_vout" | head -5 | sed 's/^/      /'
+        return 1
+    fi
+    # And the compiler beside it starts too (#3899): `ae --version` reports a
+    # compiler it cannot ask as having no version, and succeeds. A binary
+    # that needs a library the machine lacks never reaches main (macOS's dyld
+    # aborts it), so its own --version is the check.
+    _vcc="$(dirname "$_vbin")/aetherc"
+    [ -f "$_vcc" ] || _vcc="$_vcc.exe"
+    if [ -f "$_vcc" ] && ! _vcout="$("$_vcc" --version 2>&1)"; then
+        error "  the compiler at $_vcc does not start:"
+        printf '%s\n' "$_vcout" | head -5 | sed 's/^/      /'
         return 1
     fi
     _vgot=$(printf '%s\n' "$_vout" | sed -n 's/^ae \([0-9][0-9.]*\).*/\1/p' | head -1)

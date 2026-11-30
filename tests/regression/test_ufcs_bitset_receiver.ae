@@ -1,0 +1,37 @@
+// Regression: #3902. Refusing an argument of the wrong type where a bit_set
+// goes keeps every method-call form whose receiver is a bit_set, and the
+// fallback of a receiver that is not a name to the plain call of a builtin.
+enum Suit { Hearts, Spades, Clubs }
+
+struct Hand { held: bit_set[Suit] }
+
+size(s: bit_set[Suit]) -> int { return card(s) }
+
+grow(s: bit_set[Suit], extra: int) -> int { return card(s) + extra }
+
+make_set() -> bit_set[Suit] { return bit_set[Suit] { Suit.Hearts, Suit.Clubs } }
+
+label() -> string { return "label" }
+
+check_int(got: int, want: int, lbl: string) -> int {
+    if got != want { println("FAIL ${lbl}: ${got} != ${want}"); return 1 }
+    return 0
+}
+
+main() {
+    s = make_set()
+    h = Hand { held: bit_set[Suit] { Suit.Spades } }
+    var fails = 0
+    fails = fails + check_int(s.size(), 2, "named receiver")
+    fails = fails + check_int(make_set().size(), 2, "call result receiver")
+    fails = fails + check_int(h.held.size(), 1, "field receiver")
+    fails = fails + check_int(s.grow(10), 12, "receiver and an argument")
+    fails = fails + check_int(size(s), 2, "plain call")
+    label().println()
+    if fails == 0 {
+        println("PASS: ufcs_bitset_receiver")
+    } else {
+        println("FAILED: ${fails}")
+        exit(1)
+    }
+}

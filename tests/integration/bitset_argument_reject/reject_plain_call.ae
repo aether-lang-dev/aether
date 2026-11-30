@@ -1,0 +1,20 @@
+// #3902: the plain calls the method-call forms fall back to: a struct, an
+// int and another enum's set where a bit_set goes, and a bit_set where an
+// int goes.
+enum Suit { Hearts, Spades }
+enum Color { Red, Blue }
+
+struct P { x: int }
+
+helper(s: bit_set[Suit]) -> int { return card(s) }
+
+takes_int(n: int) -> int { return n }
+
+main() {
+    c = bit_set[Color] { Color.Red }
+    s = bit_set[Suit] { Suit.Hearts }
+    println("${helper(P { x: 1 })}")
+    println("${helper(5)}")
+    println("${helper(c)}")
+    println("${takes_int(s)}")
+}

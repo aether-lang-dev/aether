@@ -1,0 +1,9 @@
+// A module with no `card` of its own: its `card(s)` is the bit_set builtin
+// (#3898), and `count` writes no result type, so its result is inferred.
+exports(Perm, all, count)
+
+enum Perm { Read, Write, Exec }
+
+all() -> bit_set[Perm] { return bit_set[Perm] { Perm.Read, Perm.Write, Perm.Exec } }
+
+count(s: bit_set[Perm]) { return card(s) }

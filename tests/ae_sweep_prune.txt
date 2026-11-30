@@ -35,9 +35,12 @@ tests/integration/bin_path_match/
 tests/integration/binary_import/
 tests/integration/binary_import_actors/
 tests/integration/binary_import_lib_dir/
+tests/integration/argument_c_pass_reject/
 tests/integration/binary_import_package/
+tests/integration/bitset_argument_reject/
 tests/integration/bitstruct_cross_module/
 tests/integration/bitstruct_reject/
+tests/integration/card_builtin_reject/
 tests/integration/qualified_ptr_type/
 tests/integration/module_scoped_structs/
 tests/integration/module_extern_private/

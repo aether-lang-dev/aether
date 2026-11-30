@@ -1,0 +1,115 @@
+// #3904: argument and parameter pairs the generated C cannot pass. Each call
+// type-checked and then failed in the C compiler ("incompatible type for
+// argument"); each must be refused by the checker, with the argument-type
+// error. One per line, so the script counts them. Then the pairs the rule
+// itself let through: a tuple of other parts (every tuple equalled every
+// other), `null` where it means nothing (a struct, a float, an `int`, an
+// `int?`, a tuple), and a closure-typed parameter passed on where a closure
+// of another signature goes (called with the wrong arguments). Then what its
+// second form let through: a closure of another signature into an optional
+// closure slot (judged at the optional, called with the wrong arguments), a
+// closure literal of another parameter type, a closure literal into a
+// `fn(int)?` (a C function pointer), and a C ABI alias where its kind goes,
+// an `int8_t` part or parameter for an `int` one (another C type).
+
+enum Suit { Hearts, Spades }
+
+struct P { x: int }
+struct Circle { r: int }
+struct Square { s: int }
+type Shape = Circle | Square
+
+takes_int(v: int) -> int { return 0 }
+takes_long(v: long) -> int { return 0 }
+takes_float(v: float) -> int { return 0 }
+takes_string(v: string) -> int { return 0 }
+takes_ptr(v: ptr) -> int { return 0 }
+takes_ref(v: *P) -> int { return 0 }
+takes_suit(v: Suit) -> int { return 0 }
+takes_opt(v: int?) -> int { return 0 }
+takes_pair(v: (int, int)) -> int { return 0 }
+takes_fn(v: fn) -> int { return 0 }
+takes_slice(v: int[]) -> int { return 0 }
+takes_shape(v: Shape) -> int { return 0 }
+takes_p(v: P) -> int { return 0 }
+takes_wide(v: (long, int)) -> int { return 0 }
+takes_tick(v: fn(@keep ptr, float)) -> int { return 0 }
+takes_cb(v: fn(int) -> int) -> int { return 0 }
+takes_otick(v: fn(@keep ptr, float)?) -> int { return 0 }
+takes_ocb(v: fn(int)?) -> int { return 0 }
+
+widen(x: long) -> long { return x + 1 }
+small(x: int8_t) -> int { return x + 1 }
+mk_small() -> (int8_t, int) { return (1, 2) }
+mk_named() -> (string, int) { return ("a", 1) }
+mk_pair() -> (int, int) { return (1, 2) }
+
+// A closure-typed parameter (a mode makes `fn(...)` a closure type) passed
+// on where a closure of another count, or another parameter type, goes.
+pass_one(t: fn(@keep ptr)) -> int {
+    var n = 0
+    n = n + takes_tick(t)
+    return n
+}
+pass_int(t: fn(@keep ptr, int)) -> int {
+    var n = 0
+    n = n + takes_tick(t)
+    return n
+}
+// The same into an optional slot, a value and an optional.
+pass_opt(t: fn(@keep ptr, int)) -> int {
+    var n = 0
+    n = n + takes_otick(t)
+    return n
+}
+pass_opt_opt(t: fn(@keep ptr, int)?) -> int {
+    var n = 0
+    n = n + takes_otick(t)
+    return n
+}
+
+mk_long() -> long { return 7 }
+mk_ptr() -> ptr { return null }
+mk_ref() -> *P { return null }
+mk_p() -> P { return P { x: 1 } }
+mk_shape() -> Shape { return Circle { r: 1 } }
+mk_fn() -> fn { return | x: int | { return x + 1 } }
+mk_slice() -> int[] { return make([]int, 3) }
+
+main() {
+    var n = 0
+    n = n + takes_int(mk_p())
+    n = n + takes_int(mk_fn())
+    n = n + takes_int(mk_slice())
+    n = n + takes_long(mk_ptr())
+    n = n + takes_float(mk_ref())
+    n = n + takes_string(Suit.Hearts)
+    n = n + takes_string(mk_fn())
+    n = n + takes_ptr(mk_long())
+    n = n + takes_ptr(mk_p())
+    n = n + takes_ptr(mk_shape())
+    n = n + takes_ref(mk_long())
+    n = n + takes_ref(mk_shape())
+    n = n + takes_suit(mk_ptr())
+    n = n + takes_opt(mk_ptr())
+    n = n + takes_opt("s")
+    n = n + takes_pair(7)
+    n = n + takes_fn(7)
+    n = n + takes_slice(mk_p())
+    n = n + takes_shape(7)
+    n = n + takes_pair(mk_named())
+    n = n + takes_pair((1, "s"))
+    n = n + takes_wide(mk_pair())
+    n = n + takes_p(null)
+    n = n + takes_float(null)
+    n = n + takes_int(null)
+    n = n + takes_opt(null)
+    n = n + takes_pair(null)
+    n = n + takes_cb(widen)
+    n = n + takes_tick(| el: ptr, k: int | { println("${k}") })
+    n = n + takes_otick(| el: ptr, k: int | { println("${k}") })
+    n = n + takes_ocb(| k: int | { println("${k}") })
+    n = n + takes_pair(mk_small())
+    n = n + takes_cb(small)
+    println("${n}")
+}

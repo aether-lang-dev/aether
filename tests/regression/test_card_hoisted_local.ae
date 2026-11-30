@@ -1,0 +1,53 @@
+// Regression: #3898 review. A local named `card` that the checker hoists
+// (bound in both branches of an `if`, or in a loop body) did not hide the
+// bit_set built-in `card(s)` (#1046) before its binding until the built-in
+// became a call resolved by name; then the hoisted local, declared at the
+// top of the function or loop body, hid it from there, and `card(s)` ahead
+// of the binding was "Undefined function 'card'". The built-in is a builtin
+// function, so a hoisted local hides it only from its binding on, as it
+// hides a function of the program's own (#2683).
+enum Suit { Hearts, Spades, Clubs }
+
+// Hoisted from the branches of an `if`, bound after the built-in is called.
+describe(s: bit_set[Suit], d: bool) -> string {
+    n = card(s)
+    if d { card = "ace" } else { card = "none" }
+    return "${n} ${card}"
+}
+
+// Hoisted from a loop body, bound after the built-in is called in it.
+tally(s: bit_set[Suit]) -> int {
+    var i = 0
+    var total = 0
+    while i < 3 {
+        n = card(s)
+        card = 1
+        total = total + n + card
+        i = i + 1
+    }
+    return total
+}
+
+check_str(got: string, want: string, lbl: string) -> int {
+    if got != want { println("FAIL ${lbl}: ${got} != ${want}"); return 1 }
+    return 0
+}
+
+check_int(got: int, want: int, lbl: string) -> int {
+    if got != want { println("FAIL ${lbl}: ${got} != ${want}"); return 1 }
+    return 0
+}
+
+main() {
+    s = bit_set[Suit] { Suit.Hearts, Suit.Clubs }
+    var fails = 0
+    fails = fails + check_str(describe(s, true), "2 ace", "if-branch hoist, true")
+    fails = fails + check_str(describe(s, false), "2 none", "if-branch hoist, false")
+    fails = fails + check_int(tally(s), 9, "loop-body hoist")
+    if fails == 0 {
+        println("PASS: card_hoisted_local")
+    } else {
+        println("FAILED: ${fails}")
+        exit(1)
+    }
+}

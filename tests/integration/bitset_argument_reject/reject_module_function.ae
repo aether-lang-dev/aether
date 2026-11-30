@@ -1,0 +1,7 @@
+// #3902: a module's function taking a bit_set, called qualified with a
+// struct.
+import setlib
+
+struct P { x: int }
+
+main() { println("${setlib.size(P { x: 1 })}") }

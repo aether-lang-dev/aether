@@ -1,0 +1,7 @@
+// A module's own `card` taking one int (#3898), called from inside the
+// module and from the program as `cardgame.card`.
+exports(card, hand)
+
+card(n: int) -> int { return n * 10 }
+
+hand(a: int, b: int) -> int { return card(a) + card(b) }
