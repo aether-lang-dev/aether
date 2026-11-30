@@ -3535,6 +3535,151 @@ static void reject_struct_argument(ASTNode* call, ASTNode* arg, Type* arg_type,
     type_error(emsg, arg->line, arg->column);
 }
 
+/* #3904: what a value of type `t` is in the generated C, for passing it as
+ * an argument: a number (every integer width, a byte, a bool, an enum, a
+ * float, a Duration, and the integer words of a bit_set and a bitstruct),
+ * a pointer (a string, `ptr`, `*T`, a fixed-size array, which decays to
+ * one, a C function pointer), a struct value (a struct, a sum, a tuple, an
+ * optional, a slice, a closure), or a type this question does not judge
+ * (an actor reference, a lane type, an Isolated, one not known yet). */
+typedef enum { ARG_C_OTHER, ARG_C_NUMBER, ARG_C_POINTER, ARG_C_VALUE } ArgCRep;
+
+static ArgCRep arg_c_rep(const Type* t) {
+    if (!t) return ARG_C_OTHER;
+    switch (t->kind) {
+        case TYPE_INT: case TYPE_INT64: case TYPE_UINT64: case TYPE_UINT32: case TYPE_UINT16:
+        case TYPE_UINT8: case TYPE_DURATION: case TYPE_FLOAT: case TYPE_LONGDOUBLE:
+        case TYPE_FLOAT32: case TYPE_BOOL: case TYPE_BYTE: case TYPE_ENUM: case TYPE_BITSET:
+        case TYPE_BITSTRUCT:
+            return ARG_C_NUMBER;
+        case TYPE_STRING: case TYPE_PTR:
+            return ARG_C_POINTER;
+        case TYPE_ARRAY:
+            return type_is_slice(t) ? ARG_C_VALUE : ARG_C_POINTER;
+        case TYPE_FUNCTION:
+            return t->is_fnptr ? ARG_C_POINTER : ARG_C_VALUE;
+        case TYPE_STRUCT: case TYPE_SUM: case TYPE_TUPLE: case TYPE_OPTIONAL:
+            return ARG_C_VALUE;
+        default:
+            return ARG_C_OTHER;
+    }
+}
+
+/* #3904: does the generated C pass a value of type `arg` to a parameter of
+ * type `param`, where the checker's own rule (is_type_compatible) does not
+ * already take it? C converts every number to every other, a pointer to a
+ * `void*` (a bare `ptr`) and back, and a pointer to a bool. It passes no
+ * struct value but its own, no number where a pointer or a struct value
+ * goes (an `int` into a `ptr` is the one the checker takes, and the code
+ * generator casts), and no pointer where a number or a struct value goes.
+ * A value wraps into an optional parameter as it would into the inner type;
+ * a closure is one `_AeClosure` whatever its signature. */
+static int arg_c_passes(Type* arg, Type* param) {
+    if (param->kind == TYPE_OPTIONAL && arg->kind != TYPE_OPTIONAL && param->element_type)
+        return arg_c_passes(arg, param->element_type);
+    ArgCRep a = arg_c_rep(arg), p = arg_c_rep(param);
+    if (a == ARG_C_OTHER || p == ARG_C_OTHER) return 1;
+    if (a == ARG_C_NUMBER && p == ARG_C_NUMBER) return 1;
+    if (a == ARG_C_POINTER && p == ARG_C_POINTER) {
+        /* A bare `ptr` is `void*`, and so is a pointer to a @c_struct
+         * overlay (#891). */
+        int a_void = arg->kind == TYPE_PTR &&
+                     (!arg->element_type || (arg->element_type->kind == TYPE_STRUCT &&
+                                             is_c_struct_name(arg->element_type->struct_name)));
+        int p_void = param->kind == TYPE_PTR &&
+                     (!param->element_type || (param->element_type->kind == TYPE_STRUCT &&
+                                               is_c_struct_name(param->element_type->struct_name)));
+        return a_void || p_void;
+    }
+    if (a == ARG_C_POINTER && p == ARG_C_NUMBER) return param->kind == TYPE_BOOL;
+    if (a == ARG_C_VALUE && p == ARG_C_VALUE)
+        return arg->kind == TYPE_FUNCTION && param->kind == TYPE_FUNCTION;
+    return 0;
+}
+
+/* #3904: the type of the argument `arg` as written, for the rule below. A
+ * function named as a value (`apply(double)`, `sort.strings_by(xs, cmp)`)
+ * is the closure the code generator makes of it (#2055), not the result
+ * infer_type gives for its name. A function named another way (`mod.f`)
+ * is not judged here: NULL. */
+static Type* written_argument_type(ASTNode* arg, SymbolTable* table) {
+    if (!arg) return NULL;
+    /* The int of a call through an erased `fn` is the language's default,
+     * not a known result (#2054): the code generator casts it to the slot. */
+    if (is_erased_call(arg)) return NULL;
+    Symbol* sym = NULL;
+    ASTNode* def = named_function_value(arg, table, &sym);
+    if (def)   /* a result not inferred yet is no type to compare */
+        return sym->type && sym->type->kind != TYPE_UNKNOWN ? fn_value_type_of(def, sym->type)
+                                                             : NULL;
+    const char* name = NULL;
+    if (arg->type == AST_IDENTIFIER) name = arg->value;
+    else if (arg->type == AST_MEMBER_ACCESS && arg->value && arg->child_count > 0 &&
+             arg->children[0] && arg->children[0]->type == AST_IDENTIFIER &&
+             arg->children[0]->value)
+        name = aether_internf("%s.%s", arg->children[0]->value, arg->value);
+    if (name) {
+        Symbol* s = lookup_qualified_symbol(table, name);
+        if (s && s->is_function) return NULL;
+    }
+    return infer_type(arg, table);
+}
+
+/* #3904: the one rule for an argument, met by every pair: the value is one
+ * the parameter takes as a binding of its type takes it (is_type_compatible),
+ * or, for a type that is no nominal one, one the generated C passes to the
+ * parameter's C type (arg_c_passes). Anything else reached the C compiler
+ * ("incompatible type for argument"), or compiled with a nominal value
+ * taken as its word: a struct into an `int`, a `long` into a `ptr`, a
+ * string into an enum, a closure into a string, an int into a bit_set
+ * (#3902). A nominal type (a distinct type, a bitstruct, a bit_set) crosses
+ * only by an explicit `as`, or not at all. `null` (`is_null`, the argument
+ * as written) is any slot's but a nominal one's, and a type not known yet
+ * is left to inference. */
+static void reject_argument_not_passed(ASTNode* call, ASTNode* arg, Type* arg_type,
+                                       Type* param_type, int index, const char* param_name,
+                                       int extern_callee, int is_null) {
+    if (!arg || !arg_type || !param_type || arg_type->kind == TYPE_UNKNOWN ||
+        param_type->kind == TYPE_UNKNOWN)
+        return;
+    /* A value wrapped into an optional parameter is stored in the
+     * optional's field with no cast, so a pointer and a number that a cast
+     * reconciles where a parameter takes one directly (`int` and `ptr`) do
+     * not meet there: `int?` given a `ptr` reached C. */
+    Type* inner = param_type->kind == TYPE_OPTIONAL && arg_type->kind != TYPE_OPTIONAL
+                      ? param_type->element_type : NULL;
+    int wrap_cast = inner && arg_c_rep(arg_type) != arg_c_rep(inner) &&
+                    !arg_c_passes(arg_type, inner);
+    if (is_type_compatible(arg_type, param_type) && !wrap_cast) return;
+    int bitstruct = arg_type->kind == TYPE_BITSTRUCT || param_type->kind == TYPE_BITSTRUCT;
+    int distinct = arg_type->distinct_name || param_type->distinct_name;
+    int bitset = arg_type->kind == TYPE_BITSET || param_type->kind == TYPE_BITSET;
+    /* An extern's call passes each argument through the C conversions it
+     * emits for the C boundary (a string's data, a slice's pointer), and
+     * the extern check after the loop compares the rest; what no C
+     * conversion makes right, a nominal type crossed, is this rule's. */
+    if (!bitstruct && !distinct && !bitset &&
+        (is_null || extern_callee || arg_c_passes(arg_type, param_type)))
+        return;
+    const char* name = param_name ? param_name : "?";
+    const char* callee = call->value ? call->value : "?";
+    const char* emsg = "";
+    if (bitstruct || distinct)
+        emsg = aether_internf("Argument %d '%s' of '%s': expected %s, got %s, a %s type needs "
+                              "an explicit `as` cast at the boundary",
+                              index, name, callee, type_name(param_type), type_name(arg_type),
+                              bitstruct ? "bitstruct" : "distinct");
+    else {
+        char want[160];
+        snprintf(want, sizeof(want), "%s", type_spelled(param_type));   /* rotating buffer */
+        emsg = aether_internf("Argument %d '%s' of '%s': expected %s, got %s%s", index, name,
+                              callee, want, type_spelled(arg_type),
+                              bitset ? "; a bit_set takes and gives only a bit_set over the "
+                                       "same enum" : "");
+    }
+    type_error(emsg, arg->line, arg->column);
+}
+
 /* #2624: a typed pointer passed where the parameter takes a pointer to
  * another type: `buffer_size(b: *Buffer)` given `&p.ints`, an `*Ints`. The
  * struct rule above compares values only, so the front end let it through
@@ -23455,41 +23600,6 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                     reject_ptr_for_string_argument(symbol->node, call, darg, da, param_type,
                                                    arg_slot + 1, param->value);
                     reject_sized_array_argument(call, darg, da, param_type, arg_slot + 1, param->value);
-                    /* #3902: a bit_set is nominal too (#1046, is_type_compatible):
-                     * only a bit_set over the same enum goes in or comes out.
-                     * Left out here, a struct, an int or another enum's set
-                     * passed where a bit_set goes (and a bit_set where they
-                     * go) reached C as an incompatible argument; the
-                     * method-call form `p().helper()`, which falls back to
-                     * the plain call `helper(p())`, did so unseen. */
-                    int bitset = param_type->kind == TYPE_BITSET || (da && da->kind == TYPE_BITSET);
-                    int nominal = param_type->distinct_name || (da && da->distinct_name) ||
-                                  param_type->kind == TYPE_BITSTRUCT ||
-                                  (da && da->kind == TYPE_BITSTRUCT) || bitset;
-                    if (da && da->kind != TYPE_UNKNOWN && nominal &&
-                        !is_type_compatible(da, param_type)) {
-                        int bs = (param_type->kind == TYPE_BITSTRUCT ||
-                                  da->kind == TYPE_BITSTRUCT);
-                        char want[160];
-                        snprintf(want, sizeof(want), "%s", type_spelled(param_type));
-                        const char* emsg = "";
-                        if (bitset && !bs && !param_type->distinct_name && !da->distinct_name)
-                            emsg = aether_internf(
-                                "Argument %d '%s' of '%s': expected %s, got %s; a bit_set "
-                                "takes and gives only a bit_set over the same enum",
-                                arg_slot + 1, param->value ? param->value : "?",
-                                call->value ? call->value : "?", want, type_spelled(da));
-                        else
-                            emsg = aether_internf(
-                                "Argument %d '%s' of '%s': expected %s, got %s, a "
-                                "%s type needs an explicit `as` cast at the "
-                                "boundary", arg_slot + 1,
-                                param->value ? param->value : "?",
-                                call->value ? call->value : "?",
-                                type_name(param_type), type_name(da),
-                                bs ? "bitstruct" : "distinct");
-                        type_error(emsg, darg->line, darg->column);
-                    }
                     if (da) free_type(da);
                 }
             }
@@ -23591,6 +23701,14 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                                call->children[arg_slot] &&
                                type_is_slice(call->children[arg_slot]->node_type) &&
                                !type_is_slice(param_type);
+            /* The argument's type as written, for the one rule below: the
+             * coercion next rewrites a slice an extern's `T[]` takes into
+             * the pointer that parameter is in C, and `null` into the empty
+             * slice. */
+            int written_null = call->children[arg_slot] &&
+                               call->children[arg_slot]->type == AST_NULL_LITERAL;
+            Type* written = (param_type && call->children[arg_slot])
+                                ? written_argument_type(call->children[arg_slot], table) : NULL;
             /* #1286: a `T[N]` array into a `T[]` parameter becomes a slice; a
              * slice into a `ptr` parameter, or into any parameter of an
              * extern C function, decays to its pointer. */
@@ -23611,6 +23729,19 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                     free_type(ga);
                 }
             }
+
+            /* #3904: the one rule every argument meets, when no check above
+             * has spoken: the value must be one the parameter takes, as a
+             * binding takes it, or one the generated C passes to the
+             * parameter's C type, a nominal type (distinct, bitstruct,
+             * bit_set) never. The checks above give the pairs they know a
+             * message of their own. */
+            if (param_type && error_count == errors_before && call->children[arg_slot])
+                reject_argument_not_passed(call, call->children[arg_slot], written, param_type,
+                                           arg_slot + 1, param->value,
+                                           symbol->node->type == AST_EXTERN_FUNCTION,
+                                           written_null);
+            if (written) free_type(written);
 
             if (!param_type || param_type->kind != TYPE_DURATION) continue;
 

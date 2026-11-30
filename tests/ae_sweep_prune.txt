@@ -35,6 +35,7 @@ tests/integration/bin_path_match/
 tests/integration/binary_import/
 tests/integration/binary_import_actors/
 tests/integration/binary_import_lib_dir/
+tests/integration/argument_c_pass_reject/
 tests/integration/binary_import_package/
 tests/integration/bitset_argument_reject/
 tests/integration/bitstruct_cross_module/

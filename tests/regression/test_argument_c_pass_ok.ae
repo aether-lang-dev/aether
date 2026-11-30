@@ -1,0 +1,84 @@
+// Regression: #3904. The one argument rule refuses what the generated C
+// cannot pass; every pair it does pass, and the checker allows, keeps
+// compiling and running: numbers of every width into each other, a pointer
+// into a bool, an int into a pointer, a pointer, a string, a closure or a
+// slice into a `ptr`, a value wrapped into an optional, a variant into its
+// sum, a distinct value with `as`, and each type into its own.
+enum Suit { Hearts, Spades }
+
+struct P { x: int }
+struct Circle { r: int }
+struct Square { s: int }
+type Shape = Circle | Square
+type Meters = distinct int
+
+as_int(v: int) -> int { return v }
+as_long(v: long) -> long { return v }
+as_float(v: float) -> float { return v }
+as_bool(v: bool) -> bool { return v }
+is_null(v: ptr) -> bool { return v == null }
+ref_null(v: *P) -> bool { return v == null }
+opt_or(v: int?) -> int { return v ?? -1 }
+suit_code(v: Suit) -> int { return v }
+meters(v: Meters) -> int { return v as int }
+px(v: P) -> int { return v.x }
+pair_sum(v: (int, int)) -> int {
+    a, b = v
+    return a + b
+}
+apply(f: fn, n: int) -> int { return call(f, n) }
+total(xs: int[]) -> int {
+    var t = 0
+    for x in xs { t = t + x }
+    return t
+}
+area(s: Shape) -> int {
+    return match s {
+        Circle -> s.r * 3
+        Square -> s.s * s.s
+    }
+}
+
+mk_long() -> long { return 40000000000 }
+mk_byte() -> byte { return 200 }
+mk_ptr() -> ptr { return null }
+mk_ref() -> *P { return null }
+mk_pair() -> (int, int) { return (3, 4) }
+
+check(ok: bool, lbl: string) -> int {
+    if !ok { println("FAIL ${lbl}"); return 1 }
+    return 0
+}
+
+main() {
+    var fails = 0
+    fails = fails + check(as_int(mk_byte()) == 200, "byte into int")
+    fails = fails + check(as_int(2.75) == 2, "float into int")
+    fails = fails + check(as_int(true) == 1, "bool into int")
+    fails = fails + check(as_int(Suit.Spades) == 1, "enum into int")
+    fails = fails + check(as_long(5) == 5, "int into long")
+    fails = fails + check(as_long(mk_long()) == 40000000000, "long into long")
+    fails = fails + check(as_float(3) == 3.0, "int into float")
+    fails = fails + check(as_bool(mk_ptr()) == false, "ptr into bool")
+    fails = fails + check(is_null(0), "int 0 into ptr")
+    fails = fails + check(!is_null("s"), "string into ptr")
+    fails = fails + check(is_null(mk_ref()), "*P into ptr")
+    fails = fails + check(!is_null(make([]int, 2)), "slice into ptr")
+    fails = fails + check(ref_null(mk_ptr()), "ptr into *P")
+    fails = fails + check(opt_or(7) == 7, "int wrapped into int?")
+    fails = fails + check(opt_or(mk_byte()) == 200, "byte wrapped into int?")
+    fails = fails + check(opt_or(none) == -1, "none into int?")
+    fails = fails + check(suit_code(1) == 1, "int into enum")
+    fails = fails + check(meters(5 as Meters) == 5, "distinct with as")
+    fails = fails + check(px(P { x: 9 }) == 9, "struct into its own")
+    fails = fails + check(pair_sum(mk_pair()) == 7, "tuple into its own")
+    fails = fails + check(apply(| n: int | { return n * 2 }, 21) == 42, "closure into fn")
+    fails = fails + check(total([1, 2, 3]) == 6, "array into slice")
+    fails = fails + check(area(Circle { r: 2 }) == 6, "variant into its sum")
+    if fails == 0 {
+        println("PASS: argument_c_pass_ok")
+    } else {
+        println("FAILED: ${fails}")
+        exit(1)
+    }
+}

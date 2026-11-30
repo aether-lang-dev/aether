@@ -1,0 +1,55 @@
+// #3904: argument and parameter pairs the generated C cannot pass. Each call
+// type-checked and then failed in the C compiler ("incompatible type for
+// argument"); each must be refused by the checker, with the argument-type
+// error. One per line, so the script counts them.
+enum Suit { Hearts, Spades }
+
+struct P { x: int }
+struct Circle { r: int }
+struct Square { s: int }
+type Shape = Circle | Square
+
+takes_int(v: int) -> int { return 0 }
+takes_long(v: long) -> int { return 0 }
+takes_float(v: float) -> int { return 0 }
+takes_string(v: string) -> int { return 0 }
+takes_ptr(v: ptr) -> int { return 0 }
+takes_ref(v: *P) -> int { return 0 }
+takes_suit(v: Suit) -> int { return 0 }
+takes_opt(v: int?) -> int { return 0 }
+takes_pair(v: (int, int)) -> int { return 0 }
+takes_fn(v: fn) -> int { return 0 }
+takes_slice(v: int[]) -> int { return 0 }
+takes_shape(v: Shape) -> int { return 0 }
+
+mk_long() -> long { return 7 }
+mk_ptr() -> ptr { return null }
+mk_ref() -> *P { return null }
+mk_p() -> P { return P { x: 1 } }
+mk_shape() -> Shape { return Circle { r: 1 } }
+mk_fn() -> fn { return | x: int | { return x + 1 } }
+mk_slice() -> int[] { return make([]int, 3) }
+
+main() {
+    var n = 0
+    n = n + takes_int(mk_p())
+    n = n + takes_int(mk_fn())
+    n = n + takes_int(mk_slice())
+    n = n + takes_long(mk_ptr())
+    n = n + takes_float(mk_ref())
+    n = n + takes_string(Suit.Hearts)
+    n = n + takes_string(mk_fn())
+    n = n + takes_ptr(mk_long())
+    n = n + takes_ptr(mk_p())
+    n = n + takes_ptr(mk_shape())
+    n = n + takes_ref(mk_long())
+    n = n + takes_ref(mk_shape())
+    n = n + takes_suit(mk_ptr())
+    n = n + takes_opt(mk_ptr())
+    n = n + takes_opt("s")
+    n = n + takes_pair(7)
+    n = n + takes_fn(7)
+    n = n + takes_slice(mk_p())
+    n = n + takes_shape(7)
+    println("${n}")
+}
