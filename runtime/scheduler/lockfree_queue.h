@@ -33,13 +33,20 @@ typedef struct {
 // spinning on a full channel and back for every few messages. So next has a
 // line of its own too: beside head, each store of it took the line from that
 // producer the same way. Only the consumer writes it.
+//
+// `taken` counts every item the consumer has taken, not wrapped at the
+// queue's size: a look's end (queue_mark) is a count of it, so how many of
+// what a look found are still to take is a difference of two counts, which
+// no taking and refilling in between can make look like more (#3867). Only
+// the consumer reads or writes it, beside `next`.
 typedef struct {
     atomic_int head;
     char padding1[60];  // Pad to 64 bytes
     atomic_int tail;
     char padding2[60];  // Pad to 64 bytes
     atomic_int next;
-    char padding3[60];  // Pad to 64 bytes
+    unsigned taken;
+    char padding3[56];  // Pad to 64 bytes
     QueueItem items[QUEUE_SIZE];
 } AETHER_ALIGNED(64) LockFreeQueue;
 
@@ -47,6 +54,7 @@ static inline void queue_init(LockFreeQueue* q) {
     atomic_store(&q->head, 0);
     atomic_store(&q->next, 0);
     atomic_store(&q->tail, 0);
+    q->taken = 0;
 }
 
 // The consumer's own index: its last store is what it reads.
@@ -54,9 +62,10 @@ static inline int queue_next(LockFreeQueue* q) {
     return atomic_load_explicit(&q->next, memory_order_relaxed);
 }
 
-// Taken up to `next`. Release: what was read from the slots is read before
-// a thread that acquires next could see them gone.
+// Taken up to `next`, counted in `taken`. Release: what was read from the
+// slots is read before a thread that acquires next could see them gone.
 static inline void queue_take_to(LockFreeQueue* q, int next) {
+    q->taken += (unsigned)((next - queue_next(q)) & QUEUE_MASK);
     atomic_store_explicit(&q->next, next, memory_order_release);
 }
 
@@ -143,26 +152,32 @@ static inline int queue_dequeue_batch(LockFreeQueue* q, void** actors, Message* 
     return count;
 }
 
-// The producer's tail, read by the consumer: the end of what the queue holds
-// now. Acquire: the items before it are read after their writes.
-static inline int queue_tail(LockFreeQueue* q) {
-    return atomic_load_explicit(&q->tail, memory_order_acquire);
+// The consumer's look at the queue: the end of what it holds now, as a count
+// of the consumer's takes (`taken`), the items before it to take after the
+// look. Acquire, on the producer's tail: the items before the end are read
+// after their writes, and only those (queue_left_before), so this load
+// covers every slot read up to it.
+static inline unsigned queue_mark(LockFreeQueue* q) {
+    int tail = atomic_load_explicit(&q->tail, memory_order_acquire);
+    return q->taken + (unsigned)((tail - queue_next(q)) & QUEUE_MASK);
 }
 
-// How many of the items before `end`, a tail the consumer read
-// (queue_tail), it has not taken yet: what the queue held then, less what was
-// taken since. 0 once next is at end or past it (a relief can take past it,
-// #3197). Past it, end - next wraps to more than the queue holds now: what
-// came in since end was read is less than a queue, so tail - end is too.
-static inline int queue_left_before(LockFreeQueue* q, int end) {
-    int next = queue_next(q);
-    int left = (end - next) & QUEUE_MASK;
-    int held = (atomic_load_explicit(&q->tail, memory_order_relaxed) - next) & QUEUE_MASK;
-    return left <= held ? left : 0;
+// How many of the items a look found (`end`, queue_mark) the consumer has
+// not taken yet; 0 once it has taken that many or more. A relief takes from
+// the queue while a pass's run steps (#3197), up to all of it, and gives
+// every slot back: the producer may fill the queue again behind it, more
+// than once in one long ask. Positions in the ring cannot tell what came
+// before the look from what came after it then (read so, a relief d items
+// past the look and a full queue were QUEUE_SIZE - d items still to take);
+// two counts of takes can. Read from the consumer's own count alone, with no
+// load of the producer's line.
+static inline int queue_left_before(LockFreeQueue* q, unsigned end) {
+    int left = (int)(end - q->taken);
+    return left > 0 ? left : 0;
 }
 
 // The consumer's next item if it is before `end`, else NULL.
-static inline QueueItem* queue_peek_before(LockFreeQueue* q, int end) {
+static inline QueueItem* queue_peek_before(LockFreeQueue* q, unsigned end) {
     return queue_left_before(q, end) > 0 ? &q->items[queue_next(q)] : NULL;
 }
 
@@ -172,10 +187,10 @@ static inline QueueItem* queue_peek_before(LockFreeQueue* q, int end) {
 // straight into the mailbox in their order and taken (#3867). Their slots
 // stay the consumer's until queue_give_back. 0 when the next item is another
 // actor's, none is left before end or the mailbox is full. A full mailbox is
-// looked at first, before the producer's tail: the run that filled it asks
-// again at once (deliver_from_channel), and that ask read the tail, a line
-// the producer writes, for nothing.
-static inline int queue_deliver_run(LockFreeQueue* q, const void* actor, Mailbox* mbox, int max, int end) {
+// looked at first: the run that filled it asks again at once
+// (deliver_from_channel). Every slot it reads is before `end`, so the look's
+// acquire covers it.
+static inline int queue_deliver_run(LockFreeQueue* q, const void* actor, Mailbox* mbox, int max, unsigned end) {
     int room = MAILBOX_SIZE - atomic_load_explicit(&mbox->count, memory_order_relaxed);
     if (room <= 0) return 0;
     int head = queue_next(q);

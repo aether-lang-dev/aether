@@ -15,7 +15,9 @@
   and a run gives its slots back every eighth of the channel. A pass's runs
   take only what a channel held when the core came to it: what comes in
   while they step waits for the next pass, and the pass goes on to the
-  other channels. Read again after every step, the core's own channel
+  other channels, also when an ask's relief during a run takes past what
+  the core looked at and the producer fills the channel again behind it
+  (the look counts the channel's takes). Read again after every step, the core's own channel
   gave a pass each self-send of an actor whose sends to itself were queued
   there behind a message from main, and the pass never came to main's
   channel: the actor never got the message (test_actor_self_send hung).

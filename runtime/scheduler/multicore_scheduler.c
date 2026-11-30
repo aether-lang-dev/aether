@@ -2987,9 +2987,12 @@ static inline int deliverable_here(const Scheduler* sched, ActorBase* actor) {
  * The run is uncounted at its end, every message of it the actor's, as the
  * batch's delivery uncounts its runs (#3090). Returns how many it took.
  *
- * It takes only what came before `end`, the channel's tail as the pass
- * first read it: what the channel held when the pass came to it, as the
- * batch takes it with one read. What comes in during the run's steps waits
+ * It takes only what came before `end`, the pass's look at the channel
+ * (queue_mark): what the channel held when the pass came to it, as the
+ * batch takes it with one read. A relief during a step can take that and
+ * more, and the producer fill the channel again behind it: the look counts
+ * takes, so the pass then finds none of it left. What comes in during the
+ * run's steps waits
  * for the next pass, the batch's take included, and the pass goes on to
  * the other channels; the next pass finds it at the channel's head, for
  * this path again. A step's sends can go into this very channel: a core's
@@ -2999,7 +3002,7 @@ static inline int deliverable_here(const Scheduler* sched, ActorBase* actor) {
  * one, until the pass's budget was spent on it, on every pass: a channel
  * after it was never read, and the message from main the actor's
  * self-sends waited behind never came. */
-static int deliver_from_channel(Scheduler* sched, LockFreeQueue* q, int budget, int end) {
+static int deliver_from_channel(Scheduler* sched, LockFreeQueue* q, int budget, unsigned end) {
     QueueItem* it = queue_peek_before(q, end);
     if (!it) return 0;
     ActorBase* actor = (ActorBase*)it->actor;
@@ -3114,8 +3117,8 @@ void* AETHER_HOT scheduler_thread(void* arg) {
                 // The pass takes what the look found, no more: what comes
                 // in while its runs step waits for the next pass
                 // (deliver_from_channel).
-                int end = queue_tail(fq);
-                if (end == queue_next(fq)) continue;
+                unsigned end = queue_mark(fq);
+                if (queue_left_before(fq, end) == 0) continue;
                 if (total == 0) {
                     int took, before = direct;
                     while (direct < batch_size &&
