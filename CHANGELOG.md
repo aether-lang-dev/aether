@@ -14,6 +14,73 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.956.0]
+
+### Fixed
+
+- **A function, module function or local named `card` can be called.**
+  The parser took every `card(` for the bit_set cardinality built-in, so a
+  program's own `card(a, b)` did not parse ("Expected RIGHT_PAREN, got
+  COMMA"), a one-argument `card(n)` was checked as the built-in ("card()
+  requires a bit_set argument"), and a module defining `card` broke the
+  same way. `card` is now a builtin function, as `free` is: a `card` in
+  scope shadows it by the rules any name follows, and a `card(...)` call is
+  the built-in only when there is none; its diagnostics then say what it
+  takes (one bit_set) and that declaring or importing a `card` calls your
+  own. A local `card` hoisted out of a branch or loop body does not hide it
+  before its binding, one bound in a branch or loop body still hides it
+  after that body ("'card' is a local here, which hides the function
+  'card'"), and a module's `card(s)` beside a program's `card` is the
+  built-in for `__pure` and for an inferred result type too.
+
+- **The macOS release `ae` and `aetherc` start without Homebrew.** Both
+  loaded Homebrew's libnghttp2, brotli, openssl@4, pcre2 and zstd by
+  absolute path, so on a Mac without those formulae they aborted at launch
+  ("dyld: Library not loaded"), and `ae upgrade` switched to them anyway.
+  Neither calls any of them: aetherc linked the whole stdlib, and ae the
+  stdlib's library list, which macOS's linker keeps whether or not anything
+  calls it. The toolchain binaries now link only the system's libraries,
+  aetherc only the std code the compiler uses, and the release checks with
+  `otool -L` that the shipped macOS `ae` and `aetherc` load nothing outside
+  /usr/lib and /System. `ae version install` (and so `ae upgrade`), get.sh
+  and install.sh refuse a toolchain that does not start on the machine,
+  saying what it printed and, for a binary that loads Homebrew libraries,
+  the `brew install` line; nothing is switched or left installed.
+
+- **An argument of the wrong type where a bit_set goes is refused by the
+  type checker.** A struct, an int or another enum's bit_set passed to a
+  bit_set parameter (or a bit_set passed to an int or struct parameter)
+  type-checked, and either failed in the C compiler ("incompatible type for
+  argument") or, for an int, compiled with the int taken as the set's word.
+  The method-call form `p().helper()`, which falls back to the plain call
+  `helper(p())`, hid it best. It is now "Argument 1 's' of 'helper':
+  expected bit_set[Suit], got P; a bit_set takes and gives only a bit_set
+  over the same enum", as a binding already said.
+
+- **An argument the generated C cannot pass is refused by the type
+  checker.** A struct into an `int`, a `long` into a `ptr` or a `ptr` into a
+  `long`, an enum into a `string`, a closure or a slice into a number, a
+  number into a tuple, a `fn` or a sum, a `ptr` wrapped into an `int?`, and
+  the other pairs C has no conversion for type-checked and then failed in
+  the C compiler ("incompatible type for argument"). Every argument now
+  meets one rule: the parameter takes it as a binding of its type would, or
+  the C passes it (numbers into numbers, pointers into a bare `ptr` and
+  back, a pointer into a bool), a distinct type, a bitstruct or a bit_set
+  never without its `as`. It is "Argument 1 'v' of 'f': expected int, got
+  P". Every conversion C does and Aether allowed still compiles. A tuple is
+  no longer taken for any other tuple (a `(string, int)` where a `(int,
+  int)` goes, as an argument or a binding); `null` goes only where it means
+  something (a pointer, a string, a closure, a slice, an optional of one);
+  a function goes where a call through the parameter calls it right, a
+  parameter whose type is inferred not judged, into an optional slot as
+  into its inner type (a `-> void` function into a `fn(int)?` compiles, a
+  closure of another signature into a `fn(@keep ptr, float)?` is refused),
+  a closure literal by the parameters it writes. A C ABI alias is its own C
+  type: an `int8_t` part or parameter no longer goes where an `int` one
+  does. A tuple literal is emitted as the slot's tuple, so `(null, 2)` goes
+  where a `(*P, int)` goes. A bit_set's word crosses with `as`: `s as
+  uint64`, `w as bit_set[E]`.
+
 ## [0.955.0]
 
 ### Added
