@@ -113,20 +113,38 @@ jobs:
             apt: "gcc make bc pkg-config libgtk-4-dev"
             install: pip install --retries 10 --timeout 120 --break-system-packages websockets 2>/dev/null || pip install --retries 10 --timeout 120 websockets
 
-          - name: macOS / Clang (ARM64)
+          # Two jobs (#3598), as the Intel legs below: one runner ran all of
+          # `make ci` in 11 to 13 min on a fast runner and 23 to 29.5 min on
+          # a slow one, against the 30 min cap, and a slow runner cancelled
+          # a green suite (main at 12a9463f4, PR #3908). The sweep was 23 of
+          # those 29.5 min (431 s of .ae tests and 960 s of shell tests, 3 at
+          # a time). [1/2] runs `make ci` with half the sweep, so the doc and
+          # suite checks, examples, the install and archive smoke tests and
+          # the ABI matrix stay on macOS; [2/2] builds and runs the other
+          # half. Each is about 15 to 18 min on a slow runner.
+          - name: macOS / Clang (ARM64) [1/2]
             os: macos-latest
             cc: clang
             harden: "0"
             install: ""
+            shard: "1/2"
+
+          - name: macOS / Clang (ARM64) [2/2]
+            os: macos-latest
+            cc: clang
+            harden: "0"
+            install: ""
+            shard: "2/2"
+            target: ci-sweep
 
           # Two jobs (#2757, #2772): the Intel runner took 13 to 32 min, most
           # of it the test sweep. Both run `make ci-sweep`, half the sweep
           # each (tests/scripts/sweep_shard.sh), and [1/2] the C unit tests
           # too (CI_SWEEP_UNIT). The rest of `make ci` (the doc and suite
           # checks, examples, the install and archive smoke tests) does not
-          # depend on the architecture, and the ARM64 leg runs it on macOS.
+          # depend on the architecture, and ARM64 [1/2] runs it on macOS.
           # A third Intel job would not help: GitHub runs five macOS jobs at
-          # a time, and a push already starts seven.
+          # a time, and a push already starts eight.
           - name: macOS / Clang (x86_64) [1/2]
             os: macos-15-intel
             cc: clang
@@ -207,7 +225,7 @@ jobs:
     # release workflow runs it on every platform it ships); without the
     # release in AETHER_ABI_OLD_HOME the sweep above skipped it.
     - name: ABI matrix against the latest release
-      if: matrix.name == 'Linux / GCC' || matrix.name == 'macOS / Clang (ARM64)'
+      if: matrix.name == 'Linux / GCC' || matrix.name == 'macOS / Clang (ARM64) [1/2]'
       timeout-minutes: 15
       env:
         GH_TOKEN: ${{ github.token }}
