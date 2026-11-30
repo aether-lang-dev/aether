@@ -1,0 +1,74 @@
+// Regression (#3849): the @inline cycle check follows a call to where it goes.
+//
+// A call through a typed function pointer keeps its name: `pong(x)`, `pong`
+// a parameter or a local of type `fn(int) -> int`, is a call of the pointer
+// (the checker tags it, and codegen calls through it), not of the function
+// `pong` the local hides. The check of @inline cycles resolved every call by
+// its name, so in `ping` below the pointer's call read as a call of the
+// function `pong`, and `pong` calls `ping`: "@inline function 'ping' reaches
+// itself through @inline calls: ping -> pong -> ping", for a program that
+// builds and runs with the same functions without @inline. A closure local's
+// call in its scope is a call through the value too (the checker writes it
+// `call(tock, x)`), and was not misread. The real cycle, a function calling
+// one that calls it back, is still refused (tests/integration/inline_annotation).
+
+extern exit(code: int)
+
+inc(x: int) -> int {
+    return x + 1
+}
+
+// A parameter holding a function pointer.
+@inline
+ping(x: int, pong: fn(int) -> int) -> int {
+    return pong(x)
+}
+
+@inline
+pong(x: int) -> int {
+    if x > 0 { return ping(x - 1, inc as fn(int) -> int) }
+    return 0
+}
+
+// A local holding one.
+@inline
+pang(x: int) -> int {
+    peng = inc as fn(int) -> int
+    return peng(x) * 10
+}
+
+@inline
+peng(x: int) -> int {
+    if x > 0 { return pang(x - 1) }
+    return 0
+}
+
+// A local holding a closure.
+@inline
+tick(x: int) -> int {
+    tock = | y: int | { return y * 2 }
+    return tock(x)
+}
+
+@inline
+tock(x: int) -> int {
+    if x > 0 { return tick(x - 1) }
+    return 0
+}
+
+fn check(cond: bool, msg: string) {
+    if !cond {
+        println("FAIL #3849: ${msg}")
+        exit(1)
+    }
+}
+
+main() {
+    check(ping(3, inc as fn(int) -> int) == 4, "ping through its pointer: ${ping(3, inc as fn(int) -> int)}")
+    check(pong(2) == 2, "pong(2) = ping(1): ${pong(2)}")
+    check(pang(3) == 40, "pang through its pointer: ${pang(3)}")
+    check(peng(2) == 20, "peng(2) = pang(1): ${peng(2)}")
+    check(tick(3) == 6, "tick through its closure: ${tick(3)}")
+    check(tock(2) == 2, "tock(2) = tick(1): ${tock(2)}")
+    println("ok")
+}

@@ -2876,6 +2876,158 @@ static int timers_park_ms(Scheduler* sched, int ms) {
     return until < (uint64_t)ms ? (int)until : ms;
 }
 
+/* `actor`, this core's, just given messages by the loop's delivery: moved
+ * where a sender asked for it before it runs (#3090), else stepped here
+ * while it has messages, the step budget lasts and nothing inbound waits,
+ * and left on the ready list with what remains (#3540). */
+static void delivered_run(Scheduler* sched, ActorBase* actor) {
+    atomic_store_explicit(&actor->active, 1, memory_order_relaxed);
+
+    // A sender on another core asked for this actor (#3090): it
+    // moves there before it runs, so what it sends next leaves from
+    // that core. A chain of sends (a ring, a pipeline) gathers on one
+    // core this way, where its sends are local; moved after running,
+    // as it used to be, each actor took the place its sender had just
+    // left, and the chain only shifted.
+    int ask = atomic_load_explicit(&actor->migrate_to, memory_order_relaxed);
+    if (ask >= 0 && ask != sched->core_id &&
+        move_actor(sched, actor, ask, actor_table_slot(actor), 0) > 0) {
+        return;
+    }
+
+    // Immediate processing: if actor is on our core and step_lock
+    // is available, drain its mailbox right here. FUSED DELIVER +
+    // PROCESS: no second pass over every actor of the core, so the
+    // loop is O(batch_size) instead of O(actor_count).
+    if (likely(actor->step) &&
+        atomic_load_explicit(&actor->assigned_core, memory_order_relaxed) == sched->core_id &&
+        !atomic_flag_test_and_set_explicit(&actor->step_lock, memory_order_acquire)) {
+        int processed = 0, steps = 0;
+        while (atomic_load_explicit(&actor->mailbox.count, memory_order_relaxed) > 0 &&
+               steps < 64 &&
+               atomic_load_explicit(&actor->assigned_core, memory_order_relaxed) == sched->core_id) {
+            // A run of the steps this loop made, ending where it
+            // ends: a death, the budget, the actor gone from this
+            // core, inbound to yield to (#3858). `steps` counts the
+            // steps that took a message (it counted calls, one of
+            // which could find the actor dead): the loop's entry
+            // needs a message, so it is above 0 whenever any ran.
+            int took = aether_step_safe_run(actor, 0, drain_steps_again, sched, 64 - steps);
+            processed += took;
+            steps += took;
+            if (!took) break;   // dead: its finalize credits what waits
+            // Yield to outer loop if cross-core messages arrived
+            // (e.g. StopAnimation sent from main while actor sleeps).
+            if (inbound_pending(sched)) break;
+        }
+        atomic_flag_clear_explicit(&actor->step_lock, memory_order_release);
+        count_processed((uint64_t)processed);
+        if (atomic_load_explicit(&actor->mailbox.count, memory_order_relaxed) == 0) {
+            if (steps > 0) atomic_store_explicit(&actor->active, 0, memory_order_relaxed);
+        } else {
+            // Left with messages (the drain's budget spent, a yield
+            // to the queues): the ready list brings this core back
+            // (#3540).
+            ready_push(actor);
+        }
+    } else if (atomic_load_explicit(&actor->mailbox.count, memory_order_relaxed) > 0) {
+        // Not stepped here (its step lock held elsewhere, no
+        // handler): the same.
+        ready_push(actor);
+    }
+}
+
+/* A move asked for while `actor` was busy (its messages ran here first, or
+ * another core's message was in flight), asked again once the loop has
+ * delivered its batch: unless no move can be made from here (in no table),
+ * asked again on the next pass while the ask stands (#3540). */
+static void move_asked_again(Scheduler* sched, ActorBase* actor) {
+    int mig_to = atomic_load_explicit(&actor->migrate_to, memory_order_relaxed);
+    if (unlikely(mig_to >= 0 && mig_to != sched->core_id &&
+                 atomic_load_explicit(&actor->assigned_core, memory_order_relaxed) == sched->core_id)) {
+        if (move_actor(sched, actor, mig_to, actor_table_slot(actor), 0) == 0)
+            ready_push(actor);
+    }
+}
+
+/* Whether the loop may put messages for `actor` from a channel into its
+ * mailbox itself: alive, this core's, stepped by a handler, and with
+ * nothing in its overflow to go behind (#3241). Any other message takes
+ * the batch's way, which knows the rest. */
+static inline int deliverable_here(const Scheduler* sched, ActorBase* actor) {
+    return actor && !actor->auto_process && actor->step &&
+           atomic_load_explicit(&actor->dead, memory_order_acquire) == 0 &&
+           atomic_load_explicit(&actor->assigned_core, memory_order_acquire) == sched->core_id &&
+           actor_overflow_pending(actor) == NULL;
+}
+
+/* How many slots a run from a channel holds before it gives them back to
+ * the producer: an eighth of the channel. Held to the run's end, a burst
+ * from main that had filled the channel waited out the whole run before it
+ * could add more, and the core then found less to take (bench-core's
+ * fanin_main_burst 7% slower over 25 interleaved runs); given back after
+ * each part of the run, the head's line moved for every few messages. */
+#define CHANNEL_GIVE_BACK_AT (QUEUE_SIZE / 8)
+
+/* #3867: a run of one actor's messages at the head of channel `q`, put in
+ * its mailbox straight from the channel's slots, while the batch the loop
+ * is gathering holds nothing yet. The batch would change nothing for them:
+ * they are the oldest of their sender, they would go into the mailbox in
+ * this order, and nothing older is in the batch for a relief to wait on
+ * (#3197). Copied into the batch first, as they were, each message was
+ * copied once more than it needs. A full mailbox is made room in by
+ * stepping the actor, as the batch's delivery does (#3093); what is still
+ * in the channel then is in it, in order, for a relief during the step to
+ * take, so the channel's next item is read again after each step. The
+ * slots of what it took go back to the producer every CHANNEL_GIVE_BACK_AT
+ * messages, and the caller gives back the rest after its last run
+ * (lockfree_queue.h); a relief gives back all of them. The run ends
+ * at another actor's message, at `budget`, and wherever the actor stops
+ * being one the loop may deliver to here: the rest goes the batch's way.
+ * The run is uncounted at its end, every message of it the actor's, as the
+ * batch's delivery uncounts its runs (#3090). Returns how many it took.
+ *
+ * It takes only what came before `end`, the pass's look at the channel
+ * (queue_mark): what the channel held when the pass came to it, as the
+ * batch takes it with one read. A relief during a step can take that and
+ * more, and the producer fill the channel again behind it: the look counts
+ * takes, so the pass then finds none of it left. What comes in during the
+ * run's steps waits
+ * for the next pass, the batch's take included, and the pass goes on to
+ * the other channels; the next pass finds it at the channel's head, for
+ * this path again. A step's sends can go into this very channel: a core's
+ * own, where an actor's sends to itself go while a message for it from
+ * another sender is counted in flight (#3093). Read again after each step,
+ * the channel gave the pass the step's self-send, whose step sent the next
+ * one, until the pass's budget was spent on it, on every pass: a channel
+ * after it was never read, and the message from main the actor's
+ * self-sends waited behind never came. */
+static int deliver_from_channel(Scheduler* sched, LockFreeQueue* q, int budget, unsigned end) {
+    QueueItem* it = queue_peek_before(q, end);
+    if (!it) return 0;
+    ActorBase* actor = (ActorBase*)it->actor;
+    if (!deliverable_here(sched, actor)) return 0;
+    int placed = 0;
+    while (placed < budget) {
+        int took = queue_deliver_run(q, actor, &actor->mailbox, budget - placed, end);
+        if (took > 0) {
+            placed += took;
+            if (((queue_next(q) - atomic_load_explicit(&q->head, memory_order_relaxed)) & QUEUE_MASK) >=
+                CHANNEL_GIVE_BACK_AT)
+                queue_give_back(q);
+            continue;
+        }
+        it = queue_peek_before(q, end);
+        if (!it || it->actor != (void*)actor) break;
+        if (!make_room(sched, actor) || !deliverable_here(sched, actor)) break;
+    }
+    if (placed == 0) return 0;
+    inflight_leave(actor, placed);
+    delivered_run(sched, actor);
+    move_asked_again(sched, actor);
+    return placed;
+}
+
 
 void* AETHER_HOT scheduler_thread(void* arg) {
     Scheduler* sched = (Scheduler*)arg;
@@ -2944,6 +3096,7 @@ void* AETHER_HOT scheduler_thread(void* arg) {
         // TIER 1 ALWAYS ON: Message coalescing (batch dequeue reduces atomics from N to 1)
         // Drain all per-sender SPSC channels round-robin into the coalesce buffer.
         // Each channel has exactly one producer (SPSC), so no locks needed.
+        int received = 0;   // messages taken from the channels this pass
         {
             // The inbound hint is cleared before the queues are read, with
             // the fence that pairs with sched_wake's (#3541): a message this
@@ -2953,25 +3106,66 @@ void* AETHER_HOT scheduler_thread(void* arg) {
                 atomic_store_explicit(&sched->inbound, 0, memory_order_relaxed);
                 atomic_thread_fence(memory_order_seq_cst);
             }
-            int total = 0;
-            for (int q = 0; q <= MAX_CORES && total < batch_size; q++) {
+            // While the batch is empty (the last one fully delivered,
+            // [next, count) empty), the runs of one actor's after another
+            // at a channel's head go straight into their mailboxes (#3867);
+            // `direct` counts them against the batch's size.
+            //
+            // The pass starts at channel_first, the channel after the one
+            // the last pass that took the batch's size stopped in. A pass
+            // ends once it has taken that size (at most 512), and a channel
+            // holds up to QUEUE_SIZE - 1: started at channel 0 every time,
+            // a sender that kept more than a batch queued in a low channel
+            // at every look kept every pass from the channels after it,
+            // main's (the last) among them. Each channel is still read in
+            // its order, the only order a channel's messages have.
+            int total = 0, direct = 0;
+            int first = sched->channel_first, at = first;
+            for (int i = 0; i <= MAX_CORES && total + direct < batch_size; i++) {
+                int q = first + i <= MAX_CORES ? first + i : first + i - (MAX_CORES + 1);
+                at = q;
+                LockFreeQueue* fq = &sched->from_queues[q];
+                // Most channels are empty on most passes: one look each.
+                // The pass takes what the look found, no more: what comes
+                // in while its runs step waits for the next pass
+                // (deliver_from_channel).
+                unsigned end = queue_mark(fq);
+                if (queue_left_before(fq, end) == 0) continue;
+                if (total == 0) {
+                    int took, before = direct;
+                    while (direct < batch_size &&
+                           (took = deliver_from_channel(sched, fq, batch_size - direct, end)) > 0)
+                        direct += took;
+                    if (direct > before) queue_give_back(fq);
+                    if (direct >= batch_size) break;
+                }
+                int want = batch_size - total - direct;
+                int left = queue_left_before(fq, end);
+                if (left < want) want = left;
+                if (want == 0) continue;
                 int got = queue_dequeue_batch(
                     &sched->from_queues[q],
                     sched->coalesce_buffer.actors + total,
                     sched->coalesce_buffer.messages + total,
-                    batch_size - total);
+                    want);
                 total += got;
             }
+            // Stopped at the batch's size: what this pass did not come to
+            // comes first in the next.
+            if (total + direct >= batch_size)
+                sched->channel_first = at < MAX_CORES ? at + 1 : 0;
             sched->coalesce_buffer.count = total;
             sched->coalesce_buffer.next = 0;   // the step sites below say how far
-            if (total > 0) {
+            received = total + direct;
+            if (direct > 0) work_done = 1;
+            if (received > 0) {
                 // A full batch may have left more in the queues: the loops
                 // below yield to them, as they yielded to what they read.
-                if (total == batch_size)
+                if (received == batch_size)
                     atomic_store_explicit(&sched->inbound, 1, memory_order_relaxed);
                 // This core's load, counted by the core alone (#3541).
                 unsigned int load = (unsigned int)atomic_load_explicit(&sched->work_count, memory_order_relaxed);
-                atomic_store_explicit(&sched->work_count, (int)(load + (unsigned int)total),
+                atomic_store_explicit(&sched->work_count, (int)(load + (unsigned int)received),
                                       memory_order_relaxed);
             }
         }
@@ -3120,65 +3314,12 @@ void* AETHER_HOT scheduler_thread(void* arg) {
             sched->coalesce_buffer.next = run_end;
             work_done = 1;
             if (delivered == 0) continue;
-            atomic_store_explicit(&actor->active, 1, memory_order_relaxed);
-
-            // A sender on another core asked for this actor (#3090): it
-            // moves there before it runs, so what it sends next leaves from
-            // that core. A chain of sends (a ring, a pipeline) gathers on one
-            // core this way, where its sends are local; moved after running,
-            // as it used to be, each actor took the place its sender had just
-            // left, and the chain only shifted.
-            int ask = atomic_load_explicit(&actor->migrate_to, memory_order_relaxed);
-            if (ask >= 0 && ask != sched->core_id &&
-                move_actor(sched, actor, ask, actor_table_slot(actor), 0) > 0) {
-                continue;
-            }
-
-            // Immediate processing: if actor is on our core and step_lock
-            // is available, drain its mailbox right here. FUSED DELIVER +
-            // PROCESS: no second pass over every actor of the core, so the
-            // loop is O(batch_size) instead of O(actor_count).
-            if (likely(actor->step) &&
-                atomic_load_explicit(&actor->assigned_core, memory_order_relaxed) == sched->core_id &&
-                !atomic_flag_test_and_set_explicit(&actor->step_lock, memory_order_acquire)) {
-                int processed = 0, steps = 0;
-                while (atomic_load_explicit(&actor->mailbox.count, memory_order_relaxed) > 0 &&
-                       steps < 64 &&
-                       atomic_load_explicit(&actor->assigned_core, memory_order_relaxed) == sched->core_id) {
-                    // A run of the steps this loop made, ending where it
-                    // ends: a death, the budget, the actor gone from this
-                    // core, inbound to yield to (#3858). `steps` counts the
-                    // steps that took a message (it counted calls, one of
-                    // which could find the actor dead): the loop's entry
-                    // needs a message, so it is above 0 whenever any ran.
-                    int took = aether_step_safe_run(actor, 0, drain_steps_again, sched, 64 - steps);
-                    processed += took;
-                    steps += took;
-                    if (!took) break;   // dead: its finalize credits what waits
-                    // Yield to outer loop if cross-core messages arrived
-                    // (e.g. StopAnimation sent from main while actor sleeps).
-                    if (inbound_pending(sched)) break;
-                }
-                atomic_flag_clear_explicit(&actor->step_lock, memory_order_release);
-                count_processed((uint64_t)processed);
-                if (atomic_load_explicit(&actor->mailbox.count, memory_order_relaxed) == 0) {
-                    if (steps > 0) atomic_store_explicit(&actor->active, 0, memory_order_relaxed);
-                } else {
-                    // Left with messages (the drain's budget spent, a yield
-                    // to the queues): the ready list brings this core back
-                    // (#3540).
-                    ready_push(actor);
-                }
-            } else if (atomic_load_explicit(&actor->mailbox.count, memory_order_relaxed) > 0) {
-                // Not stepped here (its step lock held elsewhere, no
-                // handler): the same.
-                ready_push(actor);
-            }
+            delivered_run(sched, actor);
         }
         sched->coalesce_buffer.next = sched->coalesce_buffer.count;
 
         // TIER 1 ALWAYS ON: Adjust adaptive batch size based on what we received
-        adaptive_batch_adjust(&sched->batch_state, sched->coalesce_buffer.count);
+        adaptive_batch_adjust(&sched->batch_state, received);
 
         // Moves asked for while an actor was busy (its messages ran here
         // first, or another core's message was in flight): this batch's
@@ -3186,14 +3327,7 @@ void* AETHER_HOT scheduler_thread(void* arg) {
         for (int mi = 0; mi < sched->coalesce_buffer.count; mi++) {
             ActorBase* mig_actor = (ActorBase*)sched->coalesce_buffer.actors[mi];
             if (unlikely(!mig_actor)) continue;
-            int mig_to = atomic_load_explicit(&mig_actor->migrate_to, memory_order_relaxed);
-            if (unlikely(mig_to >= 0 && mig_to != sched->core_id &&
-                         atomic_load_explicit(&mig_actor->assigned_core, memory_order_relaxed) == sched->core_id)) {
-                // Asked again on the next pass while the ask stands (#3540),
-                // unless no move can be made from here (in no table).
-                if (move_actor(sched, mig_actor, mig_to, actor_table_slot(mig_actor), 0) == 0)
-                    ready_push(mig_actor);
-            }
+            move_asked_again(sched, mig_actor);
         }
 
         // The actors with work this pass did not reach through the queues
@@ -3557,6 +3691,7 @@ void scheduler_init(int cores) {
         schedulers[i].control_cap = 0;
         schedulers[i].control_closed = 0;
         schedulers[i].relief_cursor = 0;
+        schedulers[i].channel_first = 0;
         schedulers[i].coalesce_buffer.count = 0;
         schedulers[i].coalesce_buffer.next = 0;
         // The ready list and the timer heap (#3540): made here with room for
@@ -5459,6 +5594,15 @@ static int relief_place(Scheduler* sched, ActorBase* actor, Message* msg) {
 }
 
 static int relief_deliver(Scheduler* sched) {
+    // The slots a run from a channel took while it was cut short by this
+    // ask, back to their producers now (#3867): from its first relief on,
+    // about ASK_RELIEF_NS into the ask, a core waiting holds none. Before
+    // that, and while a handler of a run blocks on anything but an ask (a
+    // join, a blocking C call), the core holds up to a run's part of the
+    // channel, QUEUE_SIZE / 8 - 1 slots, taken but not given back: a
+    // producer to it finds the channel full that much sooner. Giving the
+    // slots back after each step instead cost fanin_main_burst 7 to 11%.
+    for (int q = 0; q <= MAX_CORES; q++) queue_give_back(&sched->from_queues[q]);
     int claimed = relief_claim_batch(sched);
     int budget = ASK_RELIEF_DELIVER_MAX;
     for (int q = 0; q <= MAX_CORES && budget > 0; q++) {

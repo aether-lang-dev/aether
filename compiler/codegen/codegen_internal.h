@@ -773,6 +773,15 @@ const char* sandbox_trust_wrapper_name(ASTNode* def, int site);
    declaration". #1366 */
 int fn_has_internal_linkage(ASTNode* func);
 int lib_fn_is_local(CodeGenerator* gen, ASTNode* fn);
+/* #3849: an `@inline` function, emitted `static AETHER_ALWAYS_INLINE`
+   wherever it is declared or defined. One that keeps an external symbol
+   (fn_inline_split: a program's own function, a @c_callback, a library
+   export) is emitted as that always-inline body under fn_inline_body_name,
+   which calls in the unit name, and an external definition under its own
+   name that calls the body. */
+int fn_is_forced_inline(const ASTNode* func);
+int fn_inline_split(ASTNode* func);
+const char* fn_inline_body_name(ASTNode* func);
 /* Look up a top-level @c_callback function by its current AST value
    (after any import-rename pass) and return its bound C symbol — or
    NULL when no such callback exists. Used at value-position

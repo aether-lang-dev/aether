@@ -630,6 +630,14 @@ typedef struct ASTNode {
      * create_ast_node. */
     int warned;
 
+    /* #3849: on a function definition written `@inline`, 1. A flag of its
+     * own, not an `annotation` marker, so it stacks with what a function
+     * carries there (an effect tag, @c_callback, @quotable). Codegen emits
+     * the function always-inline (fn_is_forced_inline); the checker refuses
+     * what C cannot inline (check_inline_functions). Parse state, so the
+     * artifact codec carries it. */
+    int is_inline;
+
     /* #2292: on a constant codegen renamed, the name it was declared with;
      * NULL otherwise. The symbol catalog and export lists speak the source
      * language, so they read this rather than the emitted C name. */

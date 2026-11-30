@@ -1,0 +1,127 @@
+// Regression (#3867): an actor that keeps sending to itself while a message
+// from another sender waits for it. With that message counted in flight, each
+// self-send goes into the core's own channel behind it (#3093), and the core,
+// delivering the channel's runs straight into the mailbox, read that channel
+// again after each step: the step's self-send was taken in the same pass, so
+// the pass spent its whole batch on the core's own channel and never came to
+// main's. The waiting Stop (or ask) was handled only once the actor stopped by
+// itself. Here an actor that stops by itself after CAP ticks fails the test
+// instead of hanging it.
+
+extern exit(code: int)
+
+const CAP = 50000000
+const ASK_CAP = 1000000
+
+message Start {}
+message Tick {}
+message Stop {}
+message Count {}
+message Get {}
+
+actor Ticker {
+    state running = 0
+    state ticks = 0
+    state stopped_at = -1
+    state capped = 0
+    receive {
+        Start() -> {
+            running = 1
+            self ! Tick {}
+        }
+        Tick() -> {
+            if running == 1 {
+                ticks = ticks + 1
+                if ticks >= CAP {
+                    capped = 1
+                    running = 0
+                } else {
+                    self ! Tick {}
+                }
+            }
+        }
+        Count() -> { reply ticks }
+        Stop() -> {
+            if running == 1 { stopped_at = ticks }
+            running = 0
+        }
+    }
+}
+
+actor Answerer {
+    receive {
+        Get() -> { reply 1 }
+    }
+}
+
+// Each tick asks another actor, then sends itself the next tick.
+actor AskTicker {
+    state running = 0
+    state ticks = 0
+    state stopped_at = -1
+    state capped = 0
+    state answerer: actor_ref = null
+    receive {
+        Start() -> {
+            running = 1
+            self ! Tick {}
+        }
+        Tick() -> {
+            if running == 1 {
+                _v = answerer ? Get {}
+                ticks = ticks + 1
+                if ticks >= ASK_CAP {
+                    capped = 1
+                    running = 0
+                } else {
+                    self ! Tick {}
+                }
+            }
+        }
+        Stop() -> {
+            if running == 1 { stopped_at = ticks }
+            running = 0
+        }
+    }
+}
+
+fn check(cond: bool, msg: string) {
+    if !cond {
+        println("FAIL #3867: ${msg}")
+        exit(1)
+    }
+}
+
+main() {
+    // A tell from main to an actor sending to itself.
+    a = spawn(Ticker())
+    a ! Start {}
+    sleep(20)
+    a ! Stop {}
+    wait_for_idle()
+    check(a.capped == 0, "the Stop from main waited until the actor stopped by itself")
+    check(a.stopped_at > 0, "the Stop came before the Start's ticks: ${a.stopped_at}")
+
+    // An ask from main to an actor sending to itself: the reply comes while
+    // it ticks, not after it.
+    b = spawn(Ticker())
+    b ! Start {}
+    sleep(20)
+    n = b ? Count {}
+    b ! Stop {}
+    wait_for_idle()
+    check(b.capped == 0, "the ask from main waited until the actor stopped by itself (${n} ticks)")
+    check(n > 0 && n < CAP, "the ask's reply: ${n} ticks")
+
+    // Each tick a handler that asks: the Stop still reaches it.
+    c = spawn(AskTicker())
+    c.answerer = spawn(Answerer())
+    c ! Start {}
+    sleep(20)
+    c ! Stop {}
+    wait_for_idle()
+    check(c.capped == 0, "the Stop from main to an asking actor waited until it stopped by itself")
+    check(c.stopped_at > 0, "the asking actor's Stop came before its ticks: ${c.stopped_at}")
+
+    println("ok")
+}

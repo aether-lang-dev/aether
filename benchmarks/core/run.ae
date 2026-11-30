@@ -36,7 +36,7 @@ import std.strbuilder
 extern exit(code: int)
 
 const MAX_ROWS = 96
-const PROGRAMS = "send,ask,idle,state,fanin,strings,maps,json,alloc_par,slices,lanes"
+const PROGRAMS = "send,ask,idle,state,fanin,strings,maps,json,alloc_par,slices,lanes,inline"
 const OWNERSHIP = "alias,closure,concat,fields,interp,list,listheap,passret,seq,splitjoin"
 
 // (stdout and stderr together, exit status); -1 when sh could not start.

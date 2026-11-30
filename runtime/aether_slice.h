@@ -221,6 +221,19 @@ static inline void aether_slice_buf_free(AetherSliceBuf* h) {
 #define AETHER_SLICE_COLD_PATH static inline
 #endif
 
+/* The other half: a release's test of whether there is anything to give
+ * back, always inline (#3853). `static inline` alone left the inlining to
+ * the compiler, which in a large function (a collision routine releasing
+ * three views at each of its returns) kept aether_slice_release out of line,
+ * a call per place that only cleared it. */
+#if defined(__GNUC__) || defined(__clang__)
+#define AETHER_SLICE_HOT_PATH static inline __attribute__((always_inline))
+#elif defined(_MSC_VER)
+#define AETHER_SLICE_HOT_PATH static __forceinline
+#else
+#define AETHER_SLICE_HOT_PATH static inline
+#endif
+
 AETHER_SLICE_COLD_PATH void aether_slice_unref_counted(AetherSlice s) {
     if (s.flags & AETHER_SLICE_STRING) {
         string_release(aether_slice_string_of(s));
@@ -703,10 +716,22 @@ static inline AetherSlice aether_slice_copy(AetherSlice s) {
 
 /* The release of a place: the reference it held given back, the last
  * giving back the buffer and what its elements hold, and the place left
- * empty. An uncounted slice, the empty slice and a moved-from place release
- * nothing. */
-static inline void aether_slice_release(AetherSlice* p) {
-    aether_slice_unref(aether_slice_take(p));
+ * empty. An uncounted slice (a view, `ptr as T[]`, a parameter, a slice of
+ * a slice), the empty slice and a moved-from place release nothing: for
+ * them this is the flag test and the clearing, inline wherever a place dies
+ * (#3853). A slice that holds a reference goes through aether_slice_unref,
+ * whose common case (a reference that is not the last) is a load and a
+ * store and the rest a cold call: sending every counted release out of line
+ * cost slice_append64 5%. */
+AETHER_SLICE_HOT_PATH void aether_slice_release(AetherSlice* p) {
+    if (p->flags & (AETHER_SLICE_MADE | AETHER_SLICE_STRING)) {
+        aether_slice_unref(aether_slice_take(p));
+        return;
+    }
+    p->ptr = NULL;
+    p->len = 0;
+    p->flags = 0;
+    p->off = 0;
 }
 
 /* aether_slice_release of the slice at `p`: the element drop of a slice of

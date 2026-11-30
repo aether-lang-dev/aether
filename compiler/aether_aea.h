@@ -36,7 +36,7 @@
 
 #include "ast.h"
 
-#define AEA_FORMAT_VERSION 5
+#define AEA_FORMAT_VERSION 6
 
 /* One `defined(NAME)` answer the module's parse depended on. */
 typedef struct {

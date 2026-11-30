@@ -1,0 +1,102 @@
+// A collision routine's shape (#3853): views of a packed record, `ptr as
+// T[]` returned by accessors, released at each of the function's returns.
+// A view owns nothing, so its release must be a test and a clearing inline,
+// never a call; test_slice_view_release_inline.sh checks the -O2 object.
+
+extern malloc(n: int) -> ptr
+extern free(p: ptr)
+
+struct Hull {
+    count: int
+    point_offset: int
+    plane_offset: int
+    edge_offset: int
+}
+
+hull_points(h: *Hull) -> float[] {
+    return ((h as ptr) + h.point_offset) as float[]
+}
+
+hull_planes(h: *Hull) -> float[] {
+    return ((h as ptr) + h.plane_offset) as float[]
+}
+
+hull_edges(h: *Hull) -> int[] {
+    return ((h as ptr) + h.edge_offset) as int[]
+}
+
+// BEGIN separation
+// The routine's shape at a readable size: four views, loops, an early return
+// in each phase. The test replaces it with a sixty-phase copy, large enough
+// that GCC limits its growth by inlining.
+separation(a: *Hull, b: *Hull, limit: float) -> float {
+    pa = hull_points(a)
+    pb = hull_points(b)
+    planes = hull_planes(a)
+    edges = hull_edges(b)
+    n = a.count
+    if n <= 0 { return 0.0 }
+    best = -1000000.0
+    i = 0
+    while i < n {
+        nx = planes[i * 4]
+        ny = planes[i * 4 + 1]
+        nz = planes[i * 4 + 2]
+        d = planes[i * 4 + 3]
+        lo = 1000000.0
+        j = 0
+        while j < b.count {
+            s = nx * pb[j * 3] + ny * pb[j * 3 + 1] + nz * pb[j * 3 + 2] - d
+            if s < lo { lo = s }
+            j = j + 1
+        }
+        if lo > limit { return lo }
+        if lo > best { best = lo }
+        i = i + 1
+    }
+    k = 0
+    while k < b.count {
+        e0 = edges[k * 2]
+        e1 = edges[k * 2 + 1]
+        dx = pa[e0 * 3] - pa[e1 * 3]
+        dy = pa[e0 * 3 + 1] - pa[e1 * 3 + 1]
+        dz = pa[e0 * 3 + 2] - pa[e1 * 3 + 2]
+        len2 = dx * dx + dy * dy + dz * dz
+        if len2 > limit * limit { return best + len2 }
+        if len2 < 0.0001 { return best }
+        k = k + 1
+    }
+    return best
+}
+// END separation
+
+main() {
+    // Four points (3 floats each), four planes (4 floats) and four edges
+    // (2 ints) after the header; a float is 8 bytes, an int 4.
+    size = 16 + 12 * 8 + 16 * 8 + 8 * 4
+    p = malloc(size)
+    h = p as *Hull
+    h.count = 4
+    h.point_offset = 16
+    h.plane_offset = 16 + 12 * 8
+    h.edge_offset = 16 + 12 * 8 + 16 * 8
+    pts = hull_points(h)
+    pls = hull_planes(h)
+    eds = hull_edges(h)
+    i = 0
+    while i < 4 {
+        pts[i * 3] = i as float
+        pts[i * 3 + 1] = (i * 2) as float
+        pts[i * 3 + 2] = 1.0
+        pls[i * 4] = 0.0
+        pls[i * 4 + 1] = 0.0
+        pls[i * 4 + 2] = 1.0
+        pls[i * 4 + 3] = (i as float) * 0.5
+        eds[i * 2] = i
+        eds[i * 2 + 1] = (i + 1) % 4
+        i = i + 1
+    }
+    r = separation(h, h, 100.0)
+    println("separation ${r}")
+    free(p)
+}
