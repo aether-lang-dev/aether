@@ -3,7 +3,14 @@
 // compiling and running: numbers of every width into each other, a pointer
 // into a bool, an int into a pointer, a pointer, a string, a closure or a
 // slice into a `ptr`, a value wrapped into an optional, a variant into its
-// sum, a distinct value with `as`, and each type into its own.
+// sum, a distinct value with `as`, and each type into its own. And the
+// shapes the rule must not judge or must take: a function whose parameter
+// type is left to inference, a void function, one with neither parameters
+// nor a result, a closure-typed parameter passed on as its own type, `null`
+// where a slot gives it a meaning (a part of a tuple literal too), and a
+// bit_set's word with `as`.
+import std.list
+
 enum Suit { Hearts, Spades }
 
 struct P { x: int }
@@ -38,6 +45,29 @@ area(s: Shape) -> int {
         Square -> s.s * s.s
     }
 }
+
+var seen = 0
+var kept: ptr = null
+
+twice(step: fn(int) -> int, v: int) -> int { return step(step(v)) }
+inc(v) -> int { return v + 1 }
+record(cb: fn(int), n: int) { cb(n) }
+bump(x: int) -> void { seen = seen + x }
+run0(cb: fn()) { cb() }
+tick0() { seen = seen + 1 }
+animate(el: @keep ptr, tick: fn(@keep ptr, float)) { tick(el, 0.5) }
+relay(el: @keep ptr, t: fn(@keep ptr, float)) { animate(el, t) }
+keep_at(el: @keep ptr, f: float) {
+    kept = el
+    seen = seen + (f * 10.0) as int
+}
+called(f: fn) -> bool { return f == null }
+str_null(v: string) -> bool { return v == null }
+first_null(t: (string, int)) -> bool {
+    s, k = t
+    return s == null && k == 2
+}
+extern labs(v: long) -> long
 
 mk_long() -> long { return 40000000000 }
 mk_byte() -> byte { return 200 }
@@ -75,6 +105,21 @@ main() {
     fails = fails + check(apply(| n: int | { return n * 2 }, 21) == 42, "closure into fn")
     fails = fails + check(total([1, 2, 3]) == 6, "array into slice")
     fails = fails + check(area(Circle { r: 2 }) == 6, "variant into its sum")
+    fails = fails + check(twice(inc, 1) == 3, "a function of an inferred parameter into fn(int) -> int")
+    record(bump, 4)
+    fails = fails + check(seen == 4, "a void function into fn(int)")
+    run0(tick0)
+    fails = fails + check(seen == 5, "a function of no parameters nor result into fn()")
+    s = list.new()
+    relay(s, keep_at)
+    fails = fails + check(seen == 10 && kept == s, "a closure-typed parameter passed on as its type")
+    fails = fails + check(is_null(null) && ref_null(null) && str_null(null), "null into a pointer")
+    fails = fails + check(total(null) == 0 && called(null), "null into a slice and a closure")
+    fails = fails + check(first_null((null, 2)), "null into a tuple literal's string part")
+    let set = bit_set[Suit] { Suit.Hearts, Suit.Spades }
+    fails = fails + check(labs(set as long) == 3, "a bit_set's word with as")
+    let back = (set as uint64) as bit_set[Suit]
+    fails = fails + check(card(back) == 2 && Suit.Spades in back, "a bit_set of a word with as")
     if fails == 0 {
         println("PASS: argument_c_pass_ok")
     } else {

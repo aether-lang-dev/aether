@@ -3094,7 +3094,17 @@ let n = card(u)                       // how many members are set
 
 A bit set is **nominal** and strictly typed: it never implicitly converts to or
 from an integer, and two bit sets interoperate only when they are over the same
-enum. Members must have values in `0..63` (the width of the backing word). `card`
+enum. Its word crosses with an explicit `as`, as a bitstruct's does: `s as uint64`
+is the word (bit `n` set for the member of value `n`), what a C function that
+takes the set is given, and `w as bit_set[Perm]` is the set of a word:
+
+```aether,fragment
+extern perms_store(word: uint64)
+perms_store(a as uint64)                  // the set's word
+let again = (a as uint64) as bit_set[Perm]  // the same set
+```
+
+Members must have values in `0..63` (the width of the backing word). `card`
 is not reserved: it is a builtin function, as `free` is, and a `card` in scope (a
 function of the program's or a module's own, one imported by name, a parameter, a
 local) shadows it by the rules any name follows. A call `card(...)` is the bit set

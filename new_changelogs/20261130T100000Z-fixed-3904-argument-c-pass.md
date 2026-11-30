@@ -8,4 +8,10 @@
   the C passes it (numbers into numbers, pointers into a bare `ptr` and
   back, a pointer into a bool), a distinct type, a bitstruct or a bit_set
   never without its `as`. It is "Argument 1 'v' of 'f': expected int, got
-  P". Every conversion C does and Aether allowed still compiles.
+  P". Every conversion C does and Aether allowed still compiles. A tuple is
+  no longer taken for any other tuple (a `(string, int)` where a `(int,
+  int)` goes, as an argument or a binding); `null` goes only where it means
+  something (a pointer, a string, a closure, a slice, an optional of one);
+  a function goes where a call through the parameter calls it right, a
+  parameter whose type is inferred not judged. A bit_set's word crosses
+  with `as`: `s as uint64`, `w as bit_set[E]`.

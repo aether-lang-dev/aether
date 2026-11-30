@@ -623,6 +623,23 @@ int types_equal(Type* a, Type* b) {
         return types_equal(a->return_type, b->return_type);
     }
 
+    /* A tuple is the tuple of its elements' types, and its C is the
+     * `_tuple_*` struct of those types: two tuples are one type when they
+     * have as many elements, each the same type. A tuple has no
+     * element_type, so the fall-through below compared NULL with NULL and
+     * every tuple equalled every other: a `(string, int)` went where a
+     * `(int, int)` goes, as an argument or a binding, and reached the C
+     * compiler as another struct (#3904). */
+    if (a->kind == TYPE_TUPLE) {
+        if (a->tuple_count != b->tuple_count) return 0;
+        for (int i = 0; i < a->tuple_count; i++) {
+            if (!types_equal(a->tuple_types ? a->tuple_types[i] : NULL,
+                             b->tuple_types ? b->tuple_types[i] : NULL))
+                return 0;
+        }
+        return 1;
+    }
+
     // #1044 enum-indexed arrays are distinguished by their index enum: a
     // `[Dir]string` is neither a plain `string[]` nor a `[Color]string`.
     if (a->index_enum_name || b->index_enum_name) {

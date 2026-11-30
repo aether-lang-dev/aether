@@ -5,7 +5,9 @@
 # wrapped into an `int?`, ...) type-checked and then failed in the C
 # compiler. Each such call must be refused by the checker, with the
 # argument-type error, and none may reach C. The pairs C does pass, and the
-# checker allows, are tests/regression/test_argument_c_pass_ok.ae.
+# checker allows, are tests/regression/test_argument_c_pass_ok.ae. So are
+# the pairs the rule's first form let through: a tuple of other parts, `null`
+# where it means nothing, a closure parameter of another signature passed on.
 # Pruned from the generic .ae runner (an expected-to-fail source).
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
