@@ -3512,6 +3512,10 @@ static int lib_fn_identity(ASTNode* fn, const char** alias,
  * an exported name binds to the first definition in the process, so a host
  * function of the same name took over the library's own calls. */
 int lib_fn_is_local(CodeGenerator* gen, ASTNode* fn) {
+    /* --emit=obj with --export: an exported function is the object's
+     * interface, external with default visibility, and the rest are static
+     * (fn_has_internal_linkage): nothing is a hidden external. */
+    if (codegen_obj_scope()) return 0;
     if (!gen->emit_lib || !fn || fn->type != AST_FUNCTION_DEFINITION || !fn->value ||
         fn_has_internal_linkage(fn) || !gen->program) return 0;
     const char* alias;
@@ -3712,6 +3716,11 @@ static void emit_lib_stub_return(CodeGenerator* gen, Type* result, const char* r
 
 static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
     if (!gen || !gen->emit_lib || !program) return;
+    /* --emit=obj with --export: the object's interface is the exported
+     * functions themselves, linked into a host's own build; the library
+     * ABI (these stubs, the outcome and check hooks) would be one more set
+     * of external symbols in every such object, colliding at the link. */
+    if (codegen_obj_scope()) return;
 
     fprintf(gen->output, "\n/* --- aether_<name> alias stubs (--emit=lib) --- */\n");
     fprintf(gen->output, "#include <stdint.h>\n");
@@ -4654,6 +4663,7 @@ static const char* lib_catalog_field_type(const void* ctx, const char* name, siz
 }
 
 static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
+    if (codegen_obj_scope()) return;   /* as emit_lib_alias_stubs */
     if (!gen || !gen->emit_lib || !program) return;
 
     /* Collect exportable function definitions in one pass so we can

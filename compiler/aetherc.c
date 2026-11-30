@@ -90,6 +90,9 @@ static const char* emit_deps_path = NULL;     // #1882 --emit-deps=<path>: write
                                               // read + paths probed-and-absent) for
                                               // the warm-cache key.
 static const char* csrc_catalog_path = NULL; // #996 --emit-catalog-json=<path>
+/* --obj-exports=a,b (ae passes it for --emit=obj with --export): the only
+ * functions the object keeps with external linkage. */
+static const char* obj_exports_csv = NULL;
 static bool check_only_mode = false;
 static bool preempt_mode = false;
 // Issue #348 — suppress runtime emission of `requires` / `ensures`
@@ -2059,6 +2062,27 @@ int compile_source(const char* input_path, const char* output_path) {
     if (no_contracts_mode) codegen->no_contracts = 1;
     codegen->emit_exe = emit_exe ? 1 : 0;
     codegen->emit_lib = emit_lib ? 1 : 0;
+    if (obj_exports_csv && *obj_exports_csv) {
+        /* Each name must be a top-level function of the entry file: an
+         * object exporting nothing it was asked to would fail at the link,
+         * far from the cause. */
+        char list[8192];
+        snprintf(list, sizeof(list), "%s", obj_exports_csv);
+        for (char* tok = strtok(list, ","); tok; tok = strtok(NULL, ",")) {
+            int found = 0;
+            for (int i = 0; program && i < program->child_count && !found; i++) {
+                ASTNode* fn = program->children[i];
+                if (fn && fn->type == AST_EXPORT_STATEMENT && fn->child_count > 0) fn = fn->children[0];
+                if (fn && fn->type == AST_FUNCTION_DEFINITION && !fn->is_imported && fn->value &&
+                    strcmp(fn->value, tok) == 0) found = 1;
+            }
+            if (!found) {
+                fprintf(stderr, "Error: --export=%s names no top-level function of %s\n", tok, input_path);
+                return 0;   /* this function's failure (1 is success: see --emit=ast) */
+            }
+        }
+        codegen_set_obj_exports(obj_exports_csv);
+    }
     codegen->lib_shared_runtime = g_lib_shared_runtime;
     codegen->lib_actors = g_lib_actors;
     // #996 --emit=csrc: open the catalog header if requested. Distinct from the
@@ -2623,6 +2647,10 @@ static int aetherc_main(int argc, char *argv[]) {
             // prototypes to this path (the distributable .h).
             csrc_header_path = argv[arg_offset] + 22;
             arg_offset++;
+        } else if (strncmp(argv[arg_offset], "--obj-exports=", 14) == 0) {
+            obj_exports_csv = argv[arg_offset] + 14;
+            arg_offset++;
+            continue;
         } else if (strncmp(argv[arg_offset], "--emit-catalog-json=", 20) == 0) {
             // #996: with --emit=csrc, also write the aether_lib_meta catalog as
             // machine-readable JSON to this path (functions/closures/constants +
