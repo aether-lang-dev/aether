@@ -10832,6 +10832,17 @@ static Type* call_value_type(ASTNode* call) {
     return t && t->kind == TYPE_FUNCTION ? t : NULL;
 }
 
+/* Whether `call` goes through a value, not to a function of its name: a
+ * call(f, ...) (a closure local's call, rewritten to it, among them), a
+ * call through a typed fn-pointer local or parameter, which keeps its name
+ * (`fp(x)`, tagged fnptr_local_call), and one through a fn-pointer field
+ * (`s.f(x)`, tagged fnfield_*). */
+static int call_through_value(ASTNode* call) {
+    if (call_value_type(call)) return 1;
+    const char* a = call ? call->annotation : NULL;
+    return a && (strcmp(a, "fnptr_local_call") == 0 || strncmp(a, "fnfield_", 8) == 0);
+}
+
 /* What the callee of `call` does with its argument `i` (FnParamMode): a
  * `@keep` parameter (of an Aether function, of an extern that stands for
  * one, as a binary import's stub does, #3013, or of a function type,
@@ -12953,10 +12964,14 @@ static ASTNode* inline_find_try(ASTNode* node) {
 }
 
 /* The @inline functions the body `node` calls directly (not from inside a
- * closure), each once, appended to `out` (`*n` of them, room for `cap`). */
+ * closure), each once, appended to `out` (`*n` of them, room for `cap`). A
+ * call through a value (call_through_value) calls no function: a
+ * fn-pointer local named like a function keeps the name, and read by it the
+ * call was a call of the function the local hides, a cycle that is not
+ * there. */
 static void inline_callees(ASTNode* program, ASTNode* node, ASTNode*** out, int* n, int* cap) {
     if (!node || node->type == AST_CLOSURE) return;
-    if (node->type == AST_FUNCTION_CALL && node->value) {
+    if (node->type == AST_FUNCTION_CALL && node->value && !call_through_value(node)) {
         ASTNode* def = effect_resolve_callee(program, node->value);
         if (def && def->type == AST_FUNCTION_DEFINITION && def->is_inline) {
             int seen = 0;
