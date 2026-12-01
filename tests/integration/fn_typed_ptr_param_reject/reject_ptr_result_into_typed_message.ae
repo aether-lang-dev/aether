@@ -1,0 +1,20 @@
+// The same function into a message's field of type fn(*Node) -> *Node.
+struct Node { v: int }
+message P { pick: fn(*Node) -> *Node }
+
+raw_pick(a: *Node) -> ptr { return a }
+
+actor R {
+    receive {
+        P(pick) -> {
+            n = Node { v: 1 }
+            println(pick(&n).v)
+        }
+    }
+}
+
+main() {
+    a = spawn(R())
+    a ! P { pick: raw_pick }
+    wait_for_idle()
+}

@@ -3832,16 +3832,19 @@ static const char* tuple_slot_refusal(ASTNode* v, Type* vt, Type* slot) {
  * `int` read where a `float` was passed) and another count reads past what
  * was passed. A part not known yet is not judged (fn_part_same), nor a
  * closure literal's result, left to its body (#2460). */
-/* Does a function's parameter of type `fp` take what a call through a slot
- * whose parameter is `sp` passes? The same type (fn_part_same), or a typed
- * pointer `*T` where the slot passes a `ptr`: the slot's caller hands a
- * `void*`, which C converts to any object pointer, so a comparator written
- * over `*Node` goes where a `fn(ptr, ptr) -> int` goes, as C's qsort takes
- * one. Not the reverse: a function over `ptr` where the slot passes `*T`
- * is another signature. The code generator calls the function through the
- * slot's type (a cast for a function pointer, the adapter's own parameter
- * types for a closure), so the C compiler meets no incompatible pointer. */
-static int fn_param_takes(Type* fp, Type* sp) {
+/* Does a function's part of type `fp` (a parameter, or its result) fit the
+ * slot's part `sp` where a call through the slot meets it? The same type
+ * (fn_part_same), or a typed pointer `*T` where the slot's part is `ptr`: a
+ * parameter, because the slot's caller hands a `void*` C converts to any
+ * object pointer, so a comparator written over `*Node` goes where a
+ * `fn(ptr, ptr) -> int` goes, as C's qsort takes one; a result, because the
+ * `*T` the function returns is a `void*` to the caller. Not the reverse in
+ * either place: a function over `ptr` where the slot passes `*T`, or one
+ * returning `ptr` where the slot's caller reads a `*T`, is another
+ * signature. The code generator calls the function through the slot's type
+ * (a cast for a function pointer, the adapter's own types for a closure), so
+ * the C compiler meets no incompatible pointer. */
+static int fn_part_goes(Type* fp, Type* sp) {
     if (fn_part_same(fp, sp)) return 1;
     return fp && sp && fp->kind == TYPE_PTR && fp->element_type &&
            sp->kind == TYPE_PTR && !sp->element_type && !sp->distinct_name && !fp->distinct_name;
@@ -3851,8 +3854,8 @@ static int fn_argument_calls_right(Type* from, Type* to, int named) {
     if (from->is_fnptr != to->is_fnptr && !(named && to->is_fnptr)) return 0;
     if (!fn_modes_fit(from, to) || from->param_count != to->param_count) return 0;
     for (int i = 0; i < from->param_count; i++)
-        if (!fn_param_takes(from->param_types ? from->param_types[i] : NULL,
-                            to->param_types ? to->param_types[i] : NULL))
+        if (!fn_part_goes(from->param_types ? from->param_types[i] : NULL,
+                          to->param_types ? to->param_types[i] : NULL))
             return 0;
     Type* fr = from->return_type;
     Type* tr = to->return_type;
@@ -3860,7 +3863,7 @@ static int fn_argument_calls_right(Type* from, Type* to, int named) {
     if (fvoid && tvoid) return 1;
     if (!fr && from->closure_literal) return 1;
     if (fvoid || tvoid) return (fr && fr->kind == TYPE_UNKNOWN) || (tr && tr->kind == TYPE_UNKNOWN);
-    return fn_part_same(fr, tr);
+    return fn_part_goes(fr, tr);
 }
 
 /* #3904: the type of the argument `arg` as written, for the rule below. A
@@ -4027,7 +4030,7 @@ static void reject_argument_not_passed(ASTNode* call, ASTNode* arg, Type* arg_ty
                     fn_value_adopt_slot_params(program, def, slot);
                 /* Into a C function pointer parameter, its address typed
                  * as the parameter, which codegen casts it to: a `*T`
-                 * parameter where the slot passes `ptr` (fn_param_takes)
+                 * parameter where the slot passes `ptr` (fn_part_goes)
                  * is another C pointer type. */
                 if (param_type->kind == TYPE_FUNCTION && param_type->is_fnptr)
                     mark_fn_address(arg, param_type);
@@ -4914,6 +4917,7 @@ int is_type_compatible(Type* from, Type* to) {
 
 static Type* fnptr_held(Type* t);
 static int named_fn_calls_right(SymbolTable* table, ASTNode* v, Type* slot);
+static int named_fn_into_slot(SymbolTable* table, ASTNode* v, Type* slot);
 
 /* #1240: does `rhs` name a top-level function that goes into the
  * function-pointer type `target` (a field, a store, an element, a message
@@ -4924,10 +4928,21 @@ static int named_fn_calls_right(SymbolTable* table, ASTNode* v, Type* slot);
  * Only bare top-level functions qualify: a closure carries an environment
  * pointer that a C function pointer has nowhere to put. */
 static int fn_name_matches_signature(SymbolTable* table, ASTNode* rhs, Type* target) {
-    if (!table || !rhs || !target) return 0;
-    Type* t = target->kind == TYPE_OPTIONAL ? target->element_type : target;
-    if (!t || t->kind != TYPE_FUNCTION) return 0;
-    return named_fn_calls_right(table, rhs, t) == 1;
+    return named_fn_into_slot(table, rhs, target) == 1;
+}
+
+/* A named function into a function slot (an optional's too), judged by its
+ * signature: 1 it goes, 0 it does not, -1 when `v` names no function or the
+ * slot is no function type a signature judges (the erased `fn`). Every place
+ * a function goes judges it so before any value rule: a function's name
+ * types as its result, so the value rule took a function returning `ptr`
+ * where a `fn(int) -> int` goes, which was then called with the wrong
+ * arguments. */
+static int named_fn_into_slot(SymbolTable* table, ASTNode* v, Type* slot) {
+    if (!table || !v || !slot) return -1;
+    Type* t = slot->kind == TYPE_OPTIONAL ? slot->element_type : slot;
+    if (!t || t->kind != TYPE_FUNCTION || fn_type_is_erased(t)) return -1;
+    return named_fn_calls_right(table, v, t);
 }
 
 /* When the function `v` names does not go into the function slot `slot` (an
@@ -4993,11 +5008,14 @@ static int struct_field_value_fits(SymbolTable* table, ASTNode* sdef, ASTNode* f
         return 0;
     }
     Type* vt = infer_type(fv, table);
-    int named_fn = fn_name_matches_signature(table, fv, ft);
-    /* #3910: its address, typed as the slot (an optional's too), so codegen
-     * casts it to the field's pointer type. */
-    if (named_fn && fnptr_held(ft)) mark_fn_address(fv, ft);
-    int ok = !vt || vt->kind == TYPE_UNKNOWN || is_assignable(vt, ft) || named_fn;
+    /* A named function is judged by its signature (named_fn_into_slot),
+     * never by its result, which is what its name types as. Taken, it is
+     * its address, typed as the slot (an optional's too), so codegen casts
+     * it to the field's pointer type. */
+    int named_goes = named_fn_into_slot(table, fv, ft);
+    if (named_goes == 1 && fnptr_held(ft)) mark_fn_address(fv, ft);
+    int ok = named_goes >= 0 ? named_goes
+                             : !vt || vt->kind == TYPE_UNKNOWN || is_assignable(vt, ft);
     /* #3907: a tuple goes into its own struct, a literal built as the
      * field's (tuple_slot_refusal). */
     const char* why = ok && vt && vt->kind != TYPE_UNKNOWN ? tuple_slot_refusal(fv, vt, ft) : NULL;
@@ -9643,6 +9661,27 @@ static void typecheck_message_constructor(ASTNode* constructor, SymbolTable* tab
         typecheck_expression(value_expr, table);
         Type* actual = infer_type(value_expr, table);
 
+        /* A named function into a function field is judged by its signature
+         * (named_fn_into_slot), never by its result: the name types as its
+         * result, so a function returning `ptr` passed the value rule into a
+         * `fn(int) -> int` and the handler called it with the wrong
+         * arguments. */
+        int named_goes = value_expr ? named_fn_into_slot(table, value_expr, declared) : -1;
+        if (named_goes == 0) {
+            type_error(named_fn_slot_refusal(table, value_expr, declared,
+                                             aether_internf("Field '%s' of message '%s'",
+                                                            field_init->value, msg_name)),
+                       field_init->line, field_init->column);
+            free_type(actual);
+            free_type(declared);
+            continue;
+        }
+        if (named_goes == 1) {
+            mark_fn_address(value_expr, declared);
+            free_type(actual);
+            actual = clone_type(declared);
+        }
+
         /* #2633: a typed fn-pointer field takes a named function's address,
          * as a struct field does (#1240). The name infers its result, so the
          * test below compared `int` with `fn(int) -> int` and refused the one
@@ -9658,11 +9697,6 @@ static void typecheck_message_constructor(ASTNode* constructor, SymbolTable* tab
                 free_type(actual);
                 free_type(declared);
                 continue;
-            }
-            if (fn_name_matches_signature(table, value_expr, declared)) {
-                mark_fn_address(value_expr, declared);
-                free_type(actual);
-                actual = clone_type(declared);
             }
         }
 
@@ -21428,28 +21462,25 @@ int typecheck_binary_expression(ASTNode* expr, SymbolTable* table) {
                 return 0;
             }
         }
-        if (!is_assignable(right_type, left_type)) {
-            /* #1240: `table.callback = my_fn` where the field is declared
-             * `fn(T...) -> R`. A bare function name infers its RETURN type
-             * (that is what a function symbol carries), so the plain
-             * compatibility test compares `int` against `fn(ptr) -> int` and
-             * rejects the one value a C function-pointer field can actually
-             * hold. Accept it only when the signature matches, so the vtable
-             * slot stays typed rather than merely pointer-shaped, and stamp the
-             * RHS with the field's type so codegen emits the raw symbol instead
-             * of boxing it into an _AeClosure. */
-            if (left_type && fn_name_matches_signature(table, right, left_type)) {
-                mark_fn_address(right, left_type);
-                free_type(right_type);
-                right_type = clone_type(right->node_type);
-            } else {
-                const char* fmsg =
-                    left_type ? named_fn_slot_refusal(table, right, left_type, "Assignment") : NULL;
-                free_type(left_type);
-                free_type(right_type);
-                type_error(fmsg ? fmsg : "Type mismatch in assignment", expr->line, expr->column);
-                return 0;
-            }
+        /* A named function into a function place is judged by its signature
+         * first (named_fn_into_slot): its name types as its result, so a
+         * function returning `ptr` passed is_assignable into a
+         * `fn(int) -> int` field, and gcc refused the store. */
+        int named_goes = left_type ? named_fn_into_slot(table, right, left_type) : -1;
+        if (named_goes == 1) {
+            mark_fn_address(right, left_type);
+            free_type(right_type);
+            right_type = clone_type(right->node_type);
+        } else if (named_goes == 0 || !is_assignable(right_type, left_type)) {
+            /* #1240: a named function goes into a `fn(T...) -> R` field by
+             * its signature (taken above); refused, the message names both
+             * signatures (named_fn_slot_refusal). */
+            const char* fmsg =
+                left_type ? named_fn_slot_refusal(table, right, left_type, "Assignment") : NULL;
+            free_type(left_type);
+            free_type(right_type);
+            type_error(fmsg ? fmsg : "Type mismatch in assignment", expr->line, expr->column);
+            return 0;
         }
         /* #3907: a tuple goes into its own struct, a literal built as the
          * place's (tuple_slot_refusal). */
