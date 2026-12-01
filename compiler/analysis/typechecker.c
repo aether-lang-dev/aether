@@ -2734,6 +2734,10 @@ static int is_const_expression(ASTNode* expr, SymbolTable* table) {
         case AST_LITERAL:
         case AST_NULL_LITERAL:
             return 1;
+        case AST_PURITY_QUERY:
+            /* `__pure(f)` folds to `true` or `false` after checking (#522,
+             * #3900): a constant, not a call. */
+            return 1;
         case AST_IDENTIFIER: {
             /* Allow only if the named symbol is itself a const.
              * The symbol's `is_const` flag is set when the
@@ -5519,6 +5523,11 @@ Type* infer_type(ASTNode* expr, SymbolTable* table) {
         case AST_OFFSETOF:
             // Compile-time layout builtins; both lower to a C int.
             return create_type(TYPE_INT);
+
+        case AST_PURITY_QUERY:
+            /* `__pure(f)` (#522) is a bool known at compile time, folded to
+             * `true` or `false` once the program is checked (#3900). */
+            return create_type(TYPE_BOOL);
 
         case AST_SCHEMA_OF:        // #2298: a synthesized T_schema()'s body.
             return create_type(TYPE_PTR);

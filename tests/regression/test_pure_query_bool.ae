@@ -1,0 +1,36 @@
+// Regression: `__pure(f)` is a bool constant everywhere (#522). Folding it
+// moved after type checking (#3900), and the checker then met the query
+// itself, which it typed nothing and took for a call: a bare
+// `if __pure(add)` was "If condition must be boolean", and
+// `const P = __pure(add)` was "const initializer must be a compile-time
+// constant expression". Both compiled on 0.958. Checked: a bare condition,
+// a negated one, a `const`, a typed binding and a `while` condition.
+import std.os
+
+add(a: int, b: int) -> int { return a + b }
+shell() -> int { return os.system("exit 0") }
+
+const P = __pure(add)
+const Q = __pure(shell)
+
+check(ok: bool, lbl: string) -> int {
+    if !ok { println("FAIL ${lbl}"); return 1 }
+    return 0
+}
+
+main() {
+    var fails = 0
+    var hits = 0
+    if __pure(add) { hits = hits + 1 }
+    if !__pure(shell) { hits = hits + 1 }
+    fails = fails + check(hits == 2, "a bare and a negated condition")
+    fails = fails + check(P, "a const of a pure function")
+    fails = fails + check(!Q, "a const of an impure function")
+    let b: bool = __pure(add)
+    fails = fails + check(b, "a typed binding")
+    var n = 0
+    while __pure(add) && n < 3 { n = n + 1 }
+    fails = fails + check(n == 3, "a while condition")
+    if fails > 0 { exit(1) }
+    println("__pure is a bool constant ok")
+}
