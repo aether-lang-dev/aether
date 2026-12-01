@@ -1069,6 +1069,24 @@ main() {
 AE
 refused push_global 4:15 "the module-level \`rows\` is given a slice of the storage of 'fill' (an array literal)"
 
+# A typed declaration of a module-level \`var\`'s name binds the global, as
+# a bare binding does: a view of the frame stored that way leaves it (it
+# was taken for a new local, and the slice outlived the frame unrefused).
+cat > "$TMP/typed_global.ae" <<'AE'
+var held: long[] = []
+
+keep() {
+    long[3] arr = [1, 2, 3]
+    long[] held = arr
+}
+
+main() {
+    keep()
+    println("${held.len}")
+}
+AE
+refused typed_global 5:19 "the module-level \`held\` is given a slice of the storage of 'keep' (the array \`arr\`)"
+
 # A function that stores its slice parameter where it outlives the call
 # keeps what it is given, and so does one that hands it to such a function:
 # a slice of the caller's storage given to either dangled once the caller
