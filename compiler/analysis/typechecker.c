@@ -4819,43 +4819,36 @@ int is_type_compatible(Type* from, Type* to) {
     return 0;
 }
 
-/* #1240: does `rhs` name a top-level function whose signature matches the
- * function-pointer type `target`?
- *
- * The whole point of a typed callback field is that the slot rejects the wrong
- * function, so arity and every parameter are compared, not just "it is some
- * function". An UNKNOWN on either side is a match, the same latitude the UFCS
- * receiver check allows, since inference may still refine it. Only bare
- * top-level functions qualify: a closure carries an environment pointer that a
- * C function pointer has nowhere to put. */
+static Type* fnptr_held(Type* t);
+static int named_fn_calls_right(SymbolTable* table, ASTNode* v, Type* slot);
+
+/* #1240: does `rhs` name a top-level function that goes into the
+ * function-pointer type `target` (a field, a store, an element, a message
+ * field)? The whole point of a typed callback slot is that it rejects the
+ * wrong function. #3910: judged as an argument of the type is
+ * (named_fn_calls_right: the signature, no result and `void` one, a part
+ * not known yet not judged), into an optional as into the pointer it holds.
+ * Only bare top-level functions qualify: a closure carries an environment
+ * pointer that a C function pointer has nowhere to put. */
 static int fn_name_matches_signature(SymbolTable* table, ASTNode* rhs, Type* target) {
-    if (!table || !rhs || !target || target->kind != TYPE_FUNCTION) return 0;
-    if (rhs->type != AST_IDENTIFIER || !rhs->value) return 0;
+    if (!table || !rhs || !target) return 0;
+    Type* t = target->kind == TYPE_OPTIONAL ? target->element_type : target;
+    if (!t || t->kind != TYPE_FUNCTION) return 0;
+    return named_fn_calls_right(table, rhs, t) == 1;
+}
 
-    Symbol* fs = lookup_symbol(table, rhs->value);
-    if (!fs || !fs->is_function || !fs->node) return 0;
-    if (fs->node->type != AST_FUNCTION_DEFINITION &&
-        fs->node->type != AST_BUILDER_FUNCTION) return 0;
-
-    /* Return type: the function symbol's own type IS its return type. */
-    Type* want_ret = target->return_type;
-    if (want_ret && fs->type &&
-        want_ret->kind != TYPE_UNKNOWN && fs->type->kind != TYPE_UNKNOWN &&
-        !is_type_compatible(fs->type, want_ret)) return 0;
-
-    int declared = 0;
-    for (int i = 0; i < fs->node->child_count; i++) {
-        ASTNode* p = fs->node->children[i];
-        if (!is_param_node(p)) continue;
-        if (declared < target->param_count) {
-            Type* want = target->param_types ? target->param_types[declared] : NULL;
-            if (want && p->node_type &&
-                want->kind != TYPE_UNKNOWN && p->node_type->kind != TYPE_UNKNOWN &&
-                !is_type_compatible(p->node_type, want)) return 0;
-        }
-        declared++;
+/* #3910: the function `v` names goes into the slot of type `slot` as its
+ * address: typed as the C function pointer the slot holds (an optional's
+ * too, which wraps it), so codegen spells the definition's C name. */
+static void mark_fn_address(ASTNode* v, Type* slot) {
+    Type* t = slot && slot->kind == TYPE_OPTIONAL ? slot->element_type : slot;
+    if (!v || !t) return;
+    if (v->node_type) free_type(v->node_type);
+    v->node_type = clone_type(t);
+    if (fnptr_held(t)) {
+        if (v->annotation) free(v->annotation);
+        v->annotation = strdup("fn_addr");
     }
-    return declared == target->param_count;
 }
 
 /* #2982: does the value `init` (a struct literal's `field: value`) fit the
@@ -4886,8 +4879,9 @@ static int struct_field_value_fits(SymbolTable* table, ASTNode* sdef, ASTNode* f
         return 0;
     }
     Type* vt = infer_type(fv, table);
-    int ok = !vt || vt->kind == TYPE_UNKNOWN || is_assignable(vt, ft) ||
-             (ft->kind == TYPE_FUNCTION && fn_name_matches_signature(table, fv, ft));
+    int named_fn = fn_name_matches_signature(table, fv, ft);
+    if (named_fn && ft->kind == TYPE_OPTIONAL) mark_fn_address(fv, ft);   /* #3910 */
+    int ok = !vt || vt->kind == TYPE_UNKNOWN || is_assignable(vt, ft) || named_fn;
     /* #3907: a tuple goes into its own struct, a literal built as the
      * field's (tuple_slot_refusal). */
     const char* why = ok && vt && vt->kind != TYPE_UNKNOWN ? tuple_slot_refusal(fv, vt, ft) : NULL;
@@ -4957,26 +4951,44 @@ static int for_init_names_bound(const char* name, SymbolTable* table) {
     return module_var_named(name) != NULL;
 }
 
+/* #3910: the typed C function pointer a slot of type `t` holds: `t`
+ * itself, or what its optional holds (`fn(int)?`), into which a value goes
+ * as it would go into the pointer, as an argument does (#3904). */
+static Type* fnptr_held(Type* t) {
+    if (t && t->kind == TYPE_OPTIONAL) t = t->element_type;
+    return t && t->kind == TYPE_FUNCTION && t->is_fnptr ? t : NULL;
+}
+
 static Type* fnptr_binding_slot(ASTNode* stmt, SymbolTable* table) {
     Type* t = stmt->node_type;
     if (stmt->type == AST_CONST_DECLARATION &&
         !(stmt->annotation && strcmp(stmt->annotation, "global_var") == 0))
-        return t && t->kind == TYPE_FUNCTION && t->is_fnptr ? t : NULL;
-    if (t && t->kind == TYPE_FUNCTION && t->is_fnptr) return t;
+        return fnptr_held(t);
+    if (fnptr_held(t)) return fnptr_held(t);
     if (!stmt->type_inferred || !stmt->value) return NULL;
     for (SymbolTable* s = table; s && s->parent; s = s->parent) {
         Symbol* local = lookup_symbol_local(s, stmt->value);
-        if (local) {
-            t = local->type;
-            return t && t->kind == TYPE_FUNCTION && t->is_fnptr ? t : NULL;
-        }
+        if (local) return fnptr_held(local->type);
     }
     ASTNode* g = rebound_global_var(stmt, table);
-    if (g) {
-        t = g->node_type;
-        return t && t->kind == TYPE_FUNCTION && t->is_fnptr ? t : NULL;
-    }
+    if (g) return fnptr_held(g->node_type);
     return NULL;
+}
+
+/* #3910: does the function `v` names go into a slot of the function type
+ * `slot`? By the argument's rule (fn_argument_calls_right): its signature,
+ * as many parameters each of the slot's C type, the same result, where no
+ * result and `void` are one, a part not known yet (a parameter left to
+ * inference, a result not inferred yet) not judged. So a binding takes what
+ * an argument of its type takes. -1 when `v` names no function. */
+static int named_fn_calls_right(SymbolTable* table, ASTNode* v, Type* slot) {
+    Symbol* sym = NULL;
+    ASTNode* def = named_function_value(v, table, &sym);
+    if (!def || !slot || slot->kind != TYPE_FUNCTION) return -1;
+    Type* vt = fn_value_type_of(def, sym->type);
+    int ok = fn_argument_calls_right(vt, slot, 1);
+    free_type(vt);
+    return ok;
 }
 
 int is_assignable(Type* from, Type* to) {
@@ -16268,8 +16280,41 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                  * emitted as an _AeClosure into the `void*`. Marked as an
                  * address so codegen spells the definition's C name. */
                 Type* fnptr_slot = fnptr_binding_slot(stmt, table);
-                int fn_address = fnptr_slot &&
-                                 fn_name_matches_signature(table, init, fnptr_slot);
+                /* #3910: judged as an argument of the slot's type is, into
+                 * an optional slot as into the pointer it holds: `let cb:
+                 * fn(int)? = bump` was compared by is_type_compatible, where
+                 * no result and `void` differ, and refused what an argument
+                 * of the same type takes. */
+                int named_goes = fnptr_slot ? named_fn_calls_right(table, init, fnptr_slot) : -1;
+                int fn_address = named_goes == 1;
+                if (named_goes == 0) {
+                    Type* slot_t = stmt->node_type;
+                    if (!slot_t || slot_t->kind == TYPE_UNKNOWN) {
+                        Symbol* bound_s = stmt->value ? lookup_symbol(table, stmt->value) : NULL;
+                        slot_t = bound_s && fnptr_held(bound_s->type) ? bound_s->type : fnptr_slot;
+                    }
+                    char want[160];
+                    snprintf(want, sizeof(want), "%s", type_spelled(slot_t));
+                    Symbol* fsym = NULL;
+                    ASTNode* fdef = named_function_value(init, table, &fsym);
+                    Type* got = fn_value_type_of(fdef, fsym->type);
+                    /* A `@keep` or `@into` parameter is the reason it says. */
+                    if (fn_type_has_modes(got))
+                        refuse_moded_fn_in_fnptr_slot(table, init, fnptr_slot);
+                    else
+                        type_error(aether_internf("Variable '%s': expected %s, got %s; a "
+                                                  "function goes where a call through the "
+                                                  "variable calls it right, the same "
+                                                  "parameters and the same result",
+                                                  stmt->value ? stmt->value : "?", want,
+                                                  type_spelled(got)),
+                                   init->line, init->column);
+                    free_type(got);
+                    if (!stmt->type_inferred && stmt->node_type && stmt->value &&
+                        !lookup_symbol_local(table, stmt->value))
+                        add_symbol(table, stmt->value, clone_type(stmt->node_type), 0, 0, 0);
+                    return 0;
+                }
                 if (fn_address) {
                     refuse_moded_fn_in_fnptr_slot(table, init, fnptr_slot);
                     set_node_type(init, clone_type(fnptr_slot));
@@ -16300,9 +16345,9 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                     /* A declaration still declares its name, with its
                      * annotation, so a call through it is not reported
                      * again as an undefined function. */
-                    if (fnptr_slot == stmt->node_type && stmt->value &&
+                    if (!stmt->type_inferred && stmt->node_type && stmt->value &&
                         !lookup_symbol_local(table, stmt->value))
-                        add_symbol(table, stmt->value, clone_type(fnptr_slot), 0, 0, 0);
+                        add_symbol(table, stmt->value, clone_type(stmt->node_type), 0, 0, 0);
                     free_type(init_type);
                     return 0;
                 }
@@ -18337,8 +18382,36 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                     Type* slot = g_tc_return_type;
                     if (slot && slot->kind == TYPE_TUPLE && stmt->child_count > 1)
                         slot = i < slot->tuple_count ? slot->tuple_types[i] : NULL;
-                    if (!(slot && (slot->kind == TYPE_PTR ||
-                                   (slot->kind == TYPE_FUNCTION && slot->is_fnptr))))
+                    /* #3910: and an optional one as the pointer it holds,
+                     * judged as an argument of the type is: annotated as a
+                     * closure, `return bump` from a `-> fn(int)?` function
+                     * reached C as an _AeClosure in the pointer's place. */
+                    Type* held = fnptr_held(slot);
+                    int goes = held ? named_fn_calls_right(table, stmt->children[i], held) : -1;
+                    if (goes == 0) {
+                        Symbol* fsym = NULL;
+                        ASTNode* fdef = named_function_value(stmt->children[i], table, &fsym);
+                        Type* got = fn_value_type_of(fdef, fsym->type);
+                        char want[160];
+                        snprintf(want, sizeof(want), "%s", type_spelled(slot));
+                        if (fn_type_has_modes(got))   /* the reason it says */
+                            refuse_moded_fn_in_fnptr_slot(table, stmt->children[i], held);
+                        else
+                            type_error(aether_internf("Return value: expected %s, got %s; a "
+                                                      "function goes where a call through the "
+                                                      "result calls it right, the same "
+                                                      "parameters and the same result",
+                                                      want, type_spelled(got)),
+                                       stmt->children[i]->line, stmt->children[i]->column);
+                        free_type(got);
+                        return 0;
+                    }
+                    if (goes == 1 && slot->kind == TYPE_OPTIONAL) {
+                        ASTNode* fv = stmt->children[i];
+                        set_node_type(fv, clone_type(held));
+                        if (fv->annotation) free(fv->annotation);
+                        fv->annotation = strdup("fn_addr");
+                    } else if (!(slot && (slot->kind == TYPE_PTR || held)))
                         function_value_annotate(stmt->children[i], table);
                 }
             }
@@ -21211,12 +21284,10 @@ int typecheck_binary_expression(ASTNode* expr, SymbolTable* table) {
              * slot stays typed rather than merely pointer-shaped, and stamp the
              * RHS with the field's type so codegen emits the raw symbol instead
              * of boxing it into an _AeClosure. */
-            if (left_type && left_type->kind == TYPE_FUNCTION &&
-                fn_name_matches_signature(table, right, left_type)) {
-                if (right->node_type) free_type(right->node_type);
-                right->node_type = clone_type(left_type);
+            if (left_type && fn_name_matches_signature(table, right, left_type)) {
+                mark_fn_address(right, left_type);
                 free_type(right_type);
-                right_type = clone_type(left_type);
+                right_type = clone_type(right->node_type);
             } else {
                 free_type(left_type);
                 free_type(right_type);
