@@ -13007,7 +13007,7 @@ static int cmd_init(int argc, char** argv) {
     f = fopen(path, "w");
     if (f) {
         fprintf(f, "main() {\n");
-        fprintf(f, "    print(\"Hello from %s!\\n\");\n", name);
+        fprintf(f, "    println(\"Hello from %s!\")\n", name);
         fprintf(f, "}\n");
         fclose(f);
     }
