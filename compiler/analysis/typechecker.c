@@ -8374,16 +8374,6 @@ static int typecheck_program_checked(ASTNode* program) {
     // they're a pure-offset lens, not a declared struct type).
     collect_c_struct_names(program);
 
-    // #522: fold `__pure(fn)` queries to bool constants before any expression
-    // is type-checked. Needs the merged call graph (all function defs), which
-    // is present in `program` by now; module globals make a write impure.
-    {
-        int npg = 0;
-        const char** pg = collect_global_var_names(program, &npg);
-        resolve_purity_queries(program, program, pg, npg);
-        free(pg);
-    }
-
     SymbolTable* global_table = create_symbol_table(NULL);
     
     // Add builtin functions
@@ -9284,6 +9274,16 @@ static int typecheck_program_checked(ASTNode* program) {
         check_owned_rules(program);
     }
 
+    // #522: fold `__pure(fn)` queries to bool constants (typed bool by the
+    // parser) over the merged call graph; module globals make a write
+    // impure. After checking (#3900): a call through a value is told from a
+    // call of a function by what the checker marked (call_through_value).
+    {
+        int npg = 0;
+        const char** pg = collect_global_var_names(program, &npg);
+        resolve_purity_queries(program, program, pg, npg);
+        free(pg);
+    }
     // #481: validate effect tags over the whole-program call graph.
     check_effect_tags(program);
     // #3849: what `@inline` cannot be, over the same call graph.
@@ -11399,7 +11399,16 @@ static Type* call_value_type(ASTNode* call) {
  * call(f, ...) (a closure local's call, rewritten to it, among them), a
  * call through a typed fn-pointer local or parameter, which keeps its name
  * (`fp(x)`, tagged fnptr_local_call), and one through a fn-pointer field
- * (`s.f(x)`, tagged fnfield_*). */
+ * (`s.f(x)`, tagged fnfield_*).
+ *
+ * The one test every walk of the call graph by name makes (#3900): the
+ * effect tags' (effect_scan), purity's (purity_scan), the derived effects'
+ * (effect_collect) and the @inline cycle check's (inline_callees). Read by
+ * its name, a value named like a function was a call of that function: a
+ * `@pure` function calling its `fn` parameter `shell` reached the program's
+ * `shell`. Such a call cannot be classified, so each walk treats it as any
+ * callee it does not know. It reads what the checker marked, so a walk
+ * asks it of a checked body. */
 static int call_through_value(ASTNode* call) {
     if (call_value_type(call)) return 1;
     const char* a = call ? call->annotation : NULL;
@@ -13409,7 +13418,8 @@ static const char* effect_scan(ASTNode* program, ASTNode* node, const char* forb
         *incomplete = 1;
         return NULL;
     }
-    if (node->type == AST_FUNCTION_CALL && node->value) {
+    /* A call through a value calls no function of its name (#3900). */
+    if (node->type == AST_FUNCTION_CALL && node->value && !call_through_value(node)) {
         const char* dot = strchr(node->value, '.');
         if (dot) {
             const char* cap =
@@ -13712,7 +13722,8 @@ static int purity_scan(ASTNode* program, ASTNode* fn, ASTNode* node,
     /* Past the depth bound the rest of the call graph is unseen: impure, as
      * any body the analysis cannot see is. It said pure. */
     if (depth > EFFECT_MAX_DEPTH) return 1;
-    if (node->type == AST_FUNCTION_CALL && node->value) {
+    /* A call through a value calls no function of its name (#3900). */
+    if (node->type == AST_FUNCTION_CALL && node->value && !call_through_value(node)) {
         const char* dot = strchr(node->value, '.');
         if (dot) {
             if (effect_call_capability(aether_intern_n(node->value, (size_t)(dot - node->value))))
@@ -13801,7 +13812,8 @@ static void effect_collect(ASTNode* program, ASTNode* node, EffectSet* set,
         set->reach_extern = 1;
         return;
     }
-    if (node->type == AST_FUNCTION_CALL && node->value) {
+    /* A call through a value calls no function of its name (#3900). */
+    if (node->type == AST_FUNCTION_CALL && node->value && !call_through_value(node)) {
         const char* dot = strchr(node->value, '.');
         if (dot) {
             size_t l = (size_t)(dot - node->value);

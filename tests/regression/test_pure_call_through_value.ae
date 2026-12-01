@@ -1,0 +1,60 @@
+// Regression: #3900. The effect and purity checks followed every call in a
+// body by its name, so a call through a value named like an impure function
+// was read as a call of that function: a `@pure` function calling its `fn`
+// parameter `shell` was refused as reaching the program's `shell`, which
+// calls os.system, and `__pure` called it impure. A call through a value
+// (a typed fn parameter or local, a closure local, a fn field) calls no
+// function of its name; every walk of the call graph by name tells it so
+// with one predicate (call_through_value). Checked: `@pure` and `@no_os`
+// functions calling a parameter, a typed local, a closure local and a field
+// each named like an impure function build and run, and `__pure` says they
+// are pure, while the impure function itself stays impure.
+import std.os
+
+shell(cmd: string) -> int { return os.system(cmd) }
+run(n: int) -> int { return os.system("exit ${n}") }
+launch(n: int) -> int { return run(n) }
+
+struct Hooks { launch: fn(int) -> int }
+
+@pure
+apply(shell: fn(int) -> int, x: int) -> int { return shell(x) }
+
+@no_os
+apply_local(x: int) -> int {
+    let run: fn(int) -> int = twice
+    return run(x)
+}
+
+@pure
+apply_closure(x: int) -> int {
+    launch = | v: int | { return v + 1 }
+    return launch(x)
+}
+
+@pure
+apply_field(h: Hooks, x: int) -> int { return h.launch(x) }
+
+twice(x: int) -> int { return x * 2 }
+
+check(ok: bool, lbl: string) -> int {
+    if !ok { println("FAIL ${lbl}"); return 1 }
+    return 0
+}
+
+main() {
+    var fails = 0
+    fails = fails + check(apply(twice, 21) == 42, "a @pure function calling its fn parameter")
+    fails = fails + check(apply_local(4) == 8, "a @no_os function calling a typed local")
+    fails = fails + check(apply_closure(4) == 5, "a @pure function calling a closure local")
+    h = Hooks { launch: twice }
+    fails = fails + check(apply_field(h, 5) == 10, "a @pure function calling a fn field")
+    fails = fails + check(__pure(apply), "__pure of a call through a parameter")
+    fails = fails + check(__pure(apply_local), "__pure of a call through a typed local")
+    fails = fails + check(__pure(apply_closure), "__pure of a call through a closure local")
+    fails = fails + check(__pure(apply_field), "__pure of a call through a field")
+    fails = fails + check(!__pure(shell), "the impure function itself")
+    fails = fails + check(!__pure(launch), "the impure function's caller")
+    if fails > 0 { exit(1) }
+    println("calls through values ok")
+}
