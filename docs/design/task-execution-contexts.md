@@ -1,8 +1,8 @@
 # Task execution contexts: more than one task in a cooperative runtime
 
 Status: implemented (runtime ABI revision 6). Asked for by the ESP32
-smart-plug work in `asks/esp-idf-cooperative-task-local-execution-state.md`;
-the reply is `asks/REPLY-esp-idf-cooperative-task-local-execution-state.md`.
+smart-plug work in `docs/asks/esp-idf-cooperative-task-local-execution-state.md`;
+the reply is `docs/asks/REPLY-esp-idf-cooperative-task-local-execution-state.md`.
 
 ## The problem
 

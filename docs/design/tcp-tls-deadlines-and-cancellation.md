@@ -1,6 +1,6 @@
 # Deadlines and cancellation for TCP and TLS connections
 
-Answers `asks/tls-client-absolute-deadlines-and-cancellation.md`. Shipped in
+Answers `docs/asks/tls-client-absolute-deadlines-and-cancellation.md`. Shipped in
 `std.tcp` (`std/net/aether_net.c`) and used by
 `std.cryptography.tls13_client`.
 

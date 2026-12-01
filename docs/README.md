@@ -84,7 +84,8 @@ Notes on decisions taken or proposed. Each says its status at the top.
 - Roadmaps: [LiveView-lite](liveview-lite-roadmap.md), [`std.schema` projection](schema-projection-roadmap.md)
 - Why Aether is built as it is: [the closure model](design/closure-lineage-and-runtime-tradeoffs.md), [parse, don't validate](design/parse-dont-validate-review.md), [Aether through Chlipala's lens](design/chlipala-lens.md), [the DSL as a rules engine](design/aether-dsl-as-a-rules-engine.md)
 - Concurrency patterns: [a sharded actor map](design/sharded-actor-map.md), [a snapshot cell](design/snapshot-cell.md), [a concurrent cache benchmark](design/concurrent-cache-benchmark.md)
-- [Everything in `design/`](design/), and [comparisons with other languages](cross-references/)
+- [Everything in `design/`](design/), and [comparisons with other languages](cross-references/): surveys of C3, Fir, Flint, Zym, Bend and GoogleCloudPlatform/Aether, and research notes on Rux, Ring, Wyzer, Roc, Cyrus and Mojo
+- [Asks](asks/): requests from projects built on Aether, each with its answer and the release that carried it
 
 ## Internals
 
