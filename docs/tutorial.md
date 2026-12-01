@@ -3,9 +3,9 @@
 This tutorial is the story told alongside [the path through the
 examples](../examples/README.md). The path is the code: one file per idea,
 each saying how to run it and ending with what it prints. This page says
-what each step shows and why it comes where it does. The first two
-chapters, the language and actors, also list the mistakes newcomers make
-and end with exercises and their answers. A [quick reference](#quick-reference)
+what each step shows and why it comes where it does. Every chapter puts
+programs on the page that CI runs, lists the mistakes newcomers make there,
+and ends with exercises and their answers. A [quick reference](#quick-reference)
 of the syntax closes the page.
 
 Read a chapter, then run its examples in order from the repository root
@@ -644,6 +644,292 @@ server, a socket) is a handle the program frees through that module.
 The [standard library reference](stdlib-reference.md) lists every module
 and call.
 
+### Files
+
+A call that touches the file system returns its result and an error
+string, empty on success. `defer` puts the clean-up next to what it
+cleans:
+
+```aether,run
+import std.fs
+import std.string
+
+main() {
+    dir, err = fs.make_temp_dir("", "tour-")
+    if err != "" {
+        println("no temp dir: ${err}")
+        exit(1)
+    }
+    defer fs.remove_tree(dir)
+
+    path = fs.join_clean(dir, "todo.txt")
+    werr = fs.write(path, "buy milk\ncall the bank\n")
+    if werr != "" {
+        println("write failed: ${werr}")
+        exit(1)
+    }
+    text, rerr = fs.read(path)
+    lines = string.lines(string.trim(text))
+    println("${string.seq_length(lines)} lines, the first is \"${string.seq_head(lines)}\", read error [${rerr}]")
+
+    _, missing = fs.read(fs.join_clean(dir, "nope.txt"))
+    println("reading a missing file is an error: ${missing != ""}")
+}
+```
+
+```output
+2 lines, the first is "buy milk", read error []
+reading a missing file is an error: true
+```
+
+`string.lines` gives the lines as a sequence: `seq_length` counts it and
+`seq_head` is its first element ([sequences](sequences.md) has the rest).
+
+### JSON
+
+`json.parse` gives a tree the program frees once, with `json.free` on the
+root. A value built with `json.str` or `json.from_int` belongs to the
+object it is set into, so only the root is freed:
+
+```aether,run
+import std.json
+
+main() {
+    text = <<JSON
+{"service": "api", "port": 8080, "owners": ["ada", "grace"]}
+JSON
+    doc, err = json.parse(text)
+    if err != "" {
+        println("bad config: ${err}")
+        exit(1)
+    }
+    defer json.free(doc)
+
+    port, _ = json.object_get(doc, "port")
+    owners, _ = json.object_get(doc, "owners")
+    first, _ = json.array_get(owners, 0)
+    name, _ = json.get_string(first)
+    println("port ${json.get_int(port)}, ${json.array_size(owners)} owners, the first is ${name}")
+
+    answer = json.obj()
+    defer json.free(answer)
+    json.set(answer, "status", json.str("ok"))
+    json.set(answer, "port", json.from_int(json.get_int(port)))
+    out, _ = json.encode(answer)
+    println(out)
+}
+```
+
+```output
+port 8080, 2 owners, the first is ada
+{"status":"ok","port":8080}
+```
+
+### Serving and fetching HTTP
+
+A server routes a path to a handler, a function that takes the request
+and fills the response. `server_start_background` serves on its own
+threads, so the same program can call itself; port 0 asks the system for
+a free one:
+
+```aether,run
+import std.http
+
+hello(req: ptr, res: ptr, ud: ptr) {
+    name = http.get_query_param(req, "name")
+    if name == "" {
+        name = "stranger"
+    }
+    http.response_set_status(res, 200)
+    http.response_set_header(res, "Content-Type", "text/plain")
+    http.response_set_body(res, "hello, ${name}")
+}
+
+main() {
+    server = http.server_create(0)
+    defer http.server_free(server)
+    err = http.server_bind(server, "127.0.0.1", 0)
+    if err != "" {
+        println("cannot listen: ${err}")
+        exit(1)
+    }
+    http.server_get(server, "/hello", hello, null)
+    started = http.server_start_background(server)
+    if started != "" {
+        println("cannot serve: ${started}")
+        exit(1)
+    }
+    base = "http://127.0.0.1:${http.server_port(server)}"
+
+    body, gerr = http.get("${base}/hello?name=Ada")
+    println("${body} [${gerr}]")
+    body2, _ = http.get("${base}/hello")
+    println(body2)
+    _, missing = http.get("${base}/missing")
+    println("a 404 is an error: ${missing != ""}")
+    http.server_stop(server)
+}
+```
+
+```output
+hello, Ada []
+hello, stranger
+a 404 is an error: true
+```
+
+A real service calls `http.server_start(server)` instead, which serves
+until the process is stopped; [05-http-server](../examples/03-std/05-http-server.ae)
+adds middleware, health probes and metrics, and [HTTP server](http-server.md)
+is the guide.
+
+### Common mistakes
+
+- **Dropping the error.** `text, _ = fs.read(path)` reads a missing file
+  as an empty string. Keep the error until you have decided what a
+  failure means for the program.
+- **Freeing a JSON value twice.** A value set into an object or pushed
+  into an array belongs to it; `json.free` on the root frees it. Free only
+  what you parsed or built at the top.
+- **Reading a number with the wrong getter.** `json.get_int` on `250.5`
+  gives 250. Check `json.type(v)`, or use `json.get_number` for a value
+  that may have a fraction.
+- **A reserved word as a name.** `reply`, `state`, `message` and `match`
+  are keywords, so `reply = json.obj()` does not compile; the error
+  suggests a name. A backtick (`` `reply` ``) keeps the word when you need
+  it, as for a field named by a protocol.
+- **`server_start` where a test needs `server_start_background`.** The
+  first never returns, so nothing after it runs.
+- **Building a shell command from input.** `os.system("ls ${dir}")` runs
+  whatever `dir` says. `os.run_capture(program, args, env)` takes the
+  arguments as a list and starts no shell
+  ([03-processes](../examples/03-std/03-processes.ae)).
+
+### Exercises
+
+**1. Lines and words.** For the text `"the quick brown fox\njumps over\nthe lazy dog\n"`,
+print how many lines and how many words it has.
+
+<details>
+<summary>An answer</summary>
+
+```aether,run
+import std.string
+
+count_words(text: string) -> int {
+    flat = string.replace_all(string.trim(text), "\n", " ")
+    words = string.split_to_seq(flat, " ")
+    return string.seq_length(words)
+}
+
+main() {
+    text = "the quick brown fox\njumps over\nthe lazy dog\n"
+    lines = string.lines(string.trim(text))
+    println("${string.seq_length(lines)} lines, ${count_words(text)} words")
+}
+```
+
+```output
+3 lines, 9 words
+```
+
+</details>
+
+**2. The best score.** Parse
+`[{"name": "ada", "score": 91}, {"name": "grace", "score": 97}, {"name": "alan", "score": 88}]`
+and print who scored highest, and the score.
+
+<details>
+<summary>An answer</summary>
+
+```aether,run
+import std.json
+
+main() {
+    text = <<JSON
+[{"name": "ada", "score": 91}, {"name": "grace", "score": 97}, {"name": "alan", "score": 88}]
+JSON
+    doc, err = json.parse(text)
+    if err != "" {
+        println(err)
+        exit(1)
+    }
+    defer json.free(doc)
+
+    best = ""
+    best_score = -1
+    for i in 0..json.array_size(doc) {
+        entry, _ = json.array_get(doc, i)
+        score_v, _ = json.object_get(entry, "score")
+        score = json.get_int(score_v)
+        if score > best_score {
+            name_v, _ = json.object_get(entry, "name")
+            name, _ = json.get_string(name_v)
+            best = name
+            best_score = score
+        }
+    }
+    println("${best} with ${best_score}")
+}
+```
+
+```output
+grace with 97
+```
+
+</details>
+
+**3. An adding service.** Serve `/sum?a=2&b=3`, answering `5`, and a 400
+when `a` or `b` is not an integer. Call it both ways from the same program.
+
+<details>
+<summary>An answer</summary>
+
+```aether,run
+import std.http
+import std.string
+
+sum(req: ptr, res: ptr, ud: ptr) {
+    a, aerr = string.to_int(http.get_query_param(req, "a"))
+    b, berr = string.to_int(http.get_query_param(req, "b"))
+    if aerr != "" || berr != "" {
+        http.response_set_status(res, 400)
+        http.response_set_body(res, "a and b must be integers")
+        return
+    }
+    http.response_set_status(res, 200)
+    http.response_set_body(res, "${a + b}")
+}
+
+main() {
+    server = http.server_create(0)
+    defer http.server_free(server)
+    err = http.server_bind(server, "127.0.0.1", 0)
+    if err != "" {
+        println("cannot listen: ${err}")
+        exit(1)
+    }
+    http.server_get(server, "/sum", sum, null)
+    started = http.server_start_background(server)
+    if started != "" {
+        println("cannot serve: ${started}")
+        exit(1)
+    }
+    base = "http://127.0.0.1:${http.server_port(server)}"
+    body, _ = http.get("${base}/sum?a=2&b=3")
+    println("2 + 3 = ${body}")
+    _, bad = http.get("${base}/sum?a=two&b=3")
+    println("a word is refused: ${bad != ""}")
+    http.server_stop(server)
+}
+```
+
+```output
+2 + 3 = 5
+a word is refused: true
+```
+
+</details>
+
 ---
 
 ## 4. C and other languages
@@ -674,6 +960,156 @@ a separate repository. [C
 interoperability](c-interop.md) and [emit=lib](emit-lib.md) are the
 references.
 
+### Calling C
+
+`extern` declares a C function by its name and types, and the call is an
+ordinary call. `@extern("c_name")` gives a C function an Aether name of
+its own:
+
+```aether,run
+extern abs(x: int) -> int
+extern strtoll(s: string, end: ptr, base: int) -> long // C long long
+extern sqrt(x: float) -> float
+
+@extern("strlen") byte_count(s: string) -> size_t
+
+main() {
+    println("abs(-42) = ${abs(-42)}")
+    println("strtoll(\"ff\", 16) = ${strtoll("ff", null, 16)}")
+    println("sqrt(2) = ${sqrt(2.0)}")
+    println("byte_count(\"héllo\") = ${byte_count("héllo")}")
+}
+```
+
+```output
+abs(-42) = 42
+strtoll("ff", 16) = 255
+sqrt(2) = 1.41421
+byte_count("héllo") = 6
+```
+
+`byte_count` counts bytes, not letters: `é` is two bytes in UTF-8.
+
+### Handing C a function
+
+C that wants a function pointer (a comparator, a handler, a hook) takes an
+Aether function by name. `@c_callback` keeps its C symbol visible to the
+linker, which a library in another file needs:
+
+```aether,run
+extern qsort(base: ptr, count: size_t, size: size_t, compare: ptr)
+
+@c_callback
+ascending(a: ptr, b: ptr) -> int {
+    x = (a as int[])[0]
+    y = (b as int[])[0]
+    if x < y {
+        return -1
+    }
+    if x > y {
+        return 1
+    }
+    return 0
+}
+
+main() {
+    nums = [42, 7, 19, 3]
+    qsort(nums, nums.len, sizeof(int), ascending)
+    println("${nums[0]} ${nums[1]} ${nums[2]} ${nums[3]}")
+}
+```
+
+```output
+3 7 19 42
+```
+
+The array goes to C as a pointer to its elements, so `qsort` sorts the
+program's own memory in place.
+
+### Common mistakes
+
+- **A width C does not use.** The compiler writes the C prototype from the
+  extern, and no C compiler compares it with the real one, so a wrong width
+  is a wrong call, not an error. A C `size_t`, `int64_t` or `long long` is a
+  `long` (or `size_t`) here, never an `int`. C's own `long` is 32 bits on
+  Windows and 64 elsewhere: bind a function that uses it through
+  `int64_t` or `int` ([C interop, type mapping](c-interop.md#type-mapping)).
+- **Keeping a string C still owns.** A `string` an extern returns is C's
+  buffer, valid until C reuses it. Storing it in a variable copies it; a
+  C function that hands over an Aether string it made says so with
+  `-> string @heap`.
+- **Passing a buffer's data where its handle is wanted.** `std.bytes` and
+  the `std.cryptography` modules take the handle `bytes.new()` gives, as a
+  `ptr`; `bytes.data(b)` is also a `ptr`, so the wrong one compiles and
+  crashes later.
+- **A C file the build does not know.** Your own C goes in with
+  `@source("shim.c")` at the top of the file, so `ae run` builds it with
+  no flags ([02-own-c](../examples/04-interop/02-own-c/main.ae)).
+
+### Exercises
+
+**1. Other bases.** Use C's `strtoll` to read `101010` as binary and `777`
+as octal.
+
+<details>
+<summary>An answer</summary>
+
+```aether,run
+extern strtoll(s: string, end: ptr, base: int) -> long
+
+main() {
+    println("101010 in base 2 is ${strtoll("101010", null, 2)}")
+    println("777 in base 8 is ${strtoll("777", null, 8)}")
+}
+```
+
+```output
+101010 in base 2 is 42
+777 in base 8 is 511
+```
+
+</details>
+
+**2. Sorted by size.** Sort `[-9, 4, -1, 7, -3]` with `qsort` by absolute
+value, using C's `abs` in the comparator.
+
+<details>
+<summary>An answer</summary>
+
+```aether,run
+extern qsort(base: ptr, count: size_t, size: size_t, compare: ptr)
+extern abs(x: int) -> int
+
+@c_callback
+by_size(a: ptr, b: ptr) -> int {
+    x = abs((a as int[])[0])
+    y = abs((b as int[])[0])
+    if x < y {
+        return -1
+    }
+    if x > y {
+        return 1
+    }
+    return 0
+}
+
+main() {
+    nums = [-9, 4, -1, 7, -3]
+    qsort(nums, nums.len, sizeof(int), by_size)
+    out = ""
+    for i in 0..nums.len {
+        out = "${out} ${nums[i]}"
+    }
+    println("by size:${out}")
+}
+```
+
+```output
+by size: -1 -3 4 7 -9
+```
+
+</details>
+
 ---
 
 ## 5. Containing code
@@ -694,6 +1130,209 @@ to grants at its own libc calls, and on FreeBSD, Capsicum has the kernel
 enforce it. [The containment sandbox](containment-sandbox.md) is the
 reference.
 
+### A sandbox around a block
+
+`sandbox.new` lists the grants; `sandbox.enforce` runs a block under them.
+Inside it, the std calls check every file, environment variable, program
+and host against the list, and the grants end with the block:
+
+```aether,run
+import std.fs
+import std.sandbox
+
+show(label: string, err: string) {
+    verdict = if err == "" { "allowed" } else { "refused" }
+    println("  ${label}: ${verdict}")
+}
+
+main() {
+    dir, err = fs.make_temp_dir("", "tour-sandbox-")
+    if err != "" {
+        println("no temp dir: ${err}")
+        exit(1)
+    }
+    defer fs.remove_tree(dir)
+    config = fs.join_clean(dir, "config.txt")
+    secret = fs.join_clean(dir, "secret.txt")
+    fs.write(config, "port=8080")
+    fs.write(secret, "hunter2")
+
+    worker = sandbox.new("worker") {
+        grant_fs_read(config)
+    }
+    defer sandbox.free(worker)
+
+    println("inside the sandbox:")
+    sandbox.enforce(worker) callback {
+        _, e1 = fs.read(config)
+        show("read config.txt", e1)
+        _, e2 = fs.read(secret)
+        show("read secret.txt", e2)
+        show("write config.txt", fs.write(config, "port=1"))
+    }
+    println("after it:")
+    _, e3 = fs.read(secret)
+    show("read secret.txt", e3)
+}
+```
+
+```output
+inside the sandbox:
+  read config.txt: allowed
+  read secret.txt: refused
+  write config.txt: refused
+after it:
+  read secret.txt: allowed
+```
+
+### Names a block cannot see
+
+`hide` and `seal except` work at compile time, on names rather than on
+calls. `hide token` makes `token` invisible in the block, and a use of it
+does not compile:
+
+```aether,fails
+main() {
+    token = "s3cr3t"
+    {
+        hide token
+        println(token)
+    }
+}
+```
+
+The compiler says:
+
+```text
+error[E0304]: 'token' is hidden in this scope by `hide` or `seal except`
+```
+
+`seal except` is the whitelist: the block sees only the names it lists,
+and its own locals:
+
+```aether,run
+render(name: string) -> string {
+    return "<p>${name}</p>"
+}
+
+main() {
+    token = "s3cr3t"
+    user = "Ada"
+    {
+        seal except user, render, println
+        println(render(user))
+    }
+    println("outside the block the token is still here: ${token != ""}")
+}
+```
+
+```output
+<p>Ada</p>
+outside the block the token is still here: true
+```
+
+### Common mistakes
+
+- **Expecting the grants to last.** They hold inside the
+  `sandbox.enforce` block and end with it, as the last line of the first
+  program shows. Code that must stay contained runs inside the block.
+- **Taking `hide` for a sandbox.** It stops the block from naming
+  something; a function the block can see may still reach it through its
+  own scope. The block that hides `fs` can call a visible `load(path)` that
+  reads files. Grants are what stop the reading.
+- **Counting on the libc layer everywhere.** The std calls check the grants
+  on every platform. A C function the program calls through `extern` is
+  checked only by the `LD_PRELOAD` layer, which exists on Linux and
+  FreeBSD ([the containment sandbox](containment-sandbox.md) has the threat
+  model and what each layer covers).
+- **Granting more than the job needs.** A grant is a path or a pattern:
+  `"${dir}/out/*"` lets a block write under `out/` and nowhere else. Start
+  from nothing and add what the job asks for.
+
+### Exercises
+
+**1. Writes in one place.** Let a block write files under `out/` only, and
+show that a write beside it is refused.
+
+<details>
+<summary>An answer</summary>
+
+```aether,run
+import std.fs
+import std.sandbox
+
+show(label: string, err: string) {
+    verdict = if err == "" { "written" } else { "refused" }
+    println("${label}: ${verdict}")
+}
+
+main() {
+    dir, err = fs.make_temp_dir("", "tour-out-")
+    if err != "" {
+        println("no temp dir: ${err}")
+        exit(1)
+    }
+    defer fs.remove_tree(dir)
+    fs.mkdir_p(fs.join_clean(dir, "out"))
+
+    writer = sandbox.new("writer") {
+        grant_fs_write("${dir}/out/*")
+    }
+    defer sandbox.free(writer)
+
+    sandbox.enforce(writer) callback {
+        show("out/report.txt", fs.write(fs.join_clean(dir, "out/report.txt"), "done"))
+        show("notes.txt", fs.write(fs.join_clean(dir, "notes.txt"), "no"))
+    }
+}
+```
+
+```output
+out/report.txt: written
+notes.txt: refused
+```
+
+</details>
+
+**2. One variable, not the other.** Set `APP_MODE` and `APP_TOKEN`, and
+let a block read the first only.
+
+<details>
+<summary>An answer</summary>
+
+```aether,run
+import std.os
+import std.sandbox
+
+show(name: string) {
+    value = os.getenv(name)
+    shown = if value == "" { "(not set)" } else { value }
+    println("${name} = ${shown}")
+}
+
+main() {
+    os.setenv("APP_MODE", "production")
+    os.setenv("APP_TOKEN", "s3cr3t")
+
+    job = sandbox.new("job") {
+        grant_env("APP_MODE")
+    }
+    defer sandbox.free(job)
+
+    sandbox.enforce(job) callback {
+        show("APP_MODE")
+        show("APP_TOKEN")
+    }
+}
+```
+
+```output
+APP_MODE = production
+APP_TOKEN = (not set)
+```
+
+</details>
+
 ---
 
 ## 6. Tools
@@ -711,6 +1350,165 @@ to the code. A project is a directory with an `aether.toml`, its program in
 found in a script and suggests the fix. [Testing](testing.md) and
 [the formatter](formatter.md) cover the rest of the everyday tools.
 
+### A test
+
+A test file is a program: `spec.describe` groups cases, `spec.it` is one
+case, and `spec.run_summary` prints the result and gives the exit code
+`ae test` reads. Name the file `*_test.ae` (or `test_*.ae`) and `ae test`
+finds it:
+
+```aether,run
+import std.spec
+
+clamp_percent(p: int) -> int {
+    if p < 0 {
+        return 0
+    }
+    if p > 100 {
+        return 100
+    }
+    return p
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "clamp_percent") {
+        spec.it("keeps a percent in range") callback {
+            spec.assert_eq(clamp_percent(40), 40, "40")
+        }
+        spec.it("raises a negative one to 0") callback {
+            spec.assert_eq(clamp_percent(-5), 0, "-5")
+        }
+        spec.it("lowers one over 100 to 100") callback {
+            spec.assert_eq(clamp_percent(150), 100, "150")
+        }
+    }
+    return spec.run_summary(fw)
+}
+```
+
+```output
+clamp_percent
+    ✓ keeps a percent in range
+    ✓ raises a negative one to 0
+    ✓ lowers one over 100 to 100
+
+  3 passing
+```
+
+In a project the code under test is a module the test imports, as in
+[01-testing](../examples/06-tooling/01-testing/discount_test.ae).
+
+### Common mistakes
+
+- **A test that has never failed.** Written beside the code, a test can
+  pass for the wrong reason. Break the code (flip a `<`, drop a line) and
+  watch the test fail before you trust it; `std.mutation` does that for
+  you, one change at a time ([02-mutation](../examples/06-tooling/02-mutation/mutate.ae)).
+- **Testing only the happy path.** Most bugs live in the refusals: the
+  empty input, the number out of range, the missing file. A function that
+  returns an error deserves a test per error.
+- **Waiting on a full build to see a type error.** `ae check file.ae`
+  type-checks without compiling the C, and `ae help file.ae` explains what
+  went wrong and suggests the fix.
+- **Unformatted code.** `ae fmt` writes the one layout the project uses;
+  `ae fmt --check` fails when a file differs, which is how CI runs it.
+
+### Exercises
+
+**1. A slug.** Write `slug(title)` (lower case, commas dropped, spaces as
+dashes) and test it on `"Hello World"` and `"  Actors, Messages "`.
+
+<details>
+<summary>An answer</summary>
+
+```aether,run
+import std.spec
+import std.string
+
+slug(title: string) -> string {
+    lower = string.to_lower(string.trim(title))
+    no_commas = string.replace_all(lower, ",", "")
+    return string.replace_all(no_commas, " ", "-")
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "slug") {
+        spec.it("lowers and joins with dashes") callback {
+            spec.assert_str_eq(slug("Hello World"), "hello-world", "two words")
+        }
+        spec.it("drops commas and outer spaces") callback {
+            spec.assert_str_eq(slug("  Actors, Messages "), "actors-messages", "a comma")
+        }
+    }
+    return spec.run_summary(fw)
+}
+```
+
+```output
+slug
+    ✓ lowers and joins with dashes
+    ✓ drops commas and outer spaces
+
+  2 passing
+```
+
+</details>
+
+**2. The refusals.** Write `parse_port(text) -> (int, string)` that takes
+1 to 65535, and test a good port, one out of range and a word.
+
+<details>
+<summary>An answer</summary>
+
+```aether,run
+import std.spec
+import std.string
+
+parse_port(text: string) -> (int, string) {
+    n, err = string.to_int(text)
+    if err != "" {
+        return 0, "not a number: ${text}"
+    }
+    if n < 1 || n > 65535 {
+        return 0, "out of range: ${n}"
+    }
+    return n, ""
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "parse_port") {
+        spec.it("reads a port") callback {
+            port, err = parse_port("8080")
+            spec.assert_eq(port, 8080, "the value")
+            spec.assert_str_eq(err, "", "no error")
+        }
+        spec.it("refuses a number out of range") callback {
+            _, err = parse_port("99999")
+            spec.assert_str_eq(err, "out of range: 99999", "the error")
+        }
+        spec.it("refuses a word") callback {
+            _, err = parse_port("http")
+            spec.assert_str_eq(err, "not a number: http", "the error")
+        }
+    }
+    return spec.run_summary(fw)
+}
+```
+
+```output
+parse_port
+    ✓ reads a port
+    ✓ refuses a number out of range
+    ✓ refuses a word
+
+  3 passing
+```
+
+</details>
+
 ---
 
 ## 7. Programs
@@ -725,6 +1523,189 @@ errors), a chat room (actors keeping each other in state), a build
 supervisor (a process with a deadline and nothing left behind) and a
 terminal calculator (a builder DSL with closures). Read them for how the
 pieces fit, then write your own.
+
+### Putting it together
+
+This one uses each chapter so far: strings from the standard library, an
+actor that keeps state, messages sent in order, and an ask (`?`) that waits
+for the actor's answer. Every line is sent before the ask, from the same
+sender, so the answer counts them all:
+
+```aether,run
+import std.string
+
+message Line {
+    text: string
+}
+
+message Total {}
+
+message Summary {
+    text: string
+}
+
+actor Counter {
+    state lines = 0
+    state words = 0
+
+    receive {
+        Line(text) -> {
+            lines = lines + 1
+            words = words + string.seq_length(string.split_to_seq(string.trim(text), " "))
+        }
+        Total -> {
+            reply Summary { text: "${lines} lines, ${words} words" }
+        }
+    }
+}
+
+main() {
+    counter = spawn(Counter())
+    rest = string.lines("the quick brown fox\njumps over\nthe lazy dog")
+    while string.seq_is_empty(rest) == 0 {
+        counter ! Line { text: string.seq_head(rest) }
+        rest = string.seq_tail(rest)
+    }
+    summary = counter ? Total {}
+    println(summary)
+}
+```
+
+```output
+3 lines, 9 words
+```
+
+[Build a service](build-a-service.md) goes further, step by step: a
+project, an HTTP endpoint backed by an actor, tests, a sandbox and a
+release build.
+
+### Common mistakes
+
+- **Shared state outside the actors.** A module `var` written from two
+  actors needs care; state an actor owns needs none. Put what changes in
+  an actor and send it messages.
+- **Reading a result before it exists.** A send does not wait. Ask (`?`)
+  when you need the answer, or `wait_for_idle()` when you need every actor
+  done.
+- **A long blocking call inside a handler.** An actor handles one message
+  at a time, so a handler that sleeps or waits on the network holds up
+  every message behind it. Give slow work its own actor.
+- **One big `main`.** Split by what changes together: a module per concern
+  under `lib/`, the program in `src/main.ae`, tests beside them
+  ([03-project](../examples/06-tooling/03-project/src/main.ae)).
+
+### Exercises
+
+**1. The longest line.** Change the counter to also report the longest
+line.
+
+<details>
+<summary>An answer</summary>
+
+```aether,run
+import std.string
+
+message Line {
+    text: string
+}
+
+message Total {}
+
+message Summary {
+    text: string
+}
+
+actor Counter {
+    state lines = 0
+    state longest = ""
+
+    receive {
+        Line(text) -> {
+            lines = lines + 1
+            if string.length(text) > string.length(longest) {
+                longest = text
+            }
+        }
+        Total -> {
+            reply Summary { text: "${lines} lines, the longest is \"${longest}\"" }
+        }
+    }
+}
+
+main() {
+    counter = spawn(Counter())
+    rest = string.lines("the quick brown fox\njumps over\nthe lazy dog")
+    while string.seq_is_empty(rest) == 0 {
+        counter ! Line { text: string.seq_head(rest) }
+        rest = string.seq_tail(rest)
+    }
+    summary = counter ? Total {}
+    println(summary)
+}
+```
+
+```output
+3 lines, the longest is "the quick brown fox"
+```
+
+</details>
+
+**2. Two counters.** Give alternate lines to two counters and add up their
+word counts.
+
+<details>
+<summary>An answer</summary>
+
+```aether,run
+import std.string
+
+message Line {
+    text: string
+}
+
+message Words {}
+
+actor Counter {
+    state words = 0
+
+    receive {
+        Line(text) -> {
+            words = words + string.seq_length(string.split_to_seq(string.trim(text), " "))
+        }
+        Words -> {
+            reply words
+        }
+    }
+}
+
+main() {
+    left = spawn(Counter())
+    right = spawn(Counter())
+    rest = string.lines("the quick brown fox\njumps over\nthe lazy dog\nand runs away")
+    i = 0
+    while string.seq_is_empty(rest) == 0 {
+        line = string.seq_head(rest)
+        if i % 2 == 0 {
+            left ! Line { text: line }
+        } else {
+            right ! Line { text: line }
+        }
+        i = i + 1
+        rest = string.seq_tail(rest)
+    }
+    a = left ? Words {}
+    b = right ? Words {}
+    println("${a} + ${b} = ${a + b} words")
+}
+```
+
+```output
+7 + 5 = 12 words
+```
+
+</details>
+
+### After the path
 
 The path ends with [Rosetta Code tasks](../examples/README.md#8-rosetta-code):
 classic problems (FizzBuzz, the N queens, quicksort, Levenshtein distance)
