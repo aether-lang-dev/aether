@@ -9,6 +9,7 @@
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 AETHERC="$ROOT/build/aetherc"
+. "$ROOT/tests/lib/same_bytes.sh"
 AE_TMP="$(mktemp -d)"
 trap 'rm -rf "$AE_TMP"' EXIT
 cd "$AE_TMP" || exit 1
@@ -130,7 +131,7 @@ printf '#line 2 "same.ae"\nmain() {\n    println("x")\n}\n' > same.ae
 compile same.ae same_mapped.c
 printf '// no directive\nmain() {\n    println("x")\n}\n' > same.ae
 compile same.ae same_plain.c
-if cmp -s same_mapped.c same_plain.c; then
+if same_bytes same_mapped.c same_plain.c; then
     ok "an identity map gives the C an unmapped file gives"
 else
     bad "an identity map changed the C"
@@ -188,8 +189,8 @@ done
 # `ae fmt` keeps a directive as written, at column 0.
 cp run.ae fmt.ae
 AETHER_HOME="$ROOT" "$ROOT/build/ae" fmt fmt.ae > /dev/null 2>&1
-if cmp -s run.ae fmt.ae; then ok "ae fmt keeps #line directives"; else
-    bad "ae fmt changed the directives:"; diff run.ae fmt.ae | sed 's/^/      /' | head
+if same_bytes run.ae fmt.ae; then ok "ae fmt keeps #line directives"; else
+    bad "ae fmt changed the directives:"; grep -n "line" fmt.ae | sed "s/^/      /" | head
 fi
 
 echo ""
