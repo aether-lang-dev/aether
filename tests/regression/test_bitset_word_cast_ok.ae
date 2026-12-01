@@ -1,0 +1,48 @@
+// Regression: #3909. A bit_set over an enum with a member outside 0..63, and
+// a cast to a bit_set over another enum or to another bitstruct, are refused
+// (tests/integration/bitset_word_reject). What keeps working: a member of
+// 63, the cast to the same type, the word round trip into a set over
+// another enum (`(s as uint64) as bit_set[Dir]`, the explicit way), and one
+// rule for the word's integer targets: every integer type, `byte`
+// included, both ways, a narrower one keeping the low bits; a bitstruct's
+// word the same. `s as byte` and `b as bit_set[Suit]` were refused before,
+// where `s as int` was taken.
+enum Suit { Hearts, Spades }
+enum Dir { N, E, S, W }
+enum Edge { Top = 63, Bottom = 0 }
+
+bitstruct F: uint8_t {
+    a: bool 0
+    b: int 1..<8
+}
+
+check(ok: bool, lbl: string) -> int {
+    if !ok { println("FAIL ${lbl}"); return 1 }
+    return 0
+}
+
+main() {
+    var fails = 0
+    e = bit_set[Edge] { Edge.Top, Edge.Bottom }
+    fails = fails + check(card(e) == 2 && Edge.Top in e, "a member of 63")
+    fails = fails + check((e as uint64) == 9223372036854775809 as uint64, "bit 63 set in the word")
+    s = bit_set[Suit] { Suit.Spades }
+    same = s as bit_set[Suit]
+    fails = fails + check(same == s, "a cast to the same bit_set")
+    d = (s as uint64) as bit_set[Dir]
+    fails = fails + check(Dir.E in d && card(d) == 1, "the word into a set over another enum")
+    fails = fails + check((s as int) == 2, "the word as an int")
+    fails = fails + check((s as long) == 2, "the word as a long")
+    fails = fails + check((s as byte) == 2, "the word as a byte")
+    fails = fails + check((s as uint8) == 2, "the word as a uint8")
+    b = s as byte
+    fails = fails + check((b as bit_set[Suit]) == s, "a byte into a bit_set")
+    fails = fails + check((2 as bit_set[Suit]) == s, "an int into a bit_set")
+    f = 5 as F
+    fb = f as byte
+    fails = fails + check(fb == 5, "a bitstruct's word as a byte")
+    fails = fails + check(((fb as F) as uint8_t) == 5, "a byte into a bitstruct")
+    fails = fails + check(((f as F) as uint8_t) == 5, "a cast to the same bitstruct")
+    if fails > 0 { exit(1) }
+    println("bit_set words ok")
+}

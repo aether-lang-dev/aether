@@ -3118,7 +3118,16 @@ perms_store(a as uint64)                  // the set's word
 let again = (a as uint64) as bit_set[Perm]  // the same set
 ```
 
-Members must have values in `0..63` (the width of the backing word). `card`
+The word crosses to and from every integer type, `byte` included, as C
+converts a `uint64`: a narrower type keeps the low bits (`s as byte` is the
+members of value 0 to 7). `as` takes a bit set to no bit set over another
+enum (`s as bit_set[Dir]` is a compile error, as a binding is); going
+through the word, `(s as uint64) as bit_set[Dir]`, is the explicit way
+(#3909).
+
+Members must have values in `0..63` (the width of the backing word): a
+`bit_set[E]` whose enum has a member outside it is a compile error where the
+type is named, naming the member and its value (#3909). `card`
 is not reserved: it is a builtin function, as `free` is, and a `card` in scope (a
 function of the program's or a module's own, one imported by name, a parameter, a
 local) shadows it by the rules any name follows. A call `card(...)` is the bit set
@@ -3172,7 +3181,11 @@ The rules, each of which exists to keep the layout exact:
 - **A bitstruct is nominal.** It never implicitly converts to or from its backing
   integer, and two bitstructs over the same backing type are still different
   types. Crossing the boundary is an explicit `as` in either direction, a
-  bitstruct is a packed layout, not a number you do arithmetic on.
+  bitstruct is a packed layout, not a number you do arithmetic on. The word
+  crosses to and from every integer type, `byte` included, as a bit set's
+  does; `as` takes a bitstruct to no other bitstruct (`f as G` is a compile
+  error), and reading one layout as another goes through the word on
+  purpose, `(f as uint8_t) as G` (#3909).
 
 ### Bit layout and byte order are separate concerns
 

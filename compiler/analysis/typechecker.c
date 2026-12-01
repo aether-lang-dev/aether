@@ -23,6 +23,7 @@ static ASTNode* aether_typecheck_program_node(void);
 #include "../aether_error.h"
 #include "../aether_module.h"
 #include "../aether_defines.h"
+#include <ctype.h>
 #include <errno.h>
 #include "contract_eval.h"
 
@@ -14153,9 +14154,96 @@ static void enum_rewrite_type(Type* t, const char** names, int n, int depth) {
         if (t->param_types) enum_rewrite_type(t->param_types[i], names, n, depth + 1);
 }
 
+/* #3909: the value an enum member's `= value` writes, when it is an integer
+ * literal (any base, with separators) or one negated: 1, else 0. Values the
+ * checker does not compute (`A = 1 << 2`, a constant) are not judged. */
+static int enum_written_value(const ASTNode* e, long long* out) {
+    if (!e) return 0;
+    if (e->type == AST_UNARY_EXPRESSION && e->value && e->child_count == 1 &&
+        (strcmp(e->value, "-") == 0 || strcmp(e->value, "+") == 0)) {
+        if (!enum_written_value(e->children[0], out)) return 0;
+        if (e->value[0] == '-') *out = -*out;
+        return 1;
+    }
+    if (e->type != AST_LITERAL || !e->value) return 0;
+    char digits[72];
+    size_t k = 0;
+    for (const char* p = e->value; *p && k + 1 < sizeof(digits); p++)
+        if (*p != '_') digits[k++] = *p;
+    digits[k] = 0;
+    const char* d = digits;
+    int neg = *d == '-';
+    if (*d == '-' || *d == '+') d++;
+    int base = 10;
+    if (d[0] == '0' && (d[1] == 'x' || d[1] == 'X')) { base = 16; d += 2; }
+    else if (d[0] == '0' && (d[1] == 'o' || d[1] == 'O')) { base = 8; d += 2; }
+    else if (d[0] == '0' && (d[1] == 'b' || d[1] == 'B')) { base = 2; d += 2; }
+    if (!isxdigit((unsigned char)*d)) return 0;
+    char* end = NULL;
+    errno = 0;
+    long long v = strtoll(d, &end, base);
+    if (errno || !end || *end) return 0;
+    *out = neg ? -v : v;
+    return 1;
+}
+
+/* #3909: a bit_set over the enum `ename` holds one bit per member, at the
+ * member's value, in one 64-bit word, so every value is in 0..63. The first
+ * member outside it, with its value, or NULL. A member after one whose
+ * value is not computed is not judged (its value follows that one). */
+static const char* enum_member_outside_word(const char* ename, long long* value) {
+    ASTNode* def = enum_def_lookup(ename);
+    long long cur = 0;
+    int known = 1;
+    for (int i = 0; def && i < def->child_count; i++) {
+        ASTNode* m = def->children[i];
+        if (!m || m->type != AST_ENUM_MEMBER || !m->value) continue;
+        if (m->child_count > 0 && m->children[0])
+            known = enum_written_value(m->children[0], &cur);
+        if (known && (cur < 0 || cur > 63)) {
+            *value = cur;
+            return m->value;
+        }
+        cur++;
+    }
+    return NULL;
+}
+
+/* #3909: refuse a bit_set over an enum with a member outside 0..63 where
+ * the type is named (a declaration, a parameter, a field, a literal, a
+ * cast), naming the member. Its bit fell off the word: the set lost the
+ * member and C only warned of the shift. */
+static void reject_bitset_outside_word(const Type* t, const ASTNode* at, int depth) {
+    if (!t || depth > 64) return;
+    if (t->kind == TYPE_BITSET && t->element_type && t->element_type->kind == TYPE_ENUM &&
+        t->element_type->struct_name) {
+        long long v = 0;
+        const char* m = enum_member_outside_word(t->element_type->struct_name, &v);
+        if (m) {
+            const char* en = t->element_type->struct_name;
+            type_error_hint(aether_internf("bit_set[%s]: member '%s' of enum '%s' is %lld, "
+                                           "outside 0..63", en, m, en, v),
+                            aether_internf("a bit_set holds one bit per member, at the "
+                                           "member's value, in a 64-bit word: give '%s' a "
+                                           "value in 0..63", m),
+                            at->line, at->column);
+        }
+        return;
+    }
+    reject_bitset_outside_word(t->element_type, at, depth + 1);
+    reject_bitset_outside_word(t->return_type, at, depth + 1);
+    for (int i = 0; t->tuple_types && i < t->tuple_count; i++)
+        reject_bitset_outside_word(t->tuple_types[i], at, depth + 1);
+    for (int i = 0; t->param_types && i < t->param_count; i++)
+        reject_bitset_outside_word(t->param_types[i], at, depth + 1);
+}
+
 static void enum_rewrite_ast(ASTNode* nd, const char** names, int n) {
     if (!nd) return;
-    if (nd->node_type) enum_rewrite_type(nd->node_type, names, n, 0);
+    if (nd->node_type) {
+        enum_rewrite_type(nd->node_type, names, n, 0);
+        reject_bitset_outside_word(nd->node_type, nd, 0);
+    }
     for (int i = 0; i < nd->child_count; i++)
         enum_rewrite_ast(nd->children[i], names, n);
 }
@@ -19076,18 +19164,35 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                  * bitstruct IS the integer at the C level. Two different bitstructs
                  * do NOT convert into each other, even over the same backing type;
                  * that would silently reinterpret one layout as another. */
+                /* #3909: the word of either crosses to and from every integer
+                 * type, `byte` included, as an enum's does: C converts the
+                 * word as it converts any integer, a narrower one keeping the
+                 * low bits. `byte` was refused where `int` was taken. */
                 int bs_cast = 0;
+                TypeKind int_side = operand->kind == TYPE_BITSTRUCT || operand->kind == TYPE_BITSET
+                                        ? expr->node_type->kind : operand->kind;
+                int word_int = is_integer_scalar(int_side) || int_side == TYPE_BYTE;
                 if (operand->kind == TYPE_BITSTRUCT && expr->node_type->kind != TYPE_BITSTRUCT)
-                    bs_cast = is_integer_scalar(expr->node_type->kind);
+                    bs_cast = word_int;
                 else if (expr->node_type->kind == TYPE_BITSTRUCT && operand->kind != TYPE_BITSTRUCT)
-                    bs_cast = is_integer_scalar(operand->kind);
+                    bs_cast = word_int;
                 /* A bit_set is one too (#1046): its word, one bit per member,
                  * is `s as uint64`, what a C function taking the set's word
                  * is given, and `w as bit_set[E]` is the set of a word. */
                 else if (operand->kind == TYPE_BITSET && expr->node_type->kind != TYPE_BITSET)
-                    bs_cast = is_integer_scalar(expr->node_type->kind);
+                    bs_cast = word_int;
                 else if (expr->node_type->kind == TYPE_BITSET && operand->kind != TYPE_BITSET)
-                    bs_cast = is_integer_scalar(operand->kind);
+                    bs_cast = word_int;
+                /* #3909: one kind is one type for a number, not for a type
+                 * that is a name: a bit_set over another enum and another
+                 * bitstruct are other types, which `as` crosses no more than
+                 * a binding does. `same` let `s as bit_set[Dir]` read a set
+                 * of one enum as one of another, and `f as G` one bitstruct's
+                 * layout as another's. Through the word it is on purpose. */
+                int cross_word = same && !types_equal(operand, expr->node_type) &&
+                                 (operand->kind == TYPE_BITSET ||
+                                  operand->kind == TYPE_BITSTRUCT) &&
+                                 !operand->distinct_name && !expr->node_type->distinct_name;
                 /* #2634: a typed fn pointer is a C pointer (its storage is a
                  * `void*`), so `f as ptr` is the pointer it holds, the way
                  * back from `p as fn(...)`. A closure is not one: it carries
@@ -19112,6 +19217,23 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                         "cannot cast %s to %s with `as`: two different enums never convert; "
                         "go through the integer on purpose, `(v as int) as %s`, if the "
                         "values line up", type_spelled(operand), type_spelled(expr->node_type),
+                        type_spelled(expr->node_type));
+                    type_error(msg, expr->line, expr->column);
+                } else if (cross_word) {
+                    char from_s[160];
+                    snprintf(from_s, sizeof(from_s), "%s", type_spelled(operand));
+                    const char* word = operand->kind == TYPE_BITSET
+                                           ? "uint64"
+                                           : (operand->element_type
+                                                  ? get_c_type(operand->element_type)
+                                                  : "uint64_t");
+                    const char* msg = "";
+                    msg = aether_internf(
+                        "cannot cast %s to %s with `as`: a %s converts only to its own type "
+                        "and to and from its word; go through the word on purpose, "
+                        "`(v as %s) as %s`",
+                        from_s, type_spelled(expr->node_type),
+                        operand->kind == TYPE_BITSET ? "bit_set" : "bitstruct", word,
                         type_spelled(expr->node_type));
                     type_error(msg, expr->line, expr->column);
                 } else if (!same && !numeric && !bs_cast && !fnptr_to_ptr && !enum_cast) {

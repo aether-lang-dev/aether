@@ -1,0 +1,15 @@
+// #3909: a bit_set holds one bit per member, at the member's value, in a
+// 64-bit word. A member of 64 or more (or below 0) fell off the word: the
+// set lost it and C only warned of the shift. Refused where the type is
+// named: a literal, a cast and a parameter.
+enum Big { A = 70, B = 1 }
+enum Neg { Low = -1, High = 2 }
+
+count_neg(s: bit_set[Neg]) -> int { return card(s) }
+
+main() {
+    s = bit_set[Big] { Big.A }
+    println("${card(s)}")
+    t = 3 as bit_set[Big]
+    println("${card(t)}")
+}
