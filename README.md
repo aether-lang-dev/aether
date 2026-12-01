@@ -69,13 +69,23 @@ The load-bearing features:
 
 ## Benchmarks
 
-Cross-language benchmark suite based on the [Savina Actor Benchmark Suite](https://dl.acm.org/doi/10.1145/2687357.2687368), 11 languages × 5 patterns (ping-pong, counting, thread ring, fork-join, skynet). Both the benchmark runner and the visualization server are written in Aether, dogfooding the stdlib.
+A cross-language suite based on the [Savina actor benchmarks](https://dl.acm.org/doi/10.1145/2687357.2687368): 11 languages, 5 patterns, each language in its own idiom (Aether's actors, Go's goroutines and channels, threads with atomic mailboxes in C, C++, Rust and Zig, processes on the BEAM). Millions of messages a second, more is better:
+
+| Pattern | Aether | C | Rust | Go | Erlang | Aether's place |
+|---|---|---|---|---|---|---|
+| Ping-pong | **12.44** | 5.70 | 9.15 | 2.63 | 1.27 | 1st of 11 |
+| Counting | 31.74 | 30.62 | 24.58 | 15.50 | 7.68 | 2nd (C++ 33.30) |
+| Thread ring | **18.08** | 0.09 | 0.09 | 5.38 | 2.50 | 1st |
+| Skynet | 0.85 | 0.03 | 0.02 | 0.83 | 0.35 | 2nd (Pony 1.13) |
+| Fork-join | 1.69 | **20.07** | 7.09 | 13.58 | 1.58 | 9th, [#3931](https://github.com/aether-lang-dev/aether/issues/3931) |
+
+Measured on 2026-12-01 with 0.958.0, on GitHub's ubuntu-24.04 runner (Intel Xeon Platinum 8370C, 4 cores): 1,000,000 messages, the median of 5 timed runs after a warm-up (25 for skynet, whose runs are short) ([run 46693274891](https://github.com/aether-lang-dev/aether/actions/runs/46693274891), whose artifact has all 11 languages with CPU time, memory and run-to-run spread). In the thread ring and skynet the languages with a thread per unit pay for thread switches, which is what those two patterns measure. Fork-join is a known weakness, and its issue has the profile plan.
 
 ```bash
-make benchmark    # Builds runner, runs all 55 benchmarks, opens UI at http://localhost:8080
+make benchmark    # builds the runner, runs all 55 benchmarks, serves the results at http://localhost:8080
 ```
 
-See [Performance Benchmarks](docs/performance-benchmarks.md) for methodology and [benchmarks/cross-language/](benchmarks/cross-language/) for source.
+[Performance benchmarks](docs/performance-benchmarks.md) has the methodology; the runner and its results server are written in Aether ([benchmarks/cross-language/](benchmarks/cross-language/)).
 
 ## Quick Start
 
