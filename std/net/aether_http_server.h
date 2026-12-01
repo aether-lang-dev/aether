@@ -782,7 +782,9 @@ const char* http_server_set_tls_backend_raw(HttpServer* server, const char* name
 //
 // When the build does not include libnghttp2
 // (AETHER_HAS_NGHTTP2 undef), returns
-// "HTTP/2 unavailable: built without libnghttp2".
+// "HTTP/2 unavailable: built without libnghttp2"; built against a
+// libnghttp2 older than 1.61.0, a message naming its version
+// (AETHER_H2_UNAVAILABLE, std/http/server/h2/aether_h2_gate.h, #3750).
 const char* http_server_set_h2_raw(HttpServer* server,
                                    int max_concurrent_streams);
 

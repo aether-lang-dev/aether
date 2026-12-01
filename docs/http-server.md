@@ -226,13 +226,17 @@ the way a run of HTTP/1.1 requests is (#3738):
 nghttp2's own protections (against `SETTINGS` and `PING` ack floods, rapid
 reset and `CONTINUATION` floods) are set explicitly when the session is
 made, at nghttp2's defaults, so they do not depend on a library version's
-choice. Two of them live in libnghttp2 itself: the rapid reset fix
-(CVE-2023-44487) is in 1.57.0 and the `CONTINUATION` flood fix
-(CVE-2024-28182) in 1.61.0. A build against an older libnghttp2 succeeds
-with a warning rather than failing, since distributions backport both
-fixes under the old version number (Ubuntu 24.04's 1.59.0 carries them).
-If the warning appears, check that your libnghttp2 has both fixes, or
-upgrade it, before serving HTTP/2 to untrusted clients.
+choice. The options themselves came with libnghttp2 releases: the ack
+limits with 1.40.0, the rapid reset limit (CVE-2023-44487) with 1.60.0 and
+the `CONTINUATION` limit (CVE-2024-28182) with 1.61.0. So HTTP/2 is built
+only against libnghttp2 1.61.0 or newer (#3750). Against an older one the
+build succeeds with a warning, and HTTP/2 is unavailable:
+`http.server_set_h2` returns `"HTTP/2 unavailable: built against libnghttp2
+1.59.0, and HTTP/2 needs 1.61.0 or newer, ..."`, naming the version found,
+and HTTP/1.1 keeps working. The version is all the build can see, so a
+distribution that backports the fixes under an older number (Ubuntu
+24.04's 1.59.0) is held to the same floor; install libnghttp2 1.61.0 or
+newer to serve HTTP/2.
 
 ### Per-stream concurrent dispatch
 
@@ -332,8 +336,9 @@ curl --http2 https://localhost:443/        # ALPN-negotiated
 negotiated.
 
 **When libnghttp2 isn't linked**, `http.server_set_h2` returns
-`"HTTP/2 unavailable: built without libnghttp2"`. The HTTP/1.1
-path keeps working unchanged. Build-time detection is automatic
+`"HTTP/2 unavailable: built without libnghttp2"` (and, against a
+libnghttp2 older than 1.61.0, a message naming its version). The
+HTTP/1.1 path keeps working unchanged. Build-time detection is automatic
 via `pkg-config libnghttp2`; install the package to opt in:
 
 | OS | Package |
@@ -421,6 +426,10 @@ specifically for WS/SSE alongside the h2 traffic.
 - *"HTTP/2 unavailable: built without libnghttp2"*, install
   `libnghttp2-dev` (or distro equivalent) and rebuild. Auto-
   detected via `pkg-config libnghttp2`.
+- *"HTTP/2 unavailable: built against libnghttp2 1.59.0, and HTTP/2
+  needs 1.61.0 or newer ..."*, the libnghttp2 found lacks a flood
+  limit the server sets (see above); install 1.61.0 or newer and
+  rebuild.
 - *Curl reports `http_version=1.1` even though h2 is enabled*
   the client either isn't asking for h2 (`curl --http2` or
   `--http2-prior-knowledge`) or is using TLS without ALPN

@@ -33,6 +33,7 @@
  * (handle_h2_connection) is defined further down in this file under
  * the same #ifdef gate; forward-declare it here so the upgrade
  * path can hand the preloaded session over without ordering pain. */
+#include "../http/server/h2/aether_h2_gate.h"   /* AETHER_HAS_NGHTTP2 only for libnghttp2 1.61.0 or newer (#3750) */
 #ifdef AETHER_HAS_NGHTTP2
 #include "../http/server/h2/aether_h2.h"
 typedef struct HttpConn HttpConn;
@@ -3261,7 +3262,7 @@ const char* http_server_set_h2_raw(HttpServer* server,
     return "";
 #else
     (void)max_concurrent_streams;
-    return "HTTP/2 unavailable: built without libnghttp2";
+    return AETHER_H2_UNAVAILABLE;
 #endif
 }
 
@@ -3274,7 +3275,7 @@ const char* http_server_set_h2_concurrent_dispatch_raw(HttpServer* server,
     server->h2_dispatch_workers = worker_count;
     return "";
 #else
-    return "HTTP/2 unavailable: built without libnghttp2";
+    return AETHER_H2_UNAVAILABLE;
 #endif
 }
 
