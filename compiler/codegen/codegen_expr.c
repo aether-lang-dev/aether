@@ -10769,7 +10769,15 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
              * definition's spelling for those functions. */
             if (expr->annotation && strcmp(expr->annotation, "fn_addr") == 0 &&
                 find_function_definition_by_name(gen->program, expr->value)) {
-                fprintf(gen->output, "%s", safe_c_name(expr->value));
+                /* Typed as the C function pointer of the slot it goes
+                 * into, it is cast to that type: a function over `*T`
+                 * goes where the slot passes `ptr` (fn_param_takes), and
+                 * C names the two pointers apart. */
+                if (is_fnptr_type(expr->node_type))
+                    fprintf(gen->output, "((%s)%s)", fnptr_c_spelling(expr->node_type, NULL),
+                            safe_c_name(expr->value));
+                else
+                    fprintf(gen->output, "%s", safe_c_name(expr->value));
                 break;
             }
             if (!gen->generating_lvalue && module_string_var_read(gen, expr)) {

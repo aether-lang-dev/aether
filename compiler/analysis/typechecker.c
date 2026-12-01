@@ -3233,6 +3233,7 @@ static Type* fn_value_type_of(ASTNode* def, Type* sym_type) {
  * A parameter already typed, written or inferred, is the function's own and
  * is judged, not changed. Every clause of the function takes it. */
 static ASTNode* effect_resolve_callee(ASTNode* program, const char* name);
+static void mark_fn_address(ASTNode* v, Type* slot);
 
 static void fn_clause_adopt_slot_params(ASTNode* clause, Type* slot) {
     int k = 0;
@@ -3823,12 +3824,27 @@ static const char* tuple_slot_refusal(ASTNode* v, Type* vt, Type* slot) {
  * `int` read where a `float` was passed) and another count reads past what
  * was passed. A part not known yet is not judged (fn_part_same), nor a
  * closure literal's result, left to its body (#2460). */
+/* Does a function's parameter of type `fp` take what a call through a slot
+ * whose parameter is `sp` passes? The same type (fn_part_same), or a typed
+ * pointer `*T` where the slot passes a `ptr`: the slot's caller hands a
+ * `void*`, which C converts to any object pointer, so a comparator written
+ * over `*Node` goes where a `fn(ptr, ptr) -> int` goes, as C's qsort takes
+ * one. Not the reverse: a function over `ptr` where the slot passes `*T`
+ * is another signature. The code generator calls the function through the
+ * slot's type (a cast for a function pointer, the adapter's own parameter
+ * types for a closure), so the C compiler meets no incompatible pointer. */
+static int fn_param_takes(Type* fp, Type* sp) {
+    if (fn_part_same(fp, sp)) return 1;
+    return fp && sp && fp->kind == TYPE_PTR && fp->element_type &&
+           sp->kind == TYPE_PTR && !sp->element_type && !sp->distinct_name && !fp->distinct_name;
+}
+
 static int fn_argument_calls_right(Type* from, Type* to, int named) {
     if (from->is_fnptr != to->is_fnptr && !(named && to->is_fnptr)) return 0;
     if (!fn_modes_fit(from, to) || from->param_count != to->param_count) return 0;
     for (int i = 0; i < from->param_count; i++)
-        if (!fn_part_same(from->param_types ? from->param_types[i] : NULL,
-                          to->param_types ? to->param_types[i] : NULL))
+        if (!fn_param_takes(from->param_types ? from->param_types[i] : NULL,
+                            to->param_types ? to->param_types[i] : NULL))
             return 0;
     Type* fr = from->return_type;
     Type* tr = to->return_type;
@@ -3994,6 +4010,12 @@ static void reject_argument_not_passed(ASTNode* call, ASTNode* arg, Type* arg_ty
                 if (def && (def->type == AST_FUNCTION_DEFINITION ||
                             def->type == AST_BUILDER_FUNCTION))
                     fn_value_adopt_slot_params(program, def, slot);
+                /* Into a C function pointer parameter, its address typed
+                 * as the parameter, which codegen casts it to: a `*T`
+                 * parameter where the slot passes `ptr` (fn_param_takes)
+                 * is another C pointer type. */
+                if (param_type->kind == TYPE_FUNCTION && param_type->is_fnptr)
+                    mark_fn_address(arg, param_type);
             }
             return;
         }
@@ -4936,7 +4958,9 @@ static int struct_field_value_fits(SymbolTable* table, ASTNode* sdef, ASTNode* f
     }
     Type* vt = infer_type(fv, table);
     int named_fn = fn_name_matches_signature(table, fv, ft);
-    if (named_fn && ft->kind == TYPE_OPTIONAL) mark_fn_address(fv, ft);   /* #3910 */
+    /* #3910: its address, typed as the slot (an optional's too), so codegen
+     * casts it to the field's pointer type. */
+    if (named_fn && fnptr_held(ft)) mark_fn_address(fv, ft);
     int ok = !vt || vt->kind == TYPE_UNKNOWN || is_assignable(vt, ft) || named_fn;
     /* #3907: a tuple goes into its own struct, a literal built as the
      * field's (tuple_slot_refusal). */
@@ -9596,7 +9620,7 @@ static void typecheck_message_constructor(ASTNode* constructor, SymbolTable* tab
                 continue;
             }
             if (fn_name_matches_signature(table, value_expr, declared)) {
-                set_node_type(value_expr, clone_type(declared));
+                mark_fn_address(value_expr, declared);
                 free_type(actual);
                 actual = clone_type(declared);
             }
@@ -18490,7 +18514,9 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                         free_type(got);
                         return 0;
                     }
-                    if (goes == 1 && slot->kind == TYPE_OPTIONAL) {
+                    if (goes == 1) {
+                        /* Its address, typed as the result's pointer, so
+                         * codegen casts it to that type. */
                         ASTNode* fv = stmt->children[i];
                         set_node_type(fv, clone_type(held));
                         if (fv->annotation) free(fv->annotation);

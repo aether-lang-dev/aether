@@ -45,6 +45,7 @@ tests/integration/fn_binding_signature_reject/
 tests/integration/lib_package_unused_const/
 tests/integration/array_const_name_reject/
 tests/integration/lib_catalog_const_values/
+tests/integration/fn_typed_ptr_param_reject/
 tests/integration/bitstruct_cross_module/
 tests/integration/bitstruct_reject/
 tests/integration/card_builtin_reject/

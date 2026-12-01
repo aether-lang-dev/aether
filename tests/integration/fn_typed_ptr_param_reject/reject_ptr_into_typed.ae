@@ -1,0 +1,16 @@
+// A function over `ptr` where a function type's parameters are `*Node`: a
+// call through the slot passes a `*Node`, and the function takes any
+// pointer, so it is another signature. Refused at an argument, a `let` and a
+// result.
+struct Node { v: int }
+
+raw_cmp(a: ptr, b: ptr) -> int { return 0 }
+apply(f: fn(*Node, *Node) -> int, a: *Node, b: *Node) -> int { return f(a, b) }
+get() -> fn(*Node, *Node) -> int { return raw_cmp }
+
+main() {
+    x = Node { v: 5 }
+    println(apply(raw_cmp, &x, &x))
+    let c: fn(*Node, *Node) -> int = raw_cmp
+    println(c(&x, &x) + get()(&x, &x))
+}
