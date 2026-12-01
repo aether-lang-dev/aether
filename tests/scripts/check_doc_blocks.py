@@ -112,7 +112,14 @@ def doc_files(root):
         base = os.path.join(root, sub)
         if not os.path.isdir(base):
             continue
-        for dirpath, _dirs, files in os.walk(base):
+        for dirpath, dirs, files in os.walk(base):
+            # docs/asks/ is a register of what downstream projects asked
+            # and what was answered, each as of the release it names
+            # (#3921). Its blocks are reproducers of bugs since fixed and
+            # sketches of APIs as proposed; the tests that settled each ask
+            # are what checks the code now.
+            if dirpath == base and sub == "docs" and "asks" in dirs:
+                dirs.remove("asks")
             for f in files:
                 if f.endswith(".md"):
                     out.append(os.path.join(dirpath, f))

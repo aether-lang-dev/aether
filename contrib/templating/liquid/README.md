@@ -40,7 +40,7 @@ build system links it in automatically.
 If you control the template author and want them to write Aether
 directly (escape-correct via the host language's type system rather
 than the renderer's escape rules), see the
-[native DSL sketch in TODO.md](../../../TODO.md) instead.
+[`contrib.templating.native`](../native/) instead.
 
 ## What's supported
 
