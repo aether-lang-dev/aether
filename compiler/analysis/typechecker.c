@@ -3218,6 +3218,46 @@ static Type* fn_value_type_of(ASTNode* def, Type* sym_type) {
     return t;
 }
 
+/* #3910: a function named as a value goes into a function slot by the
+ * slot's signature (fn_argument_calls_right), and a parameter it leaves to
+ * inference takes the slot's type there, as a call's argument gives it one
+ * (propagate_call_site). A parameter's type was inferred from the
+ * function's calls only, so a function only passed as a value (`inc(v) ->
+ * int` given to a `fn(int) -> int`) kept an unknown parameter: codegen took
+ * int ("unresolved type in codegen, defaulting to int"), and into a
+ * `fn(long) -> int` the C function was another pointer type than the slot.
+ * A parameter already typed, written or inferred, is the function's own and
+ * is judged, not changed. Every clause of the function takes it. */
+static ASTNode* effect_resolve_callee(ASTNode* program, const char* name);
+
+static void fn_clause_adopt_slot_params(ASTNode* clause, Type* slot) {
+    int k = 0;
+    for (int i = 0; i < clause->child_count && k < slot->param_count; i++) {
+        ASTNode* p = clause->children[i];
+        if (!p || p->type == AST_GUARD_CLAUSE || p->type == AST_BLOCK ||
+            p->type == AST_REQUIRES_CLAUSE || p->type == AST_ENSURES_CLAUSE) continue;
+        Type* want = slot->param_types[k++];
+        if ((p->type != AST_VARIABLE_DECLARATION && p->type != AST_PATTERN_VARIABLE) ||
+            (p->node_type && p->node_type->kind != TYPE_UNKNOWN) || !want ||
+            want->kind == TYPE_UNKNOWN)
+            continue;
+        if (p->node_type) free_type(p->node_type);
+        p->node_type = clone_type(want);
+        p->type_inferred = 1;
+    }
+}
+
+static void fn_value_adopt_slot_params(ASTNode* program, ASTNode* def, Type* slot) {
+    if (!def || !def->value || !slot || slot->kind != TYPE_FUNCTION || !slot->param_types) return;
+    fn_clause_adopt_slot_params(def, slot);
+    for (int c = 0; program && c < program->child_count; c++) {
+        ASTNode* clause = program->children[c];
+        if (clause && clause != def && clause->type == def->type && clause->value &&
+            strcmp(clause->value, def->value) == 0)
+            fn_clause_adopt_slot_params(clause, slot);
+    }
+}
+
 /* The named function `ident` stands for, when it names one a local does
  * not shadow, else NULL. */
 static ASTNode* named_function_value(ASTNode* ident, SymbolTable* table, Symbol** sym_out) {
@@ -3940,7 +3980,19 @@ static void reject_argument_not_passed(ASTNode* call, ASTNode* arg, Type* arg_ty
      * result is not the erased `fn`, though its closure type reads as one. */
     if (!extern_callee && from->kind == TYPE_FUNCTION && slot->kind == TYPE_FUNCTION &&
         !fn_type_is_erased(slot) && (named || !fn_type_is_erased(from))) {
-        if (fn_argument_calls_right(from, slot, named)) return;
+        if (fn_argument_calls_right(from, slot, named)) {
+            /* #3910: a parameter the function leaves to inference takes
+             * the slot's type (fn_value_adopt_slot_params). */
+            if (named) {
+                ASTNode* program = aether_typecheck_program_node();
+                const char* fname = arg->type == AST_IDENTIFIER ? arg->value : NULL;
+                ASTNode* def = fname ? effect_resolve_callee(program, fname) : NULL;
+                if (def && (def->type == AST_FUNCTION_DEFINITION ||
+                            def->type == AST_BUILDER_FUNCTION))
+                    fn_value_adopt_slot_params(program, def, slot);
+            }
+            return;
+        }
         emsg = aether_internf("Argument %d '%s' of '%s': expected %s, got %s; a function goes "
                               "where a call through the parameter calls it right, the same "
                               "parameters and the same result", index, name, callee, want,
@@ -4988,6 +5040,7 @@ static int named_fn_calls_right(SymbolTable* table, ASTNode* v, Type* slot) {
     Type* vt = fn_value_type_of(def, sym->type);
     int ok = fn_argument_calls_right(vt, slot, 1);
     free_type(vt);
+    if (ok) fn_value_adopt_slot_params(aether_typecheck_program_node(), def, slot);
     return ok;
 }
 
