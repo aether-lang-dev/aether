@@ -15,14 +15,14 @@
  *     nghttp2_submit_response + a data provider that reads from the
  *     stream's response-body buffer.
  *
- * When the build doesn't link libnghttp2, or links one older than
- * 1.61.0 (aether_h2_gate.h, #3750), every public function is a stub that
- * returns the "unavailable" sentinel. The compile gate is
- * AETHER_HAS_NGHTTP2.
+ * When the build doesn't link libnghttp2, every public function is a
+ * stub that returns the "unavailable" sentinel. The compile gate is
+ * AETHER_HAS_NGHTTP2. Whether a server may serve HTTP/2 against the
+ * libnghttp2 it links is aether_h2_gate.h's (#3750).
  */
 
 #include "aether_h2.h"
-#include "aether_h2_gate.h"   /* AETHER_HAS_NGHTTP2 only for libnghttp2 1.61.0 or newer (#3750) */
+#include "aether_h2_gate.h"   /* the libnghttp2 floor and its opt-in (#3750) */
 #include "../../../mem/aether_grow.h"
 #include "../../../../runtime/config/aether_optimization_config.h"   /* AETHER_HAS_NETWORKING */
 
@@ -1060,15 +1060,24 @@ AetherH2Session* aether_h2_session_new(HttpServer* server,
     /* nghttp2's protections, set explicitly so the server's limits are
      * written down in one place rather than left to a library version's
      * defaults (#3750). The values are nghttp2's own defaults where it has
-     * them. Each is set on every session: HTTP/2 is built only against a
-     * libnghttp2 that has them all, 1.61.0 or newer (aether_h2_gate.h). */
+     * them. Each exists from the release named, and from 1.61.0 the
+     * library has them all. Against an older one a server serves HTTP/2
+     * only once it opts in (http.server_allow_h2_older_nghttp2,
+     * aether_h2_gate.h), and the session sets every limit that library
+     * has, going without the others. */
     nghttp2_option* opt = NULL;
     if (nghttp2_option_new(&opt) != 0) opt = NULL;
     if (opt) {
-        nghttp2_option_set_max_outbound_ack(opt, 1000);   /* 1.40: SETTINGS and PING ack floods */
-        nghttp2_option_set_max_settings(opt, 32);          /* 1.40 */
-        nghttp2_option_set_stream_reset_rate_limit(opt, 1000, 33);   /* 1.60: rapid reset, CVE-2023-44487 */
-        nghttp2_option_set_max_continuations(opt, 8);      /* 1.61: CONTINUATION flood, CVE-2024-28182 */
+#if NGHTTP2_VERSION_NUM >= 0x012800   /* 1.40: SETTINGS and PING ack floods */
+        nghttp2_option_set_max_outbound_ack(opt, 1000);
+        nghttp2_option_set_max_settings(opt, 32);
+#endif
+#if NGHTTP2_VERSION_NUM >= 0x013c00   /* 1.60: rapid reset, CVE-2023-44487 */
+        nghttp2_option_set_stream_reset_rate_limit(opt, 1000, 33);
+#endif
+#if NGHTTP2_VERSION_NUM >= 0x013d00   /* 1.61: CONTINUATION flood, CVE-2024-28182 */
+        nghttp2_option_set_max_continuations(opt, 8);
+#endif
     }
     int rv = nghttp2_session_server_new2(&s->ng, cbs, s, opt);
     if (opt) nghttp2_option_del(opt);

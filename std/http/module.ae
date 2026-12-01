@@ -51,6 +51,7 @@ exports(
     http_server_set_park_max_connections_raw, server_set_park_max_connections,
     http_server_set_max_connections_per_ip_raw, server_set_max_connections_per_ip,
     http_server_set_h2_raw, server_set_h2,
+    http_server_allow_h2_older_nghttp2_raw, server_allow_h2_older_nghttp2,
     http_server_set_multi_accept_raw, server_set_multi_accept,
     http_server_set_h2_concurrent_dispatch_raw, server_set_h2_concurrent_dispatch,
     http_server_drain_connection,
@@ -323,7 +324,8 @@ server_set_tls_backend(server: ptr, backend: string) -> string {
 //
 // Returns "" on success or an error string when the build doesn't
 // link libnghttp2 (the rest of the server keeps working in
-// HTTP/1.1-only mode).
+// HTTP/1.1-only mode), or links one older than 1.61.0 and the server
+// did not call server_allow_h2_older_nghttp2 first (#3750).
 //
 // Example (h2 over TLS):
 //     server = http.server_create(443)
@@ -336,6 +338,24 @@ extern http_server_set_h2_raw(server: ptr, max_concurrent_streams: int) -> strin
 
 server_set_h2(server: ptr, max_concurrent_streams: int) -> {
     return http_server_set_h2_raw(server, max_concurrent_streams)
+}
+
+// Let this server serve HTTP/2 against a libnghttp2 older than 1.61.0
+// (#3750). The server sets nghttp2's flood limits on every session, and
+// an older library lacks some of them: the rapid reset limit
+// (CVE-2023-44487) before 1.60.0 and the CONTINUATION limit
+// (CVE-2024-28182) before 1.61.0. So there server_set_h2 refuses until
+// this is called; the sessions then set every limit the library has and
+// go without the others. Call it for a distribution's libnghttp2 that
+// carries those fixes backported (Ubuntu 24.04's 1.59.0, 22.04's 1.43.0),
+// before server_set_h2. From 1.61.0 it changes nothing.
+//
+// Returns "", or "HTTP/2 unavailable: built without libnghttp2" when the
+// build has no libnghttp2 at all.
+extern http_server_allow_h2_older_nghttp2_raw(server: ptr) -> string
+
+server_allow_h2_older_nghttp2(server: ptr) -> {
+    return http_server_allow_h2_older_nghttp2_raw(server)
 }
 
 // Per-stream concurrent dispatch for HTTP/2. When `worker_count`

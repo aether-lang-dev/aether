@@ -597,16 +597,17 @@ else
 endif
 ifneq ($(NGHTTP2_LDFLAGS),)
   NGHTTP2_CFLAGS += -DAETHER_HAS_NGHTTP2
-  # #3750: HTTP/2 is built only against libnghttp2 1.61.0 or newer, the first
-  # with every flood limit the server sets on a session (the CONTINUATION
-  # limit, CVE-2024-28182; 1.60.0 brought the rapid reset limit,
+  # #3750: HTTP/2 is off by default against a libnghttp2 older than 1.61.0, the
+  # first with every flood limit the server sets on a session (the
+  # CONTINUATION limit, CVE-2024-28182; 1.60.0 brought the rapid reset limit,
   # CVE-2023-44487). std/http/server/h2/aether_h2_gate.h decides it from the
-  # header the C compiles against: older, HTTP/2 reports itself unavailable,
-  # naming both versions, as it does without libnghttp2, and the rest of the
+  # header the C compiles against: older, http.server_set_h2 refuses, naming
+  # both versions, until a server calls http.server_allow_h2_older_nghttp2
+  # (for a distribution library with the fixes backported). The rest of the
   # build is unchanged. This only says so at build time.
   ifeq ($(shell pkg-config --exists libnghttp2 2>/dev/null && echo yes),yes)
     ifneq ($(shell pkg-config --atleast-version=1.61.0 libnghttp2 2>/dev/null && echo yes),yes)
-      $(warning libnghttp2 $(shell pkg-config --modversion libnghttp2 2>/dev/null) is older than 1.61.0, the first with every HTTP/2 flood limit the server sets: HTTP/2 is built unavailable, and http.server_set_h2 says why. Install libnghttp2 1.61.0 or newer and rebuild to serve HTTP/2: see docs/http-server.md)
+      $(warning libnghttp2 $(shell pkg-config --modversion libnghttp2 2>/dev/null) is older than 1.61.0, the first with every HTTP/2 flood limit the server sets: HTTP/2 is off by default, and http.server_set_h2 says why. Install libnghttp2 1.61.0 or newer and rebuild, or, if your distribution backported the CVE fixes, call http.server_allow_h2_older_nghttp2(server) before http.server_set_h2: see docs/http-server.md)
     endif
   endif
   # #1896: nghttp2.h declares its API __declspec(dllimport) unless
