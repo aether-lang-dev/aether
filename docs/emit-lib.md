@@ -140,7 +140,7 @@ content-addressable. Fields:
 | `capabilities` | The `--with` grants this artifact was built with (e.g. `["fs","net"]`), empty when capability-empty. Because the emitted C only contains code paths for granted capabilities, this is the syscall surface a consumer can inspect *before* compiling the source |
 | `functions[]` | `aether_name`, `c_symbol` (the `dlsym`/link name), `signature`, `source_file`, `source_line`; at schema 1.3 also `source_signature`, the signature as Aether source (`"(m: *Model, p: Vec3) -> void"`) |
 | `closures[]` | Closure surface reachable from exports: `name`, `role` (`builder` / `param` / `literal`), `enclosing_export`, `signature`, `captures[]` (`name` + `type`), `source_file`, `source_line` |
-| `constants[]` | Exported scalar/string consts: `name`, `type`, `value` |
+| `constants[]` | Exported scalar/string consts: `name`, `type`, `value`. The value is the constant's initializer as an Aether literal, folded as the compiler folds a constant (`const DERIVED = BASE + 1` records `11`, in the kind the generated C computes in). It is `""` when the initializer folds to no literal: an operator the compiler leaves to the C compiler, such as a shift or a bitwise one, or a duration; the library's own C still has the value. |
 | `structs[]` | Schema 1.3: the structs the exports use, `name`, `kind` (`""`, `"extern"`, `"extern_packed"`), `fields[]` (`name`, `type` as Aether source, `flags`), `source_file`, `source_line` |
 | `host_abi` | Schema 1.11: the host ABI level of `libaether.h` the library was built at ([abi-policy.md](abi-policy.md)) |
 | `runtime_abi` | Schema 1.11: the runtime ABI it was compiled for (`AETHER_RUNTIME_ABI_ID`, such as `"0.856.0/abi1"`) |

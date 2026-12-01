@@ -1,0 +1,5 @@
+// The package library's entry, as `ae build --emit=lib --package cat`
+// writes one: it imports each module of the package.
+import cat.vals
+
+aether_cat_probe() -> int { return 1 }
