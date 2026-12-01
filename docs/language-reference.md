@@ -2228,6 +2228,8 @@ The error convention: empty string `""` means no error, non-empty string is the 
 
 Tuple destructuring creates typed local variables. The compiler generates C structs for each unique tuple type (`_tuple_int_string`, etc.).
 
+A tuple value goes only where its own tuple type goes, at every place a tuple goes (an argument, a binding, a re-bind, a store, a return, a struct or message field, an array literal's element, a `??` default; into an optional of one as into the tuple): C holds it as the struct of its parts' types and converts no struct into another, so a `(int, int)` value where a `(long, int)` goes is a compile error, which names the form that goes: destructure it and build the other, `a, b = v` then `(a, b)` (#3907). A tuple literal is built as the slot's tuple wherever it stands, each part going in as C initializes a part of that type (a number into a number, a value wrapped into an optional, a variant into its sum, `null` into a pointer, string or closure part), so `let t: (long, int) = (1, 2)` and `take((1, 2))` with `take(t: (long, int))` compile.
+
 A slot is a name, `_` (the value is dropped), an element or a field (#3167): `names[0], _ = pair()`, `p.name, p.n = pair()`, `last, counts[1] = pair()`. An element or a field takes its value as `place = value` stores it, ownership included, and the names among the slots bind as they would in a destructure of names only. An element's index is evaluated first, left to right and before the value, as in Go: `xs[i], i = pair()` stores into the element `i` named before the statement (#3208).
 
 #### Explicit tuple return type

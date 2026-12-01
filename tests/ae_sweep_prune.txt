@@ -39,6 +39,7 @@ tests/integration/argument_c_pass_reject/
 tests/integration/binary_import_package/
 tests/integration/bitset_argument_reject/
 tests/integration/enum_argument_reject/
+tests/integration/tuple_width_reject/
 tests/integration/bitstruct_cross_module/
 tests/integration/bitstruct_reject/
 tests/integration/card_builtin_reject/

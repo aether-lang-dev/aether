@@ -3645,26 +3645,56 @@ static int fn_part_same(Type* a, Type* b) {
            (types_equal(a, b) && c_spellings_agree(a, b));
 }
 
-/* #3904: is the tuple `arg`, of type `from`, passed to a parameter of the
- * tuple type `to`? The generated C passes it as the `_tuple_*` struct of
- * its parts' types, which no conversion turns into another struct, so each
- * part is the same type, a part not known yet not judged. A part a tuple
- * literal writes as `null` is the slot's: the empty closure in a closure
- * part, the null pointer in a pointer or string part (slice_coerce_slot). */
-static int tuple_argument_passes(ASTNode* arg, Type* from, Type* to) {
+/* #3907: does the tuple value `value`, of type `from`, go where a tuple of
+ * type `to` goes: an argument, a binding, a store, a return, a field, an
+ * element? The one rule for every place. The generated C holds a tuple as
+ * the `_tuple_*` struct of its parts' types and converts no struct into
+ * another, so a value goes only into its own struct: each part the same
+ * type (fn_part_same), a part not known yet not judged. A tuple literal is
+ * built as the slot's struct (type_tuple_literal_as_slot), so each of its
+ * parts goes in as C initializes a part of the slot's type from it
+ * (literal_part_goes). Taken part by part as a binding takes a part, a
+ * `(int, int)` value went where a `(long, int)` goes, and gcc refused the
+ * one struct for the other. */
+static int tuple_value_goes(ASTNode* value, Type* from, Type* to);
+
+/* #3907: does the part `part` of a tuple literal, of type `f`, go into the
+ * slot's part of type `t`? `null` where the slot's part takes it (the
+ * empty closure, the null pointer: slice_coerce_slot). Otherwise what a
+ * binding of the part's type takes (is_type_compatible), where the
+ * literal's compound literal converts it: the same type, a number into a
+ * number, a pointer into or out of a `void*`, a value wrapped into an
+ * optional as into what it holds, a variant wrapped into its sum, and a
+ * closure (the code generator emits each wrap). Not a number where a
+ * pointer goes, nor a pointer where a number goes, which a struct member's
+ * initializer does not convert (an argument's cast does). */
+static int literal_part_goes(ASTNode* part, Type* f, Type* t) {
+    if (part && part->type == AST_NULL_LITERAL)
+        return !t || t->kind == TYPE_UNKNOWN || ast_type_takes_null(t);
+    if (!f || !t || f->kind == TYPE_UNKNOWN || t->kind == TYPE_UNKNOWN) return 1;
+    if (f->kind == TYPE_TUPLE && t->kind == TYPE_TUPLE) return tuple_value_goes(part, f, t);
+    if (fn_part_same(f, t)) return 1;
+    if (!is_type_compatible(f, t)) return 0;
+    if (t->kind == TYPE_OPTIONAL && f->kind != TYPE_OPTIONAL && t->element_type)
+        return literal_part_goes(part, f, t->element_type);
+    if (t->kind == TYPE_SUM || (f->kind == TYPE_FUNCTION && t->kind == TYPE_FUNCTION)) return 1;
+    return arg_c_rep(f) != ARG_C_VALUE && arg_c_rep(t) != ARG_C_VALUE && arg_c_passes(f, t);
+}
+
+static int tuple_value_goes(ASTNode* value, Type* from, Type* to) {
     if (from->tuple_count != to->tuple_count) return 0;
-    int literal = arg && arg->type == AST_TUPLE_LITERAL && arg->child_count == from->tuple_count;
+    int literal = value && value->type == AST_TUPLE_LITERAL &&
+                  value->child_count == from->tuple_count;
     for (int i = 0; i < from->tuple_count; i++) {
         Type* f = from->tuple_types ? from->tuple_types[i] : NULL;
         Type* t = to->tuple_types ? to->tuple_types[i] : NULL;
-        ASTNode* part = literal ? arg->children[i] : NULL;
-        if (part && part->type == AST_NULL_LITERAL) {
-            if (t && t->kind != TYPE_UNKNOWN && !ast_type_takes_null(t)) return 0;
+        if (literal) {
+            if (!literal_part_goes(value->children[i], f, t)) return 0;
             continue;
         }
         if (!f || !t || f->kind == TYPE_UNKNOWN || t->kind == TYPE_UNKNOWN) continue;
         if (f->kind == TYPE_TUPLE && t->kind == TYPE_TUPLE) {
-            if (!tuple_argument_passes(part, f, t)) return 0;
+            if (!tuple_value_goes(NULL, f, t)) return 0;
         } else if (!fn_part_same(f, t)) {
             return 0;
         }
@@ -3672,7 +3702,7 @@ static int tuple_argument_passes(ASTNode* arg, Type* from, Type* to) {
     return 1;
 }
 
-/* #3904: a tuple literal the rule passed (tuple_argument_passes) is the
+/* #3904: a tuple literal the rule passed (tuple_value_goes) is the
  * slot's struct: typed as the slot's tuple, it is emitted as that
  * `_tuple_*` compound literal, each part converted into it (a `null` part
  * the slot's null pointer), as an extern's tuple argument is. Typed as its
@@ -3697,6 +3727,40 @@ static void type_tuple_literal_as_slot(ASTNode* lit, Type* slot) {
         type_tuple_literal_as_slot(lit->children[i], slot->tuple_types[i]);
     if (lit->node_type) free_type(lit->node_type);
     lit->node_type = clone_type(slot);
+}
+
+/* #3907: the reason a tuple value `v`, of type `vt`, does not go into the
+ * slot of type `slot` (a binding, a store, a return, a field, an element:
+ * tuple_value_goes), naming the form that does; NULL when it goes, a
+ * literal then typed as the slot's tuple. A value goes into an optional as
+ * into what it holds, and an optional into an optional as its value into
+ * what the slot's holds. Called where the slot's own rule (is_assignable)
+ * took the value, which judges a tuple part by part. */
+static const char* tuple_slot_refusal(ASTNode* v, Type* vt, Type* slot) {
+    if (!vt || !slot || vt->distinct_name || slot->distinct_name) return NULL;
+    if (slot->kind == TYPE_OPTIONAL && slot->element_type) {
+        if (vt->kind != TYPE_OPTIONAL) {
+            slot = slot->element_type;
+        } else if (vt->element_type) {
+            vt = vt->element_type;
+            slot = slot->element_type;
+            v = NULL;
+        }
+    }
+    if (vt->kind != TYPE_TUPLE || slot->kind != TYPE_TUPLE || vt->distinct_name ||
+        slot->distinct_name)
+        return NULL;
+    if (tuple_value_goes(v, vt, slot)) {
+        type_tuple_literal_as_slot(v, slot);
+        return NULL;
+    }
+    char got[160], want[160];
+    snprintf(got, sizeof(got), "%s", type_spelled(vt));   /* rotating buffer */
+    snprintf(want, sizeof(want), "%s", type_spelled(slot));
+    return aether_internf("a tuple is the C struct of its parts' types, and C converts no "
+                          "struct into another: a %s goes only where a %s goes, not a %s; "
+                          "build the %s from its parts (`a, b = v`, then `(a, b)`)",
+                          got, got, want, want);
 }
 
 /* #3904: is a function value of type `from` one a call through a parameter
@@ -3883,12 +3947,12 @@ static void reject_argument_not_passed(ASTNode* call, ASTNode* arg, Type* arg_ty
         type_error(emsg, arg->line, arg->column);
         return;
     }
-    /* A tuple into a tuple: the struct it is (tuple_argument_passes), a
+    /* A tuple into a tuple: the struct it is (tuple_value_goes), a
      * literal emitted as the slot's (type_tuple_literal_as_slot). */
     if (!extern_callee && from->kind == TYPE_TUPLE && slot->kind == TYPE_TUPLE &&
         !from->distinct_name && !slot->distinct_name) {
         ASTNode* value = from == arg_type ? arg : NULL;
-        if (tuple_argument_passes(value, from, slot)) {
+        if (tuple_value_goes(value, from, slot)) {
             type_tuple_literal_as_slot(value, slot);
             return;
         }
@@ -4823,6 +4887,16 @@ static int struct_field_value_fits(SymbolTable* table, ASTNode* sdef, ASTNode* f
     Type* vt = infer_type(fv, table);
     int ok = !vt || vt->kind == TYPE_UNKNOWN || is_assignable(vt, ft) ||
              (ft->kind == TYPE_FUNCTION && fn_name_matches_signature(table, fv, ft));
+    /* #3907: a tuple goes into its own struct, a literal built as the
+     * field's (tuple_slot_refusal). */
+    const char* why = ok && vt && vt->kind != TYPE_UNKNOWN ? tuple_slot_refusal(fv, vt, ft) : NULL;
+    if (why) {
+        type_error(aether_internf("field '%s' of '%s' is %s: %s", fd->value, sname,
+                                  type_spelled(ft), why),
+                   fv->line, fv->column);
+        free_type(vt);
+        return 0;
+    }
     if (!ok) {
         const char* msg = "";
         if (fv->type == AST_NULL_LITERAL)
@@ -9477,6 +9551,14 @@ static void typecheck_message_constructor(ASTNode* constructor, SymbolTable* tab
                      "Type mismatch in field '%s' of message '%s': expected %s, got %s",
                      field_init->value, msg_name, type_name(declared), type_name(actual));
             type_error(buf, field_init->line, field_init->column);
+        } else if (actual && actual->kind != TYPE_UNKNOWN && declared->kind != TYPE_UNKNOWN) {
+            /* #3907: a tuple goes into its own struct, a literal built as
+             * the field's (tuple_slot_refusal). */
+            const char* why = tuple_slot_refusal(value_expr, actual, declared);
+            if (why)
+                type_error(aether_internf("Type mismatch in field '%s' of message '%s': %s",
+                                          field_init->value, msg_name, why),
+                           field_init->line, field_init->column);
         }
         free_type(actual);
         free_type(declared);
@@ -15390,6 +15472,15 @@ static int return_value_fits(ASTNode* v, Type* vt, Type* rt, const char** hint) 
         vt->kind == TYPE_WILDCARD || rt->kind == TYPE_WILDCARD)
         return 1;
     int plain = !vt->distinct_name && !rt->distinct_name;
+    /* #3907: a tuple goes into its own struct, a literal built as the
+     * result's (tuple_slot_refusal). */
+    if (plain && is_assignable(vt, rt)) {
+        const char* why = tuple_slot_refusal(v, vt, rt);
+        if (why) {
+            *hint = why;
+            return 0;
+        }
+    }
     /* A value into an optional result: the optional wraps it, so it is
      * judged against what the optional holds; `none` and an optional are
      * judged whole. */
@@ -15668,6 +15759,10 @@ static int check_return_values(ASTNode* ret, Type* rt, const ReturnOwner* own,
                 if (!return_value_fits(NULL, vt->tuple_types[i], rt->tuple_types[i], &hint))
                     ok = 0;
             }
+            /* #3907: and the struct it is: its own, or a literal built as
+             * the result's (tuple_slot_refusal). */
+            const char* why = ok ? tuple_slot_refusal(v, vt, rt) : NULL;
+            if (why) ok = 0;
             if (!ok) {
                 char want[200], got[200];
                 const char* msg = "";
@@ -15676,7 +15771,8 @@ static int check_return_values(ASTNode* ret, Type* rt, const ReturnOwner* own,
                          own->fn_name ? own->fn_name : "this closure", own->fn_name ? "'" : "",
                          ret_type_spell(rt, want, sizeof(want)),
                          ret_type_spell(vt, got, sizeof(got)));
-                type_error_hint(msg, "return a value of the result type, or change the result type",
+                type_error_hint(msg, why ? why : "return a value of the result type, or change "
+                                                 "the result type",
                                 v->line, v->column);
             }
             free_type(vt);
@@ -16691,6 +16787,19 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                     free_type(init_type);
                     return 0;
                 }
+                /* #3907: a tuple goes into its own struct, a literal built as
+                 * the binding's (tuple_slot_refusal). */
+                if (init && init_type && stmt->node_type) {
+                    const char* why = tuple_slot_refusal(init, init_type, stmt->node_type);
+                    if (why) {
+                        type_error(aether_internf("Type mismatch in variable initialization of "
+                                                  "'%s': %s", stmt->value ? stmt->value : "?",
+                                                  why),
+                                   init->line, init->column);
+                        free_type(init_type);
+                        return 0;
+                    }
+                }
                 /* #1286: `T[N]` / `null` into a `T[]` binding becomes a slice. */
                 if (stmt->child_count > 0 && stmt->node_type)
                     slice_coerce_slot(&stmt->children[0], stmt->node_type, 0);
@@ -16928,6 +17037,18 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                     free_type(right_type);
                     type_error(error_msg, stmt->line, stmt->column);
                     return 0;
+                }
+                /* #3907: a tuple goes into its own struct, a literal built as
+                 * the local's (tuple_slot_refusal). */
+                {
+                    const char* why = tuple_slot_refusal(right, right_type, symbol->type);
+                    if (why) {
+                        type_error(aether_internf("Type mismatch in assignment to '%s': %s",
+                                                  left->value ? left->value : "?", why),
+                                   right->line, right->column);
+                        free_type(right_type);
+                        return 0;
+                    }
                 }
                 /* #698: silent-narrowing guard (assignment path) — twin of
                  * the AST_VARIABLE_DECLARATION guard, for assignment forms
@@ -18363,7 +18484,13 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
             } else if (value_t->kind != TYPE_UNKNOWN) {
                 /* #3077: the default is a slot of the value type, so it goes
                  * in as into any other: `o ?? null` beside a `fn?` is the
-                 * empty closure. */
+                 * empty closure. #3907: a tuple goes into its own struct, a
+                 * literal built as the value type's (tuple_slot_refusal). */
+                const char* why = d && d->kind != TYPE_UNKNOWN
+                                      ? tuple_slot_refusal(expr->children[1], d, value_t) : NULL;
+                if (why)
+                    type_error(aether_internf("`??` default: %s", why), expr->children[1]->line,
+                               expr->children[1]->column);
                 slice_coerce_slot(&expr->children[1], value_t, 0);
             }
             if (d) free_type(d);
@@ -19167,8 +19294,16 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                     : is_none ? elem->kind == TYPE_OPTIONAL
                               : (!et || et->kind == TYPE_UNKNOWN ||
                                  (is_numeric_scalar(et->kind) && is_numeric_scalar(elem->kind)) ||
-                                 is_assignable(et, elem)))
-                    continue;
+                                 is_assignable(et, elem))) {
+                    /* #3907: a tuple goes into its own struct, a literal
+                     * built as the element's (tuple_slot_refusal). */
+                    const char* why = !is_null && !is_none && et && et->kind != TYPE_UNKNOWN
+                                          ? tuple_slot_refusal(el, et, elem) : NULL;
+                    if (!why) continue;
+                    type_error(aether_internf("array literal element %d: %s", i + 1, why),
+                               el->line, el->column);
+                    return 0;
+                }
                 const char* msg = "";
                 if (is_null || is_none)
                     msg = aether_internf(
@@ -20964,6 +21099,18 @@ int typecheck_binary_expression(ASTNode* expr, SymbolTable* table) {
                 free_type(left_type);
                 free_type(right_type);
                 type_error("Type mismatch in assignment", expr->line, expr->column);
+                return 0;
+            }
+        }
+        /* #3907: a tuple goes into its own struct, a literal built as the
+         * place's (tuple_slot_refusal). */
+        {
+            const char* why = tuple_slot_refusal(right, right_type, left_type);
+            if (why) {
+                free_type(left_type);
+                free_type(right_type);
+                type_error(aether_internf("Type mismatch in assignment: %s", why), right->line,
+                           right->column);
                 return 0;
             }
         }
