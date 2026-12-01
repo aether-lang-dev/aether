@@ -1,0 +1,4 @@
+// emit_obj_export_scope: the other object; its `helper` differs from a.ae's.
+helper(x: int) -> int { return x + 100 }
+
+beta(x: int) -> int { return helper(x) * 3 }

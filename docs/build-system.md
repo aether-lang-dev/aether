@@ -1132,6 +1132,23 @@ $ ae build --target=x86_64-macos   --emit=obj lib.ae -o lib.o && file lib.o
 lib.o: Mach-O 64-bit x86_64 object
 ```
 
+`--emit=obj` with **`--export=<name>`** (repeatable) gives the object a
+deliberate interface: the named top-level functions keep external linkage
+with default visibility; **every other function is `static`**, and the
+library ABI a `--emit=lib` carries (the `aether_<name>` stubs, the
+`aether_lib_meta` catalog, the `aether_<lib>_check` and outcome hooks) is
+left out. So any number of such objects link into one program, each with
+helpers of its own of the same names. Without `--export`, `--emit=obj` is as
+before: every top-level function is a linkable symbol, and the library ABI is
+there. An `--export` that names no top-level function of the entry file is
+an error. (`tests/integration/emit_obj_export_scope/`.)
+
+```
+$ ae build --emit=obj --export=alpha a.ae -o a.o
+$ ae build --emit=obj --export=beta  b.ae -o b.o     # b.ae has a helper named like a.ae's
+$ cc main.c a.o b.o build/libaether.a ...            # links: only alpha and beta are global
+```
+
 `AE_CC`/`CC` are deliberately **not** consulted on the cross object path: they
 name a host compiler, and honouring them would silently produce a host object
 for a command that asked for a cross one. The consumer links the object with

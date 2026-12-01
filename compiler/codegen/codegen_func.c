@@ -28,8 +28,37 @@ int fn_has_internal_linkage(ASTNode* func) {
     if (func->value) {
         size_t n = strlen(func->value);
         if (n > 0 && func->value[n - 1] == '_') return 1;   /* #279 */
+        /* --emit=obj with --export: every function but the exported ones. */
+        if (codegen_obj_scope() && !codegen_obj_exported(func->value)) return 1;
     }
     return 0;
+}
+
+/* --emit=obj with --export (codegen.h). The list as aetherc received it,
+ * ",a,b," so a lookup is one strstr. */
+static char* g_obj_exports = NULL;
+
+void codegen_set_obj_exports(const char* csv) {
+    free(g_obj_exports);
+    g_obj_exports = NULL;
+    if (!csv || !*csv) return;
+    size_t n = strlen(csv);
+    g_obj_exports = malloc(n + 3);
+    if (!g_obj_exports) return;
+    g_obj_exports[0] = ',';
+    memcpy(g_obj_exports + 1, csv, n);
+    g_obj_exports[n + 1] = ',';
+    g_obj_exports[n + 2] = '\0';
+}
+
+int codegen_obj_scope(void) { return g_obj_exports != NULL; }
+
+int codegen_obj_exported(const char* name) {
+    if (!g_obj_exports || !name) return 0;
+    char key[512];
+    int w = snprintf(key, sizeof(key), ",%s,", name);
+    if (w < 0 || (size_t)w >= sizeof(key)) return 0;
+    return strstr(g_obj_exports, key) != NULL;
 }
 
 /* #2123: a small, loop-free, non-recursive function with internal

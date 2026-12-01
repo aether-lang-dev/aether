@@ -1,0 +1,45 @@
+// Regression: a typed declaration of a module-level slice `var`'s name in a
+// function, `long[] held = v`, binds the global as `held = v` does. The
+// slice ownership pass took it for a new local and released the global's
+// buffer when the function returned, so the global was left holding freed
+// memory (a later `held[3]` aborted), and the store neither took the var's
+// lock nor gave back the buffer it replaced. A parameter of the name still
+// shadows the global.
+extern exit(code: int)
+
+var held: long[] = []
+
+fresh(n: int) -> long[] {
+    xs = make([]long, 0)
+    i = 0
+    while i < n {
+        xs.push(i * 7)
+        i = i + 1
+    }
+    return xs
+}
+
+keep(n: int) {
+    long[] held = fresh(n)
+}
+
+shadow(held: long[]) -> int {
+    long[] held = fresh(2)
+    return held.len
+}
+
+main() {
+    fails = 0
+    keep(4)
+    keep(5)
+    if held.len != 5 { println("  FAIL held.len = ${held.len}"); fails = fails + 1 }
+    if held[4] != 28 { println("  FAIL held[4] = ${held[4]}"); fails = fails + 1 }
+    keep(3)
+    long total = 0
+    for v in held { total = total + v }
+    if total != 21 { println("  FAIL total = ${total}"); fails = fails + 1 }
+    if shadow(fresh(9)) != 2 { println("  FAIL shadow"); fails = fails + 1 }
+    if held.len != 3 { println("  FAIL held.len after shadow = ${held.len}"); fails = fails + 1 }
+    if fails > 0 { exit(1) }
+    println("typed declaration of a slice var ok")
+}

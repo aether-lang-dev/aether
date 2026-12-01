@@ -134,6 +134,9 @@ tests/integration/emit_lib_net/
 tests/integration/emit_lib_typed_ptr/
 tests/integration/emit_link_requirements/
 tests/integration/emit_obj/
+# a.ae and b.ae are libraries with no main; the driver builds each with
+# --emit=obj --export and links the two objects into one C program.
+tests/integration/emit_obj_export_scope/
 tests/integration/enum_sum_cross_module/
 tests/integration/extern_annotation/
 tests/integration/extern_arity_check/

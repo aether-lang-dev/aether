@@ -14,6 +14,27 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.958.0]
+
+### Fixed
+
+- **A typed declaration of a module-level slice `var`'s name in a function, `long[] held = v`, no longer frees the global's buffer.** Such a declaration binds the global, as `held = v` does, but slice ownership took it for a new local: the buffer was released when the function returned, leaving the global holding freed memory, and the store neither took the var's lock nor gave back the buffer it replaced. It is now the var's locked store. The escape check (E0900) took it for a local too, so a slice of the function's own storage stored that way outlived the frame unrefused; it is now refused as `held = v` is.
+
+## [0.957.0]
+
+### Fixed
+
+- **`ae build --emit=obj --export=<name>` objects link side by side.**
+  `--export` was ignored by `--emit=obj` (there is no link step to apply an
+  export list), so every top-level function stayed a (hidden) external and
+  every object carried the library ABI (`aether_lib_meta`, the
+  `aether_<lib>_check` and outcome hooks, the `aether_<name>` stubs): two such
+  objects in one program collided at the link, on `aether_lib_meta` if on
+  nothing else. With `--export`, the named functions keep external linkage
+  with default visibility, every other function is `static`, and the library
+  ABI is left out; an `--export` naming no top-level function is an error.
+  Without `--export`, `--emit=obj` is unchanged.
+
 ## [0.956.0]
 
 ### Fixed

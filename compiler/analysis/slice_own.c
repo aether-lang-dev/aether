@@ -509,11 +509,15 @@ static void bind(R* r, Scope* s, ASTNode* n, ASTNode* block) {
     if (strcmp(n->value, "_") == 0) return;
     ASTNode* init = n->child_count > 0 ? n->children[0] : NULL;
     Local* l = scope_lookup(s, n->value);
+    /* A typed declaration of a module-level `var`'s name, `long[] g = v`,
+     * binds the global as `g = v` does: it declares no local (codegen
+     * stores into the global, which it must not free at scope exit). */
+    int typed_global = !n->type_inferred && !l && is_global(r->c, n->value);
     if (l && !n->type_inferred && !l->hoisted) l = NULL;   /* a new, typed declaration */
     if (l) {
         pm_put(&f->binds, n, l);
         if (l->pattern) l->written = 1;
-    } else if (n->type_inferred && store_elsewhere(r, n->value)) {
+    } else if (typed_global || (n->type_inferred && store_elsewhere(r, n->value))) {
         return;
     } else {
         l = new_local(f, s, n, block);
@@ -1866,7 +1870,9 @@ static void rewrite_binding(Ctx* c, Frame* f, ASTNode* n) {
      * field gives back what it held; a declaration holds nothing yet. */
     int store;
     if (l) store = (holds(l) || l->kind == K_CELL) && n != l->decl;
-    else store = n->type_inferred && type_is_slice(n->node_type) &&
+    else if (!n->type_inferred)
+        store = type_is_slice(n->node_type) && is_global(c, n->value);
+    else store = type_is_slice(n->node_type) &&
                  (strmap_has(&c->cells, n->value) || is_global(c, n->value) ||
                   strmap_has(&c->state, n->value));
     if (!store) return;

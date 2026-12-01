@@ -160,12 +160,12 @@ static int node_column(ASTNode* n) {
     return 0;
 }
 
-/* `x = v` writes the module-level `var x` when the frame declares no `x` of
- * its own with a written type (a bare binding of a global's name is a store
- * to the global, #701). */
+/* `x = v`, `let x = v` and `T x = v` write the module-level `var x` unless
+ * a parameter `x` shadows it: any binding of a global's name in a function
+ * is a store to the global (#701), a typed declaration as well. */
 static int writes_global(Esc* esc, Frame* f, ASTNode* decl) {
-    return decl->value && decl->type_inferred && is_global(esc, decl->value) &&
-           !strmap_has(&f->typed, decl->value) && !strmap_has(&f->params, decl->value);
+    return decl->value && is_global(esc, decl->value) &&
+           !strmap_has(&f->params, decl->value);
 }
 
 static int is_sized_array_type(Type* t) {
