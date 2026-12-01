@@ -1,0 +1,12 @@
+// #3906: the method-call form, which calls `takes_suit(...)` with the
+// receiver: a call's result and an enum member of another enum.
+enum Color { Red, Green, Blue }
+enum Suit { Hearts, Spades }
+
+takes_suit(s: Suit) -> int { return s as int }
+pick() -> Color { return Color.Blue }
+
+main() {
+    println(pick().takes_suit())
+    println(Color.Green.takes_suit())
+}

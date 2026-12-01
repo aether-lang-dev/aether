@@ -3001,7 +3001,11 @@ Because an enum is integer-backed, its members interconvert with integer scalars
 (`x: int = Errno.Perm` gives `13`; `code == Errno.NotFound` compares as ints),
 `byte` included, which is C's `uint8_t` as `uint8` is: an enum coded as a byte
 on the wire is bound, passed and returned as a byte and back. Two **different**
-enums are never compatible with each other.
+enums are never compatible with each other, at an argument (an extern's
+included, into an optional of one too) as at a binding, a field and a
+return: a `Color` where a `Suit` goes is a compile error, never the `Suit` of
+the same number (#3906). Map one to the other with a `match`, or go through
+the number, `(c as int) as Suit`.
 
 Where the expected type is already a known enum, a member may be written **bare**,
 without the enum prefix. This applies to a function argument, a typed

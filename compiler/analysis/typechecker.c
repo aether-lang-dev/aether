@@ -3802,8 +3802,9 @@ static Type* written_argument_type(ASTNode* arg, SymbolTable* table, int* named)
  * ("incompatible type for argument"), or compiled with a nominal value
  * taken as its word: a struct into an `int`, a `long` into a `ptr`, a
  * string into an enum, a closure into a string, an int into a bit_set
- * (#3902). A nominal type (a distinct type, a bitstruct, a bit_set) crosses
- * only by an explicit `as`, or not at all. `null` (`is_null`, the argument
+ * (#3902). A nominal type (a distinct type, a bitstruct, a bit_set, an
+ * enum where another enum goes, #3906) crosses only by an explicit `as`, or
+ * not at all. `null` (`is_null`, the argument
  * as written) goes only where it means something (ast_type_takes_null). A
  * function goes where a call through the parameter calls it right
  * (fn_argument_calls_right; `named`, a function named as a value). A type
@@ -3862,6 +3863,12 @@ static void reject_argument_not_passed(ASTNode* call, ASTNode* arg, Type* arg_ty
             slot = slot->element_type;
         }
     }
+    /* #3906: two enums are nominal, as a distinct type, a bitstruct and a
+     * bit_set are: C converts any enum to any other, so a `Color` passed
+     * where a `Suit` goes compiled and was read as the `Suit` of the same
+     * number, one no `Suit` may hold. An enum and an integer still convert
+     * (is_type_compatible); into an optional as into what it holds. */
+    int enums = from->kind == TYPE_ENUM && slot->kind == TYPE_ENUM;
     /* A function into a function slot, but the erased `fn`'s (which
      * is_type_compatible takes as it is): judged by its signature, as the
      * generated C calls it. A named function with no parameters and no
@@ -3903,10 +3910,16 @@ static void reject_argument_not_passed(ASTNode* call, ASTNode* arg, Type* arg_ty
      * emits for the C boundary (a string's data, a slice's pointer), and
      * the extern check after the loop compares the rest; what no C
      * conversion makes right, a nominal type crossed, is this rule's. */
-    if (!bitstruct && !distinct && !bitset &&
+    if (!bitstruct && !distinct && !bitset && !enums &&
         (extern_callee || arg_c_passes(arg_type, param_type)))
         return;
-    if (bitstruct || distinct)
+    if (enums && !bitstruct && !distinct)
+        emsg = aether_internf("Argument %d '%s' of '%s': expected %s, got %s; two different "
+                              "enums never convert: map one to the other with a `match`, or "
+                              "go through the number, `(v as int) as %s`",
+                              index, name, callee, want, type_spelled(arg_type),
+                              type_spelled(slot));
+    else if (bitstruct || distinct)
         emsg = aether_internf("Argument %d '%s' of '%s': expected %s, got %s, a %s type needs "
                               "an explicit `as` cast at the boundary",
                               index, name, callee, type_name(param_type), type_name(arg_type),

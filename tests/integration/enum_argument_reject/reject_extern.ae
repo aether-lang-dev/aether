@@ -1,0 +1,11 @@
+// #3906: an extern taking an enum. The argument rule passes an extern's
+// argument through the C conversions it emits, and C converts any enum to
+// any other.
+enum Color { Red, Green, Blue }
+enum Suit { Hearts, Spades }
+
+extern abs(s: Suit) -> int
+
+main() {
+    println(abs(Color.Green))
+}
