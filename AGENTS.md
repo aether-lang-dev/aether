@@ -23,11 +23,16 @@ in Aether + a thin C driver).
 Think of it as: **Go's ergonomics + Rust's capability discipline +
 Erlang's actor syntax, compiling via C.**
 
-- **NOT Rust**, no borrow checker, no ownership, no lifetimes. Strings
-  are ref-counted or arena-owned; you release explicitly where it
-  matters, drop-on-scope-exit elsewhere.
-- **NOT Go**, no GC. Memory is manual at the runtime C level; Aether
-  code mostly avoids the issue via RAII-via-codegen.
+- **NOT Rust**, no borrow checker and no lifetimes, but there IS one
+  ownership model: strings, closures and the structs, tuples and
+  optionals built from them are reference counted by the compiler, under
+  rules R1 to R4 of `docs/design/ownership-model.md`, and released at a
+  point the source shows. Read it before touching codegen or the runtime;
+  every change there follows it, with no special case for one shape.
+  Handles (`ptr`: a list, a map, a socket) are freed by the program,
+  usually with `defer`.
+- **NOT Go**, no GC. Aether code writes no free for counted values; the
+  C runtime underneath is manual.
 - **NOT C**, has closures, tuples, Go-style `(value, err)` returns,
   string interpolation, pattern matching.
 - **Actor model is Erlang-ish** but message types are declared, not
@@ -121,12 +126,13 @@ plays that role), no interfaces.
   add `extra_sources` + `link_flags` per the contrib README rather
   than getting auto-link. **Always check `contrib/` before deciding
   a stdlib gap is real**, a porter writing a downstream port may
-  not realise the module is there. Today's top-level dirs are
-  `contrib/{cryptography, host, parsers, sqlite, templating, tinyweb}`:
-  `parsers/xml_expat` (SAX XML via libexpat), `sqlite`,
-  `templating/{liquid,native}`, and `host/` (`stunt`, the test double
-  for a hosted language, and `aether`, aether-in-aether; the language
-  bridges moved to aether-guest-languages).
+  not realise the module is there. `ls contrib/` is the list; among
+  them are `parsers/xml_expat` (SAX XML via libexpat), `sqlite`,
+  `quickjs`, `jq`, `templating/{liquid,native}`, `tinyweb`, the GPU tier
+  (`vulkan`, `d3d12`, `metal`), codecs (`avcodec`, `png`, `xmp`), `i18n`,
+  and `host/` (`stunt`, the test double for a hosted language, and
+  `aether`, aether-in-aether; the language bridges moved to
+  aether-guest-languages).
 - `compiler/aetherc.c` CLI entry. `--emit=lib`, `--with=`, and the
   capability import gate (search for `--with=` argv parsing and the
   "Step 2.7: --emit=lib capability-empty check" enforcement block).
@@ -627,8 +633,11 @@ workaround, they cover cases a porter often hand-rolls.
 - Prefix with `feat/` for features, `fix/` for bug fixes, `docs/`
   for doc-only. Examples in merged history: `feat/json-object-iteration`,
   `fix/parser-ergonomics-and-cflags`, `fix/block-scope-restoration`.
-- CHANGELOG entries go under `[current]` as part of the PR. The
-  release workflow renames `[current]` → `[X.Y.Z]` at tag time.
+- A PR records its change as a fragment of its own,
+  `make add-changelog SECTION=fixed SLUG=<issue>-<words>`, not by editing
+  `CHANGELOG.md`: a release cut while the branch is open would fold an
+  edit of `[current]` into the released section
+  (CONTRIBUTING.md, "Changelog convention").
 - Never commit to `main` directly. Push the feature branch, open a
   PR, wait for green CI (includes Windows MSYS2 + MINGW-w64
   cross-builds that catch `#include` gaps Linux doesn't).

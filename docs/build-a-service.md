@@ -1,0 +1,375 @@
+# Build a service
+
+This guide builds one small program from an empty directory: an HTTP
+service that keeps notes. Each step adds one idea, and each program on the
+page is compiled by CI; the ones followed by their output are run and
+compared. It assumes the first two chapters of [the tutorial](tutorial.md)
+(the language and actors) and an installed `ae` ([Getting
+Started](getting-started.md)).
+
+1. [A project](#1-a-project)
+2. [An endpoint](#2-an-endpoint)
+3. [State in an actor](#3-state-in-an-actor)
+4. [A test](#4-a-test)
+5. [A sandbox for what it writes](#5-a-sandbox-for-what-it-writes)
+6. [A release build](#6-a-release-build)
+7. [Where next](#7-where-next)
+
+## 1. A project
+
+```bash
+ae init notes
+cd notes
+ae run
+```
+
+`ae init` makes `aether.toml` (the package: its name, version and
+dependencies), `src/main.ae` (the program), `tests/` and a `.gitignore`.
+`ae run` in the directory builds `src/main.ae` and runs it:
+
+```text
+Hello from notes!
+```
+
+## 2. An endpoint
+
+Put this in `src/main.ae`. A handler takes the request and fills the
+response; `server_get` routes a path to it; `server_start` serves until the
+process is stopped:
+
+```aether
+import std.http
+
+health(req: ptr, res: ptr, ud: ptr) {
+    http.response_set_status(res, 200)
+    http.response_set_header(res, "Content-Type", "text/plain")
+    http.response_set_body(res, "ok")
+}
+
+main() {
+    server = http.server_create(8080)
+    defer http.server_free(server)
+    http.server_set_host(server, "127.0.0.1") // this machine only
+    http.server_get(server, "/health", health, null)
+    println("listening on http://127.0.0.1:8080")
+    err = http.server_start(server)
+    if err != "" {
+        println("cannot serve: ${err}")
+        exit(1)
+    }
+}
+```
+
+```bash
+ae run &
+curl http://127.0.0.1:8080/health     # ok
+```
+
+`server_set_host` keeps the service on this machine. Leave it out, and the
+server listens on every interface, which a service exposed on purpose
+wants and a development copy does not.
+
+## 3. State in an actor
+
+The notes live in an actor. It handles one message at a time, so two
+requests that add a note at once cannot lose one, and no lock is written.
+A handler reaches the actor through `ud`, the per-route pointer each route
+passes back to its handler ([handler context](http-handler-context.md)),
+and asks it with `?`, so the response waits for the actor's answer:
+
+```aether
+import std.http
+import std.json
+import std.string
+
+message Add {
+    text: string
+}
+
+message Added {
+    count: int
+}
+
+message ListNotes {}
+
+message Listing {
+    body: string
+}
+
+actor Notes {
+    state items = json.arr()
+
+    receive {
+        Add(text) -> {
+            json.push(items, json.str(text))
+            reply Added { count: json.array_size(items) }
+        }
+        ListNotes -> {
+            body, _ = json.encode(items)
+            reply Listing { body: body }
+        }
+    }
+}
+
+struct App {
+    notes: actor_ref
+}
+
+add_note(req: ptr, res: ptr, ud: ptr) {
+    app = ud as *App
+    text = string.trim(http.request_body(req))
+    if text == "" {
+        http.response_set_status(res, 400)
+        http.response_set_body(res, "a note needs text")
+        return
+    }
+    n = app.notes ? Add { text: text }
+    http.response_set_status(res, 201)
+    http.response_set_body(res, "note ${n}")
+}
+
+list_notes(req: ptr, res: ptr, ud: ptr) {
+    app = ud as *App
+    body = app.notes ? ListNotes {}
+    http.response_set_status(res, 200)
+    http.response_set_header(res, "Content-Type", "application/json")
+    http.response_set_body(res, body)
+}
+
+main() {
+    app = heap.new(App)
+    app.notes = spawn(Notes())
+
+    server = http.server_create(8080)
+    defer http.server_free(server)
+    http.server_set_host(server, "127.0.0.1") // this machine only
+    http.server_post(server, "/notes", add_note, app)
+    http.server_get(server, "/notes", list_notes, app)
+    println("listening on http://127.0.0.1:8080")
+    err = http.server_start(server)
+    if err != "" {
+        println("cannot serve: ${err}")
+        exit(1)
+    }
+}
+```
+
+```bash
+ae run &
+curl -X POST --data "buy milk" http://127.0.0.1:8080/notes       # note 1
+curl -X POST --data "call the bank" http://127.0.0.1:8080/notes  # note 2
+curl -i -X POST --data "  " http://127.0.0.1:8080/notes          # HTTP/1.1 400 Bad Request
+curl http://127.0.0.1:8080/notes                                 # ["buy milk","call the bank"]
+```
+
+Three choices in it are worth keeping:
+
+- **The handler asks, it does not just send.** A send returns at once, so a
+  list read right after could miss the note. Asking makes the answer part
+  of the response.
+- **A bad request is answered, not crashed on.** An empty note gets a 400
+  and a reason.
+- **The JSON array belongs to the actor.** It is built in the actor's
+  `state` and only the actor touches it; `json.encode` gives the handler a
+  string of its own.
+
+## 4. A test
+
+A test starts the same server on a free port (0), in the background, and
+calls it. `std.spec` groups the cases and gives `ae test` its verdict.
+
+In the project, the actor and the handlers move to a module, say
+`lib/notes/module.ae`, which `src/main.ae` and `tests/notes_test.ae` both
+import; the page keeps them in one file so CI can run it whole:
+
+```aether,run
+import std.http
+import std.json
+import std.spec
+import std.string
+
+message Add {
+    text: string
+}
+
+message Added {
+    count: int
+}
+
+message ListNotes {}
+
+message Listing {
+    body: string
+}
+
+actor Notes {
+    state items = json.arr()
+
+    receive {
+        Add(text) -> {
+            json.push(items, json.str(text))
+            reply Added { count: json.array_size(items) }
+        }
+        ListNotes -> {
+            body, _ = json.encode(items)
+            reply Listing { body: body }
+        }
+    }
+}
+
+struct App {
+    notes: actor_ref
+}
+
+add_note(req: ptr, res: ptr, ud: ptr) {
+    app = ud as *App
+    text = string.trim(http.request_body(req))
+    if text == "" {
+        http.response_set_status(res, 400)
+        http.response_set_body(res, "a note needs text")
+        return
+    }
+    n = app.notes ? Add { text: text }
+    http.response_set_status(res, 201)
+    http.response_set_body(res, "note ${n}")
+}
+
+list_notes(req: ptr, res: ptr, ud: ptr) {
+    app = ud as *App
+    body = app.notes ? ListNotes {}
+    http.response_set_status(res, 200)
+    http.response_set_header(res, "Content-Type", "application/json")
+    http.response_set_body(res, body)
+}
+
+main() {
+    app = heap.new(App)
+    app.notes = spawn(Notes())
+
+    server = http.server_create(0)
+    defer http.server_free(server)
+    err = http.server_bind(server, "127.0.0.1", 0)
+    if err != "" {
+        println("cannot listen: ${err}")
+        exit(1)
+    }
+    http.server_post(server, "/notes", add_note, app)
+    http.server_get(server, "/notes", list_notes, app)
+    started = http.server_start_background(server)
+    if started != "" {
+        println("cannot serve: ${started}")
+        exit(1)
+    }
+    base = "http://127.0.0.1:${http.server_port(server)}"
+
+    fw = spec.init()
+    spec.describe(fw, "the notes service") {
+        spec.it("adds a note") callback {
+            body, err = http.post("${base}/notes", "buy milk", "text/plain")
+            spec.assert_str_eq(body, "note 1", "the answer")
+            spec.assert_str_eq(err, "", "no error")
+        }
+        spec.it("refuses an empty note") callback {
+            _, err = http.post("${base}/notes", "   ", "text/plain")
+            spec.assert_true(err != "", "an error")
+        }
+        spec.it("lists the notes as JSON") callback {
+            body, _ = http.get("${base}/notes")
+            spec.assert_str_eq(body, "[\"buy milk\"]", "the list")
+        }
+    }
+    result = spec.run_summary(fw)
+    http.server_stop(server)
+    return result
+}
+```
+
+```output
+the notes service
+    ✓ adds a note
+    ✓ refuses an empty note
+    ✓ lists the notes as JSON
+
+  3 passing
+```
+
+`ae test` in the project runs every `*_test.ae` under `tests/`. Before
+trusting a case, break the code it tests (drop the empty-note check) and
+watch it fail ([testing](testing.md)).
+
+## 5. A sandbox for what it writes
+
+To keep the notes, the service writes them to `data/notes.json`. The write
+runs under a sandbox that grants writes under `data/` and nothing else, so
+a path built wrongly (here, on purpose) is refused instead of writing
+somewhere it should not:
+
+```aether,run
+import std.fs
+import std.sandbox
+
+// Writes the notes into data_dir and nowhere else. The stray write is
+// the kind of bug a sandbox exists for: a path built from the wrong parts.
+save_notes(data_dir: string, body: string) {
+    saver = sandbox.new("saver") {
+        grant_fs_write("${data_dir}/*")
+    }
+    defer sandbox.free(saver)
+
+    sandbox.enforce(saver) callback {
+        err = fs.write(fs.join_clean(data_dir, "notes.json"), body)
+        println("data/notes.json: ${if err == "" { "written" } else { "refused" }}")
+        stray = fs.write(fs.join_clean(data_dir, "../notes.json"), body)
+        println("../notes.json: ${if stray == "" { "written" } else { "refused" }}")
+    }
+}
+
+main() {
+    root, err = fs.make_temp_dir("", "notes-")
+    if err != "" {
+        println("no temp dir: ${err}")
+        exit(1)
+    }
+    defer fs.remove_tree(root)
+    data = fs.join_clean(root, "data")
+    fs.mkdir_p(data)
+
+    save_notes(data, "[\"buy milk\"]")
+    text, _ = fs.read(fs.join_clean(data, "notes.json"))
+    println("saved: ${text}")
+}
+```
+
+```output
+data/notes.json: written
+../notes.json: refused
+saved: ["buy milk"]
+```
+
+The std calls check the grants on every platform. On Linux and FreeBSD,
+`sandbox.spawn_socket` can also hold a whole child process to them at its
+libc calls ([04-spawn-sandboxed](../examples/05-containment/04-spawn-sandboxed.ae),
+[the containment sandbox](containment-sandbox.md)).
+
+## 6. A release build
+
+```bash
+ae build                      # builds src/main.ae, optimised, into target/main
+ae checksec target/main       # the hardening the binary carries
+```
+
+`ae build` compiles at `-O2`. `ae checksec` reports what the binary has:
+position independence, a non-executable stack, stack canaries,
+`_FORTIFY_SOURCE` and, on Linux, RELRO. The binary runs without Aether
+installed: the runtime and the standard library are linked into it.
+
+## 7. Where next
+
+- [HTTP server](http-server.md): TLS, HTTP/2, middleware, health probes,
+  metrics, and the server's limits.
+- [Actor concurrency](actor-concurrency.md): supervision, timeouts, and
+  how the scheduler places actors.
+- [Testing](testing.md): fluent assertions, test doubles, TAP and JUnit
+  reports.
+- [Config IS code](config-is-code.md): giving the service a typed,
+  sandboxable configuration file written in Aether.
