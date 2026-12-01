@@ -1,0 +1,10 @@
+// kit.core: a package module whose constants the library exports. SCALE is
+// named by a function; the rest only by the catalog (#3892).
+const SCALE = 3
+const UNUSED_LIMIT = 99
+const UNUSED_NAME = "kit"
+const UNUSED_TABLE[] = [1, 2, 3]
+
+scale(x: int) -> int {
+    return x * SCALE
+}

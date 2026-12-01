@@ -8318,7 +8318,7 @@ static void emit_module_global_vars_inner(CodeGenerator* gen, ASTNode* program) 
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* cd = program->children[i];
         if (!cd || cd->type != AST_CONST_DECLARATION || !cd->value ||
-            cd->child_count == 0) continue;
+            cd->child_count == 0 || cd->catalog_only) continue;
         int is_var = cd->annotation && strcmp(cd->annotation, "global_var") == 0;
         if (!is_var && !fn_const_decl(cd)) continue;
         codegen_note_diag_pos(cd);
@@ -11675,7 +11675,9 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* cd = program->children[i];
         if (cd && cd->type == AST_CONST_DECLARATION &&
-            cd->value && cd->child_count > 0) {
+            cd->value && cd->child_count > 0 && !cd->catalog_only) {
+            /* A catalog_only constant (#3892) is a package library's that
+             * nothing in the C names: the catalog writes its value. */
             codegen_note_diag_pos(cd);
             codegen_note_diag_func(NULL);
             if (cd->annotation && strcmp(cd->annotation, "array_const") == 0 &&

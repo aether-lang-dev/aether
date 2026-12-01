@@ -1,0 +1,20 @@
+// kit.text: a second package module. BASE is named only by another
+// constant's initializer, which nothing names. EVENT_END is named by
+// nothing either: a parameter `END` spells a tail of it and a string holds
+// its name, and neither is a use (#3892).
+const BASE = 10
+const DERIVED = BASE + 1
+const GREETING = "hello"
+const EVENT_END = 4
+
+greet() -> string {
+    return GREETING
+}
+
+last(END: int) -> int {
+    return END
+}
+
+event_name() -> string {
+    return "EVENT_END"
+}

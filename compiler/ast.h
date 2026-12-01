@@ -650,6 +650,15 @@ typedef struct ASTNode {
      * is a C string. ast_literal_length reads either. */
     int value_len;
 
+    /* #3892: on a package library's constant nothing in the C names, 1. The
+     * library's catalog records its value as text, so it stays in the
+     * program for the catalog, and codegen defines no static for it: one
+     * nothing referenced was -Wunused-const-variable under -Wall. Set by
+     * the sweep after type checking (module_sweep_unreachable), so the
+     * artifact codec does not carry it and refuses an AST that has it. In
+     * the padding before origin_module: ASTNode keeps its size. */
+    int catalog_only;
+
     /* #2614: on a function, builder, actor, constant or `@extern` cloned in
      * by module_merge_into_program, the registered name of the module it was
      * written in; NULL on the program's own code. A qualified `ns.name` in

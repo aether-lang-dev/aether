@@ -6043,31 +6043,45 @@ void module_mark_unreachable(ASTNode* program) {
     nameset_free(&reachable);
 }
 
-/* An imported constant the sweep may drop: one merged in from a module
- * (origin_module; a merged constant is not marked is_imported) that the
- * module wrote as a plain `const`, a scalar or an array. Not a module `var`
- * (global_var), not one a C header owns (c_import_const), and not one a
- * package library exports. */
+/* An imported constant the sweep may leave out of the C: one merged in from
+ * a module (origin_module; a merged constant is not marked is_imported)
+ * that the module wrote as a plain `const`, a scalar or an array. Not a
+ * module `var` (global_var), and not one a C header owns (c_import_const).
+ * A package library's own constant is one too (#3892): its catalog records
+ * the value as text and never names the static, so it is kept for the
+ * catalog and marked catalog_only rather than dropped. */
 static int const_sweepable(const ASTNode* c) {
     if (!c || c->type != AST_CONST_DECLARATION || !c->origin_module || !c->value) return 0;
-    if (c->annotation && strcmp(c->annotation, "array_const") != 0) return 0;
-    return module_lib_package_module_of(c) == NULL;
+    return !c->annotation || strcmp(c->annotation, "array_const") == 0;
 }
 
 /* Every name `node` and what it holds spell, normalised (`fs.KIND_OK` files
  * as `fs_KIND_OK`). A superset of the references: any identifier, call,
- * member or pattern that spells a constant's name keeps the constant. */
+ * member or pattern that spells a constant's name keeps the constant. A
+ * literal's text names nothing (#3892): std.quote's `kind_name` returns
+ * "FIELD_VALUE", which kept the constant FIELD_VALUE. */
 static void const_refs_collect(const ASTNode* node, NameSet* refs) {
     if (!node) return;
-    if (node->value) nameset_add(refs, node->value);
+    if (node->value && node->type != AST_LITERAL && node->type != AST_PATTERN_LITERAL)
+        nameset_add(refs, node->value);
     for (int i = 0; i < node->child_count; i++) const_refs_collect(node->children[i], refs);
 }
 
-/* Is the constant `name` spelled among `refs`, by its merged name or by any
- * `_`-separated tail of it (the bare `KIND_OK` a glob or selective import
- * writes for `fs_KIND_OK`, the same suffix match the function prune makes)? */
-static int const_is_referenced(const NameSet* refs, const char* name) {
+/* Is the merged constant `c` spelled among `refs`, by its merged name or by
+ * the name its module declared it by (the bare `KIND_OK` a glob or selective
+ * import writes for `fs_KIND_OK`, and the member of `fs.KIND_OK`)? That name
+ * is the merged one less its module's namespace, as the merge joined them.
+ * Only that one (#3892): any `_` tail kept `xml_EVENT_END` for a program
+ * that spelled `END` anywhere, and the stdlib built as a package library
+ * kept 12 statics nothing named. A name the merge joined otherwise is
+ * matched by any tail, as before. */
+static int const_is_referenced(const NameSet* refs, const ASTNode* c) {
+    const char* name = c->value;
     if (nameset_contains(refs, name)) return 1;
+    const char* ns = c->origin_module ? module_get_namespace(c->origin_module) : NULL;
+    size_t nl = ns ? strlen(ns) : 0;
+    if (nl > 0 && strncmp(name, ns, nl) == 0 && name[nl] == '_' && name[nl + 1])
+        return nameset_contains(refs, name + nl + 1);
     for (const char* p = strchr(name, '_'); p; p = strchr(p + 1, '_')) {
         if (p[1] && nameset_contains(refs, p + 1)) return 1;
     }
@@ -6080,7 +6094,10 @@ static int const_is_referenced(const NameSet* refs, const char* name) {
  * program fourteen of them (ae_const_fs_KIND_*), so it could not be built
  * with -Wall -Werror. Run with the function sweep, after type checking, so
  * the dropped ones were checked like every other declaration. A constant
- * another kept constant's initializer names is kept with it. */
+ * another kept constant's initializer names is kept with it. A package
+ * library's constant nothing names stays in the program for the catalog,
+ * marked catalog_only, and gets no static (#3892): the stdlib built as one
+ * package library had 112 statics nothing referenced. */
 static void module_sweep_unreferenced_consts(ASTNode* program) {
     int candidates = 0;
     for (int i = 0; i < program->child_count; i++) {
@@ -6099,7 +6116,7 @@ static void module_sweep_unreferenced_consts(ASTNode* program) {
         changed = 0;
         for (int i = 0; i < program->child_count; i++) {
             ASTNode* c = program->children[i];
-            if (keep[i] || !const_sweepable(c) || !const_is_referenced(&refs, c->value)) continue;
+            if (keep[i] || !const_sweepable(c) || !const_is_referenced(&refs, c)) continue;
             keep[i] = 1;
             changed = 1;
             for (int k = 0; k < c->child_count; k++) const_refs_collect(c->children[k], &refs);
@@ -6108,7 +6125,10 @@ static void module_sweep_unreferenced_consts(ASTNode* program) {
     int kept = 0;
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* c = program->children[i];
-        if (const_sweepable(c) && !keep[i]) {
+        if (const_sweepable(c) && !keep[i] && module_lib_package_module_of(c)) {
+            c->catalog_only = 1;
+            program->children[kept++] = c;
+        } else if (const_sweepable(c) && !keep[i]) {
             free_ast_node(c);
         } else {
             program->children[kept++] = c;
