@@ -1,6 +1,132 @@
 # Contributing to Aether
 
-Thank you for your interest in contributing to Aether. This document outlines the guidelines for contributing code, tests, and documentation.
+Thank you for your interest in Aether. This page starts with the path from
+a fresh clone to an opened pull request, then says how changes are judged
+here, then gives the map of the source. Everything after
+[Reference](#reference) is detail you look up when a change needs it.
+
+Questions go to [Discussions](https://github.com/aether-lang-dev/aether/discussions)
+(Q&A). Tasks that need no deep knowledge of the compiler carry the
+[`good first issue`](https://github.com/aether-lang-dev/aether/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+label, each with the files to read and how to test it.
+
+## Your first contribution
+
+**1. Get the tools.** A C compiler (gcc or clang) and GNU make. On Windows,
+use the MSYS2 MinGW 64-bit shell ([Building from source on Windows](docs/getting-started.md#building-from-source-on-windows)).
+Aether compiles to C, so nothing else is needed for the compiler and the
+standard library. The checks in step 6 also need Python 3 (`python3`,
+`python` or `py -3`): without it,
+`make check-docs` and `make check-tests` print a skip line instead of
+checking, which is easy to mistake for a pass.
+
+**2. Clone and build.**
+
+```bash
+git clone https://github.com/aether-lang-dev/aether.git
+cd aether
+make ae                      # the compiler (build/aetherc) and the ae tool (build/ae)
+./build/ae run examples/01-language/01-hello.ae
+```
+
+The build of the compiler, `ae` and the standard library takes about a
+minute and a half on GitHub's Linux and macOS ARM64 runners, two minutes
+on macOS x86_64 and three and a half on Windows under MSYS2 (release run
+[46720338079](https://github.com/aether-lang-dev/aether/actions/runs/46720338079)).
+
+**3. Run the tests near your change.** One file or one directory:
+
+```bash
+./build/ae test tests/regression/base64_padded_tail_no_overflow.ae
+./build/ae test tests/syntax
+make test                    # the C unit tests of the compiler and runtime
+```
+
+One test file takes seconds. `make test-ae` runs every `.ae` test (the
+sweep CI runs) and is the long step: CI splits it over two machines on
+macOS and Windows, and each CI machine's `make ci` takes 11 to 22 minutes (CI run
+[46719363119](https://github.com/aether-lang-dev/aether/actions/runs/46719363119)).
+Run it before you open the PR rather than after each edit.
+
+**4. Make the change, with a test that fails without it.** A fixed bug
+gets a regression test in `tests/regression/` (its top comment says what
+failed and why the test catches it; see [tests/regression/README.md](tests/regression/README.md)).
+A program the compiler must refuse goes in a `tests/integration/<name>_reject/`
+directory with a shell script that checks the error. Run the test on the
+code before your change and watch it fail: a test that cannot fail tests
+nothing ([Prove the test can fail](#prove-the-test-can-fail)).
+
+**5. Record the change.**
+
+```bash
+make add-changelog SECTION=fixed SLUG=1234-short-name   # or added, changed
+```
+
+Write one bullet in the file it creates, as a user should read it
+([Changelog convention](#changelog-convention-a-fragment-of-your-own)). If
+the change alters what a program can write or what it does, update
+[docs/language-reference.md](docs/language-reference.md) or the module's
+README in the same PR.
+
+**6. Check what CI checks.**
+
+```bash
+./build/ae fmt std examples tests     # the formatter CI enforces
+make check-docs check-tests           # the docs' code compiles; tests follow the suite's rules
+make test-ae                          # the whole .ae sweep
+```
+
+`make ci` runs the full suite for your platform; CI runs Linux, macOS,
+Windows and FreeBSD on every pull request, so you do not need all of them
+locally.
+
+**7. Open the pull request.** The template asks what changed, which issues
+it closes (`Closes #N`, one keyword per issue), the test that failed first,
+and what you ran. A maintainer reviews it; CI must be green to merge.
+
+## How changes are judged here
+
+- **Root cause, not the symptom.** A fix goes where the cause is. A change
+  that makes one program pass while the same bug stays reachable another
+  way is sent back. If the real fix is larger than the issue suggested, say
+  so in the PR.
+- **One ownership model.** Strings, closures and the values built from them
+  are reference counted by the compiler under four rules, R1 to R4, in
+  [docs/design/ownership-model.md](docs/design/ownership-model.md). A change
+  to the compiler, runtime or std that creates, stores, passes or frees such
+  a value follows them, with no special case for one shape. Read that page
+  before your first change in `compiler/codegen/` or `runtime/`.
+- **Nothing that worked stops working.** When a fix has to refuse a program
+  that used to compile, it gives that program a correct way to say the same
+  thing, and the error message names it.
+- **Measured, not guessed.** A change made for speed shows numbers from
+  `make bench-core` against `main`; a change that might cost speed shows
+  that it does not.
+- **Tests are the contract.** A regression test is not deleted when the
+  feature is rewritten; the bug it holds stays a bug.
+- **Changes written with an AI agent** follow [AGENTS.md](AGENTS.md), which
+  gives agents the same rules in the form they need.
+
+## Where things are
+
+| Path | What it holds |
+|---|---|
+| `compiler/parser/` | Lexer and parser: source to AST |
+| `compiler/aether_module.c` | Imports: finds modules and merges them into one program |
+| `compiler/analysis/` | Type checker, inference, effect and purity checks |
+| `compiler/codegen/` | C generation (`codegen_expr.c`, `codegen_stmt.c`, `codegen_actor.c`) |
+| `runtime/` | Actors, mailboxes, the multi-core scheduler, memory, panics |
+| `std/<module>/` | The standard library: `module.ae`, its C, its README and tests |
+| `contrib/` | Optional modules outside std (sqlite, quickjs, vulkan, ...) |
+| `tools/` | `ae` (`ae.c` and `ae_*.c`), the formatter, the cache, bindgen |
+| `tests/` | `regression/`, `integration/`, `syntax/`, `compiler/` and `runtime/` (C unit tests), `ownership_grid/` |
+| `examples/` | The learning path, `01-language` to `08-rosetta`, each checked by CI |
+| `docs/` | Guides and reference: [the map](docs/README.md); [the compiler tour](docs/compiler-tour.md) follows one program through every stage, for a first change in the compiler |
+
+## Reference
+
+The rest of this page is reference: the code style, how tests are built,
+what CI runs, portability, review heuristics and releases.
 
 ## Code Style
 
@@ -228,8 +354,15 @@ ASSERT_NOT_NULL(ptr)            // Assert pointer is not NULL
 # Type-check without compiling (skips codegen + link, much faster on iteration)
 ae check file.ae
 
-# All tests
+# The C unit tests of the compiler and runtime
 make test
+
+# Every .ae test (the sweep), and both together
+make test-ae
+make test-all
+
+# Build and run every example, checking what it prints
+make examples
 
 # Every C source with its own main() that no target links (runtime examples,
 # micro-benchmarks, demos). They rot silently otherwise; this compiles each.
@@ -770,33 +903,8 @@ Prefer the **dlopen** shape for any new interpreter bridge:
 
 ### PR Template
 
-```markdown
-## Description
-Brief description of changes
-
-## Type of Change
-- [ ] Bug fix
-- [ ] New feature
-- [ ] Performance improvement
-- [ ] Documentation update
-
-## Testing
-- [ ] Added tests for new functionality
-- [ ] All tests pass (make test)
-- [ ] Valgrind reports no leaks
-- [ ] Tested on Linux/macOS/Windows (if applicable)
-
-## Performance Impact
-- [ ] No performance impact
-- [ ] Performance improvement (include benchmarks)
-- [ ] Performance regression (explain why acceptable)
-
-## Checklist
-- [ ] Code follows style guidelines
-- [ ] Self-review completed
-- [ ] Comments added for complex logic
-- [ ] Documentation updated
-```
+GitHub fills a new pull request from
+[.github/pull_request_template.md](.github/pull_request_template.md).
 
 ### Review Process
 
@@ -1038,8 +1146,8 @@ make ae          # Falls back to VERSION file
 
 ## Getting Help
 
-- GitHub Issues: Report bugs and request features
-- Discussions: Ask questions and share ideas
+- [Issues](https://github.com/aether-lang-dev/aether/issues/new/choose): report a bug or propose a change (the forms ask for what a maintainer needs)
+- [Discussions](https://github.com/aether-lang-dev/aether/discussions): ask questions and share ideas
 - Code Comments: Explain complex implementations
 - Documentation: Check docs/ folder for language details
 

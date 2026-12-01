@@ -1,0 +1,36 @@
+// Regression: #3905. `5.helper()` lexed as the float `5.` followed by the
+// name `helper`: inside an interpolation the call was dropped without a word
+// ("${5.helper()}" printed 5), and as a statement it was read as `helper()`
+// with no argument. A `.` after a number's digits is now its decimal point
+// only when a digit, or a letter that goes on with the number (an exponent,
+// a duration unit), follows it; before any other letter it is the method
+// call, `helper(5)`, as `(5).helper()` is, in both places. The forms the
+// number keeps (`1.e5`, `5.`, `5.s`, `2.ms`, `2.5`, `0..3`) are checked too.
+
+helper(x: int) -> int { return x * 10 }
+half(x: float) -> float { return x / 2.0 }
+
+check(ok: bool, lbl: string) -> int {
+    if !ok { println("FAIL ${lbl}"); return 1 }
+    return 0
+}
+
+main() {
+    var fails = 0
+    fails = fails + check("${5.helper()}" == "50", "method call on an int literal in an interpolation")
+    fails = fails + check("${(5).helper()}" == "50", "method call on a parenthesised literal in an interpolation")
+    y = 5.helper()
+    fails = fails + check(y == 50, "method call on an int literal as a statement")
+    fails = fails + check(2.5.half() == 1.25, "method call on a float literal")
+    fails = fails + check("${7.helper() + 1}" == "71", "the call inside a larger interpolated expression")
+    x = 1.e5
+    fails = fails + check(x == 100000.0, "an exponent after the point")
+    z = 5.
+    fails = fails + check(z == 5.0, "a trailing point")
+    fails = fails + check("${5.s} ${2.ms}" == "5s 2ms", "a duration unit after the point")
+    var n = 0
+    for i in 0..3 { n = n + i }
+    fails = fails + check(n == 3, "a range")
+    if fails > 0 { exit(1) }
+    println("number literal method calls ok")
+}

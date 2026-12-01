@@ -1,0 +1,23 @@
+// #3906: a value of one enum passed where another enum goes, in a plain
+// call: it compiled, and `takes_suit` read Color.Blue (2) as a Suit no
+// member holds, so the match fell through. Into an optional of another
+// enum, as a value and as an optional, too.
+enum Color { Red, Green, Blue }
+enum Suit { Hearts, Spades }
+
+takes_suit(s: Suit) -> int {
+    match s {
+        Hearts -> { return 1 }
+        Spades -> { return 2 }
+    }
+}
+
+takes_maybe(s: Suit?) -> int { return (s ?? Suit.Hearts) as int }
+
+main() {
+    c = Color.Blue
+    println(takes_suit(c))
+    println(takes_maybe(Color.Green))
+    let oc: Color? = Color.Green
+    println(takes_maybe(oc))
+}

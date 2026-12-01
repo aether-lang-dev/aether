@@ -1,0 +1,53 @@
+// Regression: a function whose parameters are typed pointers (`*Node`) goes
+// where a function type's parameters are `ptr`, the same at every place:
+// an argument, a `let`, a result, a struct literal's field, a store into a
+// field and a message's field. The slot's caller passes a `void*`, which C
+// converts to any object pointer, as qsort's comparator takes one. On 0.958
+// the `let` and the result compiled, an argument was refused and a field
+// store failed in gcc; #3910 made the `let` and the result refuse too. The
+// code generator casts the function's address to the slot's pointer type,
+// so the C compiler meets no incompatible pointer (gcc 14 makes that an
+// error). The reverse, a function over `ptr` where the slot passes `*T`,
+// stays refused: tests/integration/fn_typed_ptr_param_reject.
+struct Node { v: int }
+struct Ops { cmp: fn(ptr, ptr) -> int }
+message Cmp { cmp: fn(ptr, ptr) -> int, a: ptr, b: ptr }
+
+var got = 0
+
+cmp_nodes(a: *Node, b: *Node) -> int { return a.v - b.v }
+apply(f: fn(ptr, ptr) -> int, a: ptr, b: ptr) -> int { return f(a, b) }
+get() -> fn(ptr, ptr) -> int { return cmp_nodes }
+
+actor Judge {
+    receive {
+        Cmp(cmp, a, b) -> { got = cmp(a, b) }
+    }
+}
+
+check(ok: bool, lbl: string) -> int {
+    if !ok { println("FAIL ${lbl}"); return 1 }
+    return 0
+}
+
+main() {
+    var fails = 0
+    x = Node { v: 5 }
+    y = Node { v: 2 }
+    fails = fails + check(apply(cmp_nodes, &x, &y) == 3, "an argument")
+    let c: fn(ptr, ptr) -> int = cmp_nodes
+    fails = fails + check(c(&x, &y) == 3, "a let")
+    g = get()
+    fails = fails + check(g(&x, &y) == 3, "a result")
+    o = Ops { cmp: cmp_nodes }
+    fails = fails + check(o.cmp(&x, &y) == 3, "a struct literal's field")
+    var s = Ops { cmp: get() }
+    s.cmp = cmp_nodes
+    fails = fails + check(s.cmp(&x, &y) == 3, "a store into a field")
+    j = spawn(Judge())
+    j ! Cmp { cmp: cmp_nodes, a: &x, b: &y }
+    wait_for_idle()
+    fails = fails + check(got == 3, "a message's field")
+    if fails > 0 { exit(1) }
+    println("typed pointer parameters into ptr slots ok")
+}

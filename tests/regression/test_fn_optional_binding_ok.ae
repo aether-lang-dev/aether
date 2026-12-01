@@ -1,0 +1,58 @@
+// Regression: #3910. A named function bound to an optional C function
+// pointer local, `let cb: fn(int)? = bump`, was refused ("Type mismatch in
+// variable initialization"), though the same function passed to a
+// `fn(int)?` parameter: the binding compared it by is_type_compatible,
+// where no result and `void` differ, and an argument by its signature. A
+// binding takes what an argument of its type takes now, judged the same
+// way, and goes in as the function's address. So does a re-bind of an
+// optional local, and a result: `return bump` from a `-> fn(int)?`
+// function reached C as an _AeClosure where the pointer goes. Checked: a
+// function with no result and one `-> void`, one whose parameter is left
+// to inference, a typed result (`fn(int) -> int?`), a plain typed slot, a
+// re-bind, a result, a field and a store, each called through the slot.
+struct S { cb: fn(int)? }
+
+var seen = 0
+
+bump(x: int) { seen = seen + x }
+bump_void(x: int) -> void { seen = seen + 10 * x }
+note(v) -> void { seen = seen + 100 }
+some_of(x: int) -> int? { return x * 3 }
+dbl(x: int) -> int { return x * 2 }
+get() -> fn(int)? { return bump }
+
+check(ok: bool, lbl: string) -> int {
+    if !ok { println("FAIL ${lbl}"); return 1 }
+    return 0
+}
+
+main() {
+    var fails = 0
+    let a: fn(int)? = bump
+    if a != none { f = a!; f(1) }
+    fails = fails + check(seen == 1, "a function with no result into fn(int)?")
+    let b: fn(int)? = bump_void
+    if b != none { f = b!; f(1) }
+    fails = fails + check(seen == 11, "a -> void function into fn(int)?")
+    let c: fn(int)? = note
+    if c != none { f = c!; f(1) }
+    fails = fails + check(seen == 111, "a function of an inferred parameter into fn(int)?")
+    let d: fn(int) -> int? = some_of
+    fails = fails + check((d(2) ?? 0) == 6, "a typed result into fn(int) -> int?")
+    let e: fn(int) -> int = dbl
+    fails = fails + check(e(4) == 8, "a typed slot")
+    var l: fn(int)? = none
+    l = bump_void
+    if l != none { f = l!; f(2) }
+    fails = fails + check(seen == 131, "a re-bind of an optional local")
+    o = get()
+    if o != none { g = o!; g(5) }
+    fails = fails + check(seen == 136, "a result")
+    var s = S { cb: bump }
+    if s.cb != none { f = s.cb!; f(4) }
+    s.cb = bump_void
+    if s.cb != none { f = s.cb!; f(1) }
+    fails = fails + check(seen == 150, "a field and a store")
+    if fails > 0 { exit(1) }
+    println("optional function bindings ok")
+}

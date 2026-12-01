@@ -23,6 +23,10 @@ output.c
 generated_*.c
 /tmp/ping_pong_aether.c*
 
+# The Makefile writes a generated header to <header>.tmp.<pid>, then renames
+# it. A build stopped between the two leaves the temp behind; never source.
+*.tmp.[0-9]*
+
 # Package lock files
 aether.lock
 package-lock.json

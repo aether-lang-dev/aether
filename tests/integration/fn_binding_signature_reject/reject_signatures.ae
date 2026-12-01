@@ -1,0 +1,17 @@
+// #3910: a named function goes into a function slot by its signature, at a
+// binding and a result as at an argument. Each line here gives a function
+// whose call through the slot would pass the wrong arguments: another
+// parameter type, another count, into an optional slot and a plain one, as
+// a declaration, a re-bind and a result.
+wide(x: long) -> long { return x }
+bump(x: int) -> void { println("bump ${x}") }
+
+get() -> fn(int)? { return wide }
+
+main() {
+    let a: fn(int)? = wide
+    let b: fn(int, int)? = bump
+    let c: fn(int) -> int = wide
+    var l: fn(int)? = none
+    l = wide
+}

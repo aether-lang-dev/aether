@@ -1,0 +1,8 @@
+// #3905: a `${...}` holds one expression. What followed the first one was
+// dropped without a word: "${a b}" printed the value of `a`.
+main() {
+    a = 1
+    b = 2
+    println("${a b}")
+    println("${a + b c}")
+}

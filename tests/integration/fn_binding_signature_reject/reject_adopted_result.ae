@@ -1,0 +1,13 @@
+// `twice(v)` writes no result and no parameter type, so the first slot it
+// goes into as a value gives both: a `fn(long) -> long` makes it
+// `fn(long) -> long`. A `fn(int) -> int` after it is another signature, and
+// the refusal names the one the function has, `fn(long) -> long`, not
+// `fn(long) -> unknown`, which left the reader guessing.
+twice(v) { return v * 2 }
+apply_l(f: fn(long) -> long, x: long) -> long { return f(x) }
+apply_i(f: fn(int) -> int, x: int) -> int { return f(x) }
+
+main() {
+    println(apply_l(twice, 3))
+    println(apply_i(twice, 4))
+}

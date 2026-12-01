@@ -663,6 +663,12 @@ classify(req: Request) -> int { ... }            // must touch no filesystem
 - A raw `extern` call is unclassifiable (the compiler can't know a foreign
   symbol's effects), so it is not flagged, the same boundary the `--with=`
   import gate has.
+- A call through a value (an `fn` parameter or local, a closure local, an
+  `fn` field) is unclassifiable the same way: which function it reaches is
+  decided at run time. It is not followed, whatever the value is named: a
+  `@pure` function calling its parameter `shell` does not reach a program
+  function `shell` (#3900). `__pure(f)` and `--emit=effects` follow calls by
+  the same rule.
 
 ## Pattern matching
 

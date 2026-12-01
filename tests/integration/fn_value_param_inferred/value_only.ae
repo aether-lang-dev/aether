@@ -1,0 +1,42 @@
+// #3910: functions whose parameters are left to inference and that are
+// only passed as values, never called by name. Each parameter takes the
+// type of the slot the function goes into, as a call's argument gives one,
+// and a function with no written result (`twice(v)`) takes the slot's
+// result too.
+var seen = 0
+
+inc(v) -> int { return v + 1 }
+wide(v) -> long { return v * 2 }
+note(v) -> void { seen = seen + v }
+pick(a, b) -> int { return a * 10 + b }
+twice(v) { return v * 2 }
+half(v) { return v / 2 }
+clampy(v) {
+    if v > 100 { return 100 }
+    return v
+}
+
+apply(f: fn(int) -> int, x: int) -> int { return f(x) }
+apply_long(f: fn(long) -> long, x: long) -> long { return f(x) }
+apply_two(f: fn(int, int) -> int) -> int { return f(4, 2) }
+
+check(ok: bool, lbl: string) -> int {
+    if !ok { println("FAIL ${lbl}"); return 1 }
+    return 0
+}
+
+main() {
+    var fails = 0
+    fails = fails + check(apply(inc, 41) == 42, "an argument into fn(int) -> int")
+    fails = fails + check(apply_long(wide, 3000000000) == 6000000000, "an argument into fn(long) -> long")
+    fails = fails + check(apply_two(pick) == 42, "two parameters")
+    fails = fails + check(apply_long(twice, 3000000000) == 6000000000, "no written result, into fn(long) -> long")
+    fails = fails + check(apply(half, 84) == 42, "no written result, into fn(int) -> int")
+    fails = fails + check(apply_long(clampy, 3000000000) == 100, "no written result, one return a literal")
+    fails = fails + check(apply_long(clampy, 7) == 7, "no written result, the parameter returned")
+    let c: fn(int)? = note
+    if c != none { f = c!; f(5) }
+    fails = fails + check(seen == 5, "a binding into fn(int)?")
+    if fails > 0 { exit(1) }
+    println("inferred parameters of function values ok")
+}

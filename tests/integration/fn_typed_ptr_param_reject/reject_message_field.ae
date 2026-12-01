@@ -1,0 +1,21 @@
+// The same function into a message's field of type fn(*Node, *Node) -> int:
+// refused naming both signatures, not the function's result.
+struct Node { v: int }
+message Cmp { cmp: fn(*Node, *Node) -> int }
+
+raw_cmp(a: ptr, b: ptr) -> int { return 0 }
+
+actor Judge {
+    receive {
+        Cmp(cmp) -> {
+            x = Node { v: 1 }
+            println(cmp(&x, &x))
+        }
+    }
+}
+
+main() {
+    j = spawn(Judge())
+    j ! Cmp { cmp: raw_cmp }
+    wait_for_idle()
+}

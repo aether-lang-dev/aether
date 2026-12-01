@@ -8,7 +8,46 @@
 
 A compiled actor language whose permissions are part of the source, enforced from compile time down to libc (the libc layer on Linux/FreeBSD; Windows gets the compile-time and scope layers). No VM and no garbage collector: the compiler emits readable C.
 
-**Website: [aether-lang.dev](https://aether-lang.dev/)**
+**Website: [aether-lang.dev](https://aether-lang.dev/)** · **Try it in the browser: [the REPL](https://aether-lang.dev/repl.html)** · **Learn: [the tutorial](docs/tutorial.md)**
+
+## A first look
+
+An actor is state that only messages reach. `spawn` starts one, `!` sends
+to it without waiting, and the runtime spreads actors over every core:
+
+```aether,run
+message Greet {
+    name: string
+}
+
+actor Greeter {
+    state greeted = 0
+
+    receive {
+        Greet(name) -> {
+            greeted = greeted + 1
+            println("Hello, ${name}! (${greeted})")
+        }
+    }
+}
+
+main() {
+    greeter = spawn(Greeter())
+    greeter ! Greet { name: "Ada" }
+    greeter ! Greet { name: "Grace" }
+    wait_for_idle()
+}
+```
+
+```output
+Hello, Ada! (1)
+Hello, Grace! (2)
+```
+
+`ae run hello.ae` compiles that to C, then to a native program, and runs
+it. The strings are reference counted by the compiler, so there is no
+`free` to write and no garbage collector. [The path through the
+examples](examples/README.md) goes on from here one idea per file.
 
 ## Overview
 
@@ -30,13 +69,23 @@ The load-bearing features:
 
 ## Benchmarks
 
-Cross-language benchmark suite based on the [Savina Actor Benchmark Suite](https://dl.acm.org/doi/10.1145/2687357.2687368), 11 languages × 5 patterns (ping-pong, counting, thread ring, fork-join, skynet). Both the benchmark runner and the visualization server are written in Aether, dogfooding the stdlib.
+A cross-language suite based on the [Savina actor benchmarks](https://dl.acm.org/doi/10.1145/2687357.2687368): 11 languages, 5 patterns, each language in its own idiom (Aether's actors, Go's goroutines and channels, threads with atomic mailboxes in C, C++, Rust and Zig, processes on the BEAM). Millions of messages a second, more is better:
+
+| Pattern | Aether | C | Rust | Go | Erlang | Aether's place |
+|---|---|---|---|---|---|---|
+| Ping-pong | **12.44** | 5.70 | 9.15 | 2.63 | 1.27 | 1st of 11 |
+| Counting | 31.74 | 30.62 | 24.58 | 15.50 | 7.68 | 2nd (C++ 33.30) |
+| Thread ring | **18.08** | 0.09 | 0.09 | 5.38 | 2.50 | 1st |
+| Skynet | 0.85 | 0.03 | 0.02 | 0.83 | 0.35 | 2nd (Pony 1.13) |
+| Fork-join | 1.69 | **20.07** | 7.09 | 13.58 | 1.58 | 9th, [#3931](https://github.com/aether-lang-dev/aether/issues/3931) |
+
+Measured on 2026-12-01 with 0.958.0, on GitHub's ubuntu-24.04 runner (Intel Xeon Platinum 8370C, 4 cores): 1,000,000 messages, the median of 5 timed runs after a warm-up (25 for skynet, whose runs are short) ([run 46693274891](https://github.com/aether-lang-dev/aether/actions/runs/46693274891), whose artifact has all 11 languages with CPU time, memory and run-to-run spread). In the thread ring and skynet the languages with a thread per unit pay for thread switches, which is what those two patterns measure. Fork-join is a known weakness, and its issue has the profile plan.
 
 ```bash
-make benchmark    # Builds runner, runs all 55 benchmarks, opens UI at http://localhost:8080
+make benchmark    # builds the runner, runs all 55 benchmarks, serves the results at http://localhost:8080
 ```
 
-See [Performance Benchmarks](docs/performance-benchmarks.md) for methodology and [benchmarks/cross-language/](benchmarks/cross-language/) for source.
+[Performance benchmarks](docs/performance-benchmarks.md) has the methodology; the runner and its results server are written in Aether ([benchmarks/cross-language/](benchmarks/cross-language/)).
 
 ## Quick Start
 
@@ -44,23 +93,24 @@ See [Performance Benchmarks](docs/performance-benchmarks.md) for methodology and
 
 **Linux / macOS / FreeBSD, prebuilt binary (no toolchain, no build):**
 
-Every [release](https://github.com/aether-lang-dev/aether/releases/latest) ships a ready-to-run tarball (`ae` + `aetherc` + stdlib) named `aether-<version>-<platform>.tar.gz`, where `<platform>` is one of `linux-x86_64`, `macos-arm64`, `macos-x86_64`, `freebsd-x86_64`, `android-aarch64`. Take the version and your platform from the [latest release](https://github.com/aether-lang-dev/aether/releases/latest), then extract and add its `bin/` to your `PATH`:
+Every [release](https://github.com/aether-lang-dev/aether/releases/latest) ships a ready-to-run tarball (`ae` + `aetherc` + stdlib) named `aether-<version>-<platform>.tar.gz`, where `<platform>` is one of `linux-x86_64`, `macos-arm64`, `macos-x86_64`, `freebsd-x86_64`, `android-aarch64`. Set your platform; the first line reads the latest version from GitHub:
 
 ```bash
-# Substitute the latest version and your platform:
-VER=0.830.0; PLATFORM=linux-x86_64
-curl -fsSL "https://github.com/aether-lang-dev/aether/releases/download/v${VER}/aether-${VER}-${PLATFORM}.tar.gz" | tar xz -C ~/.local
-export PATH="$HOME/.local/bin:$PATH"     # add to ~/.bashrc / ~/.zshrc to persist
+VER=$(curl -fsSI https://github.com/aether-lang-dev/aether/releases/latest | sed -n 's#^[Ll]ocation: .*/tag/v\([^[:space:]]*\).*#\1#p')
+PLATFORM=linux-x86_64        # or macos-arm64, macos-x86_64, freebsd-x86_64, android-aarch64
+mkdir -p ~/.local/aether
+curl -fsSL "https://github.com/aether-lang-dev/aether/releases/download/v${VER}/aether-${VER}-${PLATFORM}.tar.gz" | tar xz -C ~/.local/aether
+export PATH="$HOME/.local/aether/bin:$PATH"     # add to ~/.bashrc / ~/.zshrc to persist
 ae version
 ```
 
-**Linux / macOS, build from source (remote one-liner, no clone):**
+**Linux / macOS, remote one-liner (no clone):**
 
 ```bash
 curl -sSL https://raw.githubusercontent.com/aether-lang-dev/aether/main/get.sh | sh
 ```
 
-Fetches a pinned source tarball, builds the toolchain (Aether compiles to C, so the only prerequisites are a C compiler + GNU make, no tests run), and installs to `~/.local` (sudo-free). Pin a version with `AETHER_REF=<tag>` (see the [releases page](https://github.com/aether-lang-dev/aether/releases) for tags), or change the prefix with `PREFIX=/usr/local` (system-wide; needs sudo). Add `~/.local/bin` to your `PATH` if it isn't already.
+Installs the latest release's prebuilt binary, verified against its SHA256SUMS (and its cosign signature where cosign is installed), into `~/.local` (sudo-free). Where no prebuilt exists for the platform, or with `AETHER_FROM_SOURCE=1`, it builds from source instead; Aether compiles to C, so that needs only a C compiler and GNU make. Pin a version with `AETHER_REF=<tag>` (see the [releases page](https://github.com/aether-lang-dev/aether/releases) for tags), or change the prefix with `PREFIX=/usr/local` (system-wide; needs sudo). Add `~/.local/bin` to your `PATH` if it isn't already.
 
 **Linux / macOS, full clone install** (editor extension, `ae version` management, shell-PATH setup, `~/.aether` layout):
 
@@ -82,258 +132,56 @@ Installs to `~/.aether` and adds `ae` to your PATH. On NetBSD and OpenBSD, see [
 
 GCC is downloaded automatically the first time you run a program (~80 MB, one-time), no MSYS2 or manual toolchain setup required.
 
-**All platforms, install, upgrade, and switch versions:**
+**All platforms:** `ae upgrade` installs the latest release and switches to it, `ae install <tag>` and `ae use <tag>` pin one, `ae version list` lists them ([version management](docs/getting-started.md#version-management)).
 
-```bash
-ae version list              # see all available releases (newest first)
-ae upgrade                   # install the latest release and switch to it
-ae install                   # install the latest release (or `ae install <tag>` for a specific one)
-ae use <tag>                 # switch to an already-installed version
-```
+### Your first program
 
-Run `ae version list` (or check the [latest release](https://github.com/aether-lang-dev/aether/releases/latest)) to find the current tag; there's no need to hard-code one.
+`ae init hello && cd hello && ae run` makes a project and runs it; `ae run file.ae` runs one file, such as `examples/01-language/01-hello.ae`.
 
-(The longer `ae version install <v>` / `ae version use <v>` forms still
-work and are equivalent to `ae install` / `ae use`.)
-
-### Your First Program
-
-```bash
-# Create a new project
-ae init hello
-cd hello
-ae run
-```
-
-Or run a single file directly:
-
-```bash
-ae run examples/01-language/01-hello.ae
-```
+To build without installing, `make ae` builds `build/ae`; [CONTRIBUTING](CONTRIBUTING.md#your-first-contribution) goes from there.
 
 ### Editor Setup (Optional)
 
-Install syntax highlighting for a better coding experience:
+`cd editor/vscode && ./install.sh` adds syntax highlighting, file icons and a dark theme to VS Code and Cursor ([details](docs/getting-started.md#editor-setup)).
 
-**VS Code / Cursor:**
-```bash
-cd editor/vscode
-./install.sh
-```
+### The `ae` command
 
-This provides:
-- Syntax highlighting with TextMate grammar
-- Custom "Aether Erlang" dark theme
-- `.ae` file icons
+`ae` is the single entry point, like `go` or `cargo`: `ae init`, `ae run`, `ae build`, `ae test`, `ae fmt`, `ae check`, `ae add` for packages, `ae repl`, and `ae install` / `ae upgrade` / `ae use` for versions. `ae help` lists every command and `ae <command> --help` its options; [Getting Started](docs/getting-started.md#the-ae-command) has the full list and the `make` targets.
 
-### Development Build (without installing)
-
-If you prefer to build without installing:
-
-```bash
-make ae
-./build/ae version
-./build/ae run examples/01-language/01-hello.ae
-```
-
-### The `ae` Command
-
-`ae` is the single entry point for everything, like `go` or `cargo`:
-
-```bash
-ae init <name>           # Create a new project
-ae run [file.ae]         # Compile and run (file or project)
-ae build [file.ae]       # Compile to executable
-ae build --trace f.ae    # ...with message tracing compiled in (docs/message-tracing.md)
-ae check [file.ae]       # Type-check without compiling (skips codegen + link)
-ae fmt [--check] [path]  # Format source (stdin, or .ae files/dirs in place)
-ae fmt --short-names src # Rewrite json.json_free(v) as json.free(v) where both are one function
-ae test [file|dir]...    # Discover and run tests (every file and directory named)
-ae examples [dir]        # Build the example programs (examples/README.md)
-ae add <host/user/repo>  # Add a dependency (any forge; no git, hash-pinned)
-ae repl                  # Start interactive REPL
-ae cache                 # Show build cache info
-ae cache gc              # Trim the cache to its limit (AETHER_CACHE_MAX_MB, default 5120)
-ae cache clear           # Clear the build cache
-ae inspect [file.ae]     # Show what a script declares (imports, capabilities, exports)
-ae bindgen consts <h>    # Import C macro constants from a header as Aether consts
-ae cflags                # Print -I/-L/-laether for embedding in external builds
-ae checksec <binary>     # Report the hardening a built artifact carries
-ae lib-path              # Print the resolved module-search chain
-ae lib-info <library>    # Print the symbol catalog of an --emit=lib library
-ae version               # Show current version
-ae upgrade               # Install the latest release and switch to it
-ae install <v>           # Install a specific release (latest if omitted)
-ae use <v>               # Switch to an installed version
-ae version list          # List all available releases
-ae version installed     # List only the releases installed locally
-ae version gc --keep 3   # Prune the store to the newest 3
-ae version dedupe        # Share identical files across versions
-ae help                  # Show all commands
-ae <command> --help      # A command's own options (or -h); runs nothing
-```
-
-In a project directory (with `aether.toml`), `ae run` and `ae build` compile `src/main.ae` as the program entry point. You can also pass `.` as the directory: `ae run .` or `ae build .`.
-
-**Using Make (alternative):**
-
-```bash
-make compiler                    # Build compiler only
-make ae                          # Build ae CLI tool
-make test                        # Run runtime C test suite
-make test-ae                     # Run .ae source tests
-make test-all                    # Run all tests
-make examples                    # Build and run every example, checking its output
-make -j8                         # Parallel build
-make help                        # Show all targets
-```
-
-### Building on Windows
-
-The Aether build is GNU-make based. Use one of the two paths below, `nmake` from a Visual Studio Developer Prompt **will not work** (the Makefile uses GNU-only syntax that NMAKE can't parse).
-
-**Just running Aether? Skip this section** and use the [release binary](https://github.com/aether-lang-dev/aether/releases), no MSYS2 setup required.
-
-**Building from source, recommended (MSYS2 / MinGW-w64):**
-
-1. Install [MSYS2](https://www.msys2.org/) and open the **MSYS2 MinGW 64-bit** shell (not the bare MSYS shell).
-2. Install the toolchain:
-   ```bash
-   pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-make \
-             mingw-w64-x86_64-openssl mingw-w64-x86_64-zlib \
-             mingw-w64-x86_64-ca-certificates pkg-config make bc
-   ```
-3. Clone and build:
-   ```bash
-   git clone https://github.com/aether-lang-dev/aether.git
-   cd aether
-   make ci   # full suite: compiler, ae, stdlib, REPL, C tests, .ae tests, examples
-   ```
-
-For HTTPS to verify certificates on Windows, both TLS stacks (OpenSSL and the pure-Aether client) trust every certificate in the system ROOT store, the one Windows itself uses, together with the first of these bundle files that exists:
-
-| Where | Bundle |
-|---|---|
-| The release archive, beside the program | `<root>\share\ssl\ca-bundle.crt` for `<root>\bin\prog.exe` (`share\ssl\` in the program's own directory when it is not in a `bin\`) |
-| MSYS2 + `mingw-w64-x86_64-ca-certificates` | `C:\msys64\mingw64\etc\ssl\certs\ca-bundle.crt`, the UCRT64 one, then `etc\ssl\cert.pem` in each |
-| Git for Windows | `C:\Program Files\Git\mingw64\etc\ssl\certs\ca-bundle.crt` |
-
-So a program copied to a machine with neither MSYS2 nor Git for Windows still makes HTTPS requests. The bundle joins the store rather than replacing it because Windows adds a root certificate to its store only the first time it needs one, so the store of a machine that has never met a server can lack the root that server chains to.
-
-`SSL_CERT_FILE` (a PEM bundle) or `SSL_CERT_DIR` (a directory of PEM files, `;`-separated) replaces all of that when set, for a corporate CA, a custom bundle or a test CA. It takes the bundle's **native Windows** path:
-
-```bash
-export SSL_CERT_FILE="C:/Program Files/Git/mingw64/etc/ssl/certs/ca-bundle.crt"
-```
-
-An MSYS-style path (`/mingw64/...`) will not work: a compiled Aether program is a plain Win32 binary and does not inherit MSYS2's virtual mounts. An `SSL_CERT_FILE` that cannot be read fails every HTTPS request at the handshake, on both stacks, rather than falling back to the store.
-
-Note also that a source build without OpenSSL has no TLS backend linked at all; such a program must `import std.cryptography.tls13_client` to get HTTPS. The error message says so if you forget.
-
-**Native MSVC (cl.exe / nmake):** not a supported build path. The MSVC job in CI checks that the public headers parse under `cl.exe`, and that the C the compiler writes for a set of programs compiles under it (`make test-msvc-compat` runs the same check locally; that C has no GNU statement expressions, #2765), but the build itself requires GNU make. The MSYS2 MinGW build above is the supported source build on Windows.
+**Building from source on Windows** uses the MSYS2 MinGW 64-bit shell and GNU make; [Getting Started](docs/getting-started.md#building-from-source-on-windows) has the steps, and how HTTPS finds its certificates on Windows.
 
 ## Project Structure
 
 ```
 aether/
-├── compiler/           # Aether compiler (lexer, parser, codegen)
-│   ├── parser/        # Lexer, parser, tokens
-│   ├── analysis/      # Type checker, type inference
-│   ├── codegen/       # C code generation, optimizer
-│   └── aetherc.c      # Compiler entry point
-├── runtime/           # Runtime system
-│   ├── actors/        # Actor implementation and lock-free mailboxes
-│   ├── config/        # Platform detection, optimization tiers, runtime config
-│   ├── memory/        # Arena allocators, memory pools, batch allocation
-│   ├── scheduler/     # Multi-core scheduler + cooperative single-threaded backend
-│   └── utils/         # CPU detection, SIMD, thread portability
-├── std/                # Standard library
-│   ├── string/         # String operations
-│   ├── file/           # File operations (open, read, write, delete)
-│   ├── dir/            # Directory operations (create, delete, list)
-│   ├── path/           # Path utilities (join, basename, dirname)
-│   ├── fs/             # Combined file/dir/path module
-│   ├── collections/    # List, HashMap, Vector, Set, PQueue
-│   ├── list/           # Dynamic array (ArrayList)
-│   ├── map/            # Hash map
-│   ├── intarr/         # Fixed-size packed int buffer
-│   ├── json/           # JSON parser and builder
-│   ├── http/           # HTTP client + server (TLS, keep-alive, h2, WS, SSE, metrics)
-│   │   ├── client/         # Builder client (request builder, full response, JSON sugar)
-│   │   ├── middleware/     # CORS, basic/bearer/session auth, rate-limit, real-IP, vhost, gzip, static, rewrite, error pages
-│   │   ├── proxy/          # Reverse proxy: upstream pool, LB (RR/LC/iphash/WRR), health, cache, circuit breaker
-│   │   └── server/h2/      # HTTP/2 framing via libnghttp2 (h2 + h2c + ALPN + GOAWAY + concurrent dispatch)
-│   ├── tcp/            # TCP client and server
-│   ├── net/            # Combined TCP/HTTP networking module
-│   ├── cryptography/   # Hash family (SHA-2/3, BLAKE2, RIPEMD, Whirlpool, Tiger, Skein, SM3), HMAC, HKDF/PBKDF2/scrypt/Argon2, DRBG
-│   ├── zlib/           # One-shot deflate/inflate
-│   ├── math/           # Math functions and random numbers
-│   ├── io/             # Console I/O, environment variables
-│   ├── os/             # Shell execution, command capture, env vars, ISO-8601 time
-│   └── log/            # Structured logging
-├── contrib/            # Optional / opinionated modules outside std/
-│   ├── vulkan/         # GPU tier: Vulkan, with d3d12/ and metal/ of the same shape
-│   ├── sqlite/         # SQLite bindings (open, prepare, bind, step, column, ...)
-│   ├── quickjs/        # Embedded QuickJS (quickjs-ng)
-│   ├── jq/             # The jq language over std.json values
-│   ├── parsers/        # xml_expat (SAX XML via libexpat)
-│   ├── templating/     # liquid (Shopify-Liquid port) + native emitter DSL
-│   ├── tinyweb/        # Server-side request/response DSL
-│   └── host/           # stunt (the test double for a hosted language)
-│                       #   and aether (Aether hosting Aether); the language
-│                       #   bridges live in aether-guest-languages
-├── tools/              # Developer tools
-│   ├── ae.c            # Unified CLI tool (ae command)
-│   └── apkg/           # Project tooling, TOML parser
-├── tests/              # Test suite (runtime, syntax, integration, regression)
-├── examples/           # Example programs (.ae files)
-│   ├── basics/         # Hello world, variables, arrays, etc.
-│   ├── actors/         # Actor patterns (ping-pong, pipeline, etc.)
-│   └── applications/   # Complete applications
-├── docs/               # Documentation
-└── docker/             # Docker (CI, dev, WASM, embedded)
-```
-
-## Language Example
-
-```aether
-// Counter actor with message handling
-message Increment {}
-message Decrement {}
-message Reset {}
-
-actor Counter {
-    state count = 0
-
-    receive {
-        Increment() -> {
-            count = count + 1
-        }
-        Decrement() -> {
-            count = count - 1
-        }
-        Reset() -> {
-            count = 0
-        }
-    }
-}
-
-main() {
-    // Spawn counter actor
-    counter = spawn(Counter())
-
-    // Send messages
-    counter ! Increment {}
-    counter ! Increment {}
-    counter ! Decrement {}
-    counter ! Reset {}
-    counter ! Increment {}
-
-    // Wait for all messages to be processed
-    wait_for_idle()
-
-    println("Final count: ${counter.count}")
-}
+├── compiler/            # aetherc: Aether source to C
+│   ├── parser/          #   lexer and parser, source to AST
+│   ├── aether_module.c  #   imports: finds modules, merges them into one program
+│   ├── analysis/        #   type checker, inference, effect and purity checks
+│   ├── codegen/         #   C generation for expressions, statements, actors
+│   └── aetherc.c        #   the compiler's entry point
+├── runtime/             # what every program links
+│   ├── actors/          #   actors and lock-free mailboxes
+│   ├── scheduler/       #   multi-core work-stealing scheduler, cooperative backend
+│   ├── memory/          #   arenas, pools, batch allocation
+│   ├── sandbox/         #   kernel sandbox layers, audit, sandboxed spawn
+│   └── config/ utils/   #   platform detection, CPU features, threads
+├── std/                 # the standard library: one directory per module
+│                        #   (module.ae, its C, README.md, tests), e.g.
+│                        #   string, collections, json, http, tcp, fs, os,
+│                        #   cryptography, regex, sandbox, spec (tests)
+├── contrib/             # optional modules outside std: sqlite, quickjs,
+│                        #   jq, vulkan, d3d12, metal, templating, ...
+├── tools/               # ae (ae.c, ae_*.c), the formatter, cache, bindgen, REPL
+├── lsp/                 # the language server
+├── editor/vscode/       # syntax highlighting and theme
+├── examples/            # the learning path, 01-language to 08-rosetta,
+│                        #   each built and checked by CI
+├── tests/               # regression/, integration/, syntax/, compiler/,
+│                        #   runtime/, ownership_grid/, fuzz/, ...
+├── benchmarks/          # cross-language suite, core (make bench-core), ownership
+├── docs/                # guides, reference, design notes
+└── docker/              # images for CI, WASM and embedded builds
 ```
 
 ## Closures and Builder DSL
@@ -390,107 +238,24 @@ Same file is config, validation, conditional logic, and the entry point. No seco
 
 ## Documentation
 
+[The documentation map](docs/README.md) lists every guide, reference and
+design note by what it is for.
+
 **Learn Aether**, in this order:
 
 - [Getting Started](docs/getting-started.md) - Install, a first program, a project, the tools
 - [The path through the examples](examples/README.md) - One idea per file, from the first program to actors, std, C, the sandbox and whole programs; CI builds every one and checks the output of each that runs unattended
-- [The tutorial](docs/tutorial.md) - The path told in prose, a chapter per part, with common mistakes, exercises and a syntax quick reference
+- [The tutorial](docs/tutorial.md) - The path told in prose, a chapter per part, each with programs CI runs, common mistakes and exercises, and a syntax quick reference
+- [Build a service](docs/build-a-service.md) - One program from an empty directory to a tested, sandboxed release build
+- [Coming from Go, Rust or Erlang](docs/coming-from-go-rust-erlang.md) - What carries over, and what does not
 - [Glossary](docs/glossary.md) - The words the others use, defined
 - [Language Reference](docs/language-reference.md) - Complete language specification
 
-**Reference and guides:**
-
-- [Bootstrapping from source (HEAD)](docs/bootstrap-from-source.md) - Build + install the toolchain and contrib straight from this repo (for consumers tracking HEAD or pre-package); humans and LLMs
-- [Standard Library Reference](docs/stdlib-reference.md) - Full stdlib surface
-- [Testing](docs/testing.md) - `std.spec` BDD framework (describe/it, assertions, fluent chain) + `ae test` discovery and `--format=tap|aeocha-v1` reporting
-- [HTTP Server](docs/http-server.md) - TLS, HTTP/2, middleware, health probes, metrics, graceful shutdown
-- [Reverse Proxy](docs/http-reverse-proxy.md) - `std.http.proxy` upstream pool, load balancing, health, cache, circuit breaker
-- [HTTP Record/Replay (VCR)](docs/http-vcr.md) - moved to the [`servirtium-vcr`](https://github.com/servirtium/servirtium-vcr) monorepo; no longer in the Aether stdlib
-- [Install Layout](docs/install-layout.md) - What ships in `~/.aether`, MANIFEST format, downstream-link contract
-- [Release Signing](docs/release-signing.md) - SHA256SUMS, keyless cosign signature and build provenance on every release, and what the installers verify
-- [Compiled Module Artifacts](docs/compiled-module-artifacts.md) - Installed std modules ship pre-parsed as `.aea`; when the compiler trusts one
-- [C constant import](docs/bindgen-consts.md) - `ae bindgen consts`, C macro constants as Aether consts
-- [Module System](docs/module-system-design.md) - `import`/`exports`, PATH-style `--lib` search chain, selective imports, package layout
-- [Config-IS-Code Diagnostics (`ae help`)](docs/cic-help.md) - Offline heuristic diagnostics for closure-DSL config scripts (Levenshtein, YAML→call form, missing-import suggestions, `--fix`, `--json`, optional `--llm`)
-- [C Interoperability](docs/c-interop.md) - Using C libraries and the `extern` keyword
-- [Embedding Aether in C](docs/c-embedding.md) - Actors inside a C host: runtime init flags, spawn/send from C
-- [Embedding & emit=lib](docs/emit-lib.md) - Shared-library artifacts, typed SDKs, capability gating, resource caps
-- [Runtime Configuration](docs/runtime-config.md) - Environment variables, profiles, opt-in runtime flags
-- [Architecture Overview](docs/architecture.md) - Runtime and compiler design
-- **Design & rationale** (why Aether is built the way it is): [closure model](docs/design/closure-lineage-and-runtime-tradeoffs.md), [parse, don't validate](docs/design/parse-dont-validate-review.md), [Aether through Chlipala's lens](docs/design/chlipala-lens.md), [DSL as a rules engine](docs/design/aether-dsl-as-a-rules-engine.md), and concurrency patterns ([sharded actor map](docs/design/sharded-actor-map.md), [snapshot cell](docs/design/snapshot-cell.md), [cache benchmark](docs/design/concurrent-cache-benchmark.md))
-- [Language comparisons](docs/cross-references/) (design history): surveys of C3, Fir, Flint, Zym, Bend and GoogleCloudPlatform/Aether, and research notes on Rux, Ring, Wyzer, Roc, Cyrus and Mojo
-- [Asks](docs/asks/) - requests from projects built on Aether, each with its answer and the release that carried it
-- [Memory Management](docs/memory-management.md) - Reference-counted values, the ownership rules, `defer` for handles, the ownership grid
-- [Closures and Environment Lifetimes](docs/closures-and-lifetimes.md) - Where a closure's environment is held and released
-- [Named Arguments and select()](docs/named-args-and-select.md) - `f(b: 1, a: 2)`, default parameters, platform selection
-- [Formatter](docs/formatter.md) - `ae fmt`, `--check`, `--short-names`
-- [Struct layout](docs/ae-pad.md) - `ae pad`, the offsets, holes and padding of structs, messages and actor state; `--min-waste`, `--verify`, `--fix`
-- [Structured Concurrency](docs/structured-concurrency.md) - Proposal: supervision trees + capability-scoped spawn/send (not yet shipped)
-- [Runtime Optimizations](docs/runtime-optimizations.md) - Performance techniques
-- [Message Tracing](docs/message-tracing.md) - `ae build --trace`, per-message delivery trace as JSONL; compiled out entirely by default
-- [Cross-Language Benchmarks](benchmarks/cross-language/README.md) - Comparative performance analysis
-- [Docker Setup](docker/README.md) - Container development environment
+**Reference and guides:** [the documentation map](docs/README.md) lists every guide by what it is for. The ones most reached for: the [standard library reference](docs/stdlib-reference.md), the [HTTP server](docs/http-server.md), [C interop](docs/c-interop.md), [memory management](docs/memory-management.md), [testing](docs/testing.md) and the [containment sandbox](docs/containment-sandbox.md).
 
 ## Development
 
-### Running Tests
-
-```bash
-# Full CI suite (11 steps; the compiler is built with -Werror), on your current platform
-make ci
-
-# Unit tests only (runtime C test suite)
-make test
-
-# Integration + regression .ae tests
-make test-ae
-
-# Everything (unit + .ae)
-make test-all
-
-# Build and run every example, checking what it prints
-make examples
-
-# Full CI + Valgrind + ASan in Docker (Linux)
-make docker-ci
-```
-
-### Cross-Platform Testing
-
-**CI runs on every pull request on:** Linux (GCC, Clang, and a hardened GCC build), macOS (ARM64 and x86_64), Windows (MinGW/MSYS2, including the ownership grid), FreeBSD (a native build with the unit tests), and cross-compiles for FreeBSD and Android.
-
-```bash
-# Cooperative scheduler (no Docker needed)
-make ci-coop
-
-# Windows cross-compile syntax check (requires mingw-w64 or Docker)
-make ci-windows              # needs: brew install mingw-w64
-make docker-ci-windows       # or use Docker
-
-# WebAssembly (requires Docker with Emscripten)
-make docker-ci-wasm
-
-# ARM embedded syntax check (requires Docker with arm-none-eabi-gcc)
-make docker-ci-embedded
-
-# All portability checks (coop + WASM + embedded)
-make ci-portability
-```
-
-**`make ci` tests your current OS only.** macOS cannot be virtualized on Linux or Windows, and a Windows build and run needs MSYS2, so the other platforms are covered by GitHub Actions on every pull request. The Docker targets (`docker-ci-windows`, `docker-ci-wasm`, `docker-ci-embedded`) check cross-compilation from any host.
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the full pre-PR checklist.
-
-### Running Benchmarks
-
-```bash
-# Run cross-language benchmark suite with interactive UI
-make benchmark
-# Open http://localhost:8080 to view results
-
-```
-
-The benchmark runner is written in Aether (`run_benchmarks.ae`), dogfooding the stdlib. It compiles and runs all 11 languages, parses output, and writes JSON results.
+[CONTRIBUTING.md](CONTRIBUTING.md#your-first-contribution) has the build, the tests, the checks CI runs and what each platform needs; `make help` lists every target. `make benchmark` runs the [cross-language benchmarks](benchmarks/cross-language/README.md) and serves their results at http://localhost:8080.
 
 ## Sibling Projects
 
@@ -516,16 +281,34 @@ line, so they're useful references for downstream integration shapes.
 
 ## Status
 
-Aether is under active development. The compiler, runtime, and standard library are functional and tested.
+Aether is before 1.0. Real programs are built in it every day:
+
+- the sibling repositories above;
+- ports of C and Go programs: [MicroQuickJS](https://github.com/aether-lang-dev/mquickjs-ae), [zsync](https://github.com/aether-lang-dev/zsync-port) and Subversion;
+- a [3D engine and scene editor](https://github.com/aether-lang-dev/ae3d).
+
+What that means for you:
+
+- **Releases.** Every merge to `main` that passes CI becomes a release (`0.x.0`), usually one to four a day. Each release lists its changes in [CHANGELOG.md](CHANGELOG.md), and `ae install <version>` pins one.
+- **What can change.** The language can still change before 1.0. A change that makes the compiler refuse a program it used to accept says so in the changelog, and its error message names the form to write instead. Each `aether_<name>` export of an `--emit=lib` library keeps its name across releases.
+- **What CI holds on every pull request:**
+  - builds on Linux (GCC, Clang, and a hardened build), macOS (ARM64 and x86_64), Windows and FreeBSD;
+  - the whole test suite, and every example and documentation program;
+  - the ownership grid, which catches leaks and double frees for every kind of value;
+  - AddressSanitizer, Valgrind and UBSan over the C unit tests;
+  - when the change reaches the code they check: AddressSanitizer and UBSan over the `.ae` programs (ASan leaves out a listed few that its own instrumentation would defeat, each with its reason), ThreadSanitizer and the fuzzers.
+- **Where the work is.** [Issues](https://github.com/aether-lang-dev/aether/issues) is the roadmap. Each change is a pull request that closes its issues, with a test that failed before it.
 
 ## Contributing
 
-Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+New contributors are welcome, and the way in is written down:
 
-**Areas of interest:**
-- Runtime optimizations
-- Standard library expansion
-- Documentation and examples
+- [CONTRIBUTING.md](CONTRIBUTING.md#your-first-contribution) goes from a fresh clone to an opened pull request in seven steps, and says how changes are judged here.
+- [`good first issue`](https://github.com/aether-lang-dev/aether/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) lists tasks that need no deep knowledge of the compiler, each with the files to read and how to test it.
+- [Discussions](https://github.com/aether-lang-dev/aether/discussions) is the place for questions, ideas and what you built.
+- [docs/architecture.md](docs/architecture.md) explains how the compiler and runtime fit together.
+
+The areas with the most to do are the standard library, the tools (`ae`, the language server, the formatter), the documentation and examples, and the runtime's performance.
 
 ## Supporting Aether
 

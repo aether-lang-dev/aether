@@ -1088,6 +1088,7 @@ ASTNode* create_ast_node(ASTNodeType type, const char* value, int line, int colu
     node->annotation = NULL;
     node->is_imported = 0;
     node->is_inline = 0;
+    node->no_static = 0;
     node->bit_width = 0;
     node->bit_lo = 0;
     node->bit_hi = 0;
@@ -1159,6 +1160,7 @@ ASTNode* clone_ast_node(ASTNode* node) {
     clone->annotation = node->annotation ? strdup(node->annotation) : NULL;
     clone->is_imported = node->is_imported;
     clone->is_inline = node->is_inline;
+    clone->no_static = node->no_static;
     clone->bit_width = node->bit_width;
     clone->bit_lo = node->bit_lo;
     clone->bit_hi = node->bit_hi;
@@ -1252,6 +1254,20 @@ const char* ast_source_name(const ASTNode* def, char* buf, size_t cap) {
     if (strncmp(name, ns, n) != 0 || name[n] != '_' || !name[n + 1]) return name;
     snprintf(buf, cap, "%s.%s", ns, name + n + 1);
     return buf;
+}
+
+int ast_const_written_as_value(const ASTNode* cd) {
+    if (!cd || cd->type != AST_CONST_DECLARATION || !cd->value || cd->child_count == 0) return 0;
+    if (cd->annotation && (strcmp(cd->annotation, "array_const") == 0 ||
+                           strcmp(cd->annotation, "global_var") == 0 ||
+                           strcmp(cd->annotation, "c_import_const") == 0))
+        return 0;
+    if (cd->node_type && (cd->node_type->kind == TYPE_FUNCTION ||
+                          cd->node_type->kind == TYPE_OPTIONAL ||
+                          cd->node_type->kind == TYPE_STRUCT ||
+                          cd->node_type->kind == TYPE_ARRAY))
+        return 0;
+    return 1;
 }
 
 int ast_is_trailing_block(const ASTNode* n) {

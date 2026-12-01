@@ -594,11 +594,19 @@ main() {
 
 All numeric literal formats work with bitwise operators and in any expression context.
 
+A `.` after a number's digits is its decimal point when a digit follows it,
+or a letter that goes on with the number: an exponent (`1.e5`) or a duration
+unit (`5.s`, `2.ms`). Before any other letter it is a method call on the
+number: `5.helper()` is `helper(5)`, as `(5).helper()` is, in an expression
+and inside an interpolation alike (#3905).
+
 ### String Literals
 
 A string literal is double-quoted. Its escapes are decoded once, in a plain literal and in the text of an interpolated one alike: `\n`, `\t`, `\r`, `\\`, `\"`, `\xN` / `\xNN` (one or two hex digits), `\N` to `\NNN` (octal), and any other `\c` is the character `c`.
 
 Every literal is emitted as a static, pinned `AetherString` that carries its length: its count never changes, it is never freed, `string.free` on it is a no-op, and taking it (a store, an argument, a return) is the literal itself, with no count operation. A literal may hold a NUL byte (`"a\0b"`, `"a\x00b"`, `"a\0b ${n}"`), and it keeps every byte: `string.length("a\0b")` is 3, `==` compares all of its bytes, and it is a whole key in a map or set, a whole value for `std.json` and `std.fs`, and a whole operand of `string.concat`, in a `match` arm and in a function-clause pattern, as a string built at run time is.
+
+A `${...}` in a string literal holds one expression; anything after it inside the braces is a compile error that names it (`"${a b}"` is refused at `b`, #3905).
 
 One boundary keeps the C view: a C extern whose parameter is `string` receives the literal's bytes up to the first NUL, since that is all a `const char*` can carry; a parameter declared `@aether string` receives the whole string. `print` and `println` write all of the literal's bytes.
 
@@ -2220,6 +2228,8 @@ The error convention: empty string `""` means no error, non-empty string is the 
 
 Tuple destructuring creates typed local variables. The compiler generates C structs for each unique tuple type (`_tuple_int_string`, etc.).
 
+A tuple value goes only where its own tuple type goes, at every place a tuple goes (an argument, a binding, a re-bind, a store, a return, a struct or message field, an array literal's element, a `??` default; into an optional of one as into the tuple): C holds it as the struct of its parts' types and converts no struct into another, so a `(int, int)` value where a `(long, int)` goes is a compile error, which names the form that goes: destructure it and build the other, `a, b = v` then `(a, b)` (#3907). A tuple literal is built as the slot's tuple wherever it stands, each part going in as C initializes a part of that type (a number into a number, a value wrapped into an optional, a variant into its sum, `null` into a pointer, string or closure part), so `let t: (long, int) = (1, 2)` and `take((1, 2))` with `take(t: (long, int))` compile.
+
 A slot is a name, `_` (the value is dropped), an element or a field (#3167): `names[0], _ = pair()`, `p.name, p.n = pair()`, `last, counts[1] = pair()`. An element or a field takes its value as `place = value` stores it, ownership included, and the names among the slots bind as they would in a destructure of names only. An element's index is evaluated first, left to right and before the value, as in Go: `xs[i], i = pair()` stores into the element `i` named before the statement (#3208).
 
 #### Explicit tuple return type
@@ -2993,7 +3003,11 @@ Because an enum is integer-backed, its members interconvert with integer scalars
 (`x: int = Errno.Perm` gives `13`; `code == Errno.NotFound` compares as ints),
 `byte` included, which is C's `uint8_t` as `uint8` is: an enum coded as a byte
 on the wire is bound, passed and returned as a byte and back. Two **different**
-enums are never compatible with each other.
+enums are never compatible with each other, at an argument (an extern's
+included, into an optional of one too) as at a binding, a field and a
+return: a `Color` where a `Suit` goes is a compile error, never the `Suit` of
+the same number (#3906). Map one to the other with a `match`, or go through
+the number, `(c as int) as Suit`.
 
 Where the expected type is already a known enum, a member may be written **bare**,
 without the enum prefix. This applies to a function argument, a typed
@@ -3104,7 +3118,16 @@ perms_store(a as uint64)                  // the set's word
 let again = (a as uint64) as bit_set[Perm]  // the same set
 ```
 
-Members must have values in `0..63` (the width of the backing word). `card`
+The word crosses to and from every integer type, `byte` included, as C
+converts a `uint64`: a narrower type keeps the low bits (`s as byte` is the
+members of value 0 to 7). `as` takes a bit set to no bit set over another
+enum (`s as bit_set[Dir]` is a compile error, as a binding is); going
+through the word, `(s as uint64) as bit_set[Dir]`, is the explicit way
+(#3909).
+
+Members must have values in `0..63` (the width of the backing word): a
+`bit_set[E]` whose enum has a member outside it is a compile error where the
+type is named, naming the member and its value (#3909). `card`
 is not reserved: it is a builtin function, as `free` is, and a `card` in scope (a
 function of the program's or a module's own, one imported by name, a parameter, a
 local) shadows it by the rules any name follows. A call `card(...)` is the bit set
@@ -3158,7 +3181,11 @@ The rules, each of which exists to keep the layout exact:
 - **A bitstruct is nominal.** It never implicitly converts to or from its backing
   integer, and two bitstructs over the same backing type are still different
   types. Crossing the boundary is an explicit `as` in either direction, a
-  bitstruct is a packed layout, not a number you do arithmetic on.
+  bitstruct is a packed layout, not a number you do arithmetic on. The word
+  crosses to and from every integer type, `byte` included, as a bit set's
+  does; `as` takes a bitstruct to no other bitstruct (`f as G` is a compile
+  error), and reading one layout as another goes through the word on
+  purpose, `(f as uint8_t) as G` (#3909).
 
 ### Bit layout and byte order are separate concerns
 
@@ -4784,7 +4811,7 @@ reduce(f: fn(int, int) -> int, x: int, y: int) -> int {
 
 Pass an Aether function's address with the `as fn(...)` cast, `walk(my_handler as fn(ptr, ptr) -> void, p, q)` or a C function pointer obtained from an extern. A `string` argument reaches the callee as its bytes: the call wraps it in `aether_string_data(arg)`, as a call to an extern does, so a heap string (interpolated, concatenated) arrives as its characters and not as its `AetherString` header. This holds for every typed-pointer call: a `fn(...)` parameter, a cast local (`f = p as fn(uint32, string) -> int; f(7, name)`) and a function-pointer struct field. A closure cannot go there (it carries an environment, and a C function pointer has none), and the compiler says so at the call (`a closure cannot be passed as a typed function pointer`); a callback that may be a closure takes a bare `fn` parameter and is invoked with `call(cb, …)`, or, when it keeps a `ptr` it is given, a [closure type that says so](#closure-types-that-say-what-they-keep-fnkeep-ptr-float). This is the parameter form of the same typed-fn-pointer machinery used by `as fn(...)` locals and function-pointer struct fields; the prototype matches the C signature exactly (needed for callback APIs like `qsort`, `dictScan`, signal handlers, libcurl/sqlite hooks).
 
-A named Aether function bound to a typed function pointer is its address there too, without the cast: an argument to such a parameter, a struct or message field of that type, a `let` local of it, a module-level `var` (its initializer, and an assignment to it in a function body) or `const` (`const CB: fn(int) -> string = label`, called `CB(1)`), an element of an array literal going into an array of that type (`let ops: Op[2] = [twice, half]`, a field, an argument, a result), and a function's result, or a part of a tuple result of that type. The signature is checked: the parameter types must match, and so must the result, where `fn(ptr, int)` and `fn(ptr, int) -> void` are the same type.
+A named Aether function bound to a typed function pointer is its address there too, without the cast: an argument to such a parameter, a struct or message field of that type, a `let` local of it, a module-level `var` (its initializer, and an assignment to it in a function body) or `const` (`const CB: fn(int) -> string = label`, called `CB(1)`), an element of an array literal going into an array of that type (`let ops: Op[2] = [twice, half]`, a field, an argument, a result), and a function's result, or a part of a tuple result of that type. The signature is checked, by one rule at every one of those places: as many parameters, each of the slot's type (a `long` is no `int`), or a typed pointer (`*Node`) where the slot's parameter is `ptr`, since a call through the slot passes a `void*` C converts to any object pointer (a comparator over `*Node` goes where a `fn(ptr, ptr) -> int` goes, at every one of those places; not the reverse, a `ptr` parameter where the slot passes a `*Node`), and the same result, or a typed pointer where the slot's result is `ptr` (`pick(a: *Node) -> *Node` goes where a `fn(ptr) -> ptr` goes; not a `ptr` result where the slot returns `*Node`). A function is judged so wherever it goes, before anything else: its name is not a value of its result type, so a function returning `ptr` never goes where a `fn(int) -> int` goes, as a `ptr` value would. For the result, `fn(ptr, int)` and `fn(ptr, int) -> void` are the same type; a result not inferred yet is not judged, and a parameter left to inference takes the slot's type there, as a call's argument gives one, so a function only ever passed as a value (`inc(v) -> int` given to a `fn(long) -> int`) has the parameter the slot calls it with. An optional slot (`fn(int)?`) takes the function as the pointer it holds: `let cb: fn(int)? = bump`, a re-bind of such a local, a field, a store and `return bump` from a `-> fn(int)?` function take what an argument of that type takes (#3910).
 
 A closure cannot be stored in any of those slots, as it cannot be passed to the parameter: a closure literal, or a local bound to one, given to a struct field, an array element, a local, a module-level `var` or a function result of a typed function pointer type is a type error naming the field or variable. Store a named function there, or declare the slot a bare `fn` and call it with `call(...)`.
 

@@ -12969,12 +12969,16 @@ static int cmd_init(int argc, char** argv) {
     printf("Creating new Aether project '%s'...\n\n", name);
     mkdirs(name);
 
+    /* Each file opened "wb": its lines end in LF on every platform, as
+     * the formatter writes them. In text mode Windows wrote CRLF, and `ae
+     * fmt --check` refused the starter src/main.ae ae init had just made
+     * (tests/integration/ae_init_starter). */
     char path[1024];
     FILE* f;
 
     // aether.toml
     snprintf(path, sizeof(path), "%s/aether.toml", name);
-    f = fopen(path, "w");
+    f = fopen(path, "wb");
     if (!f) { fprintf(stderr, "Error: Could not create %s\n", path); return 1; }
     fprintf(f, "[package]\n");
     fprintf(f, "name = \"%s\"\n", name);
@@ -13004,10 +13008,10 @@ static int cmd_init(int argc, char** argv) {
     snprintf(path, sizeof(path), "%s/src", name);
     mkdirs(path);
     snprintf(path, sizeof(path), "%s/src/main.ae", name);
-    f = fopen(path, "w");
+    f = fopen(path, "wb");
     if (f) {
         fprintf(f, "main() {\n");
-        fprintf(f, "    print(\"Hello from %s!\\n\");\n", name);
+        fprintf(f, "    println(\"Hello from %s!\")\n", name);
         fprintf(f, "}\n");
         fclose(f);
     }
@@ -13018,7 +13022,7 @@ static int cmd_init(int argc, char** argv) {
 
     // README.md
     snprintf(path, sizeof(path), "%s/README.md", name);
-    f = fopen(path, "w");
+    f = fopen(path, "wb");
     if (f) {
         fprintf(f, "# %s\n\nAn Aether project.\n\n", name);
         fprintf(f, "## Quick Start\n\n```bash\nae run\n```\n\n");
@@ -13029,7 +13033,7 @@ static int cmd_init(int argc, char** argv) {
 
     // .gitignore
     snprintf(path, sizeof(path), "%s/.gitignore", name);
-    f = fopen(path, "w");
+    f = fopen(path, "wb");
     if (f) {
         fprintf(f, "target/\nbuild/\n*.o\naether.lock\n");
         fclose(f);

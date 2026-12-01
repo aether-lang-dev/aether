@@ -1,0 +1,21 @@
+// kit.text: a second package module. BASE is named only by DERIVED's
+// initializer, and DERIVED by the entry's probe, so DERIVED gets a static
+// and BASE, written there as its value, none. EVENT_END is named by
+// nothing either: a parameter `END` spells a tail of it and a string holds
+// its name, and neither is a use (#3892).
+const BASE = 10
+const DERIVED = BASE + 1
+const GREETING = "hello"
+const EVENT_END = 4
+
+greet() -> string {
+    return GREETING
+}
+
+last(END: int) -> int {
+    return END
+}
+
+event_name() -> string {
+    return "EVENT_END"
+}

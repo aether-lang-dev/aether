@@ -1,0 +1,52 @@
+// Regression: #3907. A tuple value goes only where its own tuple type goes:
+// C holds a tuple as the struct of its parts' types and converts no struct
+// into another (tests/integration/tuple_width_reject). A tuple literal is
+// built as the slot's struct, each part converted as C converts a number,
+// wherever the tuple goes: a typed binding, its optional, a re-bind, a
+// struct literal's field, a store into a field, a return, an optional
+// result, an argument and a `??` default, all `(1, 2)` into `(long, int)`.
+// Before the fix the binding, the field, the store, the re-bind and the
+// default reached C ("invalid initializer") and the argument was refused. A
+// value of the same type, and one rebuilt from its parts, go as they did.
+struct W { t: (long, int) }
+
+two() -> (int, int) { return (1, 2) }
+wide() -> (long, int) { return (3, 4) }
+maybe_wide() -> (long, int)? { return (5, 6) }
+sum_wide(t: (long, int)) -> long {
+    a, b = t
+    return a + b
+}
+rebuilt() -> (long, int) {
+    a, b = two()
+    return (a, b)
+}
+
+check(ok: bool, lbl: string) -> int {
+    if !ok { println("FAIL ${lbl}"); return 1 }
+    return 0
+}
+
+main() {
+    var fails = 0
+    let t: (long, int) = (1, 2)
+    fails = fails + check(sum_wide(t) == 3, "a literal into a typed binding")
+    let o: (long, int)? = (2, 3)
+    fails = fails + check(sum_wide(o ?? (0, 0)) == 5, "a literal into an optional binding")
+    var r: (long, int) = (5, 6)
+    r = (7, 8)
+    fails = fails + check(sum_wide(r) == 15, "a literal re-bound")
+    var w = W { t: (9, 10) }
+    fails = fails + check(sum_wide(w.t) == 19, "a literal into a struct literal's field")
+    w.t = (11, 12)
+    fails = fails + check(sum_wide(w.t) == 23, "a literal stored into a field")
+    fails = fails + check(sum_wide(wide()) == 7, "a literal returned")
+    fails = fails + check(sum_wide(maybe_wide() ?? (0, 0)) == 11, "a literal into an optional result")
+    fails = fails + check(sum_wide((20, 22)) == 42, "a literal as an argument")
+    let same: (int, int) = two()
+    a, b = same
+    fails = fails + check(a + b == 3, "a value into its own tuple type")
+    fails = fails + check(sum_wide(rebuilt()) == 3, "a value rebuilt from its parts")
+    if fails > 0 { exit(1) }
+    println("tuple literals into wider slots ok")
+}

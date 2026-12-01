@@ -1,0 +1,25 @@
+// A function returning `ptr` where a function type returns `*Node`: the
+// caller through the slot reads a `*Node`, and the function returns any
+// pointer, so it is another signature (a `*Node` result goes where the
+// slot returns `ptr`, not the reverse). Refused at an argument, a `let`, a
+// result, a struct literal's field and a store, naming both signatures.
+struct Node { v: int }
+struct Ops { pick: fn(*Node) -> *Node }
+
+raw_pick(a: *Node) -> ptr { return a }
+good(a: *Node) -> *Node { return a }
+apply(f: fn(*Node) -> *Node, n: *Node) -> int { return f(n).v }
+
+at_argument(n: *Node) -> int { return apply(raw_pick, n) }
+at_let() { let l: fn(*Node) -> *Node = raw_pick }
+at_result() -> fn(*Node) -> *Node { return raw_pick }
+at_field() { o = Ops { pick: raw_pick } }
+at_store() {
+    var s = Ops { pick: good }
+    s.pick = raw_pick
+}
+
+main() {
+    n = Node { v: 5 }
+    println(at_argument(&n))
+}

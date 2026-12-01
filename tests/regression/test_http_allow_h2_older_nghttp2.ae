@@ -1,0 +1,33 @@
+// Regression: #3750. Against a libnghttp2 older than 1.61.0, HTTP/2 is off
+// by default (its sessions would go without the flood limits the library
+// lacks), and a server opts in with http.server_allow_h2_older_nghttp2,
+// for a distribution library that carries the CVE fixes backported. The
+// calls as a program makes them, on whatever libnghttp2 this build has:
+// - with one (of any version), the opt-in answers "" and server_set_h2
+//   then turns HTTP/2 on;
+// - without one, the opt-in and server_set_h2 both answer that HTTP/2 is
+//   unavailable.
+// The versions themselves are tests/integration/h2_nghttp2_version_gate's.
+import std.http
+
+check(ok: bool, lbl: string) -> int {
+    if !ok { println("FAIL ${lbl}"); return 1 }
+    return 0
+}
+
+main() {
+    var fails = 0
+    server = http.server_create(0)
+    allow = http.server_allow_h2_older_nghttp2(server)
+    set = http.server_set_h2(server, 0)
+    if allow == "" {
+        fails = fails + check(set == "", "server_set_h2 after the opt-in: ${set}")
+    } else {
+        unavailable = "HTTP/2 unavailable: built without libnghttp2"
+        fails = fails + check(allow == unavailable, "the opt-in without libnghttp2: ${allow}")
+        fails = fails + check(set == unavailable, "server_set_h2 without libnghttp2: ${set}")
+    }
+    http.server_free(server)
+    if fails > 0 { exit(1) }
+    println("h2 opt-in for an older libnghttp2 ok")
+}

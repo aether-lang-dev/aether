@@ -1,0 +1,4 @@
+// A module function taking the module's own enum (#3906).
+enum Shade { Light, Dark }
+
+shade_code(s: Shade) -> int { return s as int }

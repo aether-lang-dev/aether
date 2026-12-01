@@ -1,0 +1,39 @@
+// Regression: #3906. Two enums are nominal at an argument: a value of one
+// enum where another goes is refused (tests/integration/enum_argument_reject),
+// as at a binding, a field and a return. What keeps compiling and running:
+// an enum into its own type, plain, into an optional and as a method call, an
+// int literal into an enum, an enum into an `int`, `none` into an optional
+// enum, and the conversion through the number, `(c as int) as Suit`.
+enum Color { Red, Green, Blue }
+enum Suit { Hearts, Spades }
+
+suit_code(s: Suit) -> int {
+    match s {
+        Hearts -> { return 1 }
+        Spades -> { return 2 }
+    }
+}
+maybe_code(s: Suit?) -> int { return (s ?? Suit.Hearts) as int }
+as_int(n: int) -> int { return n }
+pick() -> Suit { return Suit.Spades }
+
+check(ok: bool, lbl: string) -> int {
+    if !ok { println("FAIL ${lbl}"); return 1 }
+    return 0
+}
+
+main() {
+    var fails = 0
+    s = Suit.Spades
+    fails = fails + check(suit_code(s) == 2, "the same enum")
+    fails = fails + check(s.suit_code() == 2, "the same enum as a method call")
+    fails = fails + check(pick().suit_code() == 2, "a call's result as a method call")
+    fails = fails + check(maybe_code(Suit.Spades) == 1, "the same enum into its optional")
+    fails = fails + check(maybe_code(none) == 0, "none into an optional enum")
+    fails = fails + check(suit_code(1) == 2, "an int literal into an enum")
+    fails = fails + check(as_int(Color.Blue) == 2, "an enum into an int")
+    c = Color.Green
+    fails = fails + check(suit_code((c as int) as Suit) == 2, "through the number")
+    if fails > 0 { exit(1) }
+    println("enum arguments ok")
+}

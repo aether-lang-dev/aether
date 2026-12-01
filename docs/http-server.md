@@ -226,13 +226,33 @@ the way a run of HTTP/1.1 requests is (#3738):
 nghttp2's own protections (against `SETTINGS` and `PING` ack floods, rapid
 reset and `CONTINUATION` floods) are set explicitly when the session is
 made, at nghttp2's defaults, so they do not depend on a library version's
-choice. Two of them live in libnghttp2 itself: the rapid reset fix
-(CVE-2023-44487) is in 1.57.0 and the `CONTINUATION` flood fix
-(CVE-2024-28182) in 1.61.0. A build against an older libnghttp2 succeeds
-with a warning rather than failing, since distributions backport both
-fixes under the old version number (Ubuntu 24.04's 1.59.0 carries them).
-If the warning appears, check that your libnghttp2 has both fixes, or
-upgrade it, before serving HTTP/2 to untrusted clients.
+choice. The options themselves came with libnghttp2 releases: the ack
+limits with 1.40.0, the rapid reset limit (CVE-2023-44487) with 1.60.0 and
+the `CONTINUATION` limit (CVE-2024-28182) with 1.61.0. A session sets each
+limit its libnghttp2 has, so against an older one it goes without the rest,
+and HTTP/2 is off there by default (#3750): the build succeeds with a
+warning, HTTP/1.1 keeps working, and `http.server_set_h2` refuses with
+`"HTTP/2 off: built against libnghttp2 1.59.0, older than 1.61.0, ..."`,
+naming the version found, the one needed and the call that opts in.
+
+The version is all the build can see, and distributions backport the CVE
+fixes into older versions (Ubuntu 24.04's 1.59.0, 22.04's 1.43.0): the
+library then defends itself without the options. For such a library, opt
+in per server, before `server_set_h2`:
+
+```aether,fragment
+err = http.server_allow_h2_older_nghttp2(server)  // the distribution's libnghttp2 has the fixes
+err2 = http.server_set_h2(server, 0)
+```
+
+What it costs: the server serves HTTP/2 with the limits that library has
+and without the others. Below 1.61.0 it sets no `CONTINUATION` limit
+(CVE-2024-28182), below 1.60.0 no rapid reset limit (CVE-2023-44487), and
+below 1.40.0 no SETTINGS or PING ack limit, so those floods are bounded only by the library's own fixes; check that
+your distribution's package carries them before serving untrusted clients.
+From 1.61.0 the call changes nothing. Without libnghttp2 it returns
+`"HTTP/2 unavailable: built without libnghttp2"`. Installing libnghttp2
+1.61.0 or newer and rebuilding needs no opt-in.
 
 ### Per-stream concurrent dispatch
 
@@ -332,8 +352,10 @@ curl --http2 https://localhost:443/        # ALPN-negotiated
 negotiated.
 
 **When libnghttp2 isn't linked**, `http.server_set_h2` returns
-`"HTTP/2 unavailable: built without libnghttp2"`. The HTTP/1.1
-path keeps working unchanged. Build-time detection is automatic
+`"HTTP/2 unavailable: built without libnghttp2"` (and, against a
+libnghttp2 older than 1.61.0, a refusal naming its version and
+`http.server_allow_h2_older_nghttp2`, above). The
+HTTP/1.1 path keeps working unchanged. Build-time detection is automatic
 via `pkg-config libnghttp2`; install the package to opt in:
 
 | OS | Package |
@@ -421,6 +443,11 @@ specifically for WS/SSE alongside the h2 traffic.
 - *"HTTP/2 unavailable: built without libnghttp2"*, install
   `libnghttp2-dev` (or distro equivalent) and rebuild. Auto-
   detected via `pkg-config libnghttp2`.
+- *"HTTP/2 off: built against libnghttp2 1.59.0, older than 1.61.0
+  ..."*, the libnghttp2 found lacks a flood limit the server sets (see
+  above): install 1.61.0 or newer and rebuild, or, for a distribution
+  library with the CVE fixes backported, call
+  `http.server_allow_h2_older_nghttp2(server)` before `server_set_h2`.
 - *Curl reports `http_version=1.1` even though h2 is enabled*
   the client either isn't asking for h2 (`curl --http2` or
   `--http2-prior-knowledge`) or is using TLS without ALPN

@@ -16,6 +16,7 @@
 #include "../analysis/actor_reply.h"
 #include "../analysis/sandbox_trust.h"
 #include "../analysis/hoist.h"
+#include "optimizer.h"   /* optimize_constant_folding: a catalog constant's value */
 #include "../../runtime/aether_abi.h"   /* #2957: the runtime ABI the C it writes is for */
 #include "../../include/libaether.h"   /* #2957: AETHER_HOST_ABI */
 
@@ -4462,6 +4463,62 @@ static const char* lib_const_type_string(Type* t) {
  * scalar/string literal, 0 otherwise (caller skips the const). Only a bare
  * `AST_LITERAL` is rendered — a const whose RHS is an expression (`A + 1`,
  * a call) is conservatively skipped rather than mis-rendered. */
+/* The program's file-scope constant named `name` (not a module `var`, a C
+ * header's or a function's), or NULL. */
+static ASTNode* lib_const_named(ASTNode* program, const char* name) {
+    for (int i = 0; program && name && i < program->child_count; i++) {
+        ASTNode* cd = program->children[i];
+        if (cd && cd->type == AST_EXPORT_STATEMENT && cd->child_count > 0) cd = cd->children[0];
+        if (!cd || cd->type != AST_CONST_DECLARATION || !cd->value || cd->child_count == 0 ||
+            strcmp(cd->value, name) != 0)
+            continue;
+        if (cd->annotation && (strcmp(cd->annotation, "global_var") == 0 ||
+                               strcmp(cd->annotation, "c_import_const") == 0 ||
+                               strcmp(cd->annotation, "array_const") == 0))
+            return NULL;
+        return cd;
+    }
+    return NULL;
+}
+
+/* A copy of the initializer `e` with each constant it names replaced by a
+ * copy of that constant's own initializer, at any depth (a cycle or past 32
+ * levels is left named). */
+static ASTNode* lib_const_inlined(ASTNode* e, ASTNode* program, int depth) {
+    if (!e) return NULL;
+    if (e->type == AST_IDENTIFIER && depth < 32) {
+        ASTNode* cd = lib_const_named(program, e->value);
+        if (cd && cd->children[0] != e) return lib_const_inlined(cd->children[0], program, depth + 1);
+    }
+    ASTNode* c = clone_ast_node(e);
+    for (int i = 0; i < c->child_count; i++) {
+        ASTNode* inner = lib_const_inlined(e->children[i], program, depth);
+        free_ast_node(c->children[i]);
+        c->children[i] = inner;
+    }
+    return c;
+}
+
+/* #3892's review: a constant's catalog value is its initializer as a
+ * literal. One written as an expression over other constants (`const
+ * DERIVED = BASE + 1`) was not a literal there, and the catalog recorded
+ * "": the optimizer folds arithmetic on literals, and BASE is a name. Its
+ * value is the same fold over the constants it names, each replaced by its
+ * own initializer: optimize_constant_folding, which computes in the kind the
+ * generated C computes in (an `int` wraps at 32 bits). What it does not
+ * fold to a literal (an operator it leaves to the C compiler, a duration)
+ * stays "", as docs/emit-lib.md says. */
+static int emit_lib_const_value_literal(FILE* out, ASTNode* val, Type* t);
+
+static int emit_lib_const_value(FILE* out, ASTNode* program, ASTNode* val, Type* t) {
+    if (!val || !t) return 0;
+    if (val->type == AST_LITERAL) return emit_lib_const_value_literal(out, val, t);
+    ASTNode* folded = optimize_constant_folding(lib_const_inlined(val, program, 0));
+    int ok = folded && folded->type == AST_LITERAL && emit_lib_const_value_literal(out, folded, t);
+    free_ast_node(folded);
+    return ok;
+}
+
 static int emit_lib_const_value_literal(FILE* out, ASTNode* val, Type* t) {
     if (!val || val->type != AST_LITERAL || !val->value || !t) return 0;
     if (t->kind == TYPE_STRING) {
@@ -5157,9 +5214,10 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
             fprintf(gen->output, ", ");
             emit_lib_metadata_c_string_literal(gen->output, const_type[i]);
             fprintf(gen->output, ", ");
-            if (!emit_lib_const_value_literal(gen->output, cd->children[0], cd->node_type)) {
-                /* Shouldn't happen — we gated on a renderable type above —
-                 * but never emit a malformed record: fall back to "". */
+            if (!emit_lib_const_value(gen->output, program, cd->children[0], cd->node_type)) {
+                /* The type is one a record renders (gated above), but the
+                 * initializer folds to no literal (emit_lib_const_value):
+                 * never a malformed record, the value is "". */
                 fputs("\"\"", gen->output);
             }
             fprintf(gen->output, " },\n");
@@ -8242,14 +8300,9 @@ ASTNode* file_scope_value_const(ASTNode* program, const char* name) {
         if (cd && cd->type == AST_EXPORT_STATEMENT && cd->child_count > 0) cd = cd->children[0];
         if (!cd || cd->type != AST_CONST_DECLARATION || !cd->value || cd->child_count == 0 ||
             strcmp(cd->value, name) != 0) continue;
-        if (cd->annotation && (strcmp(cd->annotation, "array_const") == 0 ||
-                               strcmp(cd->annotation, "global_var") == 0 ||
-                               strcmp(cd->annotation, "c_import_const") == 0)) return NULL;
-        if (fn_const_decl(cd)) return NULL;
-        if (cd->node_type && (cd->node_type->kind == TYPE_OPTIONAL ||
-                              cd->node_type->kind == TYPE_STRUCT ||
-                              cd->node_type->kind == TYPE_ARRAY)) return NULL;
-        return cd;
+        /* One rule with the sweep that leaves such a constant without a
+         * static when only initializers name it (#3892). */
+        return ast_const_written_as_value(cd) ? cd : NULL;
     }
     return NULL;
 }
@@ -8318,7 +8371,7 @@ static void emit_module_global_vars_inner(CodeGenerator* gen, ASTNode* program) 
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* cd = program->children[i];
         if (!cd || cd->type != AST_CONST_DECLARATION || !cd->value ||
-            cd->child_count == 0) continue;
+            cd->child_count == 0 || cd->no_static) continue;
         int is_var = cd->annotation && strcmp(cd->annotation, "global_var") == 0;
         if (!is_var && !fn_const_decl(cd)) continue;
         codegen_note_diag_pos(cd);
@@ -11675,7 +11728,10 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* cd = program->children[i];
         if (cd && cd->type == AST_CONST_DECLARATION &&
-            cd->value && cd->child_count > 0) {
+            cd->value && cd->child_count > 0 && !cd->no_static) {
+            /* A no_static constant (#3892) is one the C never names: a
+             * package library's its catalog records, or one only
+             * initializers name, which are written as its value. */
             codegen_note_diag_pos(cd);
             codegen_note_diag_func(NULL);
             if (cd->annotation && strcmp(cd->annotation, "array_const") == 0 &&

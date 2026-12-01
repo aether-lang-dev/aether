@@ -1,0 +1,23 @@
+// Into an optional slot, `fn(*Node)?`, a function over `ptr` is refused as
+// into the function type it holds: at an argument, a `let`, a result, a
+// struct literal's field and a store, naming both signatures.
+struct Node { v: int }
+struct Hooks { touch: fn(*Node)? }
+
+raw_touch(a: ptr) {}
+good(a: *Node) {}
+apply(f: fn(*Node)?, n: *Node) { if f != none { g = f!; g(n) } }
+
+at_argument(n: *Node) { apply(raw_touch, n) }
+at_let() { let l: fn(*Node)? = raw_touch }
+at_result() -> fn(*Node)? { return raw_touch }
+at_field() { h = Hooks { touch: raw_touch } }
+at_store() {
+    var s = Hooks { touch: good }
+    s.touch = raw_touch
+}
+
+main() {
+    n = Node { v: 5 }
+    at_argument(&n)
+}

@@ -1427,7 +1427,18 @@ static ASTNode* parse_interp_string_expr(const char* raw, int line, int column) 
             // Exclude trailing EOF from token count for sub-parser
             int n = sub_tokens[sub_count - 1]->type == TOKEN_EOF ? sub_count - 1 : sub_count;
             Parser* sub = create_parser(sub_tokens, n);
+            int errors_before = aether_error_count();
             ASTNode* expr_node = parse_expression(sub);
+            /* #3905: a `${...}` holds one expression. What follows it was
+             * dropped without a word: `"${a b}"` printed `a`. */
+            if (sub->current_token < n && aether_error_count() == errors_before) {
+                Token* extra = sub->tokens[sub->current_token];
+                char emsg[256];
+                snprintf(emsg, sizeof(emsg),
+                         "unexpected '%s' in an interpolation: `${...}` holds one expression",
+                         extra->value ? extra->value : "token");
+                parser_error_at(sub, extra, emsg);
+            }
             free_parser(sub);
             /* AST nodes copy a token's text (create_ast_node strdups it) and
              * keep no reference to the token itself, so these are ours to

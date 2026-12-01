@@ -1,0 +1,23 @@
+// #3909: `as` from a bit_set to a bit_set over another enum, and from one
+// bitstruct to another, compiled and read one type's word as the other's.
+// Each is another type, crossed only through the word.
+enum Suit { Hearts, Spades }
+enum Dir { N, E, S, W }
+
+bitstruct F: uint8_t {
+    a: bool 0
+    b: int 1..<8
+}
+bitstruct G: uint8_t {
+    c: int 0..<4
+    d: int 4..<8
+}
+
+main() {
+    s = bit_set[Suit] { Suit.Spades }
+    d = s as bit_set[Dir]
+    println("${card(d)}")
+    f = 5 as F
+    g = f as G
+    println("${g.c}")
+}

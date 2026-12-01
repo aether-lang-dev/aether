@@ -1,0 +1,14 @@
+// The package library's entry, as `ae build --emit=lib --package kit`
+// writes one: it imports each module of the package. Its own BASE, which
+// its probe names, is not either module's BASE (#3892's review). Its T2 is
+// written over kit.core's A1 through an alias, and its probe names
+// kit.text's DERIVED, which is written over kit.text's BASE: neither A1 nor
+// that BASE is named by the C, which writes each as its value there.
+import kit.core
+import kit.text
+import kit.core as kc
+
+const BASE = 100
+const T2 = kc.A1 * 2
+
+aether_kit_probe() -> int { return BASE + text.DERIVED + T2 }

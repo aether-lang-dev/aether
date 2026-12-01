@@ -33,6 +33,7 @@
  * (handle_h2_connection) is defined further down in this file under
  * the same #ifdef gate; forward-declare it here so the upgrade
  * path can hand the preloaded session over without ordering pain. */
+#include "../http/server/h2/aether_h2_gate.h"   /* the libnghttp2 floor and its opt-in (#3750) */
 #ifdef AETHER_HAS_NGHTTP2
 #include "../http/server/h2/aether_h2.h"
 typedef struct HttpConn HttpConn;
@@ -187,6 +188,9 @@ const char* http_server_set_tls_pem_raw(HttpServer* s, const char* c, const char
 }
 const char* http_server_set_h2_raw(HttpServer* s, int m) {
     (void)s; (void)m; return "HTTP/2 unavailable: networking not built in";
+}
+const char* http_server_allow_h2_older_nghttp2_raw(HttpServer* s) {
+    (void)s; return "HTTP/2 unavailable: networking not built in";
 }
 const char* http_server_set_multi_accept_raw(HttpServer* s, int on) {
     (void)s; (void)on; return "multi-accept unavailable: networking not built in";
@@ -3254,15 +3258,28 @@ const char* http_server_set_h2_raw(HttpServer* server,
     if (max_concurrent_streams < 0) {
         return "max_concurrent_streams must be >= 0";
     }
+    /* #3750: against a libnghttp2 older than 1.61.0, only once the server
+     * opted in (http_server_allow_h2_older_nghttp2_raw). */
+    const char* gate = aether_h2_gate_set(server->h2_allow_older_nghttp2);
+    if (gate[0]) return gate;
 #ifdef AETHER_HAS_NGHTTP2
     server->h2_enabled = 1;
     server->limits.h2_max_concurrent_streams = max_concurrent_streams > 0
         ? max_concurrent_streams : HTTP_H2_DEFAULT_MAX_CONCURRENT_STREAMS;
-    return "";
-#else
-    (void)max_concurrent_streams;
-    return "HTTP/2 unavailable: built without libnghttp2";
 #endif
+    return "";
+}
+
+/* #3750: serve HTTP/2 against a libnghttp2 older than 1.61.0, whose
+ * sessions go without the flood limits it lacks; for a distribution's
+ * library that carries the CVE fixes backported. Without libnghttp2, HTTP/2
+ * stays unavailable and this says so. */
+const char* http_server_allow_h2_older_nghttp2_raw(HttpServer* server) {
+    if (!server) return "server is null";
+    const char* gate = aether_h2_gate_allow_older();
+    if (gate[0]) return gate;
+    server->h2_allow_older_nghttp2 = 1;
+    return "";
 }
 
 const char* http_server_set_h2_concurrent_dispatch_raw(HttpServer* server,
@@ -3274,7 +3291,7 @@ const char* http_server_set_h2_concurrent_dispatch_raw(HttpServer* server,
     server->h2_dispatch_workers = worker_count;
     return "";
 #else
-    return "HTTP/2 unavailable: built without libnghttp2";
+    return AETHER_H2_UNAVAILABLE;
 #endif
 }
 

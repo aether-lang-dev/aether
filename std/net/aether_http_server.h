@@ -427,6 +427,10 @@ typedef struct HttpServer {
     // Off by default; enable via http_server_set_h2_raw().
     int h2_enabled;
 
+    // 1 once http_server_allow_h2_older_nghttp2_raw() opted in to HTTP/2
+    // against a libnghttp2 older than 1.61.0 (#3750, aether_h2_gate.h).
+    int h2_allow_older_nghttp2;
+
     // Per-stream concurrent dispatch worker count. When > 0, the
     // stream-level dispatch runs on the shared std.worker pool,
     // sized to this many threads (aether_worker_pool_configure).
@@ -782,9 +786,21 @@ const char* http_server_set_tls_backend_raw(HttpServer* server, const char* name
 //
 // When the build does not include libnghttp2
 // (AETHER_HAS_NGHTTP2 undef), returns
-// "HTTP/2 unavailable: built without libnghttp2".
+// "HTTP/2 unavailable: built without libnghttp2". Built against a
+// libnghttp2 older than 1.61.0, returns a message naming its version and
+// http_server_allow_h2_older_nghttp2_raw, unless the server called it
+// (AETHER_H2_OLDER_REFUSED, std/http/server/h2/aether_h2_gate.h, #3750).
 const char* http_server_set_h2_raw(HttpServer* server,
                                    int max_concurrent_streams);
+
+// #3750: let this server serve HTTP/2 against a libnghttp2 older than
+// 1.61.0, which lacks some of the flood limits the server sets (the rapid
+// reset limit before 1.60.0, CVE-2023-44487; the CONTINUATION limit before
+// 1.61.0, CVE-2024-28182): its sessions set the limits the library has and
+// go without the others. For a distribution library that carries the fixes
+// backported. Call before http_server_set_h2_raw. Returns "", or
+// "HTTP/2 unavailable: built without libnghttp2" when there is none.
+const char* http_server_allow_h2_older_nghttp2_raw(HttpServer* server);
 
 // Multi-accept (#3194): in actor dispatch mode, one listener per core (up
 // to 16) on the server's one port, each with SO_REUSEPORT and an accept

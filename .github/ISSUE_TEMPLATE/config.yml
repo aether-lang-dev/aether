@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A question
+    url: https://github.com/aether-lang-dev/aether/discussions/categories/q-a
+    about: How do I, why does, is it possible to. Ask in Discussions.
+  - name: A security problem
+    url: https://github.com/aether-lang-dev/aether/security/policy
+    about: Report it privately, as SECURITY.md describes, not as an issue.

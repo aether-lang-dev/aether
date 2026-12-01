@@ -1,0 +1,14 @@
+// cat.vals: constants a package library's catalog records, some written as
+// expressions over other constants.
+const BASE = 10
+const DERIVED = BASE + 1
+const SCALED = DERIVED * BASE - 4
+const RATE = 3.0
+const HALF = RATE / 2
+const GREETING = "hello"
+const ALIAS = GREETING
+const ON = true
+const SWITCHED = ON
+const FLAG = 1 << 3
+
+total() -> int { return BASE + DERIVED + SCALED + FLAG }

@@ -1,0 +1,1 @@
+- **`ae init` writes its starter program as Aether is written: `println("Hello from NAME!")`, with no semicolon.** It wrote `print("Hello from NAME!\n");`, which `ae fmt --check` refused, so the first file a newcomer opened was in a style the project does not use. `tests/integration/ae_init_starter` checks the starter formats cleanly and prints its greeting.

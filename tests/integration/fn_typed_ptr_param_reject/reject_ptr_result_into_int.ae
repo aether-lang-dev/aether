@@ -1,0 +1,25 @@
+// A function returning `ptr` where a function type returns `int`: its name
+// types as its result, `ptr`, which the value rule took for a function
+// slot, so it went in and was called through `int (*)(int)` with the wrong
+// arguments (a message field built clean and ran). Judged by its signature,
+// it is refused at an argument, a `let`, a result, a struct literal's field
+// and a store, each naming both signatures. One place per function, so
+// each is checked whatever the others do.
+struct H2 { f: fn(int) -> int }
+
+mkp(a: string, b: string) -> ptr { return null }
+good(a: int) -> int { return a }
+apply(f: fn(int) -> int) -> int { return f(2) }
+
+at_argument() -> int { return apply(mkp) }
+at_let() { let l: fn(int) -> int = mkp }
+at_result() -> fn(int) -> int { return mkp }
+at_field() { h = H2 { f: mkp } }
+at_store() {
+    var g = H2 { f: good }
+    g.f = mkp
+}
+
+main() {
+    println(at_argument())
+}

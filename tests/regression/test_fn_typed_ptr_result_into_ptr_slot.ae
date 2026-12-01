@@ -1,0 +1,100 @@
+// Regression: a named function goes into a function slot by its signature,
+// the same at every place (an argument, a `let`, a result, a struct
+// literal's field, a store into a field, a message's field), and a typed
+// pointer fits where the slot's part is `ptr`: a parameter, a result, or
+// both, into a plain or an optional slot. 0.958 ran `pick` bound to a
+// `fn(ptr) -> ptr` local and returned as one; #3910's rule refused both,
+// and a struct literal's field and a store passed the checker and failed
+// in gcc. The code generator casts the address to the slot's pointer type,
+// so the C compiler meets no incompatible pointer. A typed pointer
+// parameter alone is tests/regression/test_fn_typed_ptr_param_into_ptr_slot;
+// the refusals are tests/integration/fn_typed_ptr_param_reject.
+struct Node { v: int }
+struct Ops {
+    pick: fn(ptr) -> ptr
+    spawn_node: fn() -> ptr
+    touch: fn(ptr)?
+}
+message Job { pick: fn(ptr) -> ptr, spawn_node: fn() -> ptr, touch: fn(ptr)?, n: ptr }
+
+var spare = Node { v: 9 }
+var got = 0
+
+pick(a: *Node) -> *Node { return a } // both parts typed pointers
+spawn_node() -> *Node { return &spare } // the result only
+touch(a: *Node) { a.v = a.v + 1 } // into an optional slot
+
+with_pick(f: fn(ptr) -> ptr, n: ptr) -> int { p = f(n) as *Node; return p.v }
+with_make(f: fn() -> ptr) -> int { p = f() as *Node; return p.v }
+with_touch(f: fn(ptr)?, n: ptr) -> int {
+    if f != none { g = f!; g(n) }
+    p = n as *Node
+    return p.v
+}
+get_pick() -> fn(ptr) -> ptr { return pick }
+get_make() -> fn() -> ptr { return spawn_node }
+get_touch() -> fn(ptr)? { return touch }
+
+actor Worker {
+    receive {
+        Job(pick, spawn_node, touch, n) -> {
+            p = pick(n) as *Node
+            m = spawn_node() as *Node
+            if touch != none { t = touch!; t(n) }
+            q = n as *Node
+            got = p.v * 100 + m.v * 10 + q.v
+        }
+    }
+}
+
+check(ok: bool, lbl: string) -> int {
+    if !ok { println("FAIL ${lbl}"); return 1 }
+    return 0
+}
+
+main() {
+    var fails = 0
+    n = Node { v: 5 }
+    // An argument.
+    fails = fails + check(with_pick(pick, &n) == 5, "an argument, both parts")
+    fails = fails + check(with_make(spawn_node) == 9, "an argument, the result")
+    fails = fails + check(with_touch(touch, &n) == 6, "an argument, an optional slot")
+    // A let.
+    let lp: fn(ptr) -> ptr = pick
+    let lm: fn() -> ptr = spawn_node
+    let lt: fn(ptr)? = touch
+    p1 = lp(&n) as *Node
+    m1 = lm() as *Node
+    if lt != none { t1 = lt!; t1(&n) }
+    fails = fails + check(p1.v == n.v && n.v == 7 && m1.v == 9, "a let")
+    // A result.
+    gp = get_pick()
+    gm = get_make()
+    gt = get_touch()
+    p2 = gp(&n) as *Node
+    m2 = gm() as *Node
+    if gt != none { t2 = gt!; t2(&n) }
+    fails = fails + check(p2.v == n.v && n.v == 8 && m2.v == 9, "a result")
+    // A struct literal's field.
+    o = Ops { pick: pick, spawn_node: spawn_node, touch: touch }
+    p3 = o.pick(&n) as *Node
+    m3 = o.spawn_node() as *Node
+    if o.touch != none { t3 = o.touch!; t3(&n) }
+    fails = fails + check(p3.v == n.v && n.v == 9 && m3.v == 9, "a struct literal's field")
+    // A store into a field.
+    var s = Ops { pick: get_pick(), spawn_node: get_make(), touch: none }
+    s.pick = pick
+    s.spawn_node = spawn_node
+    s.touch = touch
+    p4 = s.pick(&n) as *Node
+    m4 = s.spawn_node() as *Node
+    if s.touch != none { t4 = s.touch!; t4(&n) }
+    fails = fails + check(p4.v == n.v && n.v == 10 && m4.v == 9, "a store into a field")
+    // A message's field.
+    w = spawn(Worker())
+    w ! Job { pick: pick, spawn_node: spawn_node, touch: touch, n: &n }
+    wait_for_idle()
+    fails = fails + check(got == 11 * 100 + 90 + 11, "a message's field (got ${got})")
+    if fails > 0 { exit(1) }
+    println("typed pointer parts into ptr slots ok")
+}

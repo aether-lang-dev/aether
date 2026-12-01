@@ -1,0 +1,31 @@
+// #3907: a tuple of other part types where a tuple goes. Each place took a
+// `(int, int)` value where a `(long, int)` goes, part by part, and gcc
+// refused the one `_tuple_*` struct for the other. One per line, so the
+// script counts them: a return, a return into an optional result, a typed
+// binding, its optional, a re-bind, a struct literal's field, a store into
+// a field, a message's field, and a `??` default.
+struct W { t: (long, int) }
+message Pair { t: (long, int) }
+
+two() -> (int, int) { return (1, 2) }
+wide() -> (long, int) { return two() }
+maybe_wide() -> (long, int)? { return two() }
+
+actor Sink {
+    receive {
+        Pair(t) -> { a, b = t; println("${a} ${b}") }
+    }
+}
+
+main() {
+    let t: (long, int) = two()
+    let o: (long, int)? = two()
+    var r: (long, int) = (5, 6)
+    r = two()
+    w = W { t: two() }
+    var v = W { t: (5, 6) }
+    v.t = two()
+    s = spawn(Sink())
+    s ! Pair { t: two() }
+    z = maybe_wide() ?? two()
+}

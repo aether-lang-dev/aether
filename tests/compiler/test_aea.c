@@ -438,7 +438,14 @@ TEST_CATEGORY(aea_codec_covers_every_ast_field, TEST_CATEGORY_COMPILER) {
      *
      * ASTNode kept its 152 bytes with `is_inline` (#3849), a function's
      * `@inline`, which sits in the padding after `warned`. It is parse
-     * state, so the codec carries it and AEA_FORMAT_VERSION went to 6. */
+     * state, so the codec carries it and AEA_FORMAT_VERSION went to 6.
+     *
+     * ASTNode kept its 152 bytes with `no_static` (#3892), a module
+     * constant the C never names and that gets no static, in the padding after
+     * `value_len`. The sweep after type checking sets it (0 after a
+     * parse), so like `callee_extern` the codec does not carry it and
+     * refuses an AST that has it; neither the wire format nor
+     * AEA_FORMAT_VERSION changed. */
     if (sizeof(void*) == 8 && sizeof(int) == 4) {
         ASSERT_EQ(152, (int)sizeof(ASTNode));
         ASSERT_EQ(152, (int)sizeof(Type));

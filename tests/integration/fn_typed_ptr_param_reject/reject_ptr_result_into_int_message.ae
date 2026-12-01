@@ -1,0 +1,19 @@
+// The same function into a message's field of type fn(int) -> int.
+message M { f: fn(int) -> int }
+
+var got = 0
+
+mkp(a: string, b: string) -> ptr { return null }
+
+actor R {
+    receive {
+        M(f) -> { got = f(2) }
+    }
+}
+
+main() {
+    a = spawn(R())
+    a ! M { f: mkp }
+    wait_for_idle()
+    println(got)
+}
