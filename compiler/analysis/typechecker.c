@@ -3237,7 +3237,7 @@ static void mark_fn_address(ASTNode* v, Type* slot);
 
 static void fn_clause_adopt_slot_params(ASTNode* clause, Type* slot) {
     int k = 0;
-    for (int i = 0; i < clause->child_count && k < slot->param_count; i++) {
+    for (int i = 0; slot->param_types && i < clause->child_count && k < slot->param_count; i++) {
         ASTNode* p = clause->children[i];
         if (!p || p->type == AST_GUARD_CLAUSE || p->type == AST_BLOCK ||
             p->type == AST_REQUIRES_CLAUSE || p->type == AST_ENSURES_CLAUSE) continue;
@@ -3250,10 +3250,18 @@ static void fn_clause_adopt_slot_params(ASTNode* clause, Type* slot) {
         p->node_type = clone_type(want);
         p->type_inferred = 1;
     }
+    /* A result not inferred yet, from a body over such a parameter, is the
+     * slot's: the C function returns what a call through the slot reads. */
+    Type* want_ret = slot->return_type;
+    if (clause->node_type && clause->node_type->kind == TYPE_UNKNOWN && want_ret &&
+        want_ret->kind != TYPE_UNKNOWN && want_ret->kind != TYPE_VOID) {
+        free_type(clause->node_type);
+        clause->node_type = clone_type(want_ret);
+    }
 }
 
 static void fn_value_adopt_slot_params(ASTNode* program, ASTNode* def, Type* slot) {
-    if (!def || !def->value || !slot || slot->kind != TYPE_FUNCTION || !slot->param_types) return;
+    if (!def || !def->value || !slot || slot->kind != TYPE_FUNCTION) return;
     fn_clause_adopt_slot_params(def, slot);
     for (int c = 0; program && c < program->child_count; c++) {
         ASTNode* clause = program->children[c];
@@ -3868,10 +3876,17 @@ static Type* written_argument_type(ASTNode* arg, SymbolTable* table, int* named)
     if (is_erased_call(arg)) return NULL;
     Symbol* sym = NULL;
     ASTNode* def = named_function_value(arg, table, &sym);
-    if (def) {   /* a result not inferred yet is no type to compare */
+    if (def) {
+        /* A result not inferred yet (`twice(v) { return v * 2 }`, typed
+         * from a parameter only its calls would give) is a part not known,
+         * which the signature rule does not judge (fn_part_same): the
+         * parameters are, and a parameter left to inference takes the
+         * slot's type (fn_value_adopt_slot_params), its result with it. */
         *named = 1;
-        return sym->type && sym->type->kind != TYPE_UNKNOWN ? fn_value_type_of(def, sym->type)
-                                                             : NULL;
+        Type* unknown = sym->type ? NULL : create_type(TYPE_UNKNOWN);
+        Type* t = fn_value_type_of(def, sym->type ? sym->type : unknown);
+        if (unknown) free_type(unknown);
+        return t;
     }
     /* A closure literal is of the signature it writes. Its own type is the
      * erased `fn` unless a parameter names a mode (#2460, #2980), but its C
