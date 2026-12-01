@@ -57,7 +57,8 @@ AST (`compiler/ast.h`): an `AST_MESSAGE_DEFINITION`, an actor, a function,
 `main`. Each construct has its parser: `parse_message_definition`,
 `parse_actor_definition`, `parse_function_definition`, `parse_statement`
 and `parse_expression`. The send `g ! Greet { ... }` is read by
-`parse_send_statement`. Tests: `tests/compiler/test_parser*.c` and
+`parse_postfix_expression`, which makes an `AST_SEND_FIRE_FORGET` node.
+Tests: `tests/compiler/test_parser*.c` and
 `tests/syntax/`, one file per piece of syntax.
 
 ## 3. Modules: one program from many files
@@ -164,7 +165,7 @@ function is still defined in its file.
 | `parse_function_definition` | `compiler/parser/parser.c` |
 | `parse_statement` | `compiler/parser/parser.c` |
 | `parse_expression` | `compiler/parser/parser.c` |
-| `parse_send_statement` | `compiler/parser/parser.c` |
+| `parse_postfix_expression` | `compiler/parser/parser.c` |
 | `module_orchestrate` | `compiler/aether_module.c` |
 | `module_merge_into_program` | `compiler/aether_module.c` |
 | `typecheck_program` | `compiler/analysis/typechecker.c` |

@@ -1034,10 +1034,12 @@ program's own memory in place.
   `long` (or `size_t`) here, never an `int`. C's own `long` is 32 bits on
   Windows and 64 elsewhere: bind a function that uses it through
   `int64_t` or `int` ([C interop, type mapping](c-interop.md#type-mapping)).
-- **Keeping a string C still owns.** A `string` an extern returns is C's
-  buffer, valid until C reuses it. Storing it in a variable copies it; a
-  C function that hands over an Aether string it made says so with
-  `-> string @heap`.
+- **A `malloc`'d string without `@heap`.** An extern's `-> string` is
+  borrowed: the place that stores it copies the characters, and nothing
+  frees C's buffer. A C function that returns a string it `malloc`'d must
+  say `-> string @heap`, so the string is adopted and freed with its last
+  reference; without it, every call leaks
+  ([string ownership across the FFI](c-interop.md#string-ownership-across-the-ffi-boundary)).
 - **Passing a buffer's data where its handle is wanted.** `std.bytes` and
   the `std.cryptography` modules take the handle `bytes.new()` gives, as a
   `ptr`; `bytes.data(b)` is also a `ptr`, so the wrong one compiles and

@@ -17,7 +17,7 @@ Closes #
 - [ ] `make test` and `make test-ae` on: <!-- your platform -->
 - [ ] A changelog fragment (`make add-changelog`)
 - [ ] Docs updated where behaviour changed (language reference, module README)
-- [ ] Strings, closures and the values built from them follow the ownership rules R1 to R4 ([ownership-model.md](../docs/design/ownership-model.md)), or the change does not touch them
+- [ ] Strings, closures and the values built from them follow the ownership rules R1 to R4 ([ownership-model.md](https://github.com/aether-lang-dev/aether/blob/main/docs/design/ownership-model.md)), or the change does not touch them
 - [ ] For a speed change: `make bench-core` numbers against `main`
 
 ## Notes for the reviewer

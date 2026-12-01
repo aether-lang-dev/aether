@@ -180,7 +180,10 @@ calls it. `std.spec` groups the cases and gives `ae test` its verdict.
 
 In the project, the actor and the handlers move to a module, say
 `lib/notes/module.ae`, which `src/main.ae` and `tests/notes_test.ae` both
-import; the page keeps them in one file so CI can run it whole:
+import; the page keeps them in one file so CI can run it whole. Its types
+are named qualified (`heap.new(notes.App)`), except an actor in `spawn`
+and a message after `!`, which are named as in their module for now:
+`spawn(Notes())`, `n ! Add { ... }` (#3950).
 
 ```aether,run
 import std.http

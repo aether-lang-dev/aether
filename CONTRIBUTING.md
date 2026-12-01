@@ -15,7 +15,10 @@ label, each with the files to read and how to test it.
 **1. Get the tools.** A C compiler (gcc or clang) and GNU make. On Windows,
 use the MSYS2 MinGW 64-bit shell ([Building from source on Windows](docs/getting-started.md#building-from-source-on-windows)).
 Aether compiles to C, so nothing else is needed for the compiler and the
-standard library.
+standard library. The checks in step 6 also need Python 3 (`python3`,
+`python` or `py -3`): without it,
+`make check-docs` and `make check-tests` print a skip line instead of
+checking, which is easy to mistake for a pass.
 
 **2. Clone and build.**
 
@@ -26,6 +29,11 @@ make ae                      # the compiler (build/aetherc) and the ae tool (bui
 ./build/ae run examples/01-language/01-hello.ae
 ```
 
+The build of the compiler, `ae` and the standard library takes about a
+minute and a half on GitHub's Linux and macOS ARM64 runners, two minutes
+on macOS x86_64 and three and a half on Windows under MSYS2 (release run
+[46720338079](https://github.com/aether-lang-dev/aether/actions/runs/46720338079)).
+
 **3. Run the tests near your change.** One file or one directory:
 
 ```bash
@@ -34,8 +42,11 @@ make ae                      # the compiler (build/aetherc) and the ae tool (bui
 make test                    # the C unit tests of the compiler and runtime
 ```
 
-`make test-ae` runs every `.ae` test (the sweep CI runs); it takes a while,
-so run it before you open the PR rather than after each edit.
+One test file takes seconds. `make test-ae` runs every `.ae` test (the
+sweep CI runs) and is the long step: CI splits it over two machines on
+macOS and Windows, and each CI machine's `make ci` takes 11 to 22 minutes (CI run
+[46719363119](https://github.com/aether-lang-dev/aether/actions/runs/46719363119)).
+Run it before you open the PR rather than after each edit.
 
 **4. Make the change, with a test that fails without it.** A fixed bug
 gets a regression test in `tests/regression/` (its top comment says what

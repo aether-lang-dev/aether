@@ -15,7 +15,7 @@ rather than mislead. [The tutorial](tutorial.md) teaches the language; the
 | `v, err := f()`, `if err != nil` | `v, err = f()`, `if err != ""`. An error is a string, empty for success. `T!` and `expr!` are the short forms |
 | The garbage collector | None. Strings, closures and the values built from them are counted by the compiler and freed when the last reference goes; handles (a list, a map, a socket) are freed by the program, usually with `defer` |
 | `defer` runs when the function returns | `defer` runs when its **scope** ends, so a `defer` in a loop body runs every iteration |
-| Interfaces and methods | Neither. Structs are data and behaviour is functions; a closure or a function value is the way to pass behaviour |
+| Interfaces and methods | No interfaces and no method dispatch. Structs are data and behaviour is functions: `x.f(a)` is only another way to write `f(x, a)`, and a closure or a function value is the way to pass behaviour |
 | Generics | None. The std containers hold any value and read it back through a typed getter (`list.get_string(l, i)`) |
 | `go test`, `gofmt`, modules | `ae test` with `std.spec`, `ae fmt`, `ae add` (hash-pinned, from any forge) |
 | `os/exec` | `os.run_capture(program, args, env)`: an argument list and no shell |

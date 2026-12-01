@@ -98,18 +98,19 @@ Every [release](https://github.com/aether-lang-dev/aether/releases/latest) ships
 ```bash
 VER=$(curl -fsSI https://github.com/aether-lang-dev/aether/releases/latest | sed -n 's#^[Ll]ocation: .*/tag/v\([^[:space:]]*\).*#\1#p')
 PLATFORM=linux-x86_64        # or macos-arm64, macos-x86_64, freebsd-x86_64, android-aarch64
-curl -fsSL "https://github.com/aether-lang-dev/aether/releases/download/v${VER}/aether-${VER}-${PLATFORM}.tar.gz" | tar xz -C ~/.local
-export PATH="$HOME/.local/bin:$PATH"     # add to ~/.bashrc / ~/.zshrc to persist
+mkdir -p ~/.local/aether
+curl -fsSL "https://github.com/aether-lang-dev/aether/releases/download/v${VER}/aether-${VER}-${PLATFORM}.tar.gz" | tar xz -C ~/.local/aether
+export PATH="$HOME/.local/aether/bin:$PATH"     # add to ~/.bashrc / ~/.zshrc to persist
 ae version
 ```
 
-**Linux / macOS, build from source (remote one-liner, no clone):**
+**Linux / macOS, remote one-liner (no clone):**
 
 ```bash
 curl -sSL https://raw.githubusercontent.com/aether-lang-dev/aether/main/get.sh | sh
 ```
 
-Fetches a pinned source tarball, builds the toolchain (Aether compiles to C, so the only prerequisites are a C compiler + GNU make, no tests run), and installs to `~/.local` (sudo-free). Pin a version with `AETHER_REF=<tag>` (see the [releases page](https://github.com/aether-lang-dev/aether/releases) for tags), or change the prefix with `PREFIX=/usr/local` (system-wide; needs sudo). Add `~/.local/bin` to your `PATH` if it isn't already.
+Installs the latest release's prebuilt binary, verified against its SHA256SUMS (and its cosign signature where cosign is installed), into `~/.local` (sudo-free). Where no prebuilt exists for the platform, or with `AETHER_FROM_SOURCE=1`, it builds from source instead; Aether compiles to C, so that needs only a C compiler and GNU make. Pin a version with `AETHER_REF=<tag>` (see the [releases page](https://github.com/aether-lang-dev/aether/releases) for tags), or change the prefix with `PREFIX=/usr/local` (system-wide; needs sudo). Add `~/.local/bin` to your `PATH` if it isn't already.
 
 **Linux / macOS, full clone install** (editor extension, `ae version` management, shell-PATH setup, `~/.aether` layout):
 
@@ -131,45 +132,17 @@ Installs to `~/.aether` and adds `ae` to your PATH. On NetBSD and OpenBSD, see [
 
 GCC is downloaded automatically the first time you run a program (~80 MB, one-time), no MSYS2 or manual toolchain setup required.
 
-**All platforms, install, upgrade, and switch versions:**
+**All platforms:** `ae upgrade` installs the latest release and switches to it, `ae install <tag>` and `ae use <tag>` pin one, `ae version list` lists them ([version management](docs/getting-started.md#version-management)).
 
-```bash
-ae version list              # see all available releases (newest first)
-ae upgrade                   # install the latest release and switch to it
-ae install                   # install the latest release (or `ae install <tag>` for a specific one)
-ae use <tag>                 # switch to an already-installed version
-```
+### Your first program
 
-[Version management](docs/getting-started.md#version-management) has the rest: listing what is installed, pruning old versions, sharing files between them.
+`ae init hello && cd hello && ae run` makes a project and runs it; `ae run file.ae` runs one file, such as `examples/01-language/01-hello.ae`.
 
-### Your First Program
-
-```bash
-# Create a new project
-ae init hello
-cd hello
-ae run
-```
-
-Or run a single file directly:
-
-```bash
-ae run examples/01-language/01-hello.ae
-```
+To build without installing, `make ae` builds `build/ae`; [CONTRIBUTING](CONTRIBUTING.md#your-first-contribution) goes from there.
 
 ### Editor Setup (Optional)
 
 `cd editor/vscode && ./install.sh` adds syntax highlighting, file icons and a dark theme to VS Code and Cursor ([details](docs/getting-started.md#editor-setup)).
-
-### Development Build (without installing)
-
-If you prefer to build without installing:
-
-```bash
-make ae
-./build/ae version
-./build/ae run examples/01-language/01-hello.ae
-```
 
 ### The `ae` command
 
@@ -191,7 +164,7 @@ aether/
 │   ├── actors/          #   actors and lock-free mailboxes
 │   ├── scheduler/       #   multi-core work-stealing scheduler, cooperative backend
 │   ├── memory/          #   arenas, pools, batch allocation
-│   ├── sandbox/         #   the LD_PRELOAD grant checker
+│   ├── sandbox/         #   kernel sandbox layers, audit, sandboxed spawn
 │   └── config/ utils/   #   platform detection, CPU features, threads
 ├── std/                 # the standard library: one directory per module
 │                        #   (module.ae, its C, README.md, tests), e.g.
@@ -206,7 +179,7 @@ aether/
 │                        #   each built and checked by CI
 ├── tests/               # regression/, integration/, syntax/, compiler/,
 │                        #   runtime/, ownership_grid/, fuzz/, ...
-├── benchmarks/          # cross-language suite, bench-core, ownership
+├── benchmarks/          # cross-language suite, core (make bench-core), ownership
 ├── docs/                # guides, reference, design notes
 └── docker/              # images for CI, WASM and embedded builds
 ```
@@ -311,8 +284,8 @@ line, so they're useful references for downstream integration shapes.
 Aether is before 1.0. Real programs are built in it every day:
 
 - the sibling repositories above;
-- ports of C and Go programs (Subversion, MicroQuickJS, zsync);
-- a game engine.
+- ports of C and Go programs: [MicroQuickJS](https://github.com/aether-lang-dev/mquickjs-ae), [zsync](https://github.com/aether-lang-dev/zsync-port) and Subversion;
+- a [3D engine and scene editor](https://github.com/aether-lang-dev/ae3d).
 
 What that means for you:
 
@@ -322,8 +295,8 @@ What that means for you:
   - builds on Linux (GCC, Clang, and a hardened build), macOS (ARM64 and x86_64), Windows and FreeBSD;
   - the whole test suite, and every example and documentation program;
   - the ownership grid, which catches leaks and double frees for every kind of value;
-  - AddressSanitizer and Valgrind on every pull request;
-  - UBSan, ThreadSanitizer and the fuzzers when the change reaches the code they check.
+  - AddressSanitizer and Valgrind over the C unit tests;
+  - AddressSanitizer over every `.ae` program, UBSan, ThreadSanitizer and the fuzzers when the change reaches the code they check.
 - **Where the work is.** [Issues](https://github.com/aether-lang-dev/aether/issues) is the roadmap. Each change is a pull request that closes its issues, with a test that failed before it.
 
 ## Contributing

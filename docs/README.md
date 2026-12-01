@@ -1,8 +1,9 @@
 # Aether documentation
 
 Start with **Learn**, in order. The other sections are for when a task
-needs them. Every file in this folder is listed here once, and a test
-(`tests/integration/docs_index`) fails when a new one is not.
+needs them. Every page in this folder is listed here, and a test
+(`tests/integration/docs_index`) fails when a new one is not, or when a
+link here no longer leads to a file.
 
 ## Learn
 
@@ -69,12 +70,13 @@ needs them. Every file in this folder is listed here once, and a test
 
 - [The language reference](language-reference.md)
 - [The standard library reference](stdlib-reference.md), and the [standard library guide](stdlib-api.md)
+- [The API reference, per module](api/index.html): generated from the std sources by `make docs`
 - [The C aetherc emits](emitted-c.md)
 - [ABI policy](abi-policy.md): what a shipped library promises
 
 ## Design
 
-Notes on decisions taken or proposed. Each says its status at the top.
+Notes on decisions taken or proposed.
 
 - [The ownership model](design/ownership-model.md): rules R1 to R4, which every change to how values are owned follows
 - [Stdlib module pattern](stdlib-module-pattern.md), [std vs contrib](stdlib-vs-contrib.md)
