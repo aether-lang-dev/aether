@@ -1,0 +1,7 @@
+// The module's `const PRIMES = [...]` is refused, and the hint names
+// `PRIMES`, the name the module wrote, not the merged `tables_PRIMES`.
+import tables
+
+main() {
+    println(tables.first())
+}

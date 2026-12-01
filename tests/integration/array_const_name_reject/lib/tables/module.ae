@@ -1,0 +1,5 @@
+// A module that declares an array constant without the brackets on its
+// name (#3892's review): refused, naming it as written here.
+const PRIMES = [2, 3, 5, 7]
+
+first() -> int { return 2 }

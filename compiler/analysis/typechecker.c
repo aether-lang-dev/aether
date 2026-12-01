@@ -16502,7 +16502,17 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                              * (naeb's ask, aether-array-literal-return-and-
                              * const.md): the message about calls below sent
                              * a reader to make([]T)/push instead. */
-                            const char* nm = stmt->value ? stmt->value : "NAMES";
+                            /* Named as the declaration wrote it: one an
+                             * imported module declares carries the merged
+                             * name (`tables_PRIMES`), which the module
+                             * cannot write; ast_source_name gives
+                             * `tables.PRIMES`, and the module wrote what
+                             * follows the dot. */
+                            char shown[256];
+                            const char* nm = stmt->value ? ast_source_name(stmt, shown, sizeof(shown))
+                                                         : "NAMES";
+                            const char* dot = stmt->origin_module ? strrchr(nm, '.') : NULL;
+                            if (dot && dot[1]) nm = dot + 1;
                             type_error_hint(
                                 aether_internf("a `const` that holds an array literal is "
                                                "declared with brackets on its name: "
