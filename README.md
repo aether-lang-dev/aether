@@ -418,7 +418,8 @@ Same file is config, validation, conditional logic, and the entry point. No seco
 - [Runtime Configuration](docs/runtime-config.md) - Environment variables, profiles, opt-in runtime flags
 - [Architecture Overview](docs/architecture.md) - Runtime and compiler design
 - **Design & rationale** (why Aether is built the way it is): [closure model](docs/design/closure-lineage-and-runtime-tradeoffs.md), [parse, don't validate](docs/design/parse-dont-validate-review.md), [Aether through Chlipala's lens](docs/design/chlipala-lens.md), [DSL as a rules engine](docs/design/aether-dsl-as-a-rules-engine.md), and concurrency patterns ([sharded actor map](docs/design/sharded-actor-map.md), [snapshot cell](docs/design/snapshot-cell.md), [cache benchmark](docs/design/concurrent-cache-benchmark.md))
-- [Language comparisons](docs/cross-references/) (design history): surveys of Fir, Flint, Zym, and GoogleCloudPlatform/Aether
+- [Language comparisons](docs/cross-references/) (design history): surveys of C3, Fir, Flint, Zym, Bend and GoogleCloudPlatform/Aether, and research notes on Rux, Ring, Wyzer, Roc, Cyrus and Mojo
+- [Asks](docs/asks/) - requests from projects built on Aether, each with its answer and the release that carried it
 - [Memory Management](docs/memory-management.md) - Reference-counted values, the ownership rules, `defer` for handles, the ownership grid
 - [Closures and Environment Lifetimes](docs/closures-and-lifetimes.md) - Where a closure's environment is held and released
 - [Named Arguments and select()](docs/named-args-and-select.md) - `f(b: 1, a: 2)`, default parameters, platform selection
