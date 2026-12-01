@@ -1,6 +1,9 @@
 // The package library's entry, as `ae build --emit=lib --package kit`
-// writes one: it imports each module of the package.
+// writes one: it imports each module of the package. Its own BASE, which
+// its probe names, is not either module's BASE (#3892's review).
 import kit.core
 import kit.text
 
-aether_kit_probe() -> int { return 1 }
+const BASE = 100
+
+aether_kit_probe() -> int { return BASE }

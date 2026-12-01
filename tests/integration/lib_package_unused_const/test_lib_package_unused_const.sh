@@ -20,7 +20,10 @@
 # holds: neither is a use. Pinned:
 #   1. the C compiles with -Wall -Werror on each of gcc and clang that is
 #      installed;
-#   2. it defines a static for SCALE and GREETING and for no other constant;
+#   2. it defines a static for SCALE and GREETING and the entry's own BASE,
+#      and for no other constant: not kit.core's or kit.text's BASE, which
+#      a spelling of the entry's BASE kept when a module's constant was
+#      matched by the bare name its module wrote;
 #   3. the catalog still records every constant the package exports.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -66,7 +69,7 @@ done
 
 got=$(grep -oE '^static const [^=]* ae_const_[A-Za-z0-9_]+' "$TMP/kit.c" | sed 's/.* //; s/\[\]$//' |
       sort | tr '\n' ' ' | sed 's/ $//')
-want="ae_const_core_SCALE ae_const_text_GREETING"
+want="ae_const_BASE ae_const_core_SCALE ae_const_text_GREETING"
 if [ "$got" != "$want" ]; then
     echo "  [FAIL] $NAME: the C defines '$got', expected only '$want'"
     fail=1

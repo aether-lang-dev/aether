@@ -6055,33 +6055,47 @@ static int const_sweepable(const ASTNode* c) {
     return !c->annotation || strcmp(c->annotation, "array_const") == 0;
 }
 
-/* Every name `node` and what it holds spell, normalised (`fs.KIND_OK` files
- * as `fs_KIND_OK`). A superset of the references: any identifier, call,
- * member or pattern that spells a constant's name keeps the constant. A
- * literal's text names nothing (#3892): std.quote's `kind_name` returns
- * "FIELD_VALUE", which kept the constant FIELD_VALUE. */
+/* Every name `node` and what it holds spell, a qualified one normalised as
+ * the merge joins it (`fs.KIND_OK` files as `fs_KIND_OK`, the member of a
+ * `ns.NAME` never as the bare `NAME`). A superset of the references: any
+ * identifier, call, member or pattern that spells a constant's merged name
+ * keeps the constant. A literal's text names nothing (#3892): std.quote's
+ * `kind_name` returns "FIELD_VALUE", which kept the constant FIELD_VALUE. */
 static void const_refs_collect(const ASTNode* node, NameSet* refs) {
     if (!node) return;
-    if (node->value && node->type != AST_LITERAL && node->type != AST_PATTERN_LITERAL)
+    if (node->type == AST_MEMBER_ACCESS && node->value && node->child_count > 0 &&
+        node->children[0] && node->children[0]->value &&
+        (node->children[0]->type == AST_IDENTIFIER ||
+         node->children[0]->type == AST_MEMBER_ACCESS)) {
+        char* joined = NULL;
+        size_t n = strlen(node->children[0]->value) + strlen(node->value) + 2;
+        joined = (char*)malloc(n);
+        if (joined) {
+            snprintf(joined, n, "%s_%s", node->children[0]->value, node->value);
+            nameset_add(refs, joined);
+            free(joined);
+        }
+    } else if (node->value && node->type != AST_LITERAL && node->type != AST_PATTERN_LITERAL) {
         nameset_add(refs, node->value);
+    }
     for (int i = 0; i < node->child_count; i++) const_refs_collect(node->children[i], refs);
 }
 
-/* Is the merged constant `c` spelled among `refs`, by its merged name or by
- * the name its module declared it by (the bare `KIND_OK` a glob or selective
- * import writes for `fs_KIND_OK`, and the member of `fs.KIND_OK`)? That name
- * is the merged one less its module's namespace, as the merge joined them.
- * Only that one (#3892): any `_` tail kept `xml_EVENT_END` for a program
- * that spelled `END` anywhere, and the stdlib built as a package library
- * kept 12 statics nothing named. A name the merge joined otherwise is
- * matched by any tail, as before. */
+/* Is the merged constant `c` spelled among `refs` by its merged name? Every
+ * spelling of a module's constant is that name by the time the sweep runs:
+ * the merge renames the module's own uses and a selective or aliased
+ * import's (rename_intra_module_refs, rename_aliased_import_refs), and a
+ * qualified `ns.NAME` is collected joined. The bare name its module wrote
+ * matched too, and named another declaration (#3892's review): an entry
+ * file's own `const BASE` kept every package module's `BASE`, each a static
+ * nothing referenced. A name the merge joined otherwise (not under its
+ * module's namespace) is matched by any `_` tail, as before. */
 static int const_is_referenced(const NameSet* refs, const ASTNode* c) {
     const char* name = c->value;
     if (nameset_contains(refs, name)) return 1;
     const char* ns = c->origin_module ? module_get_namespace(c->origin_module) : NULL;
     size_t nl = ns ? strlen(ns) : 0;
-    if (nl > 0 && strncmp(name, ns, nl) == 0 && name[nl] == '_' && name[nl + 1])
-        return nameset_contains(refs, name + nl + 1);
+    if (nl > 0 && strncmp(name, ns, nl) == 0 && name[nl] == '_' && name[nl + 1]) return 0;
     for (const char* p = strchr(name, '_'); p; p = strchr(p + 1, '_')) {
         if (p[1] && nameset_contains(refs, p + 1)) return 1;
     }
