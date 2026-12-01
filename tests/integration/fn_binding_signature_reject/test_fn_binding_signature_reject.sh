@@ -24,5 +24,14 @@ if [ "$GOT" -ne "$WANT" ] || ! grep -q "Type checking failed" "$TMPDIR/log"; the
     echo "  [FAIL] fn_binding_signature_reject: $GOT of $WANT refused by the checker"
     sed 's/^/    /' "$TMPDIR/log" | head -16; exit 1
 fi
+# A function whose types a first slot gave (#3910): a later slot of
+# another signature names the one it has, the adopted result included.
+if "$AE" build "$SCRIPT_DIR/reject_adopted_result.ae" -o "$TMPDIR/out2" >"$TMPDIR/log2" 2>&1; then
+    echo "  [FAIL] fn_binding_signature_reject: reject_adopted_result.ae compiled (should be rejected)"; exit 1
+fi
+if ! grep -qF "expected fn(int) -> int, got fn(long) -> long;" "$TMPDIR/log2"; then
+    echo "  [FAIL] fn_binding_signature_reject: reject_adopted_result.ae is not refused naming fn(long) -> long"
+    sed 's/^/    /' "$TMPDIR/log2" | head -8; exit 1
+fi
 echo "  [PASS] fn_binding_signature_reject: functions of another signature refused at $WANT bindings and results"
 exit 0

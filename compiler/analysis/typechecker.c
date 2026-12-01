@@ -3205,6 +3205,7 @@ static Type* fn_value_type_of(ASTNode* def, Type* sym_type) {
     int* modes = (int*)calloc((size_t)(count > 0 ? count : 1), sizeof(int));
     if (!modes) { fprintf(stderr, "Fatal: out of memory\n"); exit(1); }
     int k = 0;
+    int untyped_param = 0;
     for (int i = 0; i < def->child_count && k < count; i++) {
         ASTNode* p = def->children[i];
         if (!p || p->type == AST_GUARD_CLAUSE || p->type == AST_BLOCK ||
@@ -3212,9 +3213,33 @@ static Type* fn_value_type_of(ASTNode* def, Type* sym_type) {
         modes[k] = annotation_has_marker(p->annotation, "keep_param")   ? FN_MODE_KEEP
                    : annotation_has_marker(p->annotation, "into_param") ? FN_MODE_INTO
                                                                         : FN_MODE_BORROWED;
+        if ((p->type == AST_VARIABLE_DECLARATION || p->type == AST_PATTERN_VARIABLE) &&
+            (!p->node_type || p->node_type->kind == TYPE_UNKNOWN))
+            untyped_param = 1;
         params[k++] = p->node_type ? clone_type(p->node_type) : create_type(TYPE_INT);
     }
-    Type* ret = (sym_type && sym_type->kind != TYPE_VOID) ? clone_type(sym_type) : NULL;
+    /* The result. The symbol's, or, where the symbol has none yet or the
+     * result was not written, the definition's: one a slot gave it as a value
+     * (fn_value_adopt_slot_params) is there, and a later slot is judged against it (`twice` taken as a
+     * `fn(long) -> long` read `fn(long) -> unknown` in the next refusal).
+     * One not written, inferred while a parameter is still left to
+     * inference, is no result yet: from a body over a parameter with no
+     * type it is a guess (`clampy(v)`'s literal `return 100` made it int),
+     * and the slot the function goes into as a value gives it. */
+    Type* rt = sym_type;
+    if ((def->type_inferred || !rt || rt->kind == TYPE_UNKNOWN) && def->node_type &&
+        def->node_type->kind != TYPE_UNKNOWN)
+        rt = def->node_type;
+    /* One not written whose body returns no value has none, whatever the
+     * inference left (`raw_touch(a: ptr) { }` read `fn(ptr) -> unknown`). */
+    ASTNode* body = def->child_count > 0 ? def->children[def->child_count - 1] : NULL;
+    int no_value = def->type_inferred && body && body->type == AST_BLOCK &&
+                   !ast_has_value_return(body);
+    Type* ret = no_value ? NULL
+                : def->type_inferred && untyped_param && rt && rt->kind != TYPE_VOID
+                    ? create_type(TYPE_UNKNOWN)
+                : (rt && rt->kind != TYPE_VOID) ? clone_type(rt)
+                                                : NULL;
     Type* t = create_function_type(count, params, ret);
     free(params);
     for (int i = 0; i < count; i++) fn_type_set_param_mode(t, i, modes[i]);
@@ -3237,6 +3262,7 @@ static void mark_fn_address(ASTNode* v, Type* slot);
 
 static void fn_clause_adopt_slot_params(ASTNode* clause, Type* slot) {
     int k = 0;
+    int adopted = 0;
     for (int i = 0; slot->param_types && i < clause->child_count && k < slot->param_count; i++) {
         ASTNode* p = clause->children[i];
         if (!p || p->type == AST_GUARD_CLAUSE || p->type == AST_BLOCK ||
@@ -3249,11 +3275,16 @@ static void fn_clause_adopt_slot_params(ASTNode* clause, Type* slot) {
         if (p->node_type) free_type(p->node_type);
         p->node_type = clone_type(want);
         p->type_inferred = 1;
+        adopted = 1;
     }
-    /* A result not inferred yet, from a body over such a parameter, is the
+    /* A result not inferred yet, or not written and inferred from a body
+     * over a parameter that had no type (a guess, fn_value_type_of), is the
      * slot's: the C function returns what a call through the slot reads. */
     Type* want_ret = slot->return_type;
-    if (clause->node_type && clause->node_type->kind == TYPE_UNKNOWN && want_ret &&
+    int guessed = clause->type_inferred && adopted;
+    if (clause->node_type && (clause->node_type->kind == TYPE_UNKNOWN ||
+                              (guessed && clause->node_type->kind != TYPE_VOID)) &&
+        want_ret &&
         want_ret->kind != TYPE_UNKNOWN && want_ret->kind != TYPE_VOID) {
         free_type(clause->node_type);
         clause->node_type = clone_type(want_ret);

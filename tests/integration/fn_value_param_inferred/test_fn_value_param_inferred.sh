@@ -9,7 +9,9 @@
 # Each program here must build with no compiler warning at all and run:
 #   value_only.ae: arguments into fn(int) -> int, fn(long) -> long (with a
 #     value past 32 bits) and fn(int, int) -> int, two functions with no
-#     written result (into fn(long) -> long and fn(int) -> int), and a binding into
+#     written result (into fn(long) -> long and fn(int) -> int), one of
+#     them with a literal return (`clampy`, whose inferred int was a guess
+#     from a body over an untyped parameter), and a binding into
 #     fn(int)?;
 #   tests/regression/test_fn_optional_binding_ok.ae, whose `note(v)` printed
 #     the warning, and the sweep runs it without looking at warnings.

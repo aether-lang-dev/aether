@@ -11,6 +11,10 @@ note(v) -> void { seen = seen + v }
 pick(a, b) -> int { return a * 10 + b }
 twice(v) { return v * 2 }
 half(v) { return v / 2 }
+clampy(v) {
+    if v > 100 { return 100 }
+    return v
+}
 
 apply(f: fn(int) -> int, x: int) -> int { return f(x) }
 apply_long(f: fn(long) -> long, x: long) -> long { return f(x) }
@@ -28,6 +32,8 @@ main() {
     fails = fails + check(apply_two(pick) == 42, "two parameters")
     fails = fails + check(apply_long(twice, 3000000000) == 6000000000, "no written result, into fn(long) -> long")
     fails = fails + check(apply(half, 84) == 42, "no written result, into fn(int) -> int")
+    fails = fails + check(apply_long(clampy, 3000000000) == 100, "no written result, one return a literal")
+    fails = fails + check(apply_long(clampy, 7) == 7, "no written result, the parameter returned")
     let c: fn(int)? = note
     if c != none { f = c!; f(5) }
     fails = fails + check(seen == 5, "a binding into fn(int)?")
