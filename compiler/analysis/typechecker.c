@@ -4915,6 +4915,27 @@ static int fn_name_matches_signature(SymbolTable* table, ASTNode* rhs, Type* tar
     return named_fn_calls_right(table, rhs, t) == 1;
 }
 
+/* When the function `v` names does not go into the function slot `slot` (an
+ * optional's too): the refusal of `place`, naming both signatures as a
+ * binding's does ("Variable 'c': expected ..."), else NULL. A function's
+ * name types as its result, so a refusal by value types named that ("it
+ * cannot take a value of type int") rather than the function. */
+static const char* named_fn_slot_refusal(SymbolTable* table, ASTNode* v, Type* slot,
+                                         const char* place) {
+    Type* t = slot && slot->kind == TYPE_OPTIONAL ? slot->element_type : slot;
+    if (!t || t->kind != TYPE_FUNCTION || named_fn_calls_right(table, v, t) != 0) return NULL;
+    Symbol* fsym = NULL;
+    ASTNode* fdef = named_function_value(v, table, &fsym);
+    Type* got = fn_value_type_of(fdef, fsym->type);
+    char want[160];
+    snprintf(want, sizeof(want), "%s", type_spelled(slot));
+    const char* msg = aether_internf("%s: expected %s, got %s; a function goes where a call "
+                                     "through it calls it right, the same parameters and the "
+                                     "same result", place, want, type_spelled(got));
+    free_type(got);
+    return msg;
+}
+
 /* #3910: the function `v` names goes into the slot of type `slot` as its
  * address: typed as the C function pointer the slot holds (an optional's
  * too, which wraps it), so codegen spells the definition's C name. */
@@ -4977,6 +4998,10 @@ static int struct_field_value_fits(SymbolTable* table, ASTNode* sdef, ASTNode* f
         if (fv->type == AST_NULL_LITERAL)
             msg = aether_internf("field '%s' of '%s' is %s: it cannot take null",
                      fd->value, sname, type_spelled(ft));
+        else if ((msg = named_fn_slot_refusal(table, fv, ft,
+                                              aether_internf("field '%s' of '%s'", fd->value,
+                                                             sname))) != NULL)
+            ;
         else
             msg = aether_internf("field '%s' of '%s' is %s: it cannot take a value of type %s",
                      fd->value, sname, type_spelled(ft), type_spelled(vt));
@@ -9646,7 +9671,11 @@ static void typecheck_message_constructor(ASTNode* constructor, SymbolTable* tab
             declared->kind != TYPE_UNKNOWN &&
             !is_type_compatible(actual, declared)) {
             const char* buf = "";
-            buf = aether_internf(
+            buf = named_fn_slot_refusal(table, value_expr, declared,
+                                        aether_internf("Field '%s' of message '%s'",
+                                                       field_init->value, msg_name));
+            if (!buf)
+                buf = aether_internf(
                      "Type mismatch in field '%s' of message '%s': expected %s, got %s",
                      field_init->value, msg_name, type_name(declared), type_name(actual));
             type_error(buf, field_init->line, field_init->column);
@@ -21399,9 +21428,11 @@ int typecheck_binary_expression(ASTNode* expr, SymbolTable* table) {
                 free_type(right_type);
                 right_type = clone_type(right->node_type);
             } else {
+                const char* fmsg =
+                    left_type ? named_fn_slot_refusal(table, right, left_type, "Assignment") : NULL;
                 free_type(left_type);
                 free_type(right_type);
-                type_error("Type mismatch in assignment", expr->line, expr->column);
+                type_error(fmsg ? fmsg : "Type mismatch in assignment", expr->line, expr->column);
                 return 0;
             }
         }
