@@ -13,7 +13,7 @@ label, each with the files to read and how to test it.
 ## Your first contribution
 
 **1. Get the tools.** A C compiler (gcc or clang) and GNU make. On Windows,
-use the MSYS2 MinGW 64-bit shell ([Building on Windows](README.md#building-on-windows)).
+use the MSYS2 MinGW 64-bit shell ([Building from source on Windows](docs/getting-started.md#building-from-source-on-windows)).
 Aether compiles to C, so nothing else is needed for the compiler and the
 standard library.
 

@@ -104,6 +104,50 @@ make ae
 
 This builds the `ae` CLI tool in the `build/` directory. You'll need to use `./build/ae` instead of just `ae`.
 
+### Building from source on Windows
+
+The Aether build is GNU-make based. Use one of the two paths below, `nmake` from a Visual Studio Developer Prompt **will not work** (the Makefile uses GNU-only syntax that NMAKE can't parse).
+
+**Just running Aether? Skip this section** and use the [release binary](https://github.com/aether-lang-dev/aether/releases), no MSYS2 setup required.
+
+**Building from source, recommended (MSYS2 / MinGW-w64):**
+
+1. Install [MSYS2](https://www.msys2.org/) and open the **MSYS2 MinGW 64-bit** shell (not the bare MSYS shell).
+2. Install the toolchain:
+   ```bash
+   pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-make \
+             mingw-w64-x86_64-openssl mingw-w64-x86_64-zlib \
+             mingw-w64-x86_64-ca-certificates pkg-config make bc
+   ```
+3. Clone and build:
+   ```bash
+   git clone https://github.com/aether-lang-dev/aether.git
+   cd aether
+   make ci   # full suite: compiler, ae, stdlib, REPL, C tests, .ae tests, examples
+   ```
+
+For HTTPS to verify certificates on Windows, both TLS stacks (OpenSSL and the pure-Aether client) trust every certificate in the system ROOT store, the one Windows itself uses, together with the first of these bundle files that exists:
+
+| Where | Bundle |
+|---|---|
+| The release archive, beside the program | `<root>\share\ssl\ca-bundle.crt` for `<root>\bin\prog.exe` (`share\ssl\` in the program's own directory when it is not in a `bin\`) |
+| MSYS2 + `mingw-w64-x86_64-ca-certificates` | `C:\msys64\mingw64\etc\ssl\certs\ca-bundle.crt`, the UCRT64 one, then `etc\ssl\cert.pem` in each |
+| Git for Windows | `C:\Program Files\Git\mingw64\etc\ssl\certs\ca-bundle.crt` |
+
+So a program copied to a machine with neither MSYS2 nor Git for Windows still makes HTTPS requests. The bundle joins the store rather than replacing it because Windows adds a root certificate to its store only the first time it needs one, so the store of a machine that has never met a server can lack the root that server chains to.
+
+`SSL_CERT_FILE` (a PEM bundle) or `SSL_CERT_DIR` (a directory of PEM files, `;`-separated) replaces all of that when set, for a corporate CA, a custom bundle or a test CA. It takes the bundle's **native Windows** path:
+
+```bash
+export SSL_CERT_FILE="C:/Program Files/Git/mingw64/etc/ssl/certs/ca-bundle.crt"
+```
+
+An MSYS-style path (`/mingw64/...`) will not work: a compiled Aether program is a plain Win32 binary and does not inherit MSYS2's virtual mounts. An `SSL_CERT_FILE` that cannot be read fails every HTTPS request at the handshake, on both stacks, rather than falling back to the store.
+
+Note also that a source build without OpenSSL has no TLS backend linked at all; such a program must `import std.cryptography.tls13_client` to get HTTPS. The error message says so if you forget.
+
+**Native MSVC (cl.exe / nmake):** not a supported build path. The MSVC job in CI checks that the public headers parse under `cl.exe`, and that the C the compiler writes for a set of programs compiles under it (`make test-msvc-compat` runs the same check locally; that C has no GNU statement expressions, #2765), but the build itself requires GNU make. The MSYS2 MinGW build above is the supported source build on Windows.
+
 ### Editor Setup
 
 For syntax highlighting and a better development experience:
@@ -207,6 +251,58 @@ hash of its tree in `aether.toml`, and refuses a later fetch that is not
 that tree. With a version, it takes the package's release artifact for your
 platform when the package publishes one. [Package fetching](package-fetching.md)
 has the rest: mirrors, release artifacts, and publishing binary packages.
+
+## The `ae` command
+
+`ae` is the single entry point for everything, like `go` or `cargo`:
+
+```bash
+ae init <name>           # Create a new project
+ae run [file.ae]         # Compile and run (file or project)
+ae build [file.ae]       # Compile to executable
+ae build --trace f.ae    # ...with message tracing compiled in (docs/message-tracing.md)
+ae check [file.ae]       # Type-check without compiling (skips codegen + link)
+ae fmt [--check] [path]  # Format source (stdin, or .ae files/dirs in place)
+ae fmt --short-names src # Rewrite json.json_free(v) as json.free(v) where both are one function
+ae test [file|dir]...    # Discover and run tests (every file and directory named)
+ae examples [dir]        # Build the example programs (examples/README.md)
+ae add <host/user/repo>  # Add a dependency (any forge; no git, hash-pinned)
+ae repl                  # Start interactive REPL
+ae cache                 # Show build cache info
+ae cache gc              # Trim the cache to its limit (AETHER_CACHE_MAX_MB, default 5120)
+ae cache clear           # Clear the build cache
+ae inspect [file.ae]     # Show what a script declares (imports, capabilities, exports)
+ae bindgen consts <h>    # Import C macro constants from a header as Aether consts
+ae cflags                # Print -I/-L/-laether for embedding in external builds
+ae checksec <binary>     # Report the hardening a built artifact carries
+ae lib-path              # Print the resolved module-search chain
+ae lib-info <library>    # Print the symbol catalog of an --emit=lib library
+ae version               # Show current version
+ae upgrade               # Install the latest release and switch to it
+ae install <v>           # Install a specific release (latest if omitted)
+ae use <v>               # Switch to an installed version
+ae version list          # List all available releases
+ae version installed     # List only the releases installed locally
+ae version gc --keep 3   # Prune the store to the newest 3
+ae version dedupe        # Share identical files across versions
+ae help                  # Show all commands
+ae <command> --help      # A command's own options (or -h); runs nothing
+```
+
+In a project directory (with `aether.toml`), `ae run` and `ae build` compile `src/main.ae` as the program entry point. You can also pass `.` as the directory: `ae run .` or `ae build .`.
+
+**Using Make (alternative):**
+
+```bash
+make compiler                    # Build compiler only
+make ae                          # Build ae CLI tool
+make test                        # Run runtime C test suite
+make test-ae                     # Run .ae source tests
+make test-all                    # Run all tests
+make examples                    # Build and run every example, checking its output
+make -j8                         # Parallel build
+make help                        # Show all targets
+```
 
 ## Tools for When You Are Stuck
 
