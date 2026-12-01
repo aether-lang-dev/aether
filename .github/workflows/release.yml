@@ -1351,12 +1351,48 @@ jobs:
     - name: Build release body
       run: python3 .github/scripts/build_release_body.py ${{ steps.tag.outputs.version }}
 
+    # "Latest" goes to the highest published version, not to the release
+    # published last (#3917): a rerun of an older release's run, finishing
+    # after a newer release went out, took "Latest" from it, and get.sh,
+    # which follows /releases/latest, installed the older one. A pre-release
+    # is never latest. A list of releases that cannot be read fails the step
+    # before the release is created, rather than guessing. The script is read
+    # from this workflow's own commit, as the tag checked out can predate it
+    # (the rule at the build job's checkout).
+    - name: Decide whether this release is the latest
+      id: latest
+      env:
+        VERSION: ${{ steps.tag.outputs.version }}
+        TAG: ${{ steps.tag.outputs.tag }}
+        WF_SHA: ${{ github.sha }}
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set -eu
+        case "$TAG" in
+          *alpha*|*beta*|*rc*)
+            echo "latest=false" >> "$GITHUB_OUTPUT"
+            echo "$TAG is a pre-release, never latest"
+            exit 0 ;;
+        esac
+        git fetch --no-tags --depth=1 origin "$WF_SHA"
+        script="$RUNNER_TEMP/release_is_latest.sh"
+        git show "$WF_SHA:.github/scripts/release_is_latest.sh" > "$script"
+        gh release list --exclude-drafts --exclude-pre-releases --limit 10000 \
+          --json tagName --jq '.[].tagName' -R "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/published.txt"
+        latest="$(sh "$script" "$VERSION" "$RUNNER_TEMP/published.txt")"
+        echo "latest=$latest" >> "$GITHUB_OUTPUT"
+        if [ "$latest" = true ]; then
+          echo "$VERSION is the highest published version: it becomes Latest"
+        else
+          echo "::notice::$VERSION is published without moving Latest: a newer release is out"
+        fi
+
     - name: Create GitHub Release
       uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
       with:
         tag_name:   ${{ steps.tag.outputs.tag }}
         name:       Aether ${{ steps.tag.outputs.version }}
-        make_latest: true
+        make_latest: ${{ steps.latest.outputs.latest }}
         draft: false
         prerelease: ${{ contains(steps.tag.outputs.tag, 'alpha') || contains(steps.tag.outputs.tag, 'beta') || contains(steps.tag.outputs.tag, 'rc') }}
         body_path: /tmp/release_body.md
