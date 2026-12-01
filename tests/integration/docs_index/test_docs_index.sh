@@ -15,7 +15,7 @@ missing=""
 for page in "$ROOT"/docs/*.md; do
     name="$(basename "$page")"
     [ "$name" = "README.md" ] && continue
-    grep -q "(${name})" "$MAP" || missing="$missing $name"
+    grep -q -e "(${name})" -e "(${name} \"" "$MAP" || missing="$missing $name"
 done
 grep -q "(design/ownership-model.md)" "$MAP" || missing="$missing design/ownership-model.md"
 
@@ -27,7 +27,7 @@ fi
 # Every ](target) that is not a URL or a bare #anchor; the #anchor part of
 # a link is dropped, the file part must exist relative to docs/.
 dead=""
-links="$(grep -o '](\([^)#]*\)[^)]*)' "$MAP" | sed 's/^](//; s/)$//; s/#.*$//' | grep -v '^[a-z][a-z]*:' | grep -v '^$')"
+links="$(grep -o '](\([^)#]*\)[^)]*)' "$MAP" | sed 's/^](//; s/)$//; s/[[:space:]][[:space:]]*".*$//; s/#.*$//' | grep -v '^[a-z][a-z]*:' | grep -v '^$')"
 for target in $links; do
     [ -e "$ROOT/docs/$target" ] || dead="$dead $target"
 done

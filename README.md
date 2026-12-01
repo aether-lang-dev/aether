@@ -295,8 +295,8 @@ What that means for you:
   - builds on Linux (GCC, Clang, and a hardened build), macOS (ARM64 and x86_64), Windows and FreeBSD;
   - the whole test suite, and every example and documentation program;
   - the ownership grid, which catches leaks and double frees for every kind of value;
-  - AddressSanitizer and Valgrind over the C unit tests;
-  - AddressSanitizer over every `.ae` program, UBSan, ThreadSanitizer and the fuzzers when the change reaches the code they check.
+  - AddressSanitizer, Valgrind and UBSan over the C unit tests;
+  - when the change reaches the code they check: AddressSanitizer and UBSan over the `.ae` programs (ASan leaves out a listed few that its own instrumentation would defeat, each with its reason), ThreadSanitizer and the fuzzers.
 - **Where the work is.** [Issues](https://github.com/aether-lang-dev/aether/issues) is the roadmap. Each change is a pull request that closes its issues, with a test that failed before it.
 
 ## Contributing

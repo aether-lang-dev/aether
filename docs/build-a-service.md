@@ -182,8 +182,8 @@ In the project, the actor and the handlers move to a module, say
 `lib/notes/module.ae`, which `src/main.ae` and `tests/notes_test.ae` both
 import; the page keeps them in one file so CI can run it whole. Its types
 are named qualified (`heap.new(notes.App)`), except an actor in `spawn`
-and a message after `!`, which are named as in their module for now:
-`spawn(Notes())`, `n ! Add { ... }` (#3950).
+and a message after `!` or `?`, which are named as in their module for now:
+`spawn(Notes())`, `n ! Add { ... }`, `n ? ListNotes {}` (#3950).
 
 ```aether,run
 import std.http
