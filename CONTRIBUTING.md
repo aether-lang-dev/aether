@@ -110,7 +110,7 @@ and what you ran. A maintainer reviews it; CI must be green to merge.
 | `tools/` | `ae` (`ae.c` and `ae_*.c`), the formatter, the cache, bindgen |
 | `tests/` | `regression/`, `integration/`, `syntax/`, `compiler/` and `runtime/` (C unit tests), `ownership_grid/` |
 | `examples/` | The learning path, `01-language` to `08-rosetta`, each checked by CI |
-| `docs/` | Guides and reference ([docs/architecture.md](docs/architecture.md) explains the compiler pipeline) |
+| `docs/` | Guides and reference: [the map](docs/README.md); [the compiler tour](docs/compiler-tour.md) follows one program through every stage, for a first change in the compiler |
 
 ## Reference
 

@@ -86,5 +86,6 @@ Notes on decisions taken or proposed. Each says its status at the top.
 ## Internals
 
 - [Architecture](architecture.md): the compiler pipeline and the runtime, and why they are built so
+- [A tour of the compiler](compiler-tour.md): one program through every stage, with the function at each step
 - [CONTRIBUTING](../CONTRIBUTING.md): the first contribution, how changes are judged, where things are
 - [AGENTS](../AGENTS.md): the same for a coding agent

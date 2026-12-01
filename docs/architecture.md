@@ -1,6 +1,6 @@
 # Aether Architecture
 
-This document provides an overview of Aether's compiler pipeline, runtime design, and key architectural decisions.
+This document provides an overview of Aether's compiler pipeline, runtime design, and key architectural decisions. [A tour of the compiler](compiler-tour.md) follows one program through the same stages and names the function at each step.
 
 ## System Overview
 
