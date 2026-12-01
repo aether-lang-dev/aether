@@ -326,7 +326,7 @@ ae> :quit
 
 ## Learn Aether
 
-Three documents, each with one job:
+Four documents, each with one job:
 
 1. **[The path](../examples/README.md)**: the examples in order, from the
    first program to actors, the standard library, C, the sandbox, the
@@ -334,11 +334,17 @@ Three documents, each with one job:
    says how to run it. CI builds every one, and runs those that run
    unattended to check they still print the output written at their end.
 2. **[The tutorial](tutorial.md)**: the path told as a story. A chapter per
-   part, saying what each step shows and why it comes there; the first two
-   chapters add the mistakes newcomers make and exercises with answers,
-   and a quick reference of the syntax closes it.
-3. **[The language reference](language-reference.md)**: everything, to look
+   part, saying what each step shows and why it comes there, with programs
+   CI runs, the mistakes newcomers make and exercises with answers; a
+   quick reference of the syntax closes it.
+3. **[Build a service](build-a-service.md)**: one program from an empty
+   directory to a tested, sandboxed release build, step by step.
+4. **[The language reference](language-reference.md)**: everything, to look
    up. The [glossary](glossary.md) defines the words the others use.
+
+Coming from another language? [Coming from Go, Rust or
+Erlang](coming-from-go-rust-erlang.md) says what carries over. [The
+documentation map](README.md) lists every other guide by what it is for.
 
 Start with the first chapter of the tutorial and its examples, run each
 one, and change it.

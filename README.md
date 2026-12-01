@@ -311,11 +311,16 @@ Same file is config, validation, conditional logic, and the entry point. No seco
 
 ## Documentation
 
+[The documentation map](docs/README.md) lists every guide, reference and
+design note by what it is for.
+
 **Learn Aether**, in this order:
 
 - [Getting Started](docs/getting-started.md) - Install, a first program, a project, the tools
 - [The path through the examples](examples/README.md) - One idea per file, from the first program to actors, std, C, the sandbox and whole programs; CI builds every one and checks the output of each that runs unattended
-- [The tutorial](docs/tutorial.md) - The path told in prose, a chapter per part, with common mistakes, exercises and a syntax quick reference
+- [The tutorial](docs/tutorial.md) - The path told in prose, a chapter per part, each with programs CI runs, common mistakes and exercises, and a syntax quick reference
+- [Build a service](docs/build-a-service.md) - One program from an empty directory to a tested, sandboxed release build
+- [Coming from Go, Rust or Erlang](docs/coming-from-go-rust-erlang.md) - What carries over, and what does not
 - [Glossary](docs/glossary.md) - The words the others use, defined
 - [Language Reference](docs/language-reference.md) - Complete language specification
 
