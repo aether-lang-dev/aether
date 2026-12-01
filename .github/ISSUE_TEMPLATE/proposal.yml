@@ -1,0 +1,32 @@
+name: Proposal
+description: A change to the language, the standard library or the tools.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A proposal is easiest to judge with the program it lets someone write. For an open idea you want to talk through first, Discussions (Ideas) is the better place.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What is hard or impossible to write today, with the code you write now.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you propose
+      description: The code someone would write with it, and what it does.
+    validations:
+      required: true
+  - type: textarea
+    id: others
+    attributes:
+      label: How other languages do it
+      description: Optional. Prior art, and why it fits or does not fit Aether.
+  - type: textarea
+    id: cost
+    attributes:
+      label: What it costs
+      description: Optional. What it changes for existing programs, and anything it makes harder.
