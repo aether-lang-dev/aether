@@ -130,10 +130,7 @@ ae install                   # install the latest release (or `ae install <tag>`
 ae use <tag>                 # switch to an already-installed version
 ```
 
-Run `ae version list` (or check the [latest release](https://github.com/aether-lang-dev/aether/releases/latest)) to find the current tag; there's no need to hard-code one.
-
-(The longer `ae version install <v>` / `ae version use <v>` forms still
-work and are equivalent to `ae install` / `ae use`.)
+[Version management](docs/getting-started.md#version-management) has the rest: listing what is installed, pruning old versions, sharing files between them.
 
 ### Your First Program
 
@@ -152,18 +149,7 @@ ae run examples/01-language/01-hello.ae
 
 ### Editor Setup (Optional)
 
-Install syntax highlighting for a better coding experience:
-
-**VS Code / Cursor:**
-```bash
-cd editor/vscode
-./install.sh
-```
-
-This provides:
-- Syntax highlighting with TextMate grammar
-- Custom "Aether Erlang" dark theme
-- `.ae` file icons
+`cd editor/vscode && ./install.sh` adds syntax highlighting, file icons and a dark theme to VS Code and Cursor ([details](docs/getting-started.md#editor-setup)).
 
 ### Development Build (without installing)
 
@@ -213,48 +199,6 @@ aether/
 ├── benchmarks/          # cross-language suite, bench-core, ownership
 ├── docs/                # guides, reference, design notes
 └── docker/              # images for CI, WASM and embedded builds
-```
-
-## Language Example
-
-```aether
-// Counter actor with message handling
-message Increment {}
-message Decrement {}
-message Reset {}
-
-actor Counter {
-    state count = 0
-
-    receive {
-        Increment() -> {
-            count = count + 1
-        }
-        Decrement() -> {
-            count = count - 1
-        }
-        Reset() -> {
-            count = 0
-        }
-    }
-}
-
-main() {
-    // Spawn counter actor
-    counter = spawn(Counter())
-
-    // Send messages
-    counter ! Increment {}
-    counter ! Increment {}
-    counter ! Decrement {}
-    counter ! Reset {}
-    counter ! Increment {}
-
-    // Wait for all messages to be processed
-    wait_for_idle()
-
-    println("Final count: ${counter.count}")
-}
 ```
 
 ## Closures and Builder DSL
@@ -324,98 +268,11 @@ design note by what it is for.
 - [Glossary](docs/glossary.md) - The words the others use, defined
 - [Language Reference](docs/language-reference.md) - Complete language specification
 
-**Reference and guides:**
-
-- [Bootstrapping from source (HEAD)](docs/bootstrap-from-source.md) - Build + install the toolchain and contrib straight from this repo (for consumers tracking HEAD or pre-package); humans and LLMs
-- [Standard Library Reference](docs/stdlib-reference.md) - Full stdlib surface
-- [Testing](docs/testing.md) - `std.spec` BDD framework (describe/it, assertions, fluent chain) + `ae test` discovery and `--format=tap|aeocha-v1` reporting
-- [HTTP Server](docs/http-server.md) - TLS, HTTP/2, middleware, health probes, metrics, graceful shutdown
-- [Reverse Proxy](docs/http-reverse-proxy.md) - `std.http.proxy` upstream pool, load balancing, health, cache, circuit breaker
-- [HTTP Record/Replay (VCR)](docs/http-vcr.md) - moved to the [`servirtium-vcr`](https://github.com/servirtium/servirtium-vcr) monorepo; no longer in the Aether stdlib
-- [Install Layout](docs/install-layout.md) - What ships in `~/.aether`, MANIFEST format, downstream-link contract
-- [Release Signing](docs/release-signing.md) - SHA256SUMS, keyless cosign signature and build provenance on every release, and what the installers verify
-- [Compiled Module Artifacts](docs/compiled-module-artifacts.md) - Installed std modules ship pre-parsed as `.aea`; when the compiler trusts one
-- [C constant import](docs/bindgen-consts.md) - `ae bindgen consts`, C macro constants as Aether consts
-- [Module System](docs/module-system-design.md) - `import`/`exports`, PATH-style `--lib` search chain, selective imports, package layout
-- [Config-IS-Code Diagnostics (`ae help`)](docs/cic-help.md) - Offline heuristic diagnostics for closure-DSL config scripts (Levenshtein, YAML→call form, missing-import suggestions, `--fix`, `--json`, optional `--llm`)
-- [C Interoperability](docs/c-interop.md) - Using C libraries and the `extern` keyword
-- [Embedding Aether in C](docs/c-embedding.md) - Actors inside a C host: runtime init flags, spawn/send from C
-- [Embedding & emit=lib](docs/emit-lib.md) - Shared-library artifacts, typed SDKs, capability gating, resource caps
-- [Runtime Configuration](docs/runtime-config.md) - Environment variables, profiles, opt-in runtime flags
-- [Architecture Overview](docs/architecture.md) - Runtime and compiler design
-- **Design & rationale** (why Aether is built the way it is): [closure model](docs/design/closure-lineage-and-runtime-tradeoffs.md), [parse, don't validate](docs/design/parse-dont-validate-review.md), [Aether through Chlipala's lens](docs/design/chlipala-lens.md), [DSL as a rules engine](docs/design/aether-dsl-as-a-rules-engine.md), and concurrency patterns ([sharded actor map](docs/design/sharded-actor-map.md), [snapshot cell](docs/design/snapshot-cell.md), [cache benchmark](docs/design/concurrent-cache-benchmark.md))
-- [Language comparisons](docs/cross-references/) (design history): surveys of Fir, Flint, Zym, and GoogleCloudPlatform/Aether
-- [Memory Management](docs/memory-management.md) - Reference-counted values, the ownership rules, `defer` for handles, the ownership grid
-- [Closures and Environment Lifetimes](docs/closures-and-lifetimes.md) - Where a closure's environment is held and released
-- [Named Arguments and select()](docs/named-args-and-select.md) - `f(b: 1, a: 2)`, default parameters, platform selection
-- [Formatter](docs/formatter.md) - `ae fmt`, `--check`, `--short-names`
-- [Struct layout](docs/ae-pad.md) - `ae pad`, the offsets, holes and padding of structs, messages and actor state; `--min-waste`, `--verify`, `--fix`
-- [Structured Concurrency](docs/structured-concurrency.md) - Proposal: supervision trees + capability-scoped spawn/send (not yet shipped)
-- [Runtime Optimizations](docs/runtime-optimizations.md) - Performance techniques
-- [Message Tracing](docs/message-tracing.md) - `ae build --trace`, per-message delivery trace as JSONL; compiled out entirely by default
-- [Cross-Language Benchmarks](benchmarks/cross-language/README.md) - Comparative performance analysis
-- [Docker Setup](docker/README.md) - Container development environment
+**Reference and guides:** [the documentation map](docs/README.md) lists every guide by what it is for. The ones most reached for: the [standard library reference](docs/stdlib-reference.md), the [HTTP server](docs/http-server.md), [C interop](docs/c-interop.md), [memory management](docs/memory-management.md), [testing](docs/testing.md) and the [containment sandbox](docs/containment-sandbox.md).
 
 ## Development
 
-### Running Tests
-
-```bash
-# Full CI suite (11 steps; the compiler is built with -Werror), on your current platform
-make ci
-
-# Unit tests only (runtime C test suite)
-make test
-
-# Integration + regression .ae tests
-make test-ae
-
-# Everything (unit + .ae)
-make test-all
-
-# Build and run every example, checking what it prints
-make examples
-
-# Full CI + Valgrind + ASan in Docker (Linux)
-make docker-ci
-```
-
-### Cross-Platform Testing
-
-**CI runs on every pull request on:** Linux (GCC, Clang, and a hardened GCC build), macOS (ARM64 and x86_64), Windows (MinGW/MSYS2, including the ownership grid), FreeBSD (a native build with the unit tests), and cross-compiles for FreeBSD and Android.
-
-```bash
-# Cooperative scheduler (no Docker needed)
-make ci-coop
-
-# Windows cross-compile syntax check (requires mingw-w64 or Docker)
-make ci-windows              # needs: brew install mingw-w64
-make docker-ci-windows       # or use Docker
-
-# WebAssembly (requires Docker with Emscripten)
-make docker-ci-wasm
-
-# ARM embedded syntax check (requires Docker with arm-none-eabi-gcc)
-make docker-ci-embedded
-
-# All portability checks (coop + WASM + embedded)
-make ci-portability
-```
-
-**`make ci` tests your current OS only.** macOS cannot be virtualized on Linux or Windows, and a Windows build and run needs MSYS2, so the other platforms are covered by GitHub Actions on every pull request. The Docker targets (`docker-ci-windows`, `docker-ci-wasm`, `docker-ci-embedded`) check cross-compilation from any host.
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the full pre-PR checklist.
-
-### Running Benchmarks
-
-```bash
-# Run cross-language benchmark suite with interactive UI
-make benchmark
-# Open http://localhost:8080 to view results
-
-```
-
-The benchmark runner is written in Aether (`run_benchmarks.ae`), dogfooding the stdlib. It compiles and runs all 11 languages, parses output, and writes JSON results.
+[CONTRIBUTING.md](CONTRIBUTING.md#your-first-contribution) has the build, the tests, the checks CI runs and what each platform needs; `make help` lists every target. `make benchmark` runs the [cross-language benchmarks](benchmarks/cross-language/README.md) and serves their results at http://localhost:8080.
 
 ## Sibling Projects
 

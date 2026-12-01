@@ -343,8 +343,15 @@ ASSERT_NOT_NULL(ptr)            // Assert pointer is not NULL
 # Type-check without compiling (skips codegen + link, much faster on iteration)
 ae check file.ae
 
-# All tests
+# The C unit tests of the compiler and runtime
 make test
+
+# Every .ae test (the sweep), and both together
+make test-ae
+make test-all
+
+# Build and run every example, checking what it prints
+make examples
 
 # Every C source with its own main() that no target links (runtime examples,
 # micro-benchmarks, demos). They rot silently otherwise; this compiles each.

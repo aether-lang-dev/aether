@@ -62,7 +62,8 @@ needs them. Every file in this folder is listed here once, and a test
 - [Packages](package-fetching.md), [the module system](module-system-design.md), [compiled module artifacts](compiled-module-artifacts.md)
 - [The build system](build-system.md), [bootstrapping from source](bootstrap-from-source.md), [the install layout](install-layout.md)
 - [Release binaries across glibc versions](release-glibc-portability.md)
-- [Benchmarks](performance-benchmarks.md)
+- [Benchmarks](performance-benchmarks.md), and [the cross-language suite](../benchmarks/cross-language/README.md)
+- [Docker images](../docker/README.md) for CI, WASM and embedded builds
 
 ## Reference
 
@@ -81,6 +82,8 @@ Notes on decisions taken or proposed. Each says its status at the top.
 - [Unifying `T?` and `(value, err)`](error-unification.md)
 - [Aether and HCL](aether-vs-hcl.md)
 - Roadmaps: [LiveView-lite](liveview-lite-roadmap.md), [`std.schema` projection](schema-projection-roadmap.md)
+- Why Aether is built as it is: [the closure model](design/closure-lineage-and-runtime-tradeoffs.md), [parse, don't validate](design/parse-dont-validate-review.md), [Aether through Chlipala's lens](design/chlipala-lens.md), [the DSL as a rules engine](design/aether-dsl-as-a-rules-engine.md)
+- Concurrency patterns: [a sharded actor map](design/sharded-actor-map.md), [a snapshot cell](design/snapshot-cell.md), [a concurrent cache benchmark](design/concurrent-cache-benchmark.md)
 - [Everything in `design/`](design/), and [comparisons with other languages](cross-references/)
 
 ## Internals
