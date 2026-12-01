@@ -14,6 +14,19 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.959.0]
+
+### Changed
+
+- **The repository's top level reads as a project's** (#3921). `asks/` is
+  `docs/asks/`, with an index giving each ask, who asked, and the release
+  that answered it; `make check-docs` does not compile the reproducers and
+  sketches in it, which describe Aether as of the release each names.
+  `TODO.md` is gone: its two live ideas are #3932 (attributes, JSON and SQL
+  emitters for `contrib.templating.native`) and #3933 (`std.bignum`
+  speedups), and the rest had shipped. The research notes on Rux, Ring,
+  Wyzer, Roc, Cyrus and Mojo moved from issues to `docs/cross-references/`.
+
 ## [0.958.0]
 
 ### Fixed
