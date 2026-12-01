@@ -2616,8 +2616,15 @@ void codegen_maybe_emit_line(CodeGenerator* gen, const ASTNode* node) {
         strcmp(node->source_file, gen->last_line_file) == 0) {
         return;
     }
-    fprintf(gen->output, "#line %d \"", node->line);
-    for (const char* p = codegen_output_path(node->source_file); *p; p++) {
+    /* A `#line` in the Aether source (docs/line-directive.md) names the
+     * file and line the C's should, so a C compiler's diagnostic and a
+     * debugger land where the generator's user wrote it; the prefix map
+     * applies on top. The last-emitted check stays on the physical line. */
+    const char* shown_file = node->source_file;
+    int shown_line = node->line;
+    aether_linemap_lookup(node->source_file, node->line, &shown_file, &shown_line);
+    fprintf(gen->output, "#line %d \"", shown_line);
+    for (const char* p = codegen_output_path(shown_file); *p; p++) {
         if (*p == '\\' || *p == '"') fputc('\\', gen->output);
         fputc(*p, gen->output);
     }

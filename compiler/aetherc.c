@@ -1571,7 +1571,7 @@ int compile_source(const char* input_path, const char* output_path) {
     
     int token_count = 0;
     phase_mark(NULL);
-    Token** tokens = lexer_tokenize(source, &token_count);
+    Token** tokens = lexer_tokenize_file(source, &token_count);
     phase_mark("lex");
     if (!tokens) {
         fprintf(stderr, "error: out of memory while lexing %s\n", input_path);

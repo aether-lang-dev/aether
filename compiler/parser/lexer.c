@@ -7,6 +7,7 @@
 #include "tokens.h"
 #include "lexer.h"
 #include "../aether_source_text.h"
+#include "../aether_error.h"
 
 #define MAX_IDENTIFIER_LENGTH 256
 
@@ -24,6 +25,9 @@ static int current_column;
  * quote rather than at the end of the file. */
 static int token_start_line = 1;
 static int token_start_column = 1;
+
+/* Set while lexer_tokenize_file reads a whole source file. */
+static int line_directives = 0;
 
 void lexer_init(const char* src) {
     source = src;
@@ -611,6 +615,74 @@ Token* read_raw_identifier(void) {
     return token;
 }
 
+/* Is current_pos the first non-blank character of its line? */
+static int at_line_start(void) {
+    for (int p = current_pos - 1; p >= 0; p--) {
+        char b = source[p];
+        if (b == '\n') return 1;
+        if (b != ' ' && b != '\t' && b != '\r') return 0;
+    }
+    return 1;
+}
+
+/* `#line N` or `#line N "file"`, alone on its line (docs/line-directive.md):
+ * the line after it is line N of `file` (without one, of the file the
+ * previous directive named). Read whole and noted against the file being
+ * lexed, the one diagnostics name (aether_error_get_source); it yields no
+ * token. Returns NULL when it was a directive, or an error token when it
+ * starts like one and is malformed. Only reached between tokens, so a
+ * `#line` inside a string, heredoc or comment is text. */
+static Token* read_line_directive(void) {
+    int line = current_line, col = current_column;
+    for (int i = 0; i < 5; i++) advance();          /* #line */
+    if (peek() != ' ' && peek() != '\t')
+        return create_token(TOKEN_ERROR, "malformed #line directive: expected `#line N` or `#line N \"file\"`", line, col);
+    while (peek() == ' ' || peek() == '\t') advance();
+    long n = 0;
+    int digits = 0;
+    while (isdigit((unsigned char)peek())) {
+        n = n * 10 + (peek() - '0');
+        advance();
+        if (++digits > 9) break;
+    }
+    if (digits == 0 || digits > 9 || n < 1)
+        return create_token(TOKEN_ERROR, "malformed #line directive: the line number must be a whole number from 1", line, col);
+    while (peek() == ' ' || peek() == '\t') advance();
+    char* file = NULL;
+    if (peek() == '"') {
+        advance();
+        size_t cap = 64, len = 0;
+        file = (char*)malloc(cap);
+        if (!file) return create_token(TOKEN_ERROR, "out of memory", line, col);
+        while (current_pos < source_length && peek() != '"' && peek() != '\n') {
+            char ch = advance();
+            if (ch == '\\' && (peek() == '"' || peek() == '\\')) ch = advance();
+            if (len + 1 >= cap) {
+                char* grown = (char*)realloc(file, cap *= 2);
+                if (!grown) { free(file); return create_token(TOKEN_ERROR, "out of memory", line, col); }
+                file = grown;
+            }
+            file[len++] = ch;
+        }
+        file[len] = '\0';
+        if (peek() != '"' || len == 0) {
+            free(file);
+            return create_token(TOKEN_ERROR, "malformed #line directive: the file name must be a non-empty \"quoted\" string", line, col);
+        }
+        advance();
+        while (peek() == ' ' || peek() == '\t' || peek() == '\r') advance();
+    }
+    if (current_pos < source_length && peek() != '\n') {
+        free(file);
+        return create_token(TOKEN_ERROR, "malformed #line directive: nothing may follow it on its line but a quoted file name", line, col);
+    }
+    const char* lexing = NULL;
+    aether_error_get_source(&lexing, NULL);
+    aether_linemap_note(lexing, line, file, (int)n);
+    free(file);
+    return NULL;
+}
+
 Token* next_token(void) {
     skip_whitespace();
 
@@ -623,6 +695,13 @@ Token* next_token(void) {
     
     char c = peek();
     
+    if (c == '#' && line_directives && current_pos + 5 <= source_length &&
+        strncmp(source + current_pos, "#line", 5) == 0 && at_line_start()) {
+        Token* bad = read_line_directive();
+        if (bad) return bad;
+        return next_token();
+    }
+
     // Handle comments
     if (c == '/' && skip_comment()) {
         return next_token(); // Recursively get next token after comment
@@ -1123,6 +1202,16 @@ void free_tokens(Token** tokens, int count) {
     if (!tokens) return;
     for (int i = 0; i < count; i++) free_token(tokens[i]);
     free(tokens);
+}
+
+/* Set while lexer_tokenize_file reads a whole source file: only there is a
+ * `#line` a directive. The text of an interpolation's `${...}`, lexed on
+ * its own, starts "a line" too. */
+Token** lexer_tokenize_file(const char* src, int* out_count) {
+    line_directives = 1;
+    Token** tokens = lexer_tokenize(src, out_count);
+    line_directives = 0;
+    return tokens;
 }
 
 Token** lexer_tokenize(const char* src, int* out_count) {

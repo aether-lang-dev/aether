@@ -348,6 +348,23 @@ with a source line and column pointing at the offending use. Trying to
 declare a hidden name produces the same code with the message
 "cannot declare 'secret', it is hidden in this scope by `hide`".
 
+That holds for every name a directive declines: a variable, a file-level
+function, an extern, a qualified name (`'os.system'`), and a function a
+selective import brought in, which the diagnostic names with its module,
+under an alias too:
+
+```
+import std.os (system as sh)
+...
+    seal except println
+    sh("true")      // E0304: 'sh' of module 'std.os' is hidden in this scope ...
+```
+
+A name that resolves nowhere is still `E0301`, inside a seal or not: E0304
+means the name exists and this scope declined it. (Through 0.959.0 a bare
+function name a directive declined, as `system` above or a file-level
+`helper`, was reported as `E0301: Undefined function`.)
+
 ## Interaction with shadowing
 
 You may NOT declare a variable in the same scope where its name is
@@ -397,8 +414,9 @@ the name.
 | `hide x` then a nested block declaring `x = …`, `x` a file-level function, const or extern | OK, a new local that shadows it (a tuple destructure too). |
 | `hide x` or `seal except …` then a nested block declaring `x = …`, `x` a local of an enclosing block | Compile error: a local is not shadowed. A `for` variable or `match` binding of that name is fine. |
 | `hide x` then calling a visible function that reads `x` from its own scope | OK, name resolution at the call site doesn't touch `x`. |
-| `seal except printf, malloc` then trying to call `free` | Compile error, `free` is not in the whitelist. |
-| `hide http` then `http.get("x")` | Compile error, qualified access blocked because the prefix is hidden (reported as `E0301` undefined, since the hidden prefix resolves to no symbol). |
+| `seal except printf, malloc` then trying to call `free` | Compile error, `E0304: 'free' is hidden in this scope`: it is not in the whitelist. |
+| `import std.os (system)`, then `hide system` or a seal without it, then `system("true")` | Compile error, `E0304: 'system' of module 'std.os' is hidden in this scope`; an alias (`system as sh`) is named the same way. A name that resolves nowhere is `E0301`. |
+| `hide http` then `http.get("x")` | Compile error, `E0304: 'http.get' is hidden in this scope`: the prefix is refused before namespace resolution. |
 | `hide http` then `http.get("x")` in a nested block, `if` body or closure | Compile error, the same as at the hiding block's own level. |
 | `seal except http` then `http.get("x")` or `http.STATUS_OK`, at any depth | OK, a whitelisted prefix admits all of its exported members, functions and constants. |
 | `hide` or `seal except` inside an actor receive arm | Works, receive arm bodies are block scopes like any other. |

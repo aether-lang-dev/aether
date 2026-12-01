@@ -158,6 +158,9 @@ Token* next_token(void);
 // the only limit on a source file is memory; NULL means memory ran out.
 // Release with free_tokens.
 Token** lexer_tokenize(const char* src, int* out_count);
+// The same, for a whole source file: a `#line` directive is read there
+// (docs/line-directive.md), and only there.
+Token** lexer_tokenize_file(const char* src, int* out_count);
 
 // Token functions
 Token* create_token(AeTokenType type, const char* value, int line, int column);
