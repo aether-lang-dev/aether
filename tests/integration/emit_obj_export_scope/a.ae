@@ -1,0 +1,5 @@
+// emit_obj_export_scope: one of two objects linked into one program. Both
+// define `helper`; each exports only its own entry point.
+helper(x: int) -> int { return x + 1 }
+
+alpha(x: int) -> int { return helper(x) * 2 }

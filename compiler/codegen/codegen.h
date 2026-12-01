@@ -884,4 +884,13 @@ const char* volatile_decl_type(const char* vq, const char* c_type);
 const char* lib_string_release_symbol_for(const char* lib_id, const char* package,
                                           const char* source_file);
 
+/* --emit=obj with --export (ae passes aetherc --obj-exports=a,b): only the
+ * named top-level functions keep external linkage, every other function is
+ * static, and no library ABI (aether_<name> stubs, the catalog, the
+ * outcome and check hooks) is emitted, so any number of such objects link
+ * into one program. NULL or "" turns it off. */
+void codegen_set_obj_exports(const char* csv);
+int codegen_obj_scope(void);
+int codegen_obj_exported(const char* name);
+
 #endif

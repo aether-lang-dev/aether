@@ -877,9 +877,17 @@ void build_aetherc_cmd(char* cmd, size_t cmd_size, const char* input, const char
     /* The catalog of a library linked against the shared runtime says so,
      * and a program importing it follows (#2297). */
     const char* shared_rt_flag = (g_shared_runtime && g_emit_lib) ? " --shared-runtime" : "";
+    /* --emit=obj with --export: the object's linkage is decided when the C is
+     * generated (there is no link step to apply an export list): the named
+     * functions keep external linkage, everything else is static, so any
+     * number of such objects link into one program side by side. */
+    char obj_exports_flag[8256] = "";
+    if (g_emit_obj && g_export_count > 0) {
+        snprintf(obj_exports_flag, sizeof(obj_exports_flag), " --obj-exports=%s", g_wasm_exports);
+    }
     const char* lib_actors_flag = g_binimport_actors ? " --lib-actors" : "";
-    int w = snprintf(cmd, cmd_size, "\"%s\"%s%s%s%s%s%s%s%s%s%s%s%s \"%s\" \"%s\"",
-                     tc.compiler, emit_flag, csrc_hdr_flag, csrc_json_flag, with_flag, stub_flags,
+    int w = snprintf(cmd, cmd_size, "\"%s\"%s%s%s%s%s%s%s%s%s%s%s%s%s \"%s\" \"%s\"",
+                     tc.compiler, emit_flag, obj_exports_flag, csrc_hdr_flag, csrc_json_flag, with_flag, stub_flags,
                      g_lib_package_flag, g_lib_id_flag, shared_rt_flag,
                      lib_actors_flag, defines_flags(), lib_flags, deps_flag, input, output);
     free(lib_flags);
