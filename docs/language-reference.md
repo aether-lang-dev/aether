@@ -594,11 +594,19 @@ main() {
 
 All numeric literal formats work with bitwise operators and in any expression context.
 
+A `.` after a number's digits is its decimal point when a digit follows it,
+or a letter that goes on with the number: an exponent (`1.e5`) or a duration
+unit (`5.s`, `2.ms`). Before any other letter it is a method call on the
+number: `5.helper()` is `helper(5)`, as `(5).helper()` is, in an expression
+and inside an interpolation alike (#3905).
+
 ### String Literals
 
 A string literal is double-quoted. Its escapes are decoded once, in a plain literal and in the text of an interpolated one alike: `\n`, `\t`, `\r`, `\\`, `\"`, `\xN` / `\xNN` (one or two hex digits), `\N` to `\NNN` (octal), and any other `\c` is the character `c`.
 
 Every literal is emitted as a static, pinned `AetherString` that carries its length: its count never changes, it is never freed, `string.free` on it is a no-op, and taking it (a store, an argument, a return) is the literal itself, with no count operation. A literal may hold a NUL byte (`"a\0b"`, `"a\x00b"`, `"a\0b ${n}"`), and it keeps every byte: `string.length("a\0b")` is 3, `==` compares all of its bytes, and it is a whole key in a map or set, a whole value for `std.json` and `std.fs`, and a whole operand of `string.concat`, in a `match` arm and in a function-clause pattern, as a string built at run time is.
+
+A `${...}` in a string literal holds one expression; anything after it inside the braces is a compile error that names it (`"${a b}"` is refused at `b`, #3905).
 
 One boundary keeps the C view: a C extern whose parameter is `string` receives the literal's bytes up to the first NUL, since that is all a `const char*` can carry; a parameter declared `@aether string` receives the whole string. `print` and `println` write all of the literal's bytes.
 

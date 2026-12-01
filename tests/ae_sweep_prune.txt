@@ -41,6 +41,7 @@ tests/integration/bitset_argument_reject/
 tests/integration/bitstruct_cross_module/
 tests/integration/bitstruct_reject/
 tests/integration/card_builtin_reject/
+tests/integration/interpolation_one_expression_reject/
 tests/integration/qualified_ptr_type/
 tests/integration/module_scoped_structs/
 tests/integration/module_extern_private/

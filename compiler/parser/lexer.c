@@ -364,6 +364,36 @@ static Token* number_token(char* buffer, int i) {
     return token;
 }
 
+/* #3905: is the `.` at `pos`, after a number's digits, its decimal point?
+ * Not before a second `.` (the range `0..n`), and not before a letter that
+ * no number goes on with: `5.helper()` is the method call `helper(5)`, as
+ * `(5).helper()` is, and not the float `5.` followed by a name, which a
+ * statement read as a call with no argument and an interpolation dropped.
+ * A letter that goes on with the number keeps the dot its point: an
+ * exponent (`1.e5`) and a duration unit (`5.s`, `2.ms`), each in the shape
+ * read_number reads after the digits. */
+static int dot_is_decimal_point(int pos) {
+    if (pos + 1 >= source_length) return 1;
+    char c = source[pos + 1];
+    if (c == '.') return 0;
+    if (!isalpha((unsigned char)c)) return 1;
+    if (c == 'e' || c == 'E') {
+        int k = pos + 2;
+        if (k < source_length && (source[k] == '+' || source[k] == '-')) k++;
+        while (k < source_length && source[k] == '_') k++;
+        if (k < source_length && isdigit((unsigned char)source[k])) return 1;
+    }
+    int unit = 0;
+    if (pos + 2 < source_length && source[pos + 2] == 's' &&
+        (c == 'n' || c == 'u' || c == 'm'))
+        unit = 2;
+    else if (c == 's' || c == 'm' || c == 'h' || c == 'd')
+        unit = 1;
+    if (!unit) return 0;
+    char after = pos + 1 + unit < source_length ? source[pos + 1 + unit] : 0;
+    return !(isalpha((unsigned char)after) || after == '_');
+}
+
 Token* read_number(void) {
     int capacity = MAX_IDENTIFIER_LENGTH;
     char* buffer = malloc(capacity);
@@ -394,11 +424,10 @@ Token* read_number(void) {
         }
     }
 
-    // Decimal literal (with optional dot for floats)
-    // Don't consume '.' if followed by another '.' (range operator '..')
+    // Decimal literal, with a decimal point for floats (dot_is_decimal_point)
     while (current_pos < source_length &&
            (isdigit((unsigned char)peek()) || peek() == '_' ||
-            (peek() == '.' && (current_pos + 1 >= source_length || source[current_pos + 1] != '.')))) {
+            (peek() == '.' && dot_is_decimal_point(current_pos)))) {
         if (peek() == '_') { take_separator(buffer, i, is_dec_digit); continue; }
         i = append_char(&buffer, &capacity, i);
         if (i < 0) { free(buffer); return create_token(TOKEN_ERROR, "out of memory", token_start_line, token_start_column); }
@@ -469,7 +498,7 @@ Token* read_number(void) {
 
         while (current_pos < source_length &&
                (isdigit((unsigned char)peek()) || peek() == '_' ||
-                (peek() == '.' && (current_pos + 1 >= source_length || source[current_pos + 1] != '.')))) {
+                (peek() == '.' && dot_is_decimal_point(current_pos)))) {
             if (peek() == '_') { take_separator(buffer, i, is_dec_digit); continue; }
             i = append_char(&buffer, &capacity, i);
             if (i < 0) { free(buffer); return create_token(TOKEN_ERROR, "out of memory", token_start_line, token_start_column); }
