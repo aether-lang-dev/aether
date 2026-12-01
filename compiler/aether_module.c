@@ -6049,7 +6049,7 @@ void module_mark_unreachable(ASTNode* program) {
  * module `var` (global_var), and not one a C header owns (c_import_const).
  * A package library's own constant is one too (#3892): its catalog records
  * the value as text and never names the static, so it is kept for the
- * catalog and marked catalog_only rather than dropped. */
+ * catalog and marked no_static rather than dropped. */
 static int const_sweepable(const ASTNode* c) {
     if (!c || c->type != AST_CONST_DECLARATION || !c->origin_module || !c->value) return 0;
     return !c->annotation || strcmp(c->annotation, "array_const") == 0;
@@ -6102,45 +6102,102 @@ static int const_is_referenced(const NameSet* refs, const ASTNode* c) {
     return 0;
 }
 
-/* The imported constants nothing names, dropped. Each is a file-scope
- * `static const` in the C, and an unused one is -Wunused-const-variable,
- * which -Wall turns on for C on gcc and clang: `import std.fs` alone gave a
- * program fourteen of them (ae_const_fs_KIND_*), so it could not be built
- * with -Wall -Werror. Run with the function sweep, after type checking, so
- * the dropped ones were checked like every other declaration. A constant
- * another kept constant's initializer names is kept with it. A package
- * library's constant nothing names stays in the program for the catalog,
- * marked catalog_only, and gets no static (#3892): the stdlib built as one
- * package library had 112 statics nothing referenced. */
+/* The names a file-scope initializer (a constant's, a module `var`'s)
+ * spells, sorted by how codegen writes them there (#3892): a constant
+ * written as its value (ast_const_written_as_value, in `values`) is put in
+ * the initializer as its own initializer, so it needs its declaration but
+ * no static, and goes to `inlined`; any other name to `named`, as
+ * const_refs_collect files it. */
+static void const_init_refs_collect(const ASTNode* node, const NameSet* values, NameSet* named,
+                                    NameSet* inlined) {
+    if (!node) return;
+    if (node->type == AST_IDENTIFIER && node->value && nameset_contains(values, node->value)) {
+        nameset_add(inlined, node->value);
+        return;
+    }
+    if (node->type == AST_MEMBER_ACCESS) {   /* a qualified name, as it files one */
+        const_refs_collect(node, named);
+        return;
+    }
+    if (node->value && node->type != AST_LITERAL && node->type != AST_PATTERN_LITERAL)
+        nameset_add(named, node->value);
+    for (int i = 0; i < node->child_count; i++)
+        const_init_refs_collect(node->children[i], values, named, inlined);
+}
+
+/* The top-level constant declaration `c` is (unwrapped from `export`), or
+ * NULL. */
+static ASTNode* const_decl_of(ASTNode* c) {
+    if (c && c->type == AST_EXPORT_STATEMENT && c->child_count > 0) c = c->children[0];
+    return c && c->type == AST_CONST_DECLARATION ? c : NULL;
+}
+
+/* The imported constants the generated C never names. Each was a file-scope
+ * `static const`, and an unused one is -Wunused-const-variable, which -Wall
+ * turns on for C on gcc and clang: `import std.fs` alone gave a program
+ * fourteen of them (ae_const_fs_KIND_*), so it could not be built with
+ * -Wall -Werror. Run with the function sweep, after type checking, so the
+ * dropped ones were checked like every other declaration.
+ *
+ * A constant code names (a function body, an actor, anything but a
+ * file-scope initializer) keeps its static, and so does one a kept
+ * initializer names unless codegen writes it there as its value: a scalar
+ * or a string constant (#2799). One only such initializers name stays in
+ * the program, which codegen reads its value from, marked no_static
+ * (#3892: `const DERIVED = BASE + 1`, with DERIVED used, left BASE a static
+ * nothing referenced). A package library's constant nothing names stays
+ * for its catalog, marked no_static too (the stdlib built as one package
+ * library had 112 statics nothing referenced). The rest are dropped. */
 static void module_sweep_unreferenced_consts(ASTNode* program) {
     int candidates = 0;
     for (int i = 0; i < program->child_count; i++) {
         if (const_sweepable(program->children[i])) candidates++;
     }
     if (candidates == 0) return;
-    char* keep = calloc((size_t)program->child_count, 1);
+    char* keep = calloc((size_t)program->child_count, 2);
     if (!keep) return;   /* OOM: every constant is kept and emitted */
-    NameSet refs = {0};
+    char* needed = keep + program->child_count;
+    NameSet values = {0}, named = {0}, inlined = {0};
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* cd = const_decl_of(program->children[i]);
+        if (cd && ast_const_written_as_value(cd)) nameset_add(&values, cd->value);
+    }
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* c = program->children[i];
-        if (!const_sweepable(c)) const_refs_collect(c, &refs);
+        if (const_sweepable(c)) continue;
+        ASTNode* cd = const_decl_of(c);
+        if (cd) {
+            for (int k = 0; k < cd->child_count; k++)
+                const_init_refs_collect(cd->children[k], &values, &named, &inlined);
+        } else {
+            const_refs_collect(c, &named);
+        }
     }
     int changed = 1;
     while (changed) {
         changed = 0;
         for (int i = 0; i < program->child_count; i++) {
             ASTNode* c = program->children[i];
-            if (keep[i] || !const_sweepable(c) || !const_is_referenced(&refs, c)) continue;
-            keep[i] = 1;
-            changed = 1;
-            for (int k = 0; k < c->child_count; k++) const_refs_collect(c->children[k], &refs);
+            if (!const_sweepable(c)) continue;
+            if (!keep[i] && const_is_referenced(&named, c)) {
+                keep[i] = 1;
+                changed = 1;
+            }
+            if (!needed[i] && (keep[i] || const_is_referenced(&inlined, c))) {
+                /* Its initializer is emitted, as its static's or where it is
+                 * written as its value: what it names is named there. */
+                needed[i] = 1;
+                changed = 1;
+                for (int k = 0; k < c->child_count; k++)
+                    const_init_refs_collect(c->children[k], &values, &named, &inlined);
+            }
         }
     }
     int kept = 0;
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* c = program->children[i];
-        if (const_sweepable(c) && !keep[i] && module_lib_package_module_of(c)) {
-            c->catalog_only = 1;
+        if (const_sweepable(c) && !keep[i] && (needed[i] || module_lib_package_module_of(c))) {
+            c->no_static = 1;
             program->children[kept++] = c;
         } else if (const_sweepable(c) && !keep[i]) {
             free_ast_node(c);
@@ -6149,7 +6206,9 @@ static void module_sweep_unreferenced_consts(ASTNode* program) {
         }
     }
     program->child_count = kept;
-    nameset_free(&refs);
+    nameset_free(&values);
+    nameset_free(&named);
+    nameset_free(&inlined);
     free(keep);
 }
 

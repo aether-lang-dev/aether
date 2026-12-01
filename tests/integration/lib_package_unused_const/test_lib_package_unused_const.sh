@@ -15,15 +15,19 @@
 #
 # The package kit has two modules: kit.core names SCALE in a function and
 # leaves an int, a string and an array constant unnamed; kit.text names
-# GREETING and leaves BASE, which only the unnamed DERIVED names, and
+# GREETING, and DERIVED, which the entry names, over BASE, and leaves
 # EVENT_END, whose tail `END` a parameter spells and whose name a string
 # holds: neither is a use. Pinned:
 #   1. the C compiles with -Wall -Werror on each of gcc and clang that is
 #      installed;
-#   2. it defines a static for SCALE and GREETING and the entry's own BASE,
-#      and for no other constant: not kit.core's or kit.text's BASE, which
-#      a spelling of the entry's BASE kept when a module's constant was
-#      matched by the bare name its module wrote;
+#   2. it defines a static for SCALE, GREETING and kit.text's DERIVED,
+#      which functions name, and the entry's own BASE and T2, and for no
+#      other constant: not kit.core's or kit.text's BASE, which a spelling
+#      of the entry's BASE kept when a module's constant was matched by the
+#      bare name its module wrote, nor kit.text's BASE and kit.core's A1,
+#      which only DERIVED's and T2's initializers name (through an alias for
+#      A1): the C writes them there as their values, so a static of either
+#      was one nothing referenced (#3892's own example);
 #   3. the catalog still records every constant the package exports.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -68,15 +72,15 @@ for cc in $CCS; do
 done
 
 got=$(grep -oE '^static const [^=]* ae_const_[A-Za-z0-9_]+' "$TMP/kit.c" | sed 's/.* //; s/\[\]$//' |
-      sort | tr '\n' ' ' | sed 's/ $//')
-want="ae_const_BASE ae_const_core_SCALE ae_const_text_GREETING"
+      LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')
+want="ae_const_BASE ae_const_T2 ae_const_core_SCALE ae_const_text_DERIVED ae_const_text_GREETING"
 if [ "$got" != "$want" ]; then
     echo "  [FAIL] $NAME: the C defines '$got', expected only '$want'"
     fail=1
 fi
 
 catalog=$(sed -n '/_aether_lib_consts\[\] = {/,/^};/p' "$TMP/kit.c")
-for c in SCALE UNUSED_LIMIT UNUSED_NAME BASE DERIVED GREETING EVENT_END; do
+for c in SCALE UNUSED_LIMIT UNUSED_NAME BASE A1 DERIVED GREETING EVENT_END; do
     printf '%s\n' "$catalog" | grep -q "{ \"$c\"," || {
         echo "  [FAIL] $NAME: the catalog does not record $c"
         fail=1

@@ -440,8 +440,8 @@ TEST_CATEGORY(aea_codec_covers_every_ast_field, TEST_CATEGORY_COMPILER) {
      * `@inline`, which sits in the padding after `warned`. It is parse
      * state, so the codec carries it and AEA_FORMAT_VERSION went to 6.
      *
-     * ASTNode kept its 152 bytes with `catalog_only` (#3892), a package
-     * library's constant that gets no static, in the padding after
+     * ASTNode kept its 152 bytes with `no_static` (#3892), a module
+     * constant the C never names and that gets no static, in the padding after
      * `value_len`. The sweep after type checking sets it (0 after a
      * parse), so like `callee_extern` the codec does not carry it and
      * refuses an AST that has it; neither the wire format nor

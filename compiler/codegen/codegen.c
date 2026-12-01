@@ -8300,14 +8300,9 @@ ASTNode* file_scope_value_const(ASTNode* program, const char* name) {
         if (cd && cd->type == AST_EXPORT_STATEMENT && cd->child_count > 0) cd = cd->children[0];
         if (!cd || cd->type != AST_CONST_DECLARATION || !cd->value || cd->child_count == 0 ||
             strcmp(cd->value, name) != 0) continue;
-        if (cd->annotation && (strcmp(cd->annotation, "array_const") == 0 ||
-                               strcmp(cd->annotation, "global_var") == 0 ||
-                               strcmp(cd->annotation, "c_import_const") == 0)) return NULL;
-        if (fn_const_decl(cd)) return NULL;
-        if (cd->node_type && (cd->node_type->kind == TYPE_OPTIONAL ||
-                              cd->node_type->kind == TYPE_STRUCT ||
-                              cd->node_type->kind == TYPE_ARRAY)) return NULL;
-        return cd;
+        /* One rule with the sweep that leaves such a constant without a
+         * static when only initializers name it (#3892). */
+        return ast_const_written_as_value(cd) ? cd : NULL;
     }
     return NULL;
 }
@@ -8376,7 +8371,7 @@ static void emit_module_global_vars_inner(CodeGenerator* gen, ASTNode* program) 
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* cd = program->children[i];
         if (!cd || cd->type != AST_CONST_DECLARATION || !cd->value ||
-            cd->child_count == 0 || cd->catalog_only) continue;
+            cd->child_count == 0 || cd->no_static) continue;
         int is_var = cd->annotation && strcmp(cd->annotation, "global_var") == 0;
         if (!is_var && !fn_const_decl(cd)) continue;
         codegen_note_diag_pos(cd);
@@ -11733,9 +11728,10 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* cd = program->children[i];
         if (cd && cd->type == AST_CONST_DECLARATION &&
-            cd->value && cd->child_count > 0 && !cd->catalog_only) {
-            /* A catalog_only constant (#3892) is a package library's that
-             * nothing in the C names: the catalog writes its value. */
+            cd->value && cd->child_count > 0 && !cd->no_static) {
+            /* A no_static constant (#3892) is one the C never names: a
+             * package library's its catalog records, or one only
+             * initializers name, which are written as its value. */
             codegen_note_diag_pos(cd);
             codegen_note_diag_func(NULL);
             if (cd->annotation && strcmp(cd->annotation, "array_const") == 0 &&

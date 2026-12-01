@@ -650,14 +650,16 @@ typedef struct ASTNode {
      * is a C string. ast_literal_length reads either. */
     int value_len;
 
-    /* #3892: on a package library's constant nothing in the C names, 1. The
-     * library's catalog records its value as text, so it stays in the
-     * program for the catalog, and codegen defines no static for it: one
-     * nothing referenced was -Wunused-const-variable under -Wall. Set by
+    /* #3892: on a module's constant the generated C never names, kept in the
+     * program, 1: codegen defines no static for it, which nothing would
+     * reference (-Wunused-const-variable under -Wall). A package library's
+     * constant nothing uses, which its catalog records as text, and one only
+     * file-scope initializers name, which codegen writes as its value
+     * (ast_const_written_as_value) and reads from the declaration. Set by
      * the sweep after type checking (module_sweep_unreachable), so the
      * artifact codec does not carry it and refuses an AST that has it. In
      * the padding before origin_module: ASTNode keeps its size. */
-    int catalog_only;
+    int no_static;
 
     /* #2614: on a function, builder, actor, constant or `@extern` cloned in
      * by module_merge_into_program, the registered name of the module it was
@@ -844,6 +846,12 @@ void ast_stamp_source_file(ASTNode* node, const char* path);
  * Diagnostics speak the source language, so they name a definition through
  * this, never through its merged C name. */
 const char* ast_source_name(const ASTNode* def, char* buf, size_t cap);
+/* #2799, #3892: is the file-scope constant `cd` one whose C is `static const T
+ * name = (value)`, a scalar or a string (not an array, an optional, a
+ * struct, a module `var`, a function or a C header's constant)? A file-scope
+ * initializer that names such a constant is written with its value, so
+ * nothing there names its static. */
+int ast_const_written_as_value(const ASTNode* cd);
 
 /* A call's trailing block, `f(x) { ... }`: an AST_CLOSURE valued "trailing".
  * It is no function value: it runs inline, once, where it is written (the
