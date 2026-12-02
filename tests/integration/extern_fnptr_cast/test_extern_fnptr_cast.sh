@@ -37,13 +37,17 @@ if [ "$out" != "asc 10 20 30|desc 30 20 10|pair 20|" ]; then
     fail=1
 fi
 
-out=$(AETHER_HOME="" "$AE" build bad_sig.ae -o "$TMP/bad" 2>&1)
-if [ $? -eq 0 ] ||
-   ! printf '%s\n' "$out" | grep -qF "Argument 4 'cmp' of 'qsort': expected fn(ptr, ptr) -> int, got fn(int, int) -> int"; then
-    echo "  [FAIL] extern_fnptr_cast: bad_sig.ae should be refused naming both signatures"
-    printf '%s\n' "$out" | head -10 | sed 's/^/        /'
-    fail=1
-fi
+# expect_error FILE MESSAGE: the build of FILE fails with MESSAGE
+expect_error() {
+    out=$(AETHER_HOME="" "$AE" build "$1" -o "$TMP/bad" 2>&1)
+    rc=$?
+    if [ "$rc" -eq 0 ] || ! printf '%s\n' "$out" | grep -qF -- "$2"; then
+        echo "  [FAIL] extern_fnptr_cast: $1 should be refused with: $2"
+        printf '%s\n' "$out" | head -10 | sed 's/^/        /'
+        fail=1
+    fi
+}
+expect_error bad_sig.ae "Argument 4 'cmp' of 'qsort': expected fn(ptr, ptr) -> int, got fn(int, int) -> int"
 
 [ "$fail" -eq 0 ] || exit 1
 echo "  [PASS] extern_fnptr_cast: a named function into an extern's function pointer is cast, or refused by signature"

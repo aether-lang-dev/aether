@@ -3902,6 +3902,7 @@ check-tests:
 	if [ -n "$$py" ]; then \
 	    $$py tests/scripts/test_check_test_verdicts.py && \
 	    $$py tests/scripts/check_test_verdicts.py && \
+	    $$py tests/scripts/test_check_sweep_prune.py && \
 	    $$py tests/scripts/check_sweep_prune.py && \
 	    $$py tests/scripts/test_check_module_specs.py && \
 	    $$py tests/scripts/check_module_specs.py && \
