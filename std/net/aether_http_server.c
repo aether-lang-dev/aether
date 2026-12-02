@@ -869,7 +869,15 @@ static void conn_sock_nonblocking(HttpConn* c, int on) {
     on = on ? 1 : 0;
     if (c->nonblocking == on) return;
     u_long mode = (u_long)on;
+    /* The read just done is what its caller reads the error of
+     * (conn_recv_timed_out), and a successful ioctlsocket sets the thread's
+     * last error to 0 (#3957): an OpenSSL read under a deadline that waited
+     * out the idle timeout recorded WSAETIMEDOUT, turned the socket back to
+     * blocking, and the body read then saw no timeout, so the connection
+     * closed with no 408. The error is kept across the mode change. */
+    int last = WSAGetLastError();
     if (ioctlsocket((SOCKET)c->fd, FIONBIO, &mode) == 0) c->nonblocking = on;
+    WSASetLastError(last);
 #else
     conn_set_nonblocking(c, on);
 #endif

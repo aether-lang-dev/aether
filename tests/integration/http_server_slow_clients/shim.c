@@ -1765,12 +1765,13 @@ int http_slow_clients_probe(void) {
     }
     if (WANT("rate")) {
         for (int b = PLAIN; b <= AETHER; b++) round_rate(b, 0);
-        /* One point of the sweep every run: a 1 s freeze, which the limits
-         * do not accept, is answered 408. */
+        /* One point of the sweep every run, through every backend: a 1 s
+         * freeze, which the limits do not accept, is answered 408 (#3957:
+         * OpenSSL on Windows closed with none). */
         if (g_rate_stall_at < 0) {
             g_rate_stall_ms = 1000;
             g_rate_stall_at = 5;
-            round_rate(PLAIN, 408);
+            for (int b = PLAIN; b <= AETHER; b++) round_rate(b, 408);
             g_rate_stall_at = -1;
             g_rate_stall_ms = 0;
         }
