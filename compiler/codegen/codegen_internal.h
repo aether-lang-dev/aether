@@ -571,6 +571,7 @@ int is_aether_extern_param(CodeGenerator* gen, const char* func_name, int param_
 /* #2914: is argument `arg_idx` of a call to extern `func_name` a C vararg,
  * past the declared parameters of an extern declared with `...`? */
 int is_extern_vararg_position(CodeGenerator* gen, const char* func_name, int arg_idx);
+int extern_header_owns_prototype(CodeGenerator* gen, const char* func_name);
 /* R4: is argument `arg_idx` of a call to `func_name` in a C-variadic `...`,
  * an extern's or an Aether function's? */
 int is_vararg_call_position(CodeGenerator* gen, const char* func_name, int arg_idx);

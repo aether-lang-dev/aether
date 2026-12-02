@@ -4046,8 +4046,15 @@ static void reject_argument_not_passed(ASTNode* call, ASTNode* arg, Type* arg_ty
     /* A function into a function slot, but the erased `fn`'s (which
      * is_type_compatible takes as it is): judged by its signature, as the
      * generated C calls it. A named function with no parameters and no
-     * result is not the erased `fn`, though its closure type reads as one. */
-    if (!extern_callee && from->kind == TYPE_FUNCTION && slot->kind == TYPE_FUNCTION &&
+     * result is not the erased `fn`, though its closure type reads as one.
+     * #3951: a named function into an extern's function pointer parameter
+     * meets the same rule, and is cast the same way below: the call was
+     * emitted as written, so a `*T` comparator for a `fn(ptr, ptr) -> int`
+     * passed here and the C compiler refused the call. Any other value into
+     * an extern's is the extern check's (a closure has no C function
+     * pointer to give). */
+    if ((!extern_callee || named) && from->kind == TYPE_FUNCTION &&
+        slot->kind == TYPE_FUNCTION &&
         !fn_type_is_erased(slot) && (named || !fn_type_is_erased(from))) {
         if (fn_argument_calls_right(from, slot, named)) {
             /* #3910: a parameter the function leaves to inference takes

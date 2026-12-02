@@ -1,0 +1,42 @@
+// #3951: a named function whose parameters are `*Node` goes where an
+// extern's function pointer parameter passes `ptr`, as it goes into an
+// Aether `fn(ptr, ptr) -> int` slot: the generated C casts its address.
+import std.mem
+
+struct Node {
+    v: int
+}
+
+cmp_nodes(a: *Node, b: *Node) -> int {
+    return a.v - b.v
+}
+
+@c_callback
+cmp_nodes_desc(a: *Node, b: *Node) -> int {
+    return b.v - a.v
+}
+
+// libc's, which <stdlib.h> declares with `const void*` parameters.
+extern qsort(base: ptr, n: long, size: long, cmp: fn(ptr, ptr) -> int)
+extern malloc(n: long) -> ptr
+extern free(p: ptr)
+// pair.c's, whose prototype the program spells.
+extern pair_apply(a: ptr, b: ptr, f: fn(ptr, ptr) -> int) -> int
+
+order(buf: ptr) -> string {
+    return "${mem.get_int(buf, 0)} ${mem.get_int(buf, 4)} ${mem.get_int(buf, 8)}"
+}
+
+main() {
+    buf = malloc(12)
+    mem.set_int(buf, 0, 30)
+    mem.set_int(buf, 4, 10)
+    mem.set_int(buf, 8, 20)
+    qsort(buf, 3, 4, cmp_nodes)
+    println("asc ${order(buf)}")
+    qsort(buf, 3, 4, cmp_nodes_desc)
+    println("desc ${order(buf)}")
+    b = mem.long_to_ptr(mem.ptr_to_long(buf) + 8)
+    println("pair ${pair_apply(buf, b, cmp_nodes)}")
+    free(buf)
+}

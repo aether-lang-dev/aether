@@ -10759,7 +10759,13 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
             {
                 const char* cb_sym = lookup_c_callback_symbol(gen, expr->value);
                 if (cb_sym) {
-                    fprintf(gen->output, "%s", cb_sym);
+                    /* Cast as the fn_addr emit below casts (#3951). */
+                    if (expr->annotation && strcmp(expr->annotation, "fn_addr") == 0 &&
+                        is_fnptr_type(expr->node_type))
+                        fprintf(gen->output, "((%s)%s)",
+                                fnptr_c_spelling(expr->node_type, NULL), cb_sym);
+                    else
+                        fprintf(gen->output, "%s", cb_sym);
                     break;
                 }
             }
@@ -13525,7 +13531,24 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                                             ? NULL
                                             : fresh_composite_arg_type(gen, arg,
                                                   ext_name ? extern_param_t : expected_type);
-                        if (fresh_t) {
+                        /* #3951: a named function's address into the
+                         * function pointer parameter of an extern a C
+                         * header declares goes through `void*`, which C
+                         * converts to the header's pointer type (qsort's
+                         * comparator takes `const void*`, which no Aether
+                         * type spells); an extern whose prototype Aether
+                         * emits gets the cast to its own parameter type
+                         * (the fn_addr emit). */
+                        int header_fn_addr = ext_name && arg->type == AST_IDENTIFIER &&
+                                             arg->annotation &&
+                                             strcmp(arg->annotation, "fn_addr") == 0 &&
+                                             is_fnptr_type(arg->node_type) &&
+                                             extern_header_owns_prototype(gen, ext_name);
+                        if (header_fn_addr) {
+                            fprintf(gen->output, "((void*)");
+                            generate_expression(gen, arg);
+                            fprintf(gen->output, ")");
+                        } else if (fresh_t) {
                             emit_composite_arg_temp(gen, arg, fresh_t);
                         } else if (array_literal_arg_temp(gen, arg)) {
                         } else if (ext_name && arg->node_type &&
