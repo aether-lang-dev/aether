@@ -885,6 +885,118 @@ EOF
 run_reject_message "a selectively imported constant is named as written" $AE_TMP/sealtwin/selective_const.ae "'K_SHAPE' is hidden"
 unset AETHER_LIB_DIR
 
+# A bare name the scope declined is hidden, not undefined: a selective
+# import's binding, under its own name or an alias, a file-level function,
+# an extern. It was E0301 "Undefined function", which sends the reader
+# looking for a typo; aeb seals every build file and keys its "declare it
+# in the entrypoint" hint on E0304.
+mkdir -p $AE_TMP/bare
+cat > $AE_TMP/bare/seal_selective.ae << 'EOF'
+import std.os (system)
+
+run_it() -> int {
+    seal except println
+    return system("true")
+}
+
+main() {
+    println("${run_it()}")
+}
+EOF
+run_reject_message "a seal refuses a selectively imported function as hidden" $AE_TMP/bare/seal_selective.ae "error[E0304]: 'system' of module 'std.os' is hidden"
+
+cat > $AE_TMP/bare/hide_selective.ae << 'EOF'
+import std.os (system)
+
+main() {
+    {
+        hide system
+        _r = system("true")
+    }
+}
+EOF
+run_reject_message "a hide refuses a selectively imported function as hidden" $AE_TMP/bare/hide_selective.ae "error[E0304]: 'system' of module 'std.os' is hidden"
+
+cat > $AE_TMP/bare/hide_alias.ae << 'EOF'
+import std.os (system as sh)
+
+main() {
+    {
+        hide sh
+        _r = sh("true")
+    }
+}
+EOF
+run_reject_message "a hidden import alias is named with its module" $AE_TMP/bare/hide_alias.ae "error[E0304]: 'sh' of module 'std.os' is hidden"
+
+cat > $AE_TMP/bare/seal_alias.ae << 'EOF'
+import std.os (system as sh)
+
+run_it() -> int {
+    seal except println
+    return sh("true")
+}
+
+main() {
+    println("${run_it()}")
+}
+EOF
+run_reject_message "a seal refuses an import alias as hidden" $AE_TMP/bare/seal_alias.ae "error[E0304]: 'sh' of module 'std.os' is hidden"
+
+cat > $AE_TMP/bare/seal_file_fn.ae << 'EOF'
+helper() -> int { return 1 }
+
+run_it() -> int {
+    seal except println
+    return helper()
+}
+
+main() {
+    println("${run_it()}")
+}
+EOF
+run_reject_message "a seal refuses a file-level function as hidden" $AE_TMP/bare/seal_file_fn.ae "error[E0304]: 'helper' is hidden"
+
+cat > $AE_TMP/bare/hide_file_fn.ae << 'EOF'
+helper() -> int { return 1 }
+
+main() {
+    {
+        hide helper
+        _x = helper()
+    }
+}
+EOF
+run_reject_message "a hide refuses a file-level function as hidden" $AE_TMP/bare/hide_file_fn.ae "error[E0304]: 'helper' is hidden"
+
+cat > $AE_TMP/bare/seal_extern.ae << 'EOF'
+extern abs(x: int) -> int
+
+run_it() -> int {
+    seal except println
+    return abs(-1)
+}
+
+main() {
+    println("${run_it()}")
+}
+EOF
+run_reject_message "a seal refuses an extern as hidden" $AE_TMP/bare/seal_extern.ae "error[E0304]: 'abs' is hidden"
+
+# And a name that resolves nowhere stays undefined inside a seal: not every
+# miss there is the seal's.
+cat > $AE_TMP/bare/seal_unknown.ae << 'EOF'
+run_it() -> int {
+    seal except println
+    return nope()
+}
+
+main() {
+    println("${run_it()}")
+}
+EOF
+run_reject_message "an unknown name inside a seal is still undefined" $AE_TMP/bare/seal_unknown.ae "error[E0301]: Undefined function 'nope'"
+
 # Cleanup
 rm -f $AE_TMP/ae_hide_*.ae $AE_TMP/ae_seal_*.ae $AE_TMP/ae_hide_out $AE_TMP/ae_hide_log
 

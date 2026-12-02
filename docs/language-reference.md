@@ -75,7 +75,7 @@ Aether is not, and has no plans to be, a pure FP language (no Hindley-Milner inf
 21. [Compiler Errors](#compiler-errors) and [Warnings](#compiler-warnings)
 22. [Match Expressions](#match-expressions)
 23. [Keywords](#keywords)
-24. [Source Files](#source-files) and [Comments](#comments)
+24. [Source Files](#source-files), [Comments](#comments) and [Line Directives](#line-directives)
 25. [Conditional Compilation](#conditional-compilation)
 26. [Compilation](#compilation)
 27. [Type System](#type-system)
@@ -1045,8 +1045,8 @@ Three globally-visible identifiers expand at codegen time:
 
 | Intrinsic | Type | Substitutes to |
 |---|---|---|
-| `__LINE__` | `int` | The literal source line of the AST node |
-| `__FILE__` | `string` | The source-file path |
+| `__LINE__` | `int` | The literal source line of the AST node (as a [`#line`](#line-directives) maps it) |
+| `__FILE__` | `string` | The source-file path (as a [`#line`](#line-directives) maps it) |
 | `__func__` | `string` | The enclosing function's name (a module's functions carry the module's prefix, as in a contract's message; a closure's body gives its generated C function's) |
 
 Used at an explicit call site, the values reflect that site:
@@ -5970,6 +5970,27 @@ Outside strings and comments, a character that begins no token is E0100, naming 
 /* Multi-line
    comment */
 ```
+
+## Line Directives
+
+A tool that generates Aether from a file someone wrote (aeb's build files,
+a parser generator, a template) can say where each line came from, as C's
+`#line` does, so diagnostics name the file and line that person wrote:
+
+```
+#line 12 "app/.build.ae"
+```
+
+The line after the directive is line 12 of `app/.build.ae`, and the lines
+after it count up from there until the next directive. `#line N` without a
+file keeps the file the previous directive named. A directive is alone on
+its line, at its start (blanks may precede it); one in a string, a heredoc
+or a comment is text. Errors, warnings, the generated C's own `#line` (for
+the C compiler's diagnostics and a debugger), and `__LINE__` / `__FILE__`
+give the mapped file and line; columns are unchanged, and the excerpt under
+a diagnostic is the text the compiler read. `--emit-deps` still records the
+file read, not the name a directive gives. See
+[line-directive.md](line-directive.md).
 
 ---
 

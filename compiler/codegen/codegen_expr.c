@@ -10673,14 +10673,21 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
             // codegen sees it. So this codegen path always emits the
             // right number whether the intrinsic is at an explicit
             // call site or substituted from a default.
+            /* A `#line` directive's file and line (docs/line-directive.md),
+             * looked up by the file the node is in. */
+            const char* at_file = expr->source_file ? expr->source_file : gen->source_file;
             if (strcmp(expr->value, "__LINE__") == 0) {
-                fprintf(gen->output, "%d", expr->line);
+                int line = expr->line;
+                aether_linemap_lookup(at_file, expr->line, NULL, &line);
+                fprintf(gen->output, "%d", line);
                 break;
             }
             if (strcmp(expr->value, "__FILE__") == 0) {
                 /* Use C string literal escaping for safety against `\` and `"`
                  * in path components (Windows paths in particular). */
-                const char* path = gen->source_file ? codegen_output_path(gen->source_file) : "(unknown)";
+                const char* file = gen->source_file;
+                aether_linemap_lookup(at_file, expr->line, &file, NULL);
+                const char* path = file ? codegen_output_path(file) : "(unknown)";
                 fputc('"', gen->output);
                 for (const char* p = path; *p; p++) {
                     if (*p == '\\' || *p == '"') fputc('\\', gen->output);

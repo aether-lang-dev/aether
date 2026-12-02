@@ -1000,6 +1000,20 @@ static const char* hidden_name_as_written(const char* name) {
     return name;
 }
 
+/* A bare name a selective import bound, for a hide / seal diagnostic, with
+ * the module it came from: `'system' of module 'std.os'` for
+ * `import std.os (system)`, and `'sh' of module 'std.os'` under an alias,
+ * whose name says nothing of where it came from. Any other name as it is. */
+static const char* hidden_bare_name_with_module(const char* name) {
+    if (!name || strchr(name, '.')) return name ? name : "?";
+    const char* q = find_import_alias(name);
+    const char* qdot = q ? strrchr(q, '.') : NULL;
+    if (!qdot || !global_module_registry) return name;
+    AetherModule* m = module_find_by_namespace(aether_intern_n(q, (size_t)(qdot - q)));
+    if (!m || !m->name) return name;
+    return aether_internf("%s' of module '%s", name, m->name);
+}
+
 void register_namespace(const char* ns) {
     // Check if already registered
     for (int i = 0; i < namespace_count; i++) {
@@ -2445,15 +2459,24 @@ static int param_has_default(ASTNode* param) {
 //               generating, which at the call is the calling
 //               function: the caller-site semantics we want. No
 //               rewrite needed.
-static void rewrite_caller_site_intrinsics(ASTNode* node, int call_line, int call_column) {
+//   A `#line` directive (docs/line-directive.md) maps the line codegen
+//   gives either, by the file the node is in: so both take the call's
+//   file too, and __FILE__ its line, or a default declared in another
+//   region of a generated file mapped the call by the declaration's.
+static void rewrite_caller_site_intrinsics(ASTNode* node, const ASTNode* call) {
     if (!node) return;
     if (node->type == AST_IDENTIFIER && node->value &&
-        strcmp(node->value, "__LINE__") == 0) {
-        node->line = call_line;
-        node->column = call_column;
+        (strcmp(node->value, "__LINE__") == 0 || strcmp(node->value, "__FILE__") == 0)) {
+        node->line = call->line;
+        node->column = call->column;
+        if (call->source_file &&
+            (!node->source_file || strcmp(node->source_file, call->source_file) != 0)) {
+            free(node->source_file);
+            node->source_file = strdup(call->source_file);
+        }
     }
     for (int i = 0; i < node->child_count; i++) {
-        rewrite_caller_site_intrinsics(node->children[i], call_line, call_column);
+        rewrite_caller_site_intrinsics(node->children[i], call);
     }
 }
 
@@ -23189,7 +23212,7 @@ static int bind_named_arguments(ASTNode* call, Symbol* symbol) {
         }
         if (is_def && param_has_default(params[j])) {
             ASTNode* d = clone_ast_node(params[j]->children[0]);
-            rewrite_caller_site_intrinsics(d, call->line, call->column);
+            rewrite_caller_site_intrinsics(d, call);
             slot[j] = d;
             src[j] = argc + defaults++;
             continue;
@@ -23989,6 +24012,15 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                          "Undefined function '%s'", call->value);
             }
             free(tmp);
+        } else if (call->value && name_blocked_by_hide(table, call->value)) {
+            /* A bare name the scope declined: a selective import's binding
+             * (`import std.os (system)`), a file-level function, an
+             * extern. It exists; the `hide` or `seal except` refused it,
+             * as for a qualified name above and a variable, not that it
+             * is undefined. */
+            error_msg = aether_internf(
+                     "'%s' is hidden in this scope by `hide` or `seal except`",
+                     hidden_bare_name_with_module(call->value));
         } else {
             error_msg = aether_internf(
                      "Undefined function '%s'", call->value ? call->value : "?");
@@ -24166,7 +24198,7 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                                    call->line, call->column);
                         return 0;
                     }
-                    rewrite_caller_site_intrinsics(default_clone, call->line, call->column);
+                    rewrite_caller_site_intrinsics(default_clone, call);
                     add_child(call, default_clone);
                     filled++;
                     param_idx++;
@@ -24259,7 +24291,7 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                 // Phase A2.2: rewrite source-location intrinsics in
                 // the clone so they capture the caller's location
                 // rather than the function definition's. Closes #265.
-                rewrite_caller_site_intrinsics(default_clone, call->line, call->column);
+                rewrite_caller_site_intrinsics(default_clone, call);
                 add_child(call, default_clone);
                 param_idx++;
             }
