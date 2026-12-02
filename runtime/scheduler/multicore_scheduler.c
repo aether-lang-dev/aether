@@ -360,11 +360,23 @@ static inline void count_sent(uint64_t n) {
     else atomic_fetch_add_explicit(&main_thread_sent, n, memory_order_relaxed);
 }
 
-/* `n` messages handled or dropped on this thread, after it is done with them. */
+/* Tells a wait_for_idle() asleep that the program may have gone quiet
+ * (#3966), after the caller's counts: defined with the wait below. */
+static void quiet_poke(void);
+extern AETHER_TLS int aether_in_actor_thread;
+
+/* `n` messages handled or dropped on this thread, after it is done with them.
+ * A thread that is no core's, nor an actor's own (which tells the wait as it
+ * runs out of work, aether_actor_thread), tells a sleeping wait_for_idle()
+ * at once: it has no loop that goes idle (#3966). */
 static inline void count_processed(uint64_t n) {
     int me = t_core;
-    if (likely(me >= 0)) counter_add_own(&schedulers[me].messages_processed, n);
-    else atomic_fetch_add_explicit(&g_foreign_processed, n, memory_order_release);
+    if (likely(me >= 0)) {
+        counter_add_own(&schedulers[me].messages_processed, n);
+    } else {
+        atomic_fetch_add_explicit(&g_foreign_processed, n, memory_order_release);
+        if (!aether_in_actor_thread) quiet_poke();
+    }
 }
 
 void scheduler_count_processed(int n) {
@@ -425,6 +437,12 @@ static atomic_int g_overflow_total = 0;
 // (#3931). A power of two.
 #ifndef AETHER_IDLE_YIELD_PASSES
 #define AETHER_IDLE_YIELD_PASSES 16
+#endif
+// A core that handled messages tells a sleeping wait_for_idle() once it has
+// found nothing to do on this many passes in a row (#3966). Fewer than
+// AETHER_IDLE_SPIN_PASSES, so it does before any park.
+#ifndef AETHER_QUIET_POKE_PASSES
+#define AETHER_QUIET_POKE_PASSES 16
 #endif
 // A thread that no core owns (the main thread, a foreign C thread) waiting
 // for room in a core's full channel yields the processor once every this
@@ -488,8 +506,9 @@ static inline void aether_park_deadline(struct timespec* ts, int ms) {
 // average and 20.8 us at the 90th percentile, against 4.5 and 9.1 us now; a
 // lone wake costs about 2 us either way, the kernel's own.
 //
-// Two words sleep this way: a core's `parked` (the park below) and the
-// count of cores that have started (scheduler_start, #3969).
+// Three words sleep this way: a core's `parked` (the park below), the count
+// of cores that have started (scheduler_start, #3969), and the quiet word
+// wait_for_idle() sleeps on (#3966).
 // ---------------------------------------------------------------------------
 
 #if defined(__linux__) && defined(SYS_futex)
@@ -597,6 +616,62 @@ static void word_wake(atomic_int* word, int all) {
 
 static void word_wait_init(void) {}
 #endif
+
+// ---------------------------------------------------------------------------
+// The wait for quiet, asleep (#3966)
+//
+// wait_for_idle() polled while messages were pending: 200 PAUSEs, a yield,
+// a count of every core's counters, and again, for as long as the actors
+// worked. A yield with nothing else to run returns at once, so the waiting
+// thread held a CPU throughout: 984 ms of CPU in a 1 s wait on a ring of
+// actors (test_wait_asleep), and on the benchmark suite's thread ring, 1M
+// messages on 4 CPUs of an i7-13700K, 37 ms of the process's 73. With the
+// cores bound to their CPUs, as on Linux, and main on the other hardware
+// thread of the ring's physical core, that spin slowed the ring itself:
+// 21.6 M msg/s against 27.1 to 27.9 with main on any other CPU.
+//
+// It now sleeps on g_quiet_seq while anything is pending
+// (scheduler_wait_quiet), and is woken when the program may have gone quiet: by a core that
+// handled messages, once it has found nothing to do on
+// AETHER_QUIET_POKE_PASSES passes of its loop in a row; by an actor's own
+// thread as it runs out of work; by any other thread as it counts a message
+// handled. Woken, it counts again: it sleeps again while anything is
+// pending, and otherwise confirms quiescence as it always did.
+//
+// Nobody pays for the wake while nobody waits: a core pays a fence and one
+// relaxed load once per idle stretch, after its last message, and no send
+// pays anything. While the wait sleeps, the first poke takes g_quiet_armed
+// back to 0 and wakes it; every later one reads 0. One wake per sleep.
+//
+// Ordering. The wait reads g_quiet_seq, stores g_quiet_armed = 1, fences
+// (seq_cst), counts every core, and sleeps on g_quiet_seq only while it
+// still holds what it read. A poker has made its counts (count_processed's
+// stores, a queue's head, g_overflow_total, control_pending), then fences
+// (seq_cst) and loads g_quiet_armed. Each side stores, fences and loads
+// what the other stored, so by the fences' total order either the wait's
+// count sees the poker's counts, or the poker's load sees the arm, or a 0
+// that another poker's exchange left after taking the same arm, whose wake
+// is the wait's. The poker that takes the arm bumps g_quiet_seq after its
+// exchange and then wakes every sleeper: each read g_quiet_seq before its
+// arm, so the bump changes the word under its sleep, which ends, or never
+// starts. A wait that arms again after a wake counts after the fence of the
+// poker that took its previous arm (that poker's exchange read the arm
+// before the new one), so it sees that poker's counts too.
+// ---------------------------------------------------------------------------
+static atomic_int g_quiet_seq = 0;     // the word the wait sleeps on
+static atomic_int g_quiet_armed = 0;   // 1: a wait may sleep, wake it
+
+static void quiet_poke(void) {
+    atomic_thread_fence(memory_order_seq_cst);
+    if (likely(!atomic_load_explicit(&g_quiet_armed, memory_order_relaxed))) return;
+    if (!atomic_exchange_explicit(&g_quiet_armed, 0, memory_order_relaxed)) return;
+    atomic_fetch_add_explicit(&g_quiet_seq, 1, memory_order_release);
+    word_wake(&g_quiet_seq, 1);
+}
+
+void scheduler_quiet_poke(void) {
+    quiet_poke();
+}
 
 // Tell `target` it has work (#1517); every enqueue onto another core's queues
 // calls it, and so does scheduler_stop().
@@ -912,9 +987,10 @@ static int control_post(int core, ActorBase* actor) {
 
 /* The core's finalize requests, on its thread where it steps nothing, or
  * from its relief: an actor stepping lower on this thread is finalized by
- * its own step's end instead. One that moved is passed to its core. */
-static void control_run(Scheduler* sched) {
-    if (likely(!atomic_load_explicit(&sched->control_pending, memory_order_acquire))) return;
+ * its own step's end instead. One that moved is passed to its core. How
+ * many it took: each changes what wait_for_idle() counts (#3966). */
+static int control_run(Scheduler* sched) {
+    if (likely(!atomic_load_explicit(&sched->control_pending, memory_order_acquire))) return 0;
     while (atomic_flag_test_and_set_explicit(&sched->control_lock, memory_order_acquire)) AETHER_PAUSE();
     ActorBase** list = sched->control;
     int n = sched->control_count;
@@ -944,6 +1020,7 @@ static void control_run(Scheduler* sched) {
         atomic_fetch_sub_explicit(&sched->control_pending, 1, memory_order_release);
     }
     free(list);
+    return n;
 }
 
 /* An ask the ended actor is waiting in, as its core's innermost ask, ends at
@@ -1161,10 +1238,14 @@ static int drain_steps_again(ActorBase* actor, void* ctx) {
 // turn (an inline send, a relief) would deliver those entries again and
 // leave the outer loop counting from a buffer it changed (#3247): the inner
 // call leaves the flush to the one under way.
+//
+// Returns how many entries left the buffers, delivered, queued or dropped,
+// and how many messages it stepped: each changes what wait_for_idle()
+// counts (#3966).
 static AETHER_TLS int tls_overflow_flushing = 0;
 
-static void overflow_flush_ex(int from_core, int own) {
-    if (!tls_overflow_any || tls_overflow_flushing) return;
+static int overflow_flush_ex(int from_core, int own) {
+    if (!tls_overflow_any || tls_overflow_flushing) return 0;
     tls_overflow_flushing = 1;
     int from_idx = (from_core >= 0 && from_core < MAX_CORES) ? from_core : MAX_CORES;
     int any = 0;
@@ -1299,10 +1380,11 @@ static void overflow_flush_ex(int from_core, int own) {
     for (int t = 0; t < num_cores && !left; t++) left = tls_overflow[t].count > 0;
     tls_overflow_any = left;
     tls_overflow_flushing = 0;
+    return flushed + direct_processed;
 }
 
-static void overflow_flush(int from_core) {
-    overflow_flush_ex(from_core, 1);
+static int overflow_flush(int from_core) {
+    return overflow_flush_ex(from_core, 1);
 }
 
 // The CPUs this process may run on, in ascending order, read by the thread
@@ -3215,6 +3297,9 @@ void* AETHER_HOT scheduler_thread(void* arg) {
     int park_ms = PARK_MS_MIN;
     uint64_t idle_since = 0;   // when this idle stretch began (#3540)
     int spinning = 0;          // within AETHER_IDLE_SPIN_NS of it
+    // This core changed what wait_for_idle() counts since it last told it
+    // (#3966): it handled, dropped or moved messages, or finalized deaths.
+    int quiet_due = 0;
 
     // From here on this thread reads its table: publish an epoch first (#2509).
     reclaim_core_online(sched);
@@ -3240,12 +3325,12 @@ void* AETHER_HOT scheduler_thread(void* arg) {
         }
 
         // Deaths to finalize here, posted from elsewhere (#2974).
-        control_run(sched);
+        if (control_run(sched)) quiet_due = 1;
 
         // Flush any deferred sends from the previous iteration before draining
         // from_queues.  This ensures deferred messages land on every loop and
         // prevents them from indefinitely blocking behind a saturated queue.
-        overflow_flush(sched->core_id);
+        if (overflow_flush(sched->core_id)) quiet_due = 1;
 
         // Poll I/O events (non-blocking) — delivers MSG_IO_READY to actor mailboxes.
         // Must run every iteration so I/O events are picked up promptly,
@@ -3513,7 +3598,17 @@ void* AETHER_HOT scheduler_thread(void* arg) {
         if (!work_done) {
             idle_count++;
             atomic_fetch_add_explicit(&sched->idle_cycles, 1, memory_order_relaxed);
-            
+
+            // Nothing to do for a few passes after changing the counts: the
+            // program may have gone quiet, and a wait_for_idle() asleep is
+            // told (#3966). A pass that only flushed or finalized changed
+            // them too, without resetting idle_count, so it is told on the
+            // next idle pass.
+            if (unlikely(quiet_due) && idle_count >= AETHER_QUIET_POKE_PASSES) {
+                quiet_due = 0;
+                quiet_poke();
+            }
+
             // WORK STEALING: After significant idle time, try to steal work.
             // Safe with atomic mailbox.count: mailbox_send uses release on count++
             // and mailbox_receive uses acquire on count read, establishing the
@@ -3705,6 +3800,7 @@ void* AETHER_HOT scheduler_thread(void* arg) {
         } else {
             idle_count = 0;
             park_ms = PARK_MS_MIN;
+            quiet_due = 1;
             atomic_store_explicit(&sched->idle_cycles, 0, memory_order_relaxed);
         }
         
@@ -3899,8 +3995,8 @@ void scheduler_init(int cores) {
         schedulers[i].ready_in.cap = schedulers[i].ready_in.list ? READY_INITIAL : 0;
     }
     actor_park_init_once();
-    // The calls a parked core and the start sleep on (#3968), found
-    // before any thread sleeps on them.
+    // The calls a parked core, the start and wait_for_idle() sleep on
+    // (#3968), found before any thread sleeps on them.
     word_wait_init();
     atomic_store_explicit(&g_sched_state, 2, memory_order_release);
 }
@@ -4119,6 +4215,23 @@ void scheduler_wait(void) {
     scheduler_wait_quiet(1);
 }
 
+/* One sleep of the wait while messages are pending (#3966; the protocol is
+ * described with quiet_poke): armed, it counts again, and sleeps only if
+ * something is still pending, until a poke or the park's timed bound. */
+static void quiet_sleep(void) {
+    int seen = atomic_load_explicit(&g_quiet_seq, memory_order_acquire);
+    atomic_store_explicit(&g_quiet_armed, 1, memory_order_relaxed);
+    atomic_thread_fence(memory_order_seq_cst);
+    if (count_pending_messages() == 0) return;
+    // As long as a core's park when a test sets it (#3087): a wake that
+    // never came shows as a stall, not as a delay a slow machine explains.
+    int ms = atomic_load_explicit(&g_core_park_ms, memory_order_relaxed);
+    word_wait(&g_quiet_seq, seen, ms > 0 ? ms : PARK_MS_MAX);
+    // The poker's bump, read with acquire: the counts it made before are
+    // seen by the count that follows.
+    (void)atomic_load_explicit(&g_quiet_seq, memory_order_acquire);
+}
+
 static void scheduler_wait_quiet(int countdowns) {
     batch_flush_pending();
     // Check if scheduler is still running
@@ -4194,14 +4307,22 @@ static void scheduler_wait_quiet(int countdowns) {
         (void)stall_checks;
 #endif
 
-        // Adaptive wait: spin for fast drain, usleep only for bulk.
-        // usleep() has ~10µs minimum latency on macOS; during the
-        // convergence phase (pending < 10k), this dominates wall time.
-        if (pending <= 10000) {
-            for (int sp = 0; sp < 200; sp++) AETHER_PAUSE();
-            aether_sched_yield();
+        // Quiet: the next count of the stability check, a moment later, as
+        // before; after the fifth, the wait is over, and the pause that
+        // followed it waited for no count (#3966: about 7 us of the
+        // detection's 35 to 38 us on an i7-13700K). Not quiet: asleep until
+        // a thread that has handled messages finds nothing more to do. It
+        // polled here, 200 PAUSEs and a yield between counts while 10,000 or
+        // fewer were pending (a 100 us sleep above that), and the yield,
+        // with nothing else to run, returned at once: the wait held a CPU
+        // for as long as the actors worked.
+        if (pending == 0) {
+            if (stable_count < 5) {
+                for (int sp = 0; sp < 200; sp++) AETHER_PAUSE();
+                aether_sched_yield();
+            }
         } else {
-            aether_usleep(100);  // 100 microseconds
+            quiet_sleep();
         }
     }
 }

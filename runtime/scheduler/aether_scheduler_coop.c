@@ -695,6 +695,9 @@ void scheduler_count_processed(int n) {
     (void)n;
 }
 
+/* Nothing sleeps in wait_for_idle() here: the thread that waits steps. */
+void scheduler_quiet_poke(void) {}
+
 /* An ask the step leaves without a reply: its asker, polling, sees why. */
 static void coop_fail_slot(void* slot, int why) {
     ActorReplySlot* s = (ActorReplySlot*)slot;

@@ -158,11 +158,13 @@ _Atomic uint64_t messages_processed; // with a load and a release store (#3541)
 
 // scheduler_wait() sums across cores
 while (total_sent != total_processed) {
-    // spin-wait
+    // asleep until a thread that handled messages runs out of work (#3966)
 }
 ```
 
-Messages sent from the main thread, or handled on a thread that is no core'"'"'s, use separate atomic counters. These paths are infrequent.
+While messages are pending the wait sleeps, on the same kind of word a parked core sleeps on (`futex`, `WaitOnAddress`, `__ulock_wait`), and costs no CPU; it is woken to count again by a core that has handled messages and then found nothing to do for a few passes, or by an actor's own thread as it goes idle.
+
+Messages sent from the main thread, or handled on a thread that is no core's, use separate atomic counters. These paths are infrequent.
 
 ## Core Assignment and Migration
 

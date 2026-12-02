@@ -921,6 +921,11 @@ void scheduler_countdown_leave(void);
  * a count those threads share. An actor thread credits each step that took
  * a message here. */
 void scheduler_count_processed(int n);
+/* Tells a wait_for_idle() that sleeps while messages are pending that this
+ * thread, which handled some, has run out of work (#3966): an actor thread
+ * calls it as it goes idle, after its counts. A fence and one load while no
+ * wait sleeps. */
+void scheduler_quiet_poke(void);
 /* Puts `msg` in an auto_process actor's inbox and wakes its thread if it
  * sleeps (#2598, #2592). From any thread; the message is counted as sent by
  * the caller. Every send to such an actor ends here. */
