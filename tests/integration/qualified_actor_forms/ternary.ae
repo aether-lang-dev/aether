@@ -1,0 +1,7 @@
+// A ternary attempt with a qualified name still gets the ternary hint.
+import notes
+main() {
+    c = 1
+    x = c ? notes.Hi: 2
+    println(x)
+}

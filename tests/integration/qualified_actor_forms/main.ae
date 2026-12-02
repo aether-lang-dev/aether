@@ -1,0 +1,16 @@
+// #3950: an actor and messages from a module, named with the module's name
+// in spawn, send and ask, as everywhere else.
+import notes
+
+main() {
+    a = spawn(notes.Notes())
+    a ! notes.Hi {}
+    a ! notes.Add { by: 5 }
+    r = a ? notes.Ping {}
+    println("qualified ${r}")
+    b = spawn(Notes())
+    b ! Hi {}
+    s = b ? Ping {}
+    println("bare ${s}")
+    wait_for_idle()
+}

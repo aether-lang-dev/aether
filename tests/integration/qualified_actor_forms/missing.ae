@@ -1,0 +1,5 @@
+import notes
+main() {
+    a = spawn(notes.Notes())
+    a ! notes.Bye {}
+}

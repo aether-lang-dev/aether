@@ -4467,6 +4467,13 @@ does a struct its module exports, since that name is part of the library's
 ABI (see [emit-lib.md](emit-lib.md)). Messages and actors are still one
 namespace across modules.
 
+**An actor or a message is named qualified the same way** in the actor forms
+(#3950): `spawn(notes.Notes())`, `ref ! notes.Hi {}`, `ref ? notes.Ping {}`
+and `try_send(ref, notes.Hi {})`, through an alias too (`import notes as n`,
+`spawn(n.Notes())`). The qualifier is held as a type's is (`unknown module
+'chat' in the type 'chat.Notes'`, `module 'notes' has no type 'Bye'`); the
+bare names still work.
+
 ### Import with Alias
 
 `import mod as alias` gives the module a second prefix in the importing file.

@@ -7973,6 +7973,26 @@ static void qual_check_node(const QualCtx* ctx, ASTNode* n) {
     for (int i = 0; i < n->child_count; i++) qual_check_node(ctx, n->children[i]);
 }
 
+/* #3950: `spawn(mod.Actor())`, `ref ! mod.Msg { ... }` and `ref ? mod.Msg
+ * { ... }` carry `mod` on the spawn call's or the message's parsed type, for
+ * check_qualified_types to hold. Actors and messages are one namespace
+ * across the build, so once held the form is the unqualified one: the type
+ * goes, and the checker types the node as it types `spawn(Actor())` or
+ * `Msg { ... }`. Walks the whole merged program, a module's merged copy of
+ * its code included. */
+static void drop_actor_form_qualifiers(ASTNode* n) {
+    if (!n) return;
+    int actor_form = n->type == AST_MESSAGE_CONSTRUCTOR ||
+                     (n->type == AST_FUNCTION_CALL && n->value &&
+                      strncmp(n->value, "spawn_", 6) == 0);
+    if (actor_form && n->node_type && n->node_type->kind == TYPE_STRUCT &&
+        n->node_type->qualifier) {
+        free_type(n->node_type);
+        n->node_type = NULL;
+    }
+    for (int i = 0; i < n->child_count; i++) drop_actor_form_qualifiers(n->children[i]);
+}
+
 static void check_qualified_types(ASTNode* program) {
     QualCtx prog = { program, NULL };
     for (int i = 0; i < program->child_count; i++) {
@@ -8510,6 +8530,7 @@ static int typecheck_program_checked(ASTNode* program) {
     /* `mod.T` / `*mod.T`: the module has the type (before the passes below
      * rewrite struct-named types into enums, distincts and sums). */
     check_qualified_types(program);
+    drop_actor_form_qualifiers(program);
 
     // Trusted names in `sandbox.enforce(perms, foo, bar) { ... }`: validate
     // them, mark the calls they cover, and reduce each such call to the
