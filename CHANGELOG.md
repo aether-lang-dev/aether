@@ -14,6 +14,35 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.961.0]
+
+### Added
+
+- **`#line N "file"` in Aether source.** A tool that generates Aether (aeb
+  rewrites each build file into `target/_aeb/`) says which file and line the
+  text after the directive came from, as C's `#line` does for yacc and m4.
+  Errors, warnings, the generated C's `#line` (so a C compiler's diagnostic
+  and a debugger land there too, `--file-prefix-map` on top), `__LINE__` and
+  `__FILE__` give the mapped file and line; columns are unchanged.
+  `--emit-deps` still records the file read, and the excerpt under a
+  diagnostic is its text. A `#line` in a string, heredoc or comment is text,
+  a malformed one is E0100, and `ae fmt` keeps directives at column 0.
+  `docs/line-directive.md`.
+
+### Fixed
+
+- **A bare function name a `hide` or `seal except` declines is reported as
+  hidden (E0304), not undefined (E0301).** `import std.os (system)` and then
+  `system("true")` under `seal except println` said "Undefined function
+  'system'", which sends the reader looking for a typo; a qualified
+  `os.system` already said it was hidden. Now a selective import's binding
+  (`'system' of module 'std.os' is hidden in this scope`, and under an alias
+  `'sh' of module 'std.os'`), a file-level function and an extern are all
+  E0304, and a name that resolves nowhere is still E0301 inside a seal. aeb,
+  which seals every build file, keys its "declare it in the entrypoint" hint
+  on E0304. The reference card in `docs/hide-and-seal.md` said a hidden
+  prefix was reported as E0301; it is E0304, and the card now says so.
+
 ## [0.960.0]
 
 ### Changed
