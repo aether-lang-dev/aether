@@ -428,3 +428,11 @@ tests/integration/tcp_deadline_cancel/
 tests/integration/glob_import_local_named_like_fn/
 # mylib.ae is a library (no main) the driver cross-builds for macOS; test_cross_macos_dylib_identity.sh runs it.
 tests/integration/cross_macos_dylib_identity/
+# main.ae, alias.ae and trysend.ae import lib/, and three files hold one error each; test_qualified_actor_forms.sh runs and builds each.
+tests/integration/qualified_actor_forms/
+# probe.ae calls pair.c (aether.toml's extra_sources) and bad_sig.ae is refused; test_extern_fnptr_cast.sh builds both.
+tests/integration/extern_fnptr_cast/
+# main.ae, selective.ae and alias.ae import lib/, and three files hold one error each; test_pure_module_function.sh runs and builds each.
+tests/integration/pure_module_function/
+# fanout.ae calls one_cpu.c (--extra); test_fanout_one_cpu.sh builds and runs them together.
+tests/integration/fanout_one_cpu/
