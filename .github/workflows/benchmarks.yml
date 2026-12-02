@@ -71,10 +71,17 @@ jobs:
         go-version: stable
         cache: false
 
+    # sbt fetches itself and Scala from Maven Central on a cold start, and
+    # Central answers a runner's shared address with HTTP 429 when it is
+    # busy (run 46965550764: every Scala build failed there). The cache
+    # (~/.ivy2/cache, ~/.sbt, ~/.cache/coursier, keyed on build.sbt and
+    # project/build.properties) is saved after a run that passes and read by
+    # the next one.
     - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
       with:
         distribution: temurin
         java-version: '21'
+        cache: sbt
 
     - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
 
