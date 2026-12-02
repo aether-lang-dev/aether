@@ -464,15 +464,15 @@ The guard keeps everything unchanged when the loop would not run at all. `N` can
 
 **The one wrap the closed form cannot follow** is the counter's own last step: when `c0 + step*T` passes the counter type's maximum, the loop wraps round and carries on. That is checked at run time, and the loop then runs as written.
 
-**What this handles that the C compiler cannot:**
+**What the C compiler does with the same loops.** The C equivalent of each shape, 64-bit counters and accumulators, a parameter `n` as the bound, compiled with `-O2 -fwrapv` (#3964):
 
-| Loop type | Clang `-O2` | Aether collapse |
-|-----------|------------|-----------------|
-| `while i < 10 { total += 5; i++ }` | Collapses (constant bound, scalar evolution) | Collapses |
-| `while i < n { total += 5; i++ }` | Cannot collapse (variable bound) | **Collapses** |
-| Multi-accumulator `while i < n { a += 3; b += 7; i++ }` | Cannot collapse | **Collapses** |
+| Loop | clang 21.1.0 | gcc 16.2.0 | Aether |
+|---|---|---|---|
+| `while i < 10 { total += 5; i++ }` | closed form | closed form | collapses |
+| `while i < n { total += 5; i++ }` | closed form | closed form | collapses |
+| `while i < n { a += 3; b += 7; i++ }` | closed form | closed form | collapses |
 
-For constant-bound loops the Aether collapse is redundant with clang's scalar evolution pass, so both emit equivalent O(1) code. The unique value is for *variable-bound* loops, which clang cannot analyze without the semantics that Aether's type system provides (no aliasing, no pointers, no side effects in the body).
+Both C compilers' scalar evolution turns a sum of loop-invariant addends into its closed form whatever the bound, so for these shapes the Aether collapse gives the same code the C compiler would. It is done before C so that it does not depend on the C compiler's version and level, and the counter sums below are where it adds something under gcc.
 
 **Detection requirements (all must hold):**
 1. Condition is `var < bound` or `var <= bound`, both `int` or `long`
@@ -525,14 +525,16 @@ That is Σ(k = 0 … T−1) (j₀ + k·step). When the accumulator's statement c
 
 Also handles a scaled counter: `total = total + j * 3` multiplies the sum by 3. The loop computes `j * 3` in the product's own type, so a scaled sum is collapsed only when that product is at least as wide as the accumulator (an `int` product feeding a `long` accumulator could wrap where the sum does not).
 
-**Why clang cannot do this:** LLVM's Scalar Evolution (SCEV) identifies induction variables but does not synthesize the triangular-number closed form in the code generator. Polly (an optional LLVM extension, rarely enabled) can do affine loop transformations but is not part of the standard `-O2` pipeline.
+**What the C compiler does with the same loops**, measured as above (#3964):
 
-| Loop type | Clang `-O2` | Aether collapse |
-|-----------|------------|-----------------|
-| `while j < n { total += 5; j++ }` | Cannot collapse (variable bound) | Series collapse |
-| `while j < n { total += j; j++ }` | Cannot collapse (addend = counter) | **Linear collapse** |
-| `while j < n { total += j * 3; j++ }` | Cannot collapse | **Linear collapse (scaled)** |
-| Mixed: `while j < n { a += 5; b += j; j++ }` | Cannot collapse | **Both in one pass** |
+| Loop | clang 21.1.0 | gcc 16.2.0 | Aether |
+|---|---|---|---|
+| `while j < n { total += 5; j++ }` | closed form | closed form | series collapse |
+| `while j < n { total += j; j++ }` | closed form | loop | linear collapse |
+| `while j < n { total += j * 3; j++ }` | closed form | loop | linear collapse (scaled) |
+| `while j < n { a += 5; b += j; j++ }` | closed form | loop | both, in one pass |
+
+clang's scalar evolution computes the triangular sum's closed form too (a multiply and a shift, no loop). gcc keeps the loop for every shape that adds the counter, so on Linux and Windows, where gcc builds Aether's C by default, these are the shapes the collapse makes O(1).
 
 **Reported in optimization stats:**
 ```
