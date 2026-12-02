@@ -1,0 +1,16 @@
+// A bare qualified message reply gives the asker the message's first field,
+// as the bare unqualified one does, so the asker holds an int.
+import notes
+
+actor Echo {
+    receive {
+        notes.Ping() -> { reply notes.Pong { v: 9 } }
+    }
+}
+
+main() {
+    e = spawn(Echo())
+    r = e ? notes.Ping {}
+    println("${r.v}")
+    wait_for_idle()
+}

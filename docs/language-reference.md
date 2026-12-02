@@ -4470,7 +4470,9 @@ namespace across modules.
 **An actor or a message is named qualified the same way** in the actor forms
 (#3950): `spawn(notes.Notes())`, `ref ! notes.Hi {}`, `ref ? notes.Ping {}`
 and `try_send(ref, notes.Hi {})`, through an alias too (`import notes as n`,
-`spawn(n.Notes())`). The qualifier is held as a type's is (`unknown module
+`spawn(n.Notes())`). So may a receive arm, `notes.Ping() -> { ... }`, which
+matches as `Ping() ->` does, and a reply, `reply notes.Pong { v: 9 }`, which
+gives the asker the reply's first field as `reply Pong { v: 9 }` does. The qualifier is held as a type's is (`unknown module
 'chat' in the type 'chat.Notes'`, `module 'notes' has no type 'Bye'`); the
 bare names still work.
 

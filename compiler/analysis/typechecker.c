@@ -7986,11 +7986,31 @@ static void qual_check_node(const QualCtx* ctx, ASTNode* n) {
  * check_qualified_types to hold. Actors and messages are one namespace
  * across the build, so once held the form is the unqualified one: the type
  * goes, and the checker types the node as it types `spawn(Actor())` or
- * `Msg { ... }`. Walks the whole merged program, a module's merged copy of
- * its code included. */
-static void drop_actor_form_qualifiers(ASTNode* n) {
+ * `Msg { ... }`. A receive arm's `mod.Msg(...)` pattern the same.
+ *
+ * `reply mod.Name { ... }` written bare was parsed as the qualified literal
+ * it would be for a struct (the merge resolves a module's struct by it),
+ * and marked: when Name is a message, it is the message form, as `reply
+ * Name { ... }` is, and the asker gets the reply's first field. It was
+ * read as a struct value, which no reply could carry: the generated C
+ * refused every such program, so none relied on it. A struct stays the
+ * value it was.
+ *
+ * Walks the whole merged program, a module's merged copy of its code
+ * included. */
+static int program_has_message(ASTNode* program, const char* name) {
+    for (int i = 0; program && name && i < program->child_count; i++) {
+        ASTNode* c = program->children[i];
+        if (c && c->type == AST_EXPORT_STATEMENT && c->child_count > 0) c = c->children[0];
+        if (c && c->type == AST_MESSAGE_DEFINITION && c->value && strcmp(c->value, name) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static void drop_actor_form_qualifiers(ASTNode* program, ASTNode* n) {
     if (!n) return;
-    int actor_form = n->type == AST_MESSAGE_CONSTRUCTOR ||
+    int actor_form = n->type == AST_MESSAGE_CONSTRUCTOR || n->type == AST_MESSAGE_PATTERN ||
                      (n->type == AST_FUNCTION_CALL && n->value &&
                       strncmp(n->value, "spawn_", 6) == 0);
     if (actor_form && n->node_type && n->node_type->kind == TYPE_STRUCT &&
@@ -7998,7 +8018,22 @@ static void drop_actor_form_qualifiers(ASTNode* n) {
         free_type(n->node_type);
         n->node_type = NULL;
     }
-    for (int i = 0; i < n->child_count; i++) drop_actor_form_qualifiers(n->children[i]);
+    if (n->type == AST_REPLY_STATEMENT && n->annotation &&
+        strcmp(n->annotation, "bare_qualified") == 0 && n->child_count > 0) {
+        ASTNode* lit = n->children[0];
+        if (lit && lit->type == AST_STRUCT_LITERAL && lit->value &&
+            program_has_message(program, lit->value)) {
+            lit->type = AST_MESSAGE_CONSTRUCTOR;
+            for (int i = 0; i < lit->child_count; i++)
+                if (lit->children[i] && lit->children[i]->type == AST_ASSIGNMENT)
+                    lit->children[i]->type = AST_FIELD_INIT;
+            if (lit->node_type) free_type(lit->node_type);
+            lit->node_type = NULL;
+        }
+        free(n->annotation);
+        n->annotation = NULL;
+    }
+    for (int i = 0; i < n->child_count; i++) drop_actor_form_qualifiers(program, n->children[i]);
 }
 
 static void check_qualified_types(ASTNode* program) {
@@ -8538,7 +8573,7 @@ static int typecheck_program_checked(ASTNode* program) {
     /* `mod.T` / `*mod.T`: the module has the type (before the passes below
      * rewrite struct-named types into enums, distincts and sums). */
     check_qualified_types(program);
-    drop_actor_form_qualifiers(program);
+    drop_actor_form_qualifiers(program, program);
 
     // Trusted names in `sandbox.enforce(perms, foo, bar) { ... }`: validate
     // them, mark the calls they cover, and reduce each such call to the

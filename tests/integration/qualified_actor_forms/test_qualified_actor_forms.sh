@@ -10,6 +10,10 @@
 # `import notes as n`; trysend.ae: try_send with a qualified message.
 # unimported.ae and missing.ae each hold a qualifier error, reported as for
 # `mod.T`; ternary.ae keeps the ternary hint for `c ? mod.X : y`.
+# reply.ae: a receive arm and a reply naming the module's messages
+# qualified mean what the bare ones do; reply_field.ae reads a field of what
+# such a reply gives, its first field (an int), and is refused as for the
+# unqualified reply (it was read as a struct value the C compiler refused).
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -29,6 +33,7 @@ expect_run() {
 expect_run main.ae "qualified 6 bare 1"
 expect_run alias.ae "alias 42"
 expect_run trysend.ae "try_send '' 3"
+expect_run reply.ae "reply 10"
 
 # expect_error FILE LINE MESSAGE: the build fails, at FILE:LINE, with MESSAGE
 expect_error() {
@@ -45,6 +50,7 @@ expect_error() {
 expect_error unimported.ae 3 "unknown module 'chat' in the type 'chat.Notes'"
 expect_error missing.ae 4 "module 'notes' has no type 'Bye'"
 expect_error ternary.ae 5 "Aether does not have a ternary operator"
+expect_error reply_field.ae 14 "Type 'int' has no field 'v'"
 
 [ "$fail" -eq 0 ] || exit 1
 echo "  [PASS] qualified_actor_forms: spawn, send and ask take a module-qualified actor or message"

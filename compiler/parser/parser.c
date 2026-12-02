@@ -5689,10 +5689,15 @@ ASTNode* parse_message_definition(Parser* parser) {
 // Parse message pattern in receive block
 // Syntax: MessageName(field1, field2) or MessageName(field1: var1, field2)
 ASTNode* parse_message_pattern(Parser* parser) {
+    /* A message from a module, named with it (`notes.Ping(...) ->`), as in
+     * a send (#3950): the qualifier rides on the pattern's type until
+     * check_qualified_types has held it. */
+    Type* qualified = parse_type_name_qualifier(parser);
     Token* msg_name = expect_token(parser, TOKEN_IDENTIFIER);
-    if (!msg_name) return NULL;
+    if (!msg_name) { free_type(qualified); return NULL; }
 
     ASTNode* pattern = create_ast_node(AST_MESSAGE_PATTERN, msg_name->value, msg_name->line, msg_name->column);
+    pattern->node_type = qualified;
 
     // Check for field destructuring
     if (match_token(parser, TOKEN_LEFT_PAREN)) {
@@ -5746,6 +5751,15 @@ ASTNode* parse_reply_statement(Parser* parser) {
     Token* brace = peek_ahead(parser, 1);
     if (!(head && head->type == TOKEN_IDENTIFIER &&
           brace && brace->type == TOKEN_LEFT_BRACE)) {
+        /* `reply mod.Name { ... }` written bare: a message from a module
+         * is the message form, as `reply Name { ... }` is, and a struct
+         * from one is the struct value it always was. Only the checker
+         * knows which Name is, after the merge has resolved module
+         * structs, so it is parsed as the qualified literal and marked
+         * (drop_actor_form_qualifiers). Parenthesized, it is a value. */
+        Token* after_name = peek_ahead(parser, 3);
+        int bare_qualified = qualified_type_name_at(parser, 0) && after_name &&
+                             after_name->type == TOKEN_LEFT_BRACE;
         int errors_before = aether_error_count();
         ASTNode* value_expr = parse_expression(parser);
         if (!value_expr) {
@@ -5754,6 +5768,7 @@ ASTNode* parse_reply_statement(Parser* parser) {
         }
         ASTNode* reply_stmt = create_ast_node(AST_REPLY_STATEMENT, NULL,
                                               reply_token->line, reply_token->column);
+        if (bare_qualified) reply_stmt->annotation = strdup("bare_qualified");
         add_child(reply_stmt, value_expr);
         match_token(parser, TOKEN_SEMICOLON);
         return reply_stmt;
