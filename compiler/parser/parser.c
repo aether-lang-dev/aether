@@ -2059,7 +2059,27 @@ static ASTNode* parse_primary_expression_inner(Parser* parser) {
                     if (!expect_token(parser, TOKEN_LEFT_PAREN)) return NULL;
                     Token* fname = expect_token(parser, TOKEN_IDENTIFIER);
                     if (!fname) return NULL;
-                    ASTNode* node = create_ast_node(AST_PURITY_QUERY, fname->value, line, column);
+                    /* #3952: a module's function by its module, `mod.f`
+                     * (an alias too), as a call names it; the checker
+                     * resolves the name as it resolves the call's. */
+                    char* qname = strdup(fname->value);
+                    while (peek_token(parser) && peek_token(parser)->type == TOKEN_DOT &&
+                           peek_ahead(parser, 1) &&
+                           peek_ahead(parser, 1)->type == TOKEN_IDENTIFIER) {
+                        advance_token(parser);   /* . */
+                        char* longer = parser_strf("%s.%s", qname, advance_token(parser)->value);
+                        free(qname);
+                        qname = longer;
+                    }
+                    ASTNode* node = create_ast_node(AST_PURITY_QUERY, qname, line, column);
+                    /* The function is also its child, a reference to it as
+                     * a value (`f`, or `mod.f` as a qualified value is
+                     * spelled), so the merge renames it where it renames
+                     * every reference to a function (a module's own bare
+                     * `f`, an alias's prefix) and reachability sees it. */
+                    add_child(node, create_ast_node(AST_IDENTIFIER, qname, fname->line,
+                                                    fname->column));
+                    free(qname);
                     node->node_type = create_type(TYPE_BOOL);
                     if (!expect_token(parser, TOKEN_RIGHT_PAREN)) {
                         free_ast_node(node);

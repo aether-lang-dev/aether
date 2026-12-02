@@ -23,6 +23,7 @@ static ASTNode* aether_typecheck_program_node(void);
 #include "../aether_error.h"
 #include "../aether_module.h"
 #include "../aether_defines.h"
+#include "../aether_diagnostics.h"
 #include <ctype.h>
 #include <errno.h>
 #include "contract_eval.h"
@@ -14627,6 +14628,9 @@ static void resolve_purity_queries(ASTNode* node, ASTNode* program,
     if (!node) return;
     if (node->type == AST_PURITY_QUERY && node->value) {
         int pure = func_is_pure(program, node->value, globals, nglobals);
+        /* The reference child (#3952) has been resolved; a literal has none. */
+        for (int i = 0; i < node->child_count; i++) free_ast_node(node->children[i]);
+        node->child_count = 0;
         node->type = AST_LITERAL;
         free(node->value);
         node->value = strdup(pure ? "true" : "false");
@@ -18757,6 +18761,79 @@ static int untyped_literal(const ASTNode* n) {
     return n && (n->type == AST_NULL_LITERAL || n->type == AST_NONE_LITERAL);
 }
 
+/* #3952: the function a `__pure(name)` names, resolved as a call to that name
+ * written there resolves (lookup_qualified_symbol: a module's `mod.f`, an
+ * alias's `m.f`, a selectively imported `f`, a module's own bare `f`). The
+ * query is rewritten to the definition's merged name, which the purity fold
+ * looks up after checking; it looked up the name as written, so a module
+ * function was "no function" there and folded to `false`, as did a name
+ * that named nothing at all, silently. That is now an error naming it, with
+ * the closest function's name. An extern or a builtin stays as it is: its
+ * body is unseen, so it folds to `false`. */
+static int resolve_purity_query_name(ASTNode* q, SymbolTable* table) {
+    /* The name as written, for the diagnostic; the child, the reference as
+     * the merge left it (a module's own `f` renamed to its merged name, an
+     * alias's prefix to the module's namespace), for the lookup. */
+    ASTNode* ref = q->child_count > 0 ? q->children[0] : NULL;
+    if (!q->value || !ref || !ref->value) return 0;
+    const char* written = q->value;
+    Symbol* sym = strchr(ref->value, '.') ? lookup_qualified_symbol(table, ref->value)
+                                          : lookup_symbol(table, ref->value);
+    if (sym && sym->is_function) {
+        if (sym->node && (sym->node->type == AST_FUNCTION_DEFINITION ||
+                          sym->node->type == AST_BUILDER_FUNCTION) &&
+            sym->node->value && strcmp(sym->node->value, q->value) != 0) {
+            free(q->value);
+            q->value = strdup(sym->node->value);
+        }
+        return 1;
+    }
+    /* The closest function name the query could have meant: a member of
+     * the module the prefix names, or a function visible here. */
+    const char* suggestion = NULL;
+    const char* dot = strchr(written, '.');
+    if (dot) {
+        const char* prefix = aether_intern_n(written, (size_t)(dot - written));
+        Symbol* alias = resolve_module_alias(table, prefix);
+        AetherModule* m = module_find_by_name_or_leaf(
+            alias && alias->alias_target ? module_namespace_of(alias->alias_target) : prefix);
+        const char** names = NULL;
+        int n = 0;
+        for (int i = 0; m && m->ast && i < m->ast->child_count; i++) {
+            ASTNode* d = m->ast->children[i];
+            if (d && d->type == AST_EXPORT_STATEMENT && d->child_count > 0) d = d->children[0];
+            if (!d || !d->value || (d->type != AST_FUNCTION_DEFINITION &&
+                                    d->type != AST_BUILDER_FUNCTION)) continue;
+            names = aether_xrealloc(names, sizeof(char*) * (size_t)(n + 1));
+            names[n++] = d->value;
+        }
+        const char* member = find_similar_identifier(dot + 1, names, n);
+        if (member) suggestion = aether_internf("%s.%s", prefix, member);
+        free(names);
+    } else {
+        const char** names = NULL;
+        int n = 0;
+        for (SymbolTable* s = table; s; s = s->parent) {
+            for (Symbol* y = s->symbols; y; y = y->next) {
+                if (!y->is_function || !y->name || strchr(y->name, '.') ||
+                    lookup_symbol(table, y->name) != y) continue;
+                names = aether_xrealloc(names, sizeof(char*) * (size_t)(n + 1));
+                names[n++] = y->name;
+            }
+        }
+        suggestion = find_similar_identifier(written, names, n);
+        free(names);
+    }
+    const char* msg = sym ? aether_internf("`__pure` takes a function, and '%s' is not one",
+                                           written)
+                          : aether_internf("`__pure` names no function '%s'", written);
+    const char* hint = suggestion ? aether_internf("did you mean '%s'?", suggestion)
+                                  : "name a function the program or an imported module "
+                                    "defines, as a call to it would";
+    type_error_code_hint(msg, hint, q->line, q->column, AETHER_ERR_UNDEFINED_FUNC);
+    return 0;
+}
+
 int typecheck_expression(ASTNode* expr, SymbolTable* table) {
     if (!expr) return 0;
 
@@ -19189,6 +19266,10 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
             // address of a struct's field table.
             set_node_type(expr, create_type(TYPE_PTR));
             return 1;
+
+        case AST_PURITY_QUERY:
+            set_node_type(expr, create_type(TYPE_BOOL));
+            return resolve_purity_query_name(expr, table);
 
         case AST_BITSET_LITERAL: {
             // #1046 `bit_set[E]{ E.A, E.B }`. The element type must resolve to an

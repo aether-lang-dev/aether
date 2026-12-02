@@ -1,0 +1,7 @@
+local_area(w: int, h: int) -> int {
+    return w * h
+}
+
+main() {
+    println("${__pure(local_aera)}")
+}

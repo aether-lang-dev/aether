@@ -1,0 +1,5 @@
+import shapes(area, bump)
+
+main() {
+    println("selective ${__pure(area)} ${__pure(bump)}")
+}

@@ -120,8 +120,17 @@ A function is **pure** when, transitively, it:
 - mutates no caller-visible state, neither a parameter's pointee (`p.field =
   …`, `p[i] = …`) nor a module-level global.
 
+`__pure` names the function as a call to it is named where the query is
+written (#3952): the program's own `f`, a module's `mod.f` (`__pure(shapes.area)`),
+through an alias (`import shapes as sh`, `__pure(sh.area)`), a selectively
+imported `f`, or a module's own bare `f` in its own body. A module's function
+is judged by the same scan as the program's. A name that names no function is
+an error naming it, with the closest function's name (``__pure` names no
+function 'local_aera'``, `did you mean 'local_area'?`); so is a name that is a
+local or a constant, not a function.
+
 The analysis is **conservative**: a function whose body it cannot see (an
-`extern`, or an unresolved name) is treated as impure, and a raw `extern` call
+`extern`, or a builtin) is treated as impure, and a raw `extern` call
 inside a body is opaque and left unjudged (the same boundary the `--with=` gate
 and effect tags have). A qualified call into an imported Aether module
 (`mod.fn()`) is followed into that module's function, so a setter reached
