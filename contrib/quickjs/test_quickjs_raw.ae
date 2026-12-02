@@ -1,0 +1,174 @@
+// contrib.quickjs: raw host functions and the engine readers (aether_quickjs.h),
+// held to real JavaScript values. The C is tests/support/quickjs_raw/quickjs_raw.c (an --extra):
+// raw functions, each reporting what a reader says about the values a script
+// hands it. Every reader must refuse what it cannot read without running
+// script code: the script counts the getters and traps that ran, and the
+// count must stay 0.
+//
+// DEPENDENCY: the amalgamation (scripts/fetch-quickjs-amalgamation.sh).
+
+import contrib.quickjs
+import std.spec
+import std.string
+
+extern exit(code: int)
+extern raw_test_fast() -> ptr
+extern raw_test_ta() -> ptr
+extern raw_test_own() -> ptr
+extern raw_test_lookup() -> ptr
+extern raw_test_latin1() -> ptr
+extern raw_test_closure() -> ptr
+extern raw_test_lexical() -> ptr
+extern raw_test_thrower() -> ptr
+extern raw_test_fin() -> ptr
+extern raw_test_data() -> ptr
+extern raw_test_fins() -> int
+extern raw_test_data_seen() -> int
+extern raw_test_same_context(q: ptr) -> int
+
+// globalThis[name] = a raw function of fn (and data); 1 when made.
+install(q: ptr, name: string, arity: int, fn: ptr, data: ptr, fin: ptr) -> int {
+    h = quickjs.raw_function(q, name, arity, fn, data, fin)
+    if h < 0 { return 0 }
+    quickjs.set_global(q, name, h)
+    quickjs.release(q, h)
+    return 1
+}
+
+js(q: ptr, code: string) -> string {
+    h, err = quickjs.eval(q, code, "raw.js")
+    if err != "" { return "ERROR: ${err}" }
+    s, serr = quickjs.to_string(q, h)
+    quickjs.release(q, h)
+    if serr != "" { return "ERROR: ${serr}" }
+    return s
+}
+
+main() {
+    fw = spec.init()
+    q = quickjs.runtime(65536, 0)
+    // a getter or trap that runs bumps ran; every case reads it back as 0
+    _s = js(q, "var ran = 0; function hit() { ran++; return 1; } 'ok'")
+
+    spec.describe(fw, "contrib.quickjs: raw host functions") {
+        spec.it("calls C with the engine's own values and its data") callback {
+            spec.assert_eq(install(q, "fast", 1, raw_test_fast(), raw_test_data(), raw_test_fin()), 1, "made")
+            spec.assert_str_eq(js(q, "fast([1, 2, 3.5])"), "fast 3 6.5", "an array of numbers, read in place")
+            spec.assert_eq(raw_test_data_seen(), 1, "called with its data")
+            spec.assert_str_eq(js(q, "fast.name + ' ' + fast.length"), "fast 1", "its name and length")
+            spec.assert_eq(raw_test_same_context(q), 1, "context() is the runtime's own context")
+        }
+        spec.it("passes a thrown exception on, catchable like any other") callback {
+            spec.assert_eq(install(q, "thrower", 0, raw_test_thrower(), null, null), 1, "made")
+            spec.assert_str_eq(js(q, "try { thrower(); 'no' } catch (e) { e instanceof RangeError ? e.message : 'wrong kind' }"),
+                "raw thrower", "a RangeError with its message")
+        }
+        spec.it("refuses a null function and a name holding a NUL") callback {
+            spec.assert_eq(quickjs.raw_function(q, "x", 0, null, null, null), -1, "no C function")
+            spec.assert_eq(quickjs.raw_function(q, "a\0b", 0, raw_test_fast(), null, null), -1, "a NUL in the name")
+        }
+    }
+
+    _a = install(q, "ta", 1, raw_test_ta(), null, null)
+    _b = install(q, "own", 2, raw_test_own(), null, null)
+    _c = install(q, "lookup", 2, raw_test_lookup(), null, null)
+    _d = install(q, "latin1", 2, raw_test_latin1(), null, null)
+    _e = install(q, "closure", 4, raw_test_closure(), null, null)
+    _f = install(q, "lexical", 1, raw_test_lexical(), null, null)
+
+    spec.describe(fw, "contrib.quickjs: JS_GetFastArray") {
+        spec.it("reads a dense Array (and a subclass's) in place") callback {
+            spec.assert_str_eq(js(q, "fast([])"), "fast 0 0", "empty")
+            spec.assert_str_eq(js(q, "fast([1, 'a', {}])"), "fast 3", "any values")
+            spec.assert_str_eq(js(q, "class A extends Array {}; var s = new A(); s.push(4, 5); fast(s)"), "fast 2 9", "a subclass")
+        }
+        spec.it("refuses what is not dense storage, and runs nothing doing it") callback {
+            spec.assert_str_eq(js(q, "var h = [1, 2, 3]; delete h[1]; fast(h)"), "no", "a hole")
+            spec.assert_str_eq(js(q, "var g = [1, 2]; Object.defineProperty(g, 0, { get: hit }); fast(g)"), "no", "an accessor element")
+            spec.assert_str_eq(js(q, "fast(Object.freeze([1, 2]))"), "no", "frozen")
+            spec.assert_str_eq(js(q, "fast(new Proxy([1, 2], { get: hit, getOwnPropertyDescriptor: hit }))"), "no", "a proxy")
+            spec.assert_str_eq(js(q, "fast(new Float64Array(2))"), "no", "a typed array")
+            spec.assert_str_eq(js(q, "(function () { return fast(arguments) })(1, 2)"), "no", "arguments")
+            spec.assert_str_eq(js(q, "fast({ length: 2, 0: 1, 1: 2 })"), "no", "an array-like")
+            spec.assert_str_eq(js(q, "fast(7)"), "no", "a number")
+            spec.assert_str_eq(js(q, "var big = []; big[1e6] = 1; fast(big)"), "no", "sparse")
+            spec.assert_str_eq(js(q, "String(ran)"), "0", "no getter or trap ran")
+        }
+        spec.it("gives the elements it has when length runs past them") callback {
+            // length set past the stored elements: still fast, the rest are
+            // holes, and the count is the elements stored, not the length
+            spec.assert_str_eq(js(q, "var l = [1, 2]; l.length = 10; fast(l) + ' ' + l.length"), "fast 2 3 10", "count 2, length 10")
+        }
+    }
+
+    spec.describe(fw, "contrib.quickjs: JS_GetTypedArrayData") {
+        spec.it("reads a typed array's storage, its type and length, a view's own window") callback {
+            spec.assert_str_eq(js(q, "ta(new Float32Array(4))"), "ta 10 4 1", "Float32Array")
+            spec.assert_str_eq(js(q, "ta(new Float64Array(new ArrayBuffer(64), 8, 3))"), "ta 11 3 1", "a view")
+            spec.assert_str_eq(js(q, "ta(new Uint8Array(0))"), "ta 2 0 1", "empty")
+        }
+        spec.it("says no, without throwing, to detached, shared, out-of-bounds and other views") callback {
+            spec.assert_str_eq(js(q, "var d = new Float32Array(4); d.buffer.transfer(); ta(d)"), "no", "detached")
+            spec.assert_str_eq(js(q, "ta(new Float32Array(new SharedArrayBuffer(16)))"), "no", "shared")
+            spec.assert_str_eq(js(q, "var rb = new ArrayBuffer(16, { maxByteLength: 32 }); var o = new Float32Array(rb, 0, 4); rb.resize(4); ta(o)"), "no", "out of bounds after a resize")
+            spec.assert_str_eq(js(q, "var rb2 = new ArrayBuffer(16, { maxByteLength: 32 }); var t = new Float32Array(rb2); rb2.resize(8); ta(t)"), "ta 10 2 1", "length-tracking, its current length")
+            spec.assert_str_eq(js(q, "ta(new DataView(new ArrayBuffer(8)))"), "no", "a DataView")
+            spec.assert_str_eq(js(q, "ta([1, 2])"), "no", "an Array")
+            spec.assert_str_eq(js(q, "ta(new Proxy(new Float32Array(2), {}))"), "no", "a proxy of one")
+        }
+        spec.it("says an immutable buffer is not writable") callback {
+            spec.assert_str_eq(js(q, "ta(new Float32Array(new Float32Array(2).buffer.transferToImmutable()))"), "ta 10 2 0", "immutable")
+        }
+    }
+
+    spec.describe(fw, "contrib.quickjs: own data properties and lookups from the shape") {
+        spec.it("reads an ordinary own data property, and whether it is writable") callback {
+            spec.assert_str_eq(js(q, "own({ x: 3 }, 'x')"), "1 3 w", "writable")
+            spec.assert_str_eq(js(q, "var ro = {}; Object.defineProperty(ro, 'x', { value: 4 }); own(ro, 'x')"), "1 4", "read-only")
+            spec.assert_str_eq(js(q, "own({}, 'x')"), "0", "none")
+            spec.assert_str_eq(js(q, "own({ get x() { return hit() } }, 'x')"), "0", "an accessor is not data")
+            spec.assert_str_eq(js(q, "own(Object.create({ x: 1 }), 'x')"), "0", "inherited is not own")
+            spec.assert_str_eq(js(q, "own([5], '0')"), "-1", "an Array's index: ask the slow way")
+            spec.assert_str_eq(js(q, "own(new Proxy({ x: 1 }, { get: hit, getOwnPropertyDescriptor: hit }), 'x')"), "-1", "a proxy: ask the slow way")
+            spec.assert_str_eq(js(q, "own(7, 'x')"), "0", "not an object")
+        }
+        spec.it("looks a property up a chain of ordinary objects, and finds absences") callback {
+            spec.assert_str_eq(js(q, "lookup(Object.create(Object.create({ m: 9 })), 'm')"), "1 9 absent 0", "two levels up")
+            spec.assert_str_eq(js(q, "lookup({}, 'nothingHere')"), "0 absent 1", "absent everywhere")
+            spec.assert_str_eq(js(q, "lookup(Object.create({ get m() { return hit() } }), 'm')"), "0 absent 0", "an accessor on the way")
+            spec.assert_str_eq(js(q, "lookup(Object.create(new Proxy({}, { get: hit, has: hit, getOwnPropertyDescriptor: hit })), 'm')"), "-1 absent 0", "a proxy on the way")
+            spec.assert_str_eq(js(q, "lookup(Object.create(null), 'm')"), "0 absent 1", "a null prototype")
+            spec.assert_str_eq(js(q, "String(ran)"), "0", "no getter or trap ran")
+        }
+        spec.it("compares a string's characters without flattening it") callback {
+            spec.assert_str_eq(js(q, "String(latin1('srgb', 'srgb'))"), "1", "equal")
+            spec.assert_str_eq(js(q, "String(latin1('srgb-linear', 'srgb'))"), "0", "longer")
+            spec.assert_str_eq(js(q, "String(latin1('sréb', 'srgb'))"), "0", "a different character")
+        }
+    }
+
+    spec.describe(fw, "contrib.quickjs: closures and the global scope") {
+        spec.it("tells a closure made by a known function's code, and reads what it captured") callback {
+            setup = "function Maker() { const k = 42; this.cb = function onChange() { return k; }; } var m = new Maker(); 'ok'"
+            spec.assert_str_eq(js(q, setup), "ok", "set up")
+            spec.assert_str_eq(js(q, "closure(m.cb, Maker, 'onChange', 'k')"), "1 1 42", "made by Maker, k is 42")
+            spec.assert_str_eq(js(q, "closure(m.cb, Maker, 'other', 'k')"), "0 1 42", "the wrong name")
+            spec.assert_str_eq(js(q, "closure(function onChange() { return 42 }, Maker, 'onChange', 'k')"), "0 0 -1", "a look-alike made elsewhere")
+            spec.assert_str_eq(js(q, "closure(m.cb.bind(null), Maker, 'onChange', 'k')"), "0 0 -1", "a bound function")
+            spec.assert_str_eq(js(q, "closure(m.cb, Maker, 'onChange', 'nothing')"), "1 0 -1", "no such captured variable")
+        }
+        spec.it("knows a global let or const that shadows the global object") callback {
+            spec.assert_str_eq(js(q, "String(lexical('Math'))"), "0", "Math is the global object's")
+            spec.assert_str_eq(js(q, "let shadowed = 1; String(lexical('shadowed'))"), "1", "a global let")
+        }
+    }
+
+    spec.describe(fw, "contrib.quickjs: raw host functions' bookkeeping") {
+        spec.it("runs each finalizer once, when the runtime is disposed") callback {
+            spec.assert_eq(raw_test_fins(), 0, "none before")
+            quickjs.dispose(q)
+            spec.assert_eq(raw_test_fins(), 1, "the one function made with a finalizer")
+        }
+    }
+    exit(spec.run_summary(fw))
+}
