@@ -15,6 +15,14 @@
 #
 # The TLS rounds need openssl(1) for a certificate; the ones that send a
 # TLS head or body slowly need the build to link OpenSSL, for a client.
+#
+# The rate round judges the server only when its client kept to a schedule
+# the server's limits accept, by the client's own measure (#3955): a runner
+# that froze the client is "client too slow, not judged". SLOW_RATE_SWEEP=
+# <seed> runs, in place of the rounds, the sweep that shows it: a freeze of
+# 0 to 1500 ms before a chunk the seed picks, 200 for every schedule above
+# the limits and 408 for every one below (about 150 s, past the bound the
+# rounds run under, so under a bound of its own).
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -70,8 +78,14 @@ if command -v openssl >/dev/null 2>&1 &&
     key="$(native "$TMP/key.pem")"
 fi
 
-SLOW_PROBE_CERT="$cert" SLOW_PROBE_KEY="${cert:+$key}" \
-    $TIMEOUT "$TMP/probe$EXE" >"$TMP/run.log" 2>&1
+if [ -n "${SLOW_RATE_SWEEP:-}" ]; then
+    sweep_timeout_bound SWEEP_TIMEOUT "$ROOT" 600
+    SLOW_PROBE_CERT="$cert" SLOW_PROBE_KEY="${cert:+$key}" SLOW_PROBE_ONLY=ratesweep \
+        SLOW_PROBE_SEED="$SLOW_RATE_SWEEP" $SWEEP_TIMEOUT "$TMP/probe$EXE" >"$TMP/run.log" 2>&1
+else
+    SLOW_PROBE_CERT="$cert" SLOW_PROBE_KEY="${cert:+$key}" \
+        $TIMEOUT "$TMP/probe$EXE" >"$TMP/run.log" 2>&1
+fi
 RC=$?
 sed 's/^/    /' "$TMP/run.log"
 [ "$RC" = "0" ] || { echo "  [FAIL] $NAME: the probe exited $RC"; exit 1; }
