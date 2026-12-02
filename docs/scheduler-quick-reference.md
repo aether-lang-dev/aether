@@ -49,7 +49,7 @@ The cooperative scheduler polls actors with active timeouts even when their mail
 
 ## Cooperative Preemption
 
-**Scheduler-side**: always on, and bounded by messages, not time. A core steps one actor at most 64 messages in a row, and stops sooner when messages from other cores are waiting to be delivered (both drain loops in `multicore_scheduler.c`). `AETHER_PREEMPT` and `AETHER_PREEMPT_MS` are still read into the runtime's configuration, but nothing has acted on them since the drain loop was rewritten for #3090, which removed the time check they enabled.
+**Scheduler-side**: always on, and bounded by messages, not time. After a delivery, a core steps one actor at most 64 messages in a row, and stops sooner when messages from other cores are waiting to be delivered (`delivered_run` and `ready_look` in `multicore_scheduler.c`). While a core delivers a run of one actor's messages (up to 512 from one pass), it steps the actor each time its mailbox fills (`make_room`), under neither bound, so that run is handled in order before the core goes on. `AETHER_PREEMPT` and `AETHER_PREEMPT_MS` are still read into the runtime's configuration, but nothing has acted on them since the drain loop was rewritten for #3090, which removed the time check they enabled.
 
 **Codegen-side** (`aetherc --preempt`): Inserts `sched_yield()` at the top of every `while` and `for` loop body. A `static int _aether_reductions` counter (initialized to 10000) controls frequency, yields only when the counter hits zero. Note this counter is a single file-scope global, not thread-local, so in a multi-threaded actor program it is shared across all threads. Cost when `--preempt` is not passed: zero (code not generated).
 

@@ -175,7 +175,7 @@ These Aether runtime optimizations affect benchmark performance:
 | Computed goto dispatch | Message handlers use GCC computed-goto dispatch tables | `compiler/codegen/codegen_actor.c` |
 | TLS caching | `current_core_id` cached in local variables, avoiding repeated `tlv_get_addr` on macOS | `runtime/scheduler/multicore_scheduler.c` |
 | SPSC queues | Lock-free single-producer single-consumer ring buffers for cross-core messaging | `runtime/scheduler/lockfree_queue.h` |
-| Adaptive batching | Batch size adjusts dynamically (64-1024) based on queue utilization | `runtime/actors/aether_adaptive_batch.h` |
+| Adaptive batching | Batch size adjusts dynamically (64 to 512 messages a pass) based on queue utilization | `runtime/actors/aether_adaptive_batch.h` |
 
 ## References
 

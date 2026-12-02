@@ -301,38 +301,20 @@ void cpu_print_info(void) {
     printf("SIMD Support:\n");
     printf("  SSE4.2:  %s\n", info->sse42_supported ? "YES" : "NO");
     printf("  AVX:     %s\n", info->avx_supported ? "YES" : "NO");
-    printf("  AVX2:    %s", info->avx2_supported ? "YES" : "NO");
-    if (info->avx2_supported) {
-        printf(" -> 256-bit SIMD batch processing available");
-    }
-    printf("\n");
-
-    printf("  AVX-512: %s", info->avx512f_supported ? "YES" : "NO");
-    if (info->avx512f_supported) {
-        printf(" -> 512-bit SIMD batch processing available");
-    }
-    printf("\n");
-    
+    printf("  AVX2:    %s\n", info->avx2_supported ? "YES" : "NO");
+    printf("  AVX-512: %s\n", info->avx512f_supported ? "YES" : "NO");
     printf("  FMA3:    %s\n", info->fma_supported ? "YES" : "NO");
-    
+
     printf("\nPower Management:\n");
-    printf("  MWAIT:   %s", info->mwait_supported ? "YES" : "NO");
-    if (info->mwait_supported) {
-        printf(" -> Sub-microsecond idle wake latency");
-    }
-    printf("\n");
-    
+    printf("  MWAIT:   %s\n", info->mwait_supported ? "YES" : "NO");
+
     printf("\nCache:\n");
     printf("  Line size: %d bytes\n", info->cache_line_size);
-    
-    printf("\nRecommendation:\n");
-    if (info->avx2_supported) {
-        printf("  Enable SIMD with: aether_runtime_init(cores, AETHER_FLAG_ENABLE_SIMD);\n");
-        printf("  Run benchmarks/cross-language to measure throughput on this host.\n");
-    } else {
-        printf("  SIMD not available, using scalar code.\n");
-        printf("  Run benchmarks/cross-language to measure throughput on this host.\n");
-    }
+
+    /* What the CPU has, not what the runtime does with it: no runtime path
+     * uses SIMD or MWAIT, and the flags that name them are recorded only
+     * (docs/runtime-config.md). */
+    printf("\nRun benchmarks/cross-language to measure throughput on this host.\n");
 }
 
 // Recommend optimal core count

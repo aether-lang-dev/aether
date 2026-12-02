@@ -119,7 +119,7 @@ is still in the queues or its overflow, which it then goes behind
 |----------|--------|
 | `AETHER_SINGLE_CORE` | Every actor spawned without a `core:` of its own is placed on core 0. Work stealing can still move one later |
 | `AETHER_VERBOSE` | Print the runtime configuration once, when the scheduler starts (a program compiled with `-DAETHER_VERBOSE` prints it too, once) |
-| `AETHER_PREEMPT`, `AETHER_PREEMPT_MS` | Read into the configuration; nothing has acted on them since #3090 removed the drain loop's time check. A core steps one actor at most 64 messages in a row whatever they say ([Cooperative Preemption](actor-concurrency.md#cooperative-preemption)) |
+| `AETHER_PREEMPT`, `AETHER_PREEMPT_MS` | Read into the configuration; nothing has acted on them since #3090 removed the drain loop's time check. The bounds on how long a core steps one actor count messages, whatever they say ([Cooperative Preemption](actor-concurrency.md#cooperative-preemption)) |
 | `BENCHMARK_MESSAGES` | The message count of the programs in `benchmarks/cross-language` |
 
 ---

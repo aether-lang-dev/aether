@@ -162,9 +162,10 @@ static void runtime_init_once(int num_cores, int flags, int explicit_call) {
     }
     
     // Apply explicit overrides
-    g_runtime_config.use_lockfree_mailbox = 
-        (flags & AETHER_FLAG_LOCKFREE_MAILBOX) || 
-        (flags & AETHER_FLAG_AUTO_DETECT && cpu->sse42_supported);
+    /* The record's own flag, as aether_runtime_has_feature() reports it:
+     * under AUTO_DETECT it is set on every CPU, SSE4.2 or not. */
+    g_runtime_config.use_lockfree_mailbox =
+        (g_runtime_config.flags & AETHER_FLAG_LOCKFREE_MAILBOX) != 0;
     
     g_runtime_config.use_lockfree_pools = 0;   /* deprecated (#3374) */
 
@@ -213,7 +214,9 @@ void aether_runtime_print_config(void) {
     printf("========================================\n\n");
     
     printf("CPU: %s\n", cpu->cpu_brand);
-    printf("Cores: %d (using %d)\n", cpu->num_cores, config->num_cores);
+    /* The scheduler sizes itself (cpu_recommend_cores()); this count is the
+     * one aether_runtime_init recorded. */
+    printf("CPUs: %d, recorded core count: %d\n", cpu->num_cores, config->num_cores);
     printf("Cache line: %d bytes\n\n", cpu->cache_line_size);
     
     /* A record, not the scheduler's settings: no scheduler, compiler or

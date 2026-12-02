@@ -78,7 +78,7 @@ The flush snapshots each message's target core, sorts by core using radix sort, 
 
 **Implementation:** `runtime/actors/aether_adaptive_batch.h`
 
-The batch size adjusts dynamically based on queue utilization. Under sustained load the batch size increases (up to 1024) to amortize overhead. During idle periods it decreases (down to 64) to maintain responsiveness.
+The batch size adjusts dynamically based on queue utilization. Under sustained load it doubles, up to `MAX_BATCH_SIZE` (1024), to amortize overhead; during idle periods it halves, down to 64, to maintain responsiveness. A pass takes at most `SCHEDULER_DRAIN_BATCH` (512, `runtime/scheduler/multicore_scheduler.h`) of them, so a pass delivers 64 to 512 messages.
 
 ```c
 #define MIN_BATCH_SIZE 64
@@ -555,7 +555,7 @@ Optimization Statistics:
 
 **Implementation:** `runtime/scheduler/multicore_scheduler.c`, `compiler/codegen/codegen_stmt.c`
 
-**Scheduler-side** (always on): a core steps one actor at most 64 messages in a row, and stops sooner when messages from other cores are waiting to be delivered. The bound counts messages, not time.
+**Scheduler-side** (always on): after a delivery, a core steps one actor at most 64 messages in a row, and stops sooner when messages from other cores are waiting to be delivered. While a core delivers a run of one actor's messages (up to 512 from one pass), it steps the actor each time its mailbox fills, under neither bound, so that run is handled in order before the core goes on. The bounds count messages, not time.
 
 ```c
 // both drain loops, abridged

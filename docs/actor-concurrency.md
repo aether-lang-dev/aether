@@ -26,7 +26,7 @@ The actor runtime includes several performance optimizations applied automatical
 **Message Delivery:**
 - Same-core messages: direct mailbox write (no queue overhead)
 - Cross-core messages: lock-free queue with batch dequeue
-- Adaptive batch processing: 64 to 1024 messages per scheduler cycle
+- Adaptive batch processing: 64 to 512 messages per scheduler pass
 
 ### Active Optimizations
 
@@ -389,7 +389,7 @@ RSS flat), `tests/integration/panic_actor_step_drain/` (scheduler barrier).
 
 Message handlers run to completion. A tight compute loop inside a handler holds its core's scheduler thread until it returns, and the other actors of that core wait for it.
 
-- **Scheduler-side**: always on, and bounded by messages, not time. A core steps one actor at most 64 messages in a row, and stops sooner when messages from other cores are waiting to be delivered. `AETHER_PREEMPT` and `AETHER_PREEMPT_MS` are still read into the runtime's configuration, but nothing has acted on them since the drain loop was rewritten for #3090.
+- **Scheduler-side**: always on, and bounded by messages, not time. After a delivery, a core steps one actor at most 64 messages in a row, and stops sooner when messages from other cores are waiting to be delivered. While a core delivers a run of one actor's messages (up to 512 from one pass), it steps the actor each time its mailbox fills, under neither bound, so that run is handled in order before the core goes on. `AETHER_PREEMPT` and `AETHER_PREEMPT_MS` are still read into the runtime's configuration, but nothing has acted on them since the drain loop was rewritten for #3090.
 - **Codegen-side**: `aetherc --preempt` inserts a yield to the operating system (`sched_yield()`, `SwitchToThread` on Windows) at loop back-edges in the generated C, every 10,000 iterations. It lets other threads use the CPU during a long loop; the actors of the same core still wait for the handler to return. Without `--preempt` the code is not generated.
 
 ## Single-Core Runtime

@@ -329,7 +329,7 @@ Actors with `receive { ... } after N -> { ... }` carry `timeout_ns` and `last_ac
 
 ### Cooperative Preemption
 
-1. **Scheduler-side**: a core steps one actor at most 64 messages in a row, and stops sooner when messages from other cores are waiting. The bound counts messages, not time; `AETHER_PREEMPT` and `AETHER_PREEMPT_MS` are read into the configuration but have had no effect since #3090.
+1. **Scheduler-side**: after a delivery, a core steps one actor at most 64 messages in a row, and stops sooner when messages from other cores are waiting. While a core delivers a run of one actor's messages (up to 512 from one pass), it steps the actor each time its mailbox fills, under neither bound, so that run is handled in order before the core goes on. The bound counts messages, not time; `AETHER_PREEMPT` and `AETHER_PREEMPT_MS` are read into the configuration but have had no effect since #3090.
 2. **Codegen-side** (`aetherc --preempt`): a yield to the operating system (`sched_yield()`, `SwitchToThread` on Windows) at loop back-edges, every 10,000 iterations. Other threads get the CPU during a long loop; the actors of the same core still wait for the handler to return. Without `--preempt` the code is not generated.
 
 ### Platform Detection (Tier 0)
@@ -379,7 +379,7 @@ design and its record in [design/ownership-model.md](design/ownership-model.md))
 The runtime implements these optimization strategies in the active code paths:
 
 1. **Batch Dequeue** - Reduce atomic operations from N to 1 per batch
-2. **Adaptive Batching** - Scale batch size with load (64 to 1024)
+2. **Adaptive Batching** - Scale batch size with load (64 to 512 messages a pass)
 3. **Direct Mailbox Delivery** - Same-core messages bypass the queue
 4. **Computed Goto Dispatch** - Direct label jumps for message handlers
 5. **Inline Single-Int Messages** - No payload allocation for common messages
