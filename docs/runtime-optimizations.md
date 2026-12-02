@@ -205,6 +205,12 @@ core's channel full yields every `AETHER_FULL_YIELD_LOOKS` (16) looks at it
 (#3931): a channel fills when its core is not running, and where threads
 outnumber CPUs that core may be waiting for this thread's CPU.
 
+A core that has had no work since it started, or since its last park, does
+not spin: it parks until a sender wakes it (#3931). The spin is for the
+message that comes a moment after the last one, and a core that has had none
+has no last. Every core used to spin its 2 ms at the start of a program,
+whether or not an actor ever ran on it.
+
 Work stealing is tried while idle, between those steps.
 
 ### Cache Line Alignment

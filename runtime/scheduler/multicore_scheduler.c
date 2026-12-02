@@ -3063,10 +3063,17 @@ void* AETHER_HOT scheduler_thread(void* arg) {
     // is in the polling loop before scheduler_start() returns.
     atomic_fetch_add_explicit(&g_threads_ready, 1, memory_order_release);
 
-    int idle_count = 0;
+    // A core starts as one whose spin has ended: it parks until it is given
+    // work, and spins only once it has had some (#3931). The spin is there
+    // for a message that comes a moment after the last, and a core that
+    // has had none has no last. Started spinning, every core of a program
+    // spun its 2 ms at once at the start, whether any actor ever ran on it:
+    // with 16 cores, 27 to 30 ms of the 75 ms of CPU a 1M-message stream
+    // to one actor took.
+    int idle_count = AETHER_IDLE_SPIN_PASSES + 1;
     int park_ms = PARK_MS_MIN;
     uint64_t idle_since = 0;   // when this idle stretch began (#3540)
-    int spinning = 1;          // within AETHER_IDLE_SPIN_NS of it
+    int spinning = 0;          // within AETHER_IDLE_SPIN_NS of it
 
     // From here on this thread reads its table: publish an epoch first (#2509).
     reclaim_core_online(sched);
