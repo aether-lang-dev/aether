@@ -65,7 +65,8 @@ exports(
     arg, arg_int, arg_float, arg_string, arg_bool, arg_count,
     new_promise, promise_state, promise_result,
     PROMISE_NOT_A_PROMISE, PROMISE_PENDING, PROMISE_FULFILLED, PROMISE_REJECTED,
-    bytes_of, arg_bytes, new_uint8array
+    bytes_of, arg_bytes, new_uint8array,
+    raw_function, context
 )
 
 extern qjs_new(memory_kb: int, stack_kb: int) -> ptr
@@ -122,6 +123,8 @@ extern qjs_promise_result(q: ptr, h: int) -> int
 extern qjs_u8_length(q: ptr, h: int) -> int
 extern qjs_u8_data(q: ptr, h: int) -> ptr
 extern qjs_new_uint8array(q: ptr, data: ptr, n: int) -> int
+extern qjs_raw_function(q: ptr, name: @aether string, arity: int, fn: ptr, data: ptr, fin: ptr) -> int
+extern qjs_context(q: ptr) -> ptr
 
 // ---- runtimes ----
 
@@ -499,6 +502,26 @@ arg_bytes(q: ptr, args: int, i: int) -> (ptr, int) {
 // the copy, so data can be freed at once. A handle, or -1 (last_error says
 // why) for a negative n or a null data with n > 0.
 new_uint8array(q: ptr, data: ptr, n: int) -> int { return qjs_new_uint8array(q, data, n) }
+
+// ---- raw host functions ----
+
+// A function named `name` whose body is C that takes the engine's own
+// values: fn is a pointer to a C function
+//     JSValue fn(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, void *data)
+// (aether_quickjs.h's AeQjsRawFn), called with `data`; fin, null or a C
+// `void fin(JSContext *ctx, void *data)`, is called with data once, when the
+// runtime is disposed and before its context goes. Its handle, or -1
+// (last_error says why). For C linked into the program that must read many
+// values a call without a handle each (function() boxes every argument
+// into an array of handles); such C can run JavaScript and must leave the
+// runtime as the engine's API requires. aether_quickjs.h is its header.
+raw_function(q: ptr, name: string, arity: int, fn: ptr, data: ptr, fin: ptr) -> int {
+    return qjs_raw_function(q, name, arity, fn, data, fin)
+}
+
+// The runtime's one JSContext, for C that works on the engine's values
+// (aether_quickjs.h); never needed by Aether code itself.
+context(q: ptr) -> ptr { return qjs_context(q) }
 
 // ---- promises ----
 

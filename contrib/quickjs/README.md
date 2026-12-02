@@ -298,6 +298,37 @@ Only what the host gives it. quickjs-ng's `quickjs-libc` (the `std` and
 host functions you write. A script that loops forever or grows without
 bound is stopped by the interrupt and the limits above.
 
+## C on the engine's own values
+
+Aether code holds handles and never a `JSValue`. A program whose C must
+read many JavaScript values a call (a native fast path for a hot
+JavaScript function, checking every assumption before it stands in for
+the script) gets two things, declared in `aether_quickjs.h`:
+
+- **Raw host functions.** `quickjs.raw_function(q, name, arity, fn, data,
+  fin)` makes a function whose body is a C `AeQjsRawFn`, called with the
+  engine's own `this` and arguments (no handle, no arguments array) and
+  `data`; `fin`, if not null, runs once at `dispose`, before the context
+  goes. `quickjs.context(q)` is the runtime's `JSContext`.
+- **Readers that run nothing.** `JS_GetFastArray` (a dense Array's own
+  element storage), `JS_GetTypedArrayData` (a typed array's storage, its
+  type and length; false, never a throw, for a detached, shared or
+  out-of-bounds one), `JS_GetOwnDataPropertyFast` and
+  `JS_GetOwnWritableDataPropertyFast` (an own data property, from the
+  shape), `JS_LookupDataPropertyFast` and `JS_LookupAbsentFast` (a lookup
+  along a chain of ordinary objects), `JS_StringIsLatin1`,
+  `JS_IsClosureOf` and `JS_GetClosureVar` (a closure made by a known
+  function's code, and what it captured), and `JS_GlobalLexicalHas`. Each
+  reads quickjs-ng's private structures, so each is compiled in this
+  module's own translation unit; none runs a getter, setter or proxy
+  trap, and where the answer would need one it says "no" or "ask the
+  slow way".
+
+Such C includes `amalgamation/quickjs.h` and `aether_quickjs.h`, and is
+trusted as any C linked into the program is. `test_quickjs_raw.ae` holds
+each reader to real values (holes, accessors, proxies, frozen arrays,
+detached and immutable buffers), counting the getters and traps that ran.
+
 ## Build
 
 Nothing to configure: `module.ae`'s `@source("aether_quickjs.c")`

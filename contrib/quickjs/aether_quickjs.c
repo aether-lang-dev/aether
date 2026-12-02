@@ -49,6 +49,7 @@
  * an acquire load. There is no process-wide state.
  */
 #include "amalgamation/quickjs-amalgam.c"
+#include "aether_quickjs.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -62,6 +63,9 @@
 /* An `@aether string` parameter: the string's bytes and length (std.string). */
 extern const char *aether_string_data(const void *s);
 extern size_t aether_string_length(const void *s);
+
+/* A raw host function: its C, its data, its finalizer (aether_quickjs.h). */
+struct AeQjsRaw { AeQjsRawFn fn; void *data; AeQjsRawFinalizer fin; };
 
 /* Layout of the compiler's _AeClosure ({fn, env}); called as fn(env, args...). */
 typedef struct { void *fn; void *env; } AeQjsClosure;
@@ -94,6 +98,8 @@ typedef struct AeQjs {
     JSValue exc;            /* ... and as the value itself, for qjs_rethrow */
     int has_exc;
     char *scratch;          /* the last string handed out */
+    struct AeQjsRaw *raws;  /* raw host functions (qjs_raw_function_c), by index */
+    int nraws, capraws;
 } AeQjs;
 
 /* Monotonic nanoseconds: the clock deadlines are on. The same sources as
@@ -344,6 +350,12 @@ void qjs_free(void *qp) {
         if (q->used[h]) { JS_FreeValue(q->ctx, q->vals[h]); q->used[h] = 0; }
     }
     drop_exc_(q);
+    /* Raw host functions' finalizers, while the context they hold values
+     * of is still there; they hold nothing of the handle table. */
+    for (int i = 0; i < q->nraws; i++) {
+        if (q->raws[i].fin) q->raws[i].fin(q->ctx, q->raws[i].data);
+    }
+    free(q->raws);
     JS_FreeContext(q->ctx);
     JS_FreeRuntime(q->rt);
     for (int i = 0; i < q->nfns; i++) {
@@ -551,6 +563,59 @@ int qjs_function(void *qp, const void *name_s, int arity, AeQjsClosure cb) {
         JS_DefinePropertyValueStr(q->ctx, f, "name", JS_NewStringLen(q->ctx, name, nn), JS_PROP_CONFIGURABLE);
     }
     return put_(q, f);
+}
+
+/* ---- raw host functions (aether_quickjs.h) ------------------------------- */
+
+/* The one C function every raw host function is: magic is its index. Unlike
+ * dispatch_, it hands the engine's own values on, unboxed, with no handle
+ * and no arguments array made: for C that must read many values a call. */
+static JSValue raw_dispatch_(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {
+    AeQjs *q = (AeQjs *)JS_GetContextOpaque(ctx);
+    if (!q || magic < 0 || magic >= q->nraws)
+        return JS_ThrowInternalError(ctx, "contrib.quickjs: no such raw host function");
+    return q->raws[magic].fn(ctx, this_val, argc, argv, q->raws[magic].data);
+}
+
+JSContext *qjs_context(void *qp) { return qp ? ((AeQjs *)qp)->ctx : NULL; }
+
+int qjs_raw_function_c(void *qp, const char *name, size_t nn, int arity, AeQjsRawFn fn, void *data,
+                       AeQjsRawFinalizer fin) {
+    AeQjs *q = (AeQjs *)qp;
+    if (!q || !fn) return -1;
+    /* the engine keeps a C function's magic as an int16_t */
+    if (q->nraws >= 32767) { set_err_(q, "RangeError: too many raw host functions"); return -1; }
+    if (q->nraws == q->capraws) {
+        int ncap = q->capraws ? q->capraws * 2 : 4;
+        struct AeQjsRaw *nr = (struct AeQjsRaw *)realloc(q->raws, sizeof(struct AeQjsRaw) * ncap);
+        if (!nr) { set_err_(q, "InternalError: out of memory"); return -1; }
+        q->raws = nr; q->capraws = ncap;
+    }
+    int idx = q->nraws;
+    /* JS_NewCFunctionMagic takes the name as a C string: made from the
+     * bytes; one holding a NUL is refused, as a filename is. */
+    char *cname = (char *)malloc(nn + 1);
+    if (!cname) { set_err_(q, "InternalError: out of memory"); return -1; }
+    memcpy(cname, name ? name : "", nn);
+    cname[nn] = 0;
+    if (strlen(cname) != nn) { free(cname); set_err_(q, "TypeError: a function name holding a NUL"); return -1; }
+    JSValue f = JS_NewCFunctionMagic(q->ctx, raw_dispatch_, cname, arity, JS_CFUNC_generic_magic, idx);
+    free(cname);
+    if (JS_IsException(f)) return fail_(q);
+    /* Registered only once the function exists, so a failure leaves no
+     * finalizer behind to run on data the caller still owns. */
+    q->raws[idx].fn = fn;
+    q->raws[idx].data = data;
+    q->raws[idx].fin = fin;
+    q->nraws++;
+    return put_(q, f);
+}
+
+/* Aether's side: the name as an `@aether string`. */
+int qjs_raw_function(void *qp, const void *name_s, int arity, void *fn, void *data, void *fin) {
+    size_t nn;
+    const char *name = bytes_(name_s, &nn);
+    return qjs_raw_function_c(qp, name, nn, arity, (AeQjsRawFn)fn, data, (AeQjsRawFinalizer)fin);
 }
 
 static int is_kind_(const char *kind, size_t kn, const char *want) {
@@ -901,4 +966,210 @@ int qjs_new_uint8array(void *qp, const void *data, int n) {
     if (n < 0 || (n > 0 && !data)) { set_err_(q, "RangeError: invalid byte count or data"); return -1; }
     static const uint8_t none_ = 0;
     return result_(q, JS_NewUint8ArrayCopy(q->ctx, n > 0 ? (const uint8_t *)data : &none_, (size_t)n));
+}
+
+/* ---- storage and properties, read without running anything --------------- */
+/*
+ * For C that works on the engine's own values (aether_quickjs.h): what a
+ * native fast path for a JavaScript function must read to decide, before
+ * anything a script could observe, whether it may stand in for the
+ * JavaScript. Each reads quickjs-ng's private structures (an Array's
+ * fast_array storage, a typed array's buffer, an object's shape, a
+ * function's bytecode and captured variables, the global lexical scope),
+ * which is why they live in this translation unit. None runs a getter, a
+ * setter or a proxy trap, and none throws: where the answer would need any
+ * of that, they say "no" or "ask the slow way".
+ */
+
+/* A plain Array's own element storage, when it has one: quickjs-ng keeps a
+ * dense Array whose elements are all ordinary writable data properties as
+ * a C array of values (fast_array); defining an accessor, freezing,
+ * sealing, a hole or a non-index key turns that off. True with *arrpp and
+ * *countp set for such an Array (class Array, a subclass too), false for
+ * anything else: a proxy, a typed array, arguments, a slow array.
+ * Reading through it runs nothing a script wrote. */
+bool JS_GetFastArray(JSContext *ctx, JSValueConst obj, JSValue **arrpp, uint32_t *countp)
+{
+    return js_get_fast_array(ctx, (JSValue)obj, arrpp, countp);
+}
+
+/* A typed array's own storage, without throwing (an exception can run
+ * script code: Error.prepareStackTrace): true with *pp the first element,
+ * *countp the length in elements, *typep its JSTypedArrayEnum and
+ * *writablep 0 when the buffer is immutable; false for anything that is
+ * not a typed array, or one whose buffer is detached, out of bounds or
+ * shared (another thread could be writing it). DataView is not a typed
+ * array here. Writing through it runs nothing a script wrote. */
+bool JS_GetTypedArrayData(JSContext *ctx, JSValueConst obj, void **pp, uint32_t *countp,
+                                    int *typep, int *writablep)
+{
+    (void)ctx;
+    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT) return false;
+    JSObject *p = JS_VALUE_GET_OBJ(obj);
+    if (!is_typed_array(p->class_id) || p->class_id == JS_CLASS_DATAVIEW) return false;
+    if (typed_array_is_oob(p)) return false;
+    JSArrayBuffer *abuf = p->u.typed_array->buffer->u.array_buffer;
+    if (abuf->detached || abuf->shared || !abuf->data) return false;
+    *pp = p->u.array.u.ptr;
+    *countp = p->u.array.count;
+    *typep = (int)(p->class_id - JS_CLASS_UINT8C_ARRAY);
+    *writablep = abuf->immutable ? 0 : 1;
+    return true;
+}
+
+/* An object's own data property, read straight from its shape when that
+ * can be done without running anything: 1 with *out (a new reference) for
+ * an ordinary data property, 0 when there is no such own property or it
+ * is an accessor, -1 when the caller must ask the slow way
+ * (JS_GetOwnProperty): an exotic object (an Array's index, a typed array,
+ * a proxy is refused by the caller first), a module or global binding, a
+ * lazily made built-in. Routes read every input this way: the slow way
+ * builds a whole property descriptor, a fifth of a small kernel's call. */
+int JS_GetOwnDataPropertyFast(JSContext *ctx, JSValueConst obj, JSAtom prop, JSValue *out)
+{
+    (void)ctx;
+    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT) return 0;
+    JSObject *p = JS_VALUE_GET_OBJ(obj);
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, p, prop);
+    if (prs) {
+        int t = prs->flags & JS_PROP_TMASK;
+        if (t == JS_PROP_NORMAL) { *out = js_dup(pr->u.value); return 1; }
+        if (t == JS_PROP_GETSET) return 0;
+        return -1;
+    }
+    return p->is_exotic ? -1 : 0;
+}
+
+/* The object on which a lookup of prop, the way a call finds a method,
+ * stops: walking the prototype chain through ordinary objects only. 1
+ * with *out (a new reference) the value of an ordinary data property, 0
+ * when it is an accessor or nowhere on the chain, -1 when the caller must
+ * walk the slow way (an exotic object or an unusual property on the way). */
+int JS_LookupDataPropertyFast(JSContext *ctx, JSValueConst obj, JSAtom prop, JSValue *out)
+{
+    (void)ctx;
+    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT) return -1;
+    JSObject *p = JS_VALUE_GET_OBJ(obj);
+    for (int depth = 0; depth < 32 && p; depth++) {
+        if (p->is_exotic) return -1;
+        JSProperty *pr;
+        JSShapeProperty *prs = find_own_property(&pr, p, prop);
+        if (prs) {
+            int t = prs->flags & JS_PROP_TMASK;
+            if (t == JS_PROP_NORMAL) { *out = js_dup(pr->u.value); return 1; }
+            if (t == JS_PROP_GETSET) return 0;
+            return -1;
+        }
+        p = p->shape->proto;
+    }
+    return p ? -1 : 0;
+}
+
+/* Whether a string value is exactly these 8-bit characters, without
+ * flattening or copying it: 1 yes, 0 no, -1 the caller must ask the slow
+ * way (a rope). */
+int JS_StringIsLatin1(JSValueConst v, const char *s, size_t n)
+{
+    if (JS_VALUE_GET_TAG(v) != JS_TAG_STRING) return -1;
+    JSString *p = JS_VALUE_GET_STRING(v);
+    if (p->len != n) return 0;
+    if (p->is_wide_char) {
+        const uint16_t *w = str16(p);
+        for (size_t i = 0; i < n; i++) if (w[i] != (uint8_t)s[i]) return 0;
+        return 1;
+    }
+    return memcmp(str8(p), s, n) == 0;
+}
+
+/* JS_GetOwnDataPropertyFast, and whether the property is writable: 1 with
+ * *out and *writablep for an ordinary data property, 0 for none or an
+ * accessor, -1 when the caller must ask the slow way. */
+int JS_GetOwnWritableDataPropertyFast(JSContext *ctx, JSValueConst obj, JSAtom prop, JSValue *out,
+                                                int *writablep)
+{
+    (void)ctx;
+    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT) return 0;
+    JSObject *p = JS_VALUE_GET_OBJ(obj);
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, p, prop);
+    if (prs) {
+        int t = prs->flags & JS_PROP_TMASK;
+        if (t == JS_PROP_NORMAL) {
+            *out = js_dup(pr->u.value);
+            *writablep = (prs->flags & JS_PROP_WRITABLE) != 0;
+            return 1;
+        }
+        if (t == JS_PROP_GETSET) return 0;
+        return -1;
+    }
+    return p->is_exotic ? -1 : 0;
+}
+
+/* Whether fn is a closure made from the function named `name` whose code
+ * is in parent's own code: an ordinary bytecode function (not bound, not a
+ * C function, not a proxy) whose bytecode is one of the functions parent's
+ * bytecode creates (its constant pool), so it runs exactly that source.
+ * parent must be an ordinary bytecode function too (a class is its
+ * constructor's). 1 yes, 0 no. Reads nothing a script wrote. */
+int JS_IsClosureOf(JSContext *ctx, JSValueConst fn, JSValueConst parent, JSAtom name)
+{
+    (void)ctx;
+    if (JS_VALUE_GET_TAG(fn) != JS_TAG_OBJECT || JS_VALUE_GET_TAG(parent) != JS_TAG_OBJECT) return 0;
+    JSObject *f = JS_VALUE_GET_OBJ(fn), *pp = JS_VALUE_GET_OBJ(parent);
+    if (f->class_id != JS_CLASS_BYTECODE_FUNCTION || pp->class_id != JS_CLASS_BYTECODE_FUNCTION) return 0;
+    JSFunctionBytecode *b = f->u.func.function_bytecode, *pb = pp->u.func.function_bytecode;
+    if (!b || !pb || b->func_name != name) return 0;
+    for (int i = 0; i < pb->cpool_count; i++)
+        if (JS_VALUE_GET_TAG(pb->cpool[i]) == JS_TAG_FUNCTION_BYTECODE &&
+            JS_VALUE_GET_PTR(pb->cpool[i]) == (void *)b) return 1;
+    return 0;
+}
+
+/* The value closure fn's captured variable named var holds now: 1 with
+ * *out (a new reference), 0 when fn is not an ordinary bytecode function,
+ * captured no variable of that name, or it is not yet initialised. */
+int JS_GetClosureVar(JSContext *ctx, JSValueConst fn, JSAtom var, JSValue *out)
+{
+    (void)ctx;
+    if (JS_VALUE_GET_TAG(fn) != JS_TAG_OBJECT) return 0;
+    JSObject *f = JS_VALUE_GET_OBJ(fn);
+    if (f->class_id != JS_CLASS_BYTECODE_FUNCTION) return 0;
+    JSFunctionBytecode *b = f->u.func.function_bytecode;
+    if (!b || !f->u.func.var_refs) return 0;
+    for (int i = 0; i < b->closure_var_count; i++) {
+        if (b->closure_var[i].var_name != var) continue;
+        JSVarRef *r = f->u.func.var_refs[i];
+        if (!r || !r->pvalue) return 0;
+        JSValue v = *r->pvalue;
+        if (JS_VALUE_GET_TAG(v) == JS_TAG_UNINITIALIZED) return 0;
+        *out = js_dup(v);
+        return 1;
+    }
+    return 0;
+}
+
+/* Whether a global let, const or class of this name exists (it shadows the
+ * global object's property for code that names it). */
+int JS_GlobalLexicalHas(JSContext *ctx, JSAtom name)
+{
+    JSProperty *pr;
+    return find_own_property(&pr, JS_VALUE_GET_OBJ(ctx->global_var_obj), name) != NULL;
+}
+
+/* 1 when a get of prop on obj, the way `obj.prop` reads it, finds nothing:
+ * no own property of any kind on obj or along its prototype chain, every
+ * object on it ordinary (not exotic, not a proxy). 0 otherwise. */
+int JS_LookupAbsentFast(JSContext *ctx, JSValueConst obj, JSAtom prop)
+{
+    (void)ctx;
+    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT) return 0;
+    JSObject *p = JS_VALUE_GET_OBJ(obj);
+    for (int depth = 0; depth < 32 && p; depth++) {
+        if (p->is_exotic || p->class_id == JS_CLASS_PROXY) return 0;
+        JSProperty *pr;
+        if (find_own_property(&pr, p, prop)) return 0;
+        p = p->shape->proto;
+    }
+    return p ? 0 : 1;
 }

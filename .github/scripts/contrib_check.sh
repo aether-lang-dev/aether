@@ -151,6 +151,10 @@ TESTS=(
   # and checks the runtime holds none. SKIPs if the amalgamation could not
   # be fetched.
   "quickjs/engine|contrib/quickjs/test_quickjs.ae||leak|"
+  # quickjs/raw: raw host functions and the engine readers (aether_quickjs.h),
+  # through C raw functions (tests/support/quickjs_raw) that report what each
+  # reader says about real values; no getter or trap may run.
+  "quickjs/raw|contrib/quickjs/test_quickjs_raw.ae|tests/support/quickjs_raw/quickjs_raw.c|leak|"
   "jq/value|contrib/jq/test_value.ae||leak|"
   "jq/lexer|contrib/jq/test_lexer.ae||leak|"
   "jq/parser|contrib/jq/test_parser.ae||leak|"
