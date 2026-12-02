@@ -158,8 +158,8 @@ tbody tr:hover { background: #1c2128; }
     <div class="methodology" id="legend" style="border-left-color:var(--accent);">
       <strong>How to read this table</strong><br>
       <strong>Throughput</strong>: Messages processed per second of wall-clock time (higher is better). Median of the runs.<br>
-      <strong>Per CPU-s</strong>: Messages processed per second of CPU time (user + system) the whole process used, the median of the runs. A runtime that spins while it waits keeps its cores busy: its wall-clock throughput can look high while each message costs more CPU. This column shows that cost. It includes start-up (a JVM or a BEAM boots in the process too). n/a where the platform's <code>time</code> cannot see the program (Windows).<br>
-      <strong>CPU s</strong>: Median CPU seconds (user + system) per run.<br>
+      <strong>Per CPU-s</strong>: Messages processed per second of CPU time (user + system, every thread), the median of the runs. The CPU time is the timed run's less what a run of 1,000 messages costs (the process's start, a JVM's or a BEAM's boot, its exit), so it covers the messages, as the throughput's clock does. A runtime that spins while it waits keeps its cores busy: its wall-clock throughput can look high while each message costs more CPU. This column shows that cost. n/a where the platform's <code>time</code> cannot see the program (Windows) or where the messages took under a millisecond of CPU.<br>
+      <strong>CPU s</strong>: Median CPU seconds (user + system) per run, start-up included, read in milliseconds.<br>
       <strong>Latency</strong>: Nanoseconds per message (lower is better). Inverse of throughput.<br>
       <strong>Memory</strong>: Peak resident set size in megabytes, the median of the runs. Includes runtime overhead (JVM ≈ 50 to 100 MB, BEAM ≈ 60 MB, native ≈ 1 to 5 MB). n/a where it cannot be measured.<br>
       <strong>Tier</strong> and <strong>#</strong>: languages are ranked within their tier (FAIRNESS.md, "Two tiers"). <em>Runtime</em>: the language schedules its own units and owns their mailboxes (unbounded, any sender, failure isolation): Aether, Go, Erlang, Elixir, Pony. <em>Threads + queue</em>: OS threads joined by a queue from the standard library, or the suite's single-producer single-consumer ring where the standard library has none (C, C++, Rust, Zig, Java, Scala). That tier is the floor a runtime is read against, not its competition: on counting, for instance, it measures a hand-written two-thread ring against actor systems.<br>
@@ -176,7 +176,7 @@ tbody tr:hover { background: #1c2128; }
 <div class="footer">
   Based on the <a href="https://dl.acm.org/doi/10.1145/2687357.2687368">Savina Actor Benchmark Suite</a> (Imam &amp; Sarkar, Rice University, 2014).<br>
   Each language is built by its own build file with its release settings. Every language gets the same warmup runs, then the median of N runs is reported; every run's checksum is verified.<br>
-  Throughput = operations / wall-clock elapsed (CLOCK_MONOTONIC). Per CPU-s = operations / CPU time (user + system). Memory = peak RSS (/usr/bin/time). CV% = coefficient of variation (σ/μ).<br>
+  Throughput = operations / wall-clock elapsed (CLOCK_MONOTONIC). Per CPU-s = operations / (CPU time, user + system, less a 1,000-message run's). Memory = peak RSS (/usr/bin/time). CV% = coefficient of variation (σ/μ).<br>
   <a href="https://github.com/aether-lang-dev/aether">Aether Programming Language</a> · Open source · MIT License
 </div>
 
@@ -331,7 +331,7 @@ function render() {
     `<strong>How:</strong> Each language is built by its own build file with its release settings (the flags are in each row's tooltip). ` +
     (nWarm > 0 ? `Every language gets <strong>${nWarm} warmup</strong> run(s), then ` : '') +
     `each benchmark runs <strong>${nRuns} times</strong>; the <strong>median</strong> is reported with its range and spread, and every run's checksum is verified. ` +
-    `Throughput is operations ÷ wall-clock time (<code>CLOCK_MONOTONIC</code>); Per CPU-s is operations ÷ CPU time. ` +
+    `Throughput is operations ÷ wall-clock time (<code>CLOCK_MONOTONIC</code>); Per CPU-s is operations ÷ the CPU time of the messages (a run's less a 1,000-message run's). ` +
     `${d.measurement || ''}. Each language uses what its standard library provides; see FAIRNESS.md for the rules.`;
 
   const failed = Object.entries(d.failed || {});

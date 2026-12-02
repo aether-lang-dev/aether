@@ -65,7 +65,13 @@ would use, so that the suite adds no unfairness of its own.
     keeps cores spinning while it waits gets a wall-clock rate from cores it
     occupies. Each language's wait strategy is written down below, and the
     results carry each run's CPU time and the messages per CPU-second beside
-    the wall-clock rate, so that cost is visible rather than hidden.
+    the wall-clock rate, so that cost is visible rather than hidden. The CPU
+    time is read in milliseconds (bash's `time`), and the messages per
+    CPU-second divide by the timed run's CPU less what a run of 1,000
+    messages costs, the median of three: a process's start, a VM's boot and
+    its exit are not the messages' cost, and counted in full they were most
+    of a JVM's or a BEAM's (#3965). The results record that start-up cost
+    as `startup_cpu_seconds`.
 12. **Rank like with like.** A language is ranked within its tier (below),
     never in one list of all eleven.
 

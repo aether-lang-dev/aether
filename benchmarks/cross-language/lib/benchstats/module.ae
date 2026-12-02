@@ -8,7 +8,8 @@ import std.string
 
 exports(
     median, minimum, maximum, mean, stddev, cv_pct, fixed2,
-    number_after, long_after, parse_throughput, parse_ns, parse_cpu_seconds, parse_peak_mb,
+    number_after, long_after, parse_throughput, parse_ns, parse_cpu_seconds, parse_cpu_line,
+    parse_peak_mb,
     expected_checksum, expected_units, work_units
 )
 
@@ -244,6 +245,37 @@ parse_cpu_seconds(output: string, is_mac: int) -> float {
             if user >= 0.0 && sys >= 0.0 {
                 result = user + sys
             }
+            i = count
+        }
+        i = i + 1
+    }
+    string.array_free(lines)
+    return result
+}
+
+// User + system seconds from the line bash's `time` prints with TIMEFORMAT
+// "AE_CPU %3U %3S" (#3965): milliseconds, read from the rusage the shell
+// gets for its child, where /usr/bin/time prints hundredths. -1 when the
+// line is not there. A locale whose decimal mark is a comma is read too.
+parse_cpu_line(output: string) -> float {
+    lines = string.split(output, "\n")
+    count = string.array_size(lines)
+    result = -1.0
+    i = 0
+    while i < count {
+        line = string.array_get(lines, i)
+        at = string.index_of(line, "AE_CPU ")
+        if at >= 0 {
+            rest = string.replace_all(string.trim(string.substring(line, at + 7, string.length(line))), ",", ".")
+            words = string.split(rest, " ")
+            if string.array_size(words) == 2 {
+                user, e1 = string.to_float(string.array_get(words, 0))
+                sys, e2 = string.to_float(string.array_get(words, 1))
+                if e1 == "" && e2 == "" && user >= 0.0 && sys >= 0.0 {
+                    result = user + sys
+                }
+            }
+            string.array_free(words)
             i = count
         }
         i = i + 1

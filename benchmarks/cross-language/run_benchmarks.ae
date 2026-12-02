@@ -207,6 +207,35 @@ struct Settings {
     msgs: long
     time_cmd: string // "" where /usr/bin/time cannot see the program
     is_mac: int
+    cpu_line: int    // 1: bash's `time` reports the CPU time (#3965)
+}
+
+// The message count of the runs that measure what a program costs outside
+// its messages (#3965): its start (a VM's boot), its setup and its exit.
+const BASE_MSGS = 1000
+const BASE_RUNS = 3
+
+// The shell command for one run of `run` in `dir` with `env`. With
+// cfg.cpu_line, bash's `time` wraps it and prints "AE_CPU <user> <sys>" in
+// milliseconds, from the rusage the shell gets for its child; /usr/bin/time
+// inside still reports the peak memory.
+timed_cmd(dir: string, env: string, run: string, cfg: Settings) -> string {
+    if cfg.cpu_line == 1 {
+        return "cd ${dir} && ${env} TIMEFORMAT='AE_CPU %3U %3S' bash -c 'time ${cfg.time_cmd} ${run}' 2>&1"
+    }
+    return "cd ${dir} && ${env} ${cfg.time_cmd} ${run} 2>&1"
+}
+
+// A run's CPU seconds, user + system, from whichever report it carries;
+// -1 when it has none.
+run_cpu(out: string, cfg: Settings) -> float {
+    if string.length(cfg.time_cmd) == 0 {
+        return -1.0
+    }
+    if cfg.cpu_line == 1 {
+        return benchstats.parse_cpu_line(out)
+    }
+    return benchstats.parse_cpu_seconds(out, cfg.is_mac)
 }
 
 // Build, warm up and time language `i` on `pattern`. Returns the JSON entry
@@ -228,7 +257,7 @@ run_lang(i: int, pattern: string, cfg: Settings) -> string {
         env = "BENCHMARK_MESSAGES=${cfg.msgs} SKYNET_LEAVES=${cfg.msgs}"
     }
     run = lang_run(i, pattern)
-    cmd = "cd ${dir} && ${env} ${cfg.time_cmd} ${run} 2>&1"
+    cmd = timed_cmd(dir, env, run, cfg)
 
     // The same warmup for every language: a JIT gets its warmup, and so
     // does a cache or a page fault a native runtime would otherwise pay in
@@ -237,6 +266,38 @@ run_lang(i: int, pattern: string, cfg: Settings) -> string {
     while w < cfg.warmup {
         _wout, _wstatus = sh_run(cmd)
         w = w + 1
+    }
+
+    // What a run costs outside its messages (#3965): the median CPU time of
+    // BASE_RUNS runs at BASE_MSGS messages, taken off each timed run's, so
+    // the CPU per message covers the region the rate's clock covers
+    // (FAIRNESS.md rules 5 and 11). A process's start counted in full put a
+    // JVM's or a BEAM's boot into every message. -1 when it cannot be
+    // measured; the CPU per message is then the whole process's.
+    base_cpu = -1.0
+    if string.length(cfg.time_cmd) > 0 {
+        base_env = "BENCHMARK_MESSAGES=${BASE_MSGS}"
+        if pattern == "skynet" {
+            base_env = "BENCHMARK_MESSAGES=${BASE_MSGS} SKYNET_LEAVES=${BASE_MSGS}"
+        }
+        bcmd = timed_cmd(dir, base_env, run, cfg)
+        bvals = make([]float, BASE_RUNS)
+        bok = 1
+        b = 0
+        while b < BASE_RUNS {
+            bout, bst = sh_run(bcmd)
+            bc = run_cpu(bout, cfg)
+            if bst != 0 || bc < 0.0 {
+                bok = 0
+            } else {
+                bvals[b] = bc
+            }
+            b = b + 1
+        }
+        if bok == 1 {
+            base_cpu = benchstats.median(bvals)
+        }
+        free(bvals)
     }
 
     long want = benchstats.expected_checksum(pattern, cfg.msgs)
@@ -249,6 +310,7 @@ run_lang(i: int, pattern: string, cfg: Settings) -> string {
     per_cpu = make([]float, cfg.runs)
     mem = make([]float, cfg.runs)
     cpu_ok = 1
+    per_cpu_ok = 1
     mem_ok = 1
     failure = ""
     runs_json = ""
@@ -270,17 +332,27 @@ run_lang(i: int, pattern: string, cfg: Settings) -> string {
         if failure == "" {
             tput[r] = mps * 1000000.0
             nsm[r] = benchstats.parse_ns(out)
-            c = -1.0
+            c = run_cpu(out, cfg)
             m = -1.0
             if string.length(cfg.time_cmd) > 0 {
-                c = benchstats.parse_cpu_seconds(out, cfg.is_mac)
                 m = benchstats.parse_peak_mb(out, cfg.is_mac)
+            }
+            // The messages' CPU: the run's less what one costs without
+            // them. Under a millisecond it is below what the report
+            // resolves, and no rate is given for it.
+            region = c
+            if base_cpu >= 0.0 {
+                region = c - base_cpu
             }
             if c <= 0.0 {
                 cpu_ok = 0
             } else {
                 cpu[r] = c
-                per_cpu[r] = work / c
+                if region >= 0.001 {
+                    per_cpu[r] = work / region
+                } else {
+                    per_cpu_ok = 0
+                }
             }
             if m <= 0.0 {
                 mem_ok = 0
@@ -320,7 +392,9 @@ run_lang(i: int, pattern: string, cfg: Settings) -> string {
     med_per_cpu = -1.0
     if cpu_ok == 1 {
         med_cpu = benchstats.median(cpu)
-        med_per_cpu = benchstats.median(per_cpu)
+        if per_cpu_ok == 1 {
+            med_per_cpu = benchstats.median(per_cpu)
+        }
     }
     med_mem = -1.0
     if mem_ok == 1 {
@@ -355,6 +429,7 @@ run_lang(i: int, pattern: string, cfg: Settings) -> string {
     j = "${j}      \"max_mps\": ${benchstats.fixed2(hi)},\n"
     j = "${j}      \"cv_pct\": ${benchstats.fixed2(cv)},\n"
     j = "${j}      \"cpu_seconds\": ${json_num(med_cpu)},\n"
+    j = "${j}      \"startup_cpu_seconds\": ${json_num(base_cpu)},\n"
     j = "${j}      \"msg_per_cpu_sec\": ${json_num(med_per_cpu)},\n"
     j = "${j}      \"memory_mb\": ${json_num(med_mem)},\n"
     j = "${j}      \"checksum\": ${want}\n"
@@ -457,16 +532,34 @@ main() {
             measure_note = "CPU time (user + system) and peak memory of the whole process, from ${time_cmd}"
         }
     }
+    // #3965: bash's `time` reads the CPU time in milliseconds where
+    // /usr/bin/time prints hundredths, and the CPU per message leaves out
+    // what a run of BASE_MSGS messages costs (a process's start, a VM's
+    // boot, its exit), so it covers the region the rate's clock covers.
+    cpu_line = 0
+    if string.length(time_cmd) > 0 {
+        _bash, bash_status = sh_run("command -v bash")
+        if bash_status == 0 {
+            cpu_line = 1
+            measure_note = "CPU time (user + system) from bash's time, in milliseconds; CPU per message is the timed run's less the median of ${BASE_RUNS} runs at ${BASE_MSGS} messages (start-up and exit); peak memory from ${time_cmd}"
+        }
+    }
 
     cpu_name = ""
     cores = ""
+    // Hardware threads per physical core, as the machine reports them: two
+    // CPUs that are hyperthreads of one core share its execution units, and
+    // a busy sibling slows the other (#3966). "" when not reported.
+    threads_per_core = ""
     if is_mac == 1 {
         cpu_name = sh_text("sysctl -n machdep.cpu.brand_string")
         cores = sh_text("sysctl -n hw.ncpu")
+        threads_per_core = sh_text("l=$(sysctl -n hw.logicalcpu) p=$(sysctl -n hw.physicalcpu) && [ \"$p\" -gt 0 ] && echo $((l / p))")
     } else {
         // /proc/cpuinfo, which Linux and MSYS both have (lscpu MSYS has not).
         cpu_name = sh_text("grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs")
         cores = sh_text("nproc")
+        threads_per_core = sh_text("awk -F: '/^siblings/ && !s {s=$2} /^cpu cores/ && !c {c=$2} END {if (c > 0) print s / c}' /proc/cpuinfo")
     }
     arch = sh_text("uname -m")
 
@@ -495,7 +588,7 @@ main() {
 
         pruns = runs
         if pattern == "skynet" { pruns = skynet_runs }
-        pcfg = Settings { runs: pruns, warmup: warmup, msgs: msgs, time_cmd: time_cmd, is_mac: is_mac }
+        pcfg = Settings { runs: pruns, warmup: warmup, msgs: msgs, time_cmd: time_cmd, is_mac: is_mac, cpu_line: cpu_line }
 
         ts = sh_text("date -u +\"%Y-%m-%dT%H:%M:%SZ\"")
         json = "{\n  \"timestamp\": \"${ts}\",\n"
@@ -507,6 +600,7 @@ main() {
         json = "${json}  \"measurement\": \"${json_escape(measure_note)}\",\n"
         json = "${json}  \"hardware\": {\n    \"cpu\": \"${json_escape(cpu_name)}\",\n"
         json = "${json}    \"cores\": \"${cores}\",\n"
+        json = "${json}    \"threads_per_core\": \"${threads_per_core}\",\n"
         json = "${json}    \"os\": \"${json_escape(uname)}\",\n"
         json = "${json}    \"arch\": \"${arch}\"\n  },\n  \"benchmarks\": {\n"
         failed = ""

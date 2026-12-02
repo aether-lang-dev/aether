@@ -80,6 +80,15 @@ main() {
     check(close(benchstats.parse_cpu_seconds(mac, 1), 0.6), "BSD time's user + sys")
     check(close(benchstats.parse_peak_mb(mac, 1), 3.0), "BSD time's peak resident set")
 
+    // bash's time with TIMEFORMAT "AE_CPU %3U %3S" (#3965): milliseconds,
+    // a comma decimal mark too, and nothing from a malformed line.
+    bash_out = "Throughput:     3.10 M msg/sec\n\tUser time (seconds): 0.03\nAE_CPU 0.031 0.004\n"
+    check(close(benchstats.parse_cpu_line(bash_out), 0.035), "bash time's user + sys in ms")
+    check(close(benchstats.parse_cpu_line("AE_CPU 1,250 0,005\n"), 1.255), "a comma decimal mark")
+    check(benchstats.parse_cpu_line("AE_CPU 0.031\n") < 0.0, "a line with one number")
+    check(benchstats.parse_cpu_line("AE_CPU x y\n") < 0.0, "a line with no numbers")
+    check(benchstats.parse_cpu_line(out) < 0.0, "no bash time line")
+
     // Missing values are -1, never 0: a missing number must not read as a
     // measurement.
     bare = "Throughput:     n/a\n"
