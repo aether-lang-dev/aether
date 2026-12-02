@@ -102,7 +102,7 @@ not as their competition. The rules above hold in both tiers unchanged.
 
 | Language | Concurrency units | Mailbox | How a receiver waits |
 |---|---|---|---|
-| Aether | actors on the runtime's scheduler, one thread per core | the runtime's | the scheduler spins about 10,000 idle passes with the CPU's pause hint, then parks (`runtime/scheduler/multicore_scheduler.c`) |
+| Aether | actors on the runtime's scheduler, one thread per core | the runtime's | an idle core spins with the CPU's pause hint, yielding the processor every 16 passes: the first 1,024 passes read no clock, then it keeps spinning up to 2 ms in all, then parks (`runtime/scheduler/multicore_scheduler.c`) |
 | C | pthreads | `c/mailbox.h`: a ring of sequence-numbered slots on C11 atomics | spins up to 1,000 pauses, then sleeps on a condition variable; the ring sleeps at once; skynet joins |
 | C++ | `std::thread` | `cpp/mailbox.hpp`, the same ring on `std::atomic` | as C, on `std::condition_variable` |
 | Rust | `std::thread` (scoped) | `rust/src/mailbox.rs`, the same ring on `std` atomics | as C, on `std::sync::Condvar` |

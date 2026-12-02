@@ -421,6 +421,11 @@ static atomic_int g_overflow_total = 0;
 #ifndef AETHER_IDLE_SPIN_PASSES
 #define AETHER_IDLE_SPIN_PASSES 1024
 #endif
+// The spin yields the processor once every this many passes, from its first
+// (#3931). A power of two.
+#ifndef AETHER_IDLE_YIELD_PASSES
+#define AETHER_IDLE_YIELD_PASSES 16
+#endif
 
 // A core's park waits this long instead, when a test sets it (0: the
 // PARK_MS_MIN..PARK_MS_MAX steps above). Set to a minute, a wake that never
@@ -3460,21 +3465,28 @@ void* AETHER_HOT scheduler_thread(void* arg) {
                 spinning = 0;
             }
             if (spinning) {
-                // Tight spin with architecture-specific pause, and past the
-                // first AETHER_IDLE_SPIN_PASSES passes the processor yielded
-                // every 64 (#3931). The spin assumed a CPU of its own, and a
-                // program's cores are one per CPU plus the main thread, so a
-                // thread with work (the main thread sending a fan-out, a core
-                // whose queue that thread was waiting to put a batch in)
-                // waited behind an idle core for its whole spin, 2 ms, every
-                // time there were more runnable threads than CPUs. With 4
-                // cores on 4 CPUs a fork-join's main thread spent most of its
-                // time spinning on a full queue whose core could not run:
-                // 1.1M messages a second, against 24M with the yield. A yield
-                // with nothing else to run returns at once, and the quick
-                // pauses (a round trip's turn) end within the first passes,
-                // which do not yield.
-                if (idle_count > AETHER_IDLE_SPIN_PASSES && (idle_count & 63) == 0)
+                // Spin with the architecture's pause, and yield the processor
+                // every AETHER_IDLE_YIELD_PASSES passes, from the first
+                // (#3931). The spin assumed a CPU of its own, and a program's
+                // cores are one per CPU plus the main thread, so a thread
+                // with work (the main thread sending a fan-out, a core whose
+                // queue that thread was waiting to put a batch in) waited
+                // behind an idle core for its whole spin, 2 ms, every time
+                // there were more runnable threads than CPUs: 1.1M fork-join
+                // messages a second on 4 CPUs. Yielding only past the first
+                // AETHER_IDLE_SPIN_PASSES passes still held the CPU through
+                // every gap shorter than those passes (about 60 us), and a
+                // fan-out's gaps are shorter: each core of a fork-join on 4
+                // CPUs is given a batch about every 20 us by the main thread,
+                // so the cores never yielded: the main thread spent 42 of its
+                // 53 ms of sending waiting on full channels whose cores could
+                // not run, and a stream to one actor whose core shared the
+                // main thread's CPU ran at 8M messages a second against 61M
+                // on CPUs of their own. A yield with nothing else to run
+                // returns at once (a fraction of a microsecond), so a pause
+                // shorter than a few passes, a round trip's turn, still finds
+                // the core spinning.
+                if ((idle_count & (AETHER_IDLE_YIELD_PASSES - 1)) == 0)
                     aether_sched_yield();
                 else
                     AETHER_PAUSE();

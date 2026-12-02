@@ -185,15 +185,20 @@ A core with nothing to do:
 1. **Spins with PAUSE/YIELD** for `AETHER_IDLE_SPIN_PASSES` (1024) passes,
    reading no clock: the next message of a round trip or a stream usually
    arrives inside them.
-2. **Keeps spinning until `AETHER_IDLE_SPIN_NS` (2 ms)** of idle time, and
-   yields the processor (`sched_yield`, `SwitchToThread`) every 64 passes of
-   it (#3931). A program has a core per CPU and its main thread besides, so
-   another thread with work (the main thread sending a fan-out, or a core
-   whose queue it waits to fill) is often waiting for this very CPU; without
-   the yield it waited out the whole spin, and a fork-join on 4 CPUs ran
-   about 20 times slower. With nothing else to run, the yield returns at once.
+2. **Keeps spinning until `AETHER_IDLE_SPIN_NS` (2 ms)** of idle time.
 3. **Parks** on its condition variable, from 1 ms doubling to 32 ms, until a
    sender wakes it.
+
+Through the whole spin it yields the processor (`sched_yield`,
+`SwitchToThread`) every `AETHER_IDLE_YIELD_PASSES` (16) passes, from the
+first (#3931). A program has a core per CPU and its main thread besides, so
+another thread with work (the main thread sending a fan-out, or a core whose
+queue it waits to fill) is often waiting for this very CPU. Without a yield
+it waited out the whole spin, and a fork-join on 4 CPUs ran about 20 times
+slower; with a yield only after the first 1024 passes (about 60 us) it still
+waited through every gap shorter than those, and a fan-out's gaps are: a
+fork-join's cores are given a batch about every 20 us by the main thread. With
+nothing else to run, the yield returns at once.
 
 Work stealing is tried while idle, between those steps.
 
