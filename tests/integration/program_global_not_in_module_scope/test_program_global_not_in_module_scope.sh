@@ -21,8 +21,14 @@
 #                       make(...)` for a store to the program's `out` (a
 #                       segfault), and a closure's body, emitted after every
 #                       function, read `out` as the program's
+#   probe_ptr_var       a program's `ptr` var (g) named like a module
+#                       function's local: E0902 took the module's `g = gp as
+#                       *Box` for a borrowed parameter stored in the
+#                       program's var, and refused the module
 #
-# Each probe must print exactly the program's values unchanged.
+# Each probe must print exactly the program's values unchanged. And a
+# module that stores a borrowed `ptr` in its OWN var (lib/gk_own) is still
+# refused, whatever the program names its vars.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 NAME=program_global_not_in_module_scope
@@ -63,6 +69,29 @@ check probe_module "bump=8 closure=3 module_hits=2
 count=5 total=9 hits=100"
 check probe_slice_var "fill=2 closure=1 label=gs!
 out=1:7 name=main"
+check probe_ptr_var "read=7 closure=7 g_null=true"
+
+# Written here, not kept beside the other probes: the bulk .ae sweep would
+# build it, and it is meant to be refused.
+cat > "$TMP/probe_ptr_var_own.ae" << 'EOF'
+import gk_own
+
+var g: ptr = null
+
+main() {
+    b = gk_own.Box { x: 7 }
+    println("${gk_own.hold(&b)} ${g == null}")
+}
+EOF
+if AETHER_LIB_DIR="$SCRIPT_DIR/lib" "$AE" run "$TMP/probe_ptr_var_own.ae" > "$TMP/own.log" 2>&1; then
+    echo "  [FAIL] $NAME: probe_ptr_var_own: a module keeping a borrowed ptr in its own var was accepted"
+    fails=$((fails + 1))
+elif ! grep -q "error\[E0902\].*stored in a module-level \`var\`" "$TMP/own.log" ||
+     ! grep -q "gk_own/module.ae:10:5" "$TMP/own.log"; then
+    echo "  [FAIL] $NAME: probe_ptr_var_own: not E0902 at gk_own/module.ae:10:5:"
+    head -6 "$TMP/own.log" | sed 's/^/        /'
+    fails=$((fails + 1))
+fi
 
 [ "$fails" -eq 0 ] || exit 1
 echo "  [PASS] $NAME: a program's globals stay out of its modules' scope"

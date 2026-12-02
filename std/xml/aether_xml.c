@@ -954,6 +954,17 @@ static void render_pretty_node(Sb* s, const PrettyNode* n, const char* data, int
     sb_putc(s, '\n');
 }
 
+/* Where `needle` ends in data[from..len), or `len` when it is not there.
+ * xml_pretty's input is a length, not a C string: strstr read on past its
+ * end looking for the NUL, when the document ends in a comment, a CDATA
+ * section or a PI (fuzz_xml X4). */
+static size_t pretty_span_end(const char* data, size_t from, size_t len, const char* needle) {
+    size_t n = strlen(needle);
+    for (size_t i = from; i + n <= len; i++)
+        if (memcmp(data + i, needle, n) == 0) return i + n;
+    return len;
+}
+
 char* xml_pretty(const char* data, size_t len, int indent, char** out_err) {
     if (out_err) *out_err = NULL;
 
@@ -1032,8 +1043,7 @@ char* xml_pretty(const char* data, size_t len, int indent, char** out_err) {
         /* Markup '<' */
         size_t remain = len - pos;
         if (remain >= 4 && memcmp(data + pos, "<!--", 4) == 0) {
-            const char* end = strstr(data + pos + 4, "-->");
-            size_t end_pos = (size_t)(end - data) + 3;
+            size_t end_pos = pretty_span_end(data, pos + 4, len, "-->");
             PrettyNode* cur = stack[stack_depth - 1];
             PrettyNode cn;
             memset(&cn, 0, sizeof(cn));
@@ -1046,8 +1056,7 @@ char* xml_pretty(const char* data, size_t len, int indent, char** out_err) {
         }
 
         if (remain >= 9 && memcmp(data + pos, "<![CDATA[", 9) == 0) {
-            const char* end = strstr(data + pos + 9, "]]>");
-            size_t end_pos = (size_t)(end - data) + 3;
+            size_t end_pos = pretty_span_end(data, pos + 9, len, "]]>");
             PrettyNode* cur = stack[stack_depth - 1];
             cur->has_non_ws_text = 1; /* CDATA counts as non-whitespace content */
             PrettyNode cdn;
@@ -1062,8 +1071,7 @@ char* xml_pretty(const char* data, size_t len, int indent, char** out_err) {
         }
 
         if (remain >= 2 && data[pos + 1] == '?') {
-            const char* end = strstr(data + pos + 2, "?>");
-            size_t end_pos = (size_t)(end - data) + 2;
+            size_t end_pos = pretty_span_end(data, pos + 2, len, "?>");
             PrettyNode* cur = stack[stack_depth - 1];
             PrettyNode pin;
             memset(&pin, 0, sizeof(pin));

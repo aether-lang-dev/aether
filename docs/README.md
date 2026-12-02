@@ -60,6 +60,7 @@ link here no longer leads to a file.
 
 - [Testing with `std.spec` and `ae test`](testing.md), [mutation testing](mutation-testing.md), [differential testing](differential-testing.md)
 - [The formatter](formatter.md)
+- [`#line`](line-directive.md): generated Aether that reports the file and line it came from
 - [Packages](package-fetching.md), [the module system](module-system-design.md), [compiled module artifacts](compiled-module-artifacts.md)
 - [The build system](build-system.md), [bootstrapping from source](bootstrap-from-source.md), [the install layout](install-layout.md)
 - [Release binaries across glibc versions](release-glibc-portability.md)
