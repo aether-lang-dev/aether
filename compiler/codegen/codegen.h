@@ -662,6 +662,8 @@ typedef struct {
         int scalar_kind;     // TypeKind of a bare-expression reply
                              // (`reply count`, #1324); TYPE_UNKNOWN for
                              // message-constructor replies
+        Type* value_type;    // #3963: that reply's type, the expression's
+                             // own (the tree holds it); NULL otherwise
     }* reply_type_map;
     int reply_type_count;
     int reply_type_capacity;

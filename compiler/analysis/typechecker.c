@@ -8051,6 +8051,17 @@ static int program_has_message(ASTNode* program, const char* name) {
     return 0;
 }
 
+/* Does the merged program define a struct `name` (#3963)? */
+static int program_has_struct(ASTNode* program, const char* name) {
+    for (int i = 0; program && name && i < program->child_count; i++) {
+        ASTNode* c = program->children[i];
+        if (c && c->type == AST_EXPORT_STATEMENT && c->child_count > 0) c = c->children[0];
+        if (c && c->type == AST_STRUCT_DEFINITION && c->value && strcmp(c->value, name) == 0)
+            return 1;
+    }
+    return 0;
+}
+
 static void drop_actor_form_qualifiers(ASTNode* program, ASTNode* n) {
     if (!n) return;
     int actor_form = n->type == AST_MESSAGE_CONSTRUCTOR || n->type == AST_MESSAGE_PATTERN ||
@@ -8075,6 +8086,22 @@ static void drop_actor_form_qualifiers(ASTNode* program, ASTNode* n) {
         }
         free(n->annotation);
         n->annotation = NULL;
+    }
+    /* #3963: `reply Name { ... }` written bare is parsed as the message
+     * form, and when Name is a struct and no message it is the struct
+     * value, as the qualified form above leaves it: one meaning for the
+     * spelling, qualified or not. It reached code generation as a message
+     * nothing defined, and stopped there. */
+    if (n->type == AST_REPLY_STATEMENT && n->child_count > 0) {
+        ASTNode* lit = n->children[0];
+        if (lit && lit->type == AST_MESSAGE_CONSTRUCTOR && lit->value && !lit->node_type &&
+            !program_has_message(program, lit->value) &&
+            program_has_struct(program, lit->value)) {
+            lit->type = AST_STRUCT_LITERAL;
+            for (int i = 0; i < lit->child_count; i++)
+                if (lit->children[i] && lit->children[i]->type == AST_FIELD_INIT)
+                    lit->children[i]->type = AST_ASSIGNMENT;
+        }
     }
     for (int i = 0; i < n->child_count; i++) drop_actor_form_qualifiers(program, n->children[i]);
 }

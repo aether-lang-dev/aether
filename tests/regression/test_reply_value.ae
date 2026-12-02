@@ -1,0 +1,151 @@
+// Regression (#3963): `reply v` hands the asker a value of any type, read
+// as that type. The reply's C slot came from a switch over scalar kinds on
+// each side, and every other kind became an int: a struct, a tuple or an
+// optional reply stopped gcc ("aggregate value used where an integer was
+// expected"), and an f32 lost its fraction.
+//
+// Each reply below is either a local the handler still holds (the reply
+// takes a reference of its own, and the local drops its own at the end of
+// the arm) or a fresh value (moved into the reply). A value that owns a
+// string is the asker's once read out: whatever holds it then (a local, a
+// reassigned local, an argument's temporary, a discarded statement, a
+// returned value) releases it once, which the heap window checks.
+
+import std.mem
+import std.string
+
+extern exit(code: int)
+
+struct P { x: int }
+struct Named { name: string, n: int }
+
+message GetP {}
+message GetNamedHeld {}
+message GetNamedFresh {}
+message GetTuple {}
+message GetOptInt {}
+message GetOptNone {}
+message GetOptStr {}
+message GetF32 {}
+message GetU32 {}
+
+actor B {
+    state calls = 0
+    receive {
+        GetP() -> {
+            p = P { x: 4 }
+            reply p
+        }
+        GetNamedHeld() -> {
+            calls = calls + 1
+            v = Named { name: "held-${calls}", n: calls }
+            reply v
+        }
+        GetNamedFresh() -> {
+            calls = calls + 1
+            reply Named { name: "fresh-${calls}", n: calls }
+        }
+        GetTuple() -> {
+            calls = calls + 1
+            t = (calls, "tuple-${calls}")
+            reply t
+        }
+        GetOptInt() -> {
+            let o: int? = 5
+            reply o
+        }
+        GetOptNone() -> {
+            let o: int? = none
+            reply o
+        }
+        GetOptStr() -> {
+            calls = calls + 1
+            let o: string? = "opt-${calls}"
+            reply o
+        }
+        GetF32() -> {
+            let f: f32 = 2.5
+            reply f
+        }
+        GetU32() -> {
+            let u: uint32 = 4000000000
+            reply u
+        }
+    }
+}
+
+check(ok: bool, what: string) {
+    if !ok {
+        println("FAIL: ${what}")
+        exit(1)
+    }
+}
+
+name_of(v: Named) -> string {
+    return v.name
+}
+
+second(t: (int, string)) -> string {
+    _n, s = t
+    return s
+}
+
+fetch(b: actor_ref) -> Named {
+    return b ? GetNamedHeld {}
+}
+
+main() {
+    b = spawn(B())
+
+    q = b ? GetP {}
+    check(q.x == 4, "a struct: x is ${q.x}")
+    println("struct: ${q.x}")
+
+    h = b ? GetNamedHeld {}
+    check(string.equals(h.name, "held-1") == 1 && h.n == 1, "a held struct with a string: ${h.name} ${h.n}")
+    println("held struct: ${h.name} ${h.n}")
+
+    f = b ? GetNamedFresh {}
+    check(string.equals(f.name, "fresh-2") == 1, "a fresh struct with a string: ${f.name}")
+    println("fresh struct: ${f.name}")
+
+    t = b ? GetTuple {}
+    tn, ts = t
+    check(tn == 3 && string.equals(ts, "tuple-3") == 1, "a tuple: ${tn} ${ts}")
+    println("tuple: ${tn} ${ts}")
+
+    oi = b ? GetOptInt {}
+    check((oi ?? 0) == 5, "an optional int")
+    on = b ? GetOptNone {}
+    check(on == none, "an empty optional")
+    os = b ? GetOptStr {}
+    check(string.equals(os ?? "", "opt-4") == 1, "an optional string")
+    println("optionals: ${oi ?? 0} ${os ?? ""}")
+
+    fv = b ? GetF32 {}
+    check(fv > 2.4 && fv < 2.6, "an f32 keeps its fraction")
+    uv = b ? GetU32 {}
+    check(uv == 4000000000, "a uint32 above int's range")
+    println("f32 and uint32: ok")
+
+    if mem.heap_in_use_exact() {
+        grown = mem.steady_growth(|| {
+                a = b ? GetNamedHeld {}
+                a = b ? GetNamedFresh {}
+                check(string.length(a.name) > 0, "a struct reply in the window")
+                check(string.length(name_of(b ? GetNamedHeld {})) > 0, "an argument in the window")
+                _ = b ? GetNamedFresh {}
+                r = fetch(b)
+                check(string.length(r.name) > 0, "a returned reply in the window")
+                tt = b ? GetTuple {}
+                check(string.length(second(tt)) > 0, "a tuple in the window")
+                check(string.length(second(b ? GetTuple {})) > 0, "a tuple argument in the window")
+                _ = b ? GetTuple {}
+                oo = b ? GetOptStr {}
+                check(string.length(oo ?? "") > 0, "an optional string in the window")
+                _ = b ? GetOptStr {}
+            }, 8)
+        check(grown == 0, "a value reply grew the heap by ${grown} bytes a round")
+    }
+    println("OK")
+}

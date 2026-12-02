@@ -3772,6 +3772,15 @@ void emit_composite_take(CodeGenerator* gen, ASTNode* e, Type* t) {
         fprintf(gen->output, " }");
         return;
     }
+    /* An ask's value is the asker's, every part of it (#3963): the replier
+     * took it for the asker, and the reply's buffer or the field read out
+     * of it is not released again (#2528). It is moved in, as a struct's is
+     * (struct_value_handed_over). Copied, every part was retained once
+     * more and leaked. */
+    if (e->type == AST_SEND_ASK) {
+        generate_expression(gen, e);
+        return;
+    }
     /* A call hands its result over (R3), C's lending it: an Aether
      * function's or a closure's is moved in as it is. */
     if (e->type == AST_FUNCTION_CALL && t->kind != TYPE_TUPLE && !call_is_extern(gen, e)) {
@@ -7414,6 +7423,7 @@ static int value_is_fresh(CodeGenerator* gen, ASTNode* e) {
                !is_captured_string(gen, e) && is_heap_string_expr(gen, e);
     if (e->node_type->kind == TYPE_FUNCTION) return closure_value_is_fresh(gen, e);
     if (e->type == AST_FUNCTION_CALL) return !call_is_extern(gen, e);
+    if (e->type == AST_SEND_ASK) return 1;   /* #3963: the asker's own */
     return e->type == AST_STRUCT_LITERAL || e->type == AST_ARRAY_LITERAL ||
            e->type == AST_TUPLE_LITERAL;
 }
@@ -14417,24 +14427,42 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                                 "scheduler_reply_owned((ActorBase*)self, &_reply_val, "
                                 "sizeof(const char*), _aether_release_string_buf); }\n");
                     } else {
-                        const char* c_type = "int";
-                        switch (k) {
-                            case TYPE_FLOAT:      c_type = "double"; break;
-                            case TYPE_LONGDOUBLE: c_type = "long double"; break;
-                            case TYPE_BOOL:       c_type = "int"; break;
-                            case TYPE_INT64:      c_type = "int64_t"; break;
-                            case TYPE_UINT64:     c_type = "uint64_t"; break;
-                            case TYPE_DURATION:   c_type = "int64_t"; break;
-                            case TYPE_PTR:        c_type = "void*"; break;
-                            /* #3332: a reference is a pointer, as on the asker's side. */
-                            case TYPE_ACTOR_REF:  c_type = "void*"; break;
-                            default:              c_type = "int"; break;
+                        /* #3963: the value travels as its own C type, the
+                         * one the asker reads (reply_slot_c_type). One that
+                         * owns something (a struct holding a string, a tuple
+                         * or an optional of one) is taken for the asker as a
+                         * place takes a value (R3: a fresh one moved in, a
+                         * held one retained), published so both threads
+                         * count it atomically (#2919), and released by the
+                         * reply if nobody takes it (#2528). */
+                        Type* rt = reply_expr->node_type;
+                        const char* c_type = reply_slot_c_type(k, rt, NULL);
+                        int aggregate = k == TYPE_STRUCT || k == TYPE_TUPLE ||
+                                        k == TYPE_OPTIONAL || k == TYPE_SUM;
+                        if (rt && strcmp(c_type, "int") != 0 && own_type_owns(gen, rt)) {
+                            fprintf(gen->output, "{ %s _reply_val = ", c_type);
+                            emit_value_take(gen, reply_expr, rt);
+                            fprintf(gen->output, "; ");
+                            const char* pub = own_publish_call(gen, rt, "_reply_val");
+                            if (pub) fprintf(gen->output, "%s; ", pub);
+                            fprintf(gen->output,
+                                    "scheduler_reply_owned((ActorBase*)self, &_reply_val, "
+                                    "sizeof(_reply_val), (void (*)(void*))%s); }\n",
+                                    own_unwind_fn(gen, rt));
+                        } else if (aggregate) {
+                            /* C casts no value to a struct type. */
+                            fprintf(gen->output, "{ %s _reply_val = ", c_type);
+                            generate_expression(gen, reply_expr);
+                            fprintf(gen->output,
+                                    "; scheduler_reply((ActorBase*)self, &_reply_val, "
+                                    "sizeof(_reply_val)); }\n");
+                        } else {
+                            fprintf(gen->output, "{ %s _reply_val = (%s)(", c_type, c_type);
+                            generate_expression(gen, reply_expr);
+                            fprintf(gen->output,
+                                    "); scheduler_reply((ActorBase*)self, &_reply_val, "
+                                    "sizeof(_reply_val)); }\n");
                         }
-                        fprintf(gen->output, "{ %s _reply_val = (%s)(", c_type, c_type);
-                        generate_expression(gen, reply_expr);
-                        fprintf(gen->output,
-                                "); scheduler_reply((ActorBase*)self, &_reply_val, "
-                                "sizeof(_reply_val)); }\n");
                     }
                 }
             }

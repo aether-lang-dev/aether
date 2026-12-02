@@ -413,6 +413,8 @@ void erase_string_retype_casts(ASTNode* node);
 void emit_message_string_copy(CodeGenerator* gen, const char* lv, ASTNode* init);
 const char* message_binding_move_place(CodeGenerator* gen, ASTNode* init);
 ASTNode* message_field_init_expr(ASTNode* message, const char* name);
+/* #3963: the C type a reply travels in, for the replier and the asker. */
+const char* reply_slot_c_type(int kind, Type* t, const char* field_c_type);
 /* Does some return site of `fn_def` hand back a heap string? Memoised on
  * the definition; the callers' ownership decisions and the bare-fn adapter
  * read the same verdict. */
