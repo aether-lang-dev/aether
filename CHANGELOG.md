@@ -14,6 +14,219 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.960.0]
+
+### Changed
+
+- **`ae init` writes its starter program as Aether is written: `println("Hello from NAME!")`, with no semicolon.** It wrote `print("Hello from NAME!\n");`, which `ae fmt --check` refused, so the first file a newcomer opened was in a style the project does not use. `tests/integration/ae_init_starter` checks the starter formats cleanly and prints its greeting.
+
+### Fixed
+
+- **`5.helper()` is the method call `helper(5)` everywhere, and a `${...}`
+  holds one expression.** A `.` after a number's digits was its decimal
+  point before any letter, so `5.helper()` was the float `5.` and then the
+  name `helper`: an interpolation dropped the call without a word
+  (`"${5.helper()}"` printed 5), and a statement called `helper()` with no
+  argument. The dot is now the number's only before a digit, an exponent
+  (`1.e5`) or a duration unit (`5.s`); before any other letter it is the
+  method call, as `(5).helper()` is. Anything after the expression in a
+  `${...}` (`"${a b}"`) was dropped the same way and is now a compile error
+  naming it (#3905).
+
+- **A value of one enum no longer passes where another enum goes.** C
+  converts any enum to any other, and the argument rule took what C passes,
+  so `takes_suit(Color.Blue)` compiled and `takes_suit` read a `Suit` no
+  member holds (a `match` on it fell through). Two enums are now nominal at
+  an argument, in a plain, method-call, module-qualified or extern call and
+  into an optional of one, as they already were at a binding, a field and a
+  return: "expected Suit, got Color; two different enums never convert",
+  with the conversion through the number, `(c as int) as Suit`, named in
+  the message (#3906).
+
+- **A tuple goes only where its own tuple type goes, and a tuple literal
+  is built as its slot's.** The checker took a tuple part by part, so a
+  `(int, int)` value returned, bound, stored or put in a field where a
+  `(long, int)` goes reached the C compiler ("invalid initializer"): C holds
+  each tuple as the struct of its parts' types and converts none into
+  another. One rule now decides every place a tuple goes, the argument's
+  included: a value goes into its own struct and is otherwise refused,
+  naming the form that goes (`a, b = v`, then `(a, b)`); a literal is built
+  as the slot's struct, so `let t: (long, int) = (1, 2)`, a field, a store,
+  a re-bind, a `??` default and an argument `(1, 2)` into a `(long, int)`
+  compile, where the first five reached C and the argument was refused
+  (#3907).
+
+- **bit_set: a member outside 0..63 is refused, `as` crosses no enum, and
+  the word casts to every integer type.** An enum member of 64 or more (or
+  below 0) made a bit_set that silently lost the member, C only warning of
+  the shift; `bit_set[E]` is now refused where it is named, naming the
+  member and its value. `s as bit_set[Dir]`, with `s` a set over another
+  enum, compiled through the rule that one kind is one type, and so did
+  `f as G` between two bitstructs; both are refused, naming the explicit
+  way through the word, `(s as uint64) as bit_set[Dir]`. The word of a bit
+  set or a bitstruct casts to and from every integer type, `byte` included
+  (`s as byte` was refused where `s as int` was taken), a narrower one
+  keeping the low bits (#3909).
+
+- **A named function binds to an optional function pointer as it passes
+  to one.** `let cb: fn(int)? = bump` was refused ("Type mismatch in
+  variable initialization"), with or without `-> void`, though `bump`
+  passed to a `fn(int)?` parameter: the binding compared it by
+  `is_type_compatible`, where no result and `void` differ, and saw no
+  function pointer inside the optional. A binding, a re-bind, a field, a
+  store and a result now judge a named function by the argument's rule, its
+  signature, and take it into an optional as the pointer it holds; `return
+  bump` from a `-> fn(int)?` function, which reached C as a closure, is the
+  function's address. A function of another parameter type or count is
+  refused at each, naming both signatures (#3910).
+
+- **A release takes GitHub's "Latest" only when it is the highest published
+  version.** The release workflow marked every release it published latest,
+  so a rerun of an older release's run that finished after a newer release
+  went out took "Latest" back: v0.957.0 was marked latest over v0.958.0, and
+  `get.sh`, which follows `/releases/latest`, installed 0.957.0. The publish
+  step now compares the version with every published release, part by part
+  as numbers (0.958.0 is newer than 0.96.0), and passes
+  `make_latest: false` when a newer one is out; a list it cannot read fails
+  the step before the release is created (#3917).
+
+- **A call through a value named like a function no longer reaches that
+  function in the effect and purity checks.** `@pure`, `@no_fs`, `@no_net`
+  and `@no_os`, `__pure(f)` and `--emit=effects` followed each call in a
+  body by its name, so a `@pure` function calling its `fn` parameter
+  `shell` was refused as reaching the program's own `shell`, and a program
+  that built without the tag failed with it. A call through a value (an `fn`
+  parameter or local, a closure local, an `fn` field) is told apart by one
+  test that every walk of the call graph makes, and is not followed, as any
+  call the analysis cannot classify. `__pure(f)` is now folded after the
+  program is type-checked, where that is known (#3900).
+
+- **A package library's C defines only the module constants it names.**
+  With `--lib-package`, every constant of a package module was a file-scope
+  `static const` whether any function named it or not, since the catalog
+  records each value as text: the stdlib built as one package library had
+  112 statics nothing referenced, `-Wunused-const-variable` under `-Wall`,
+  so it could not be built with `-Wall -Werror`. Such a constant now stays
+  in the catalog and gets no static. The sweep also names a constant only by
+  its merged name or the name its module declared it by, not by any `_`
+  tail of it or a string literal's text, which kept the last 12; the stdlib
+  package library now compiles with no warning under gcc `-Wall` (#3892).
+
+- **A function passed only as a value takes its untyped parameters' types
+  from the slot it goes into.** A parameter left to inference was typed
+  from the function's calls alone, so `inc(v) -> int` given to a
+  `fn(int) -> int` and never called by name kept an unknown parameter: the
+  compiler warned "unresolved type in codegen, defaulting to int", and
+  given to a `fn(long) -> long` it was built with an `int` parameter the
+  slot called with a long. Such a parameter now takes the slot's type at an
+  argument, a binding, a field, a store and a result, as a call's argument
+  gives one (#3910).
+
+- **A `const` holding an array literal without brackets on its name is
+  refused naming the name as written.** Declared in an imported module,
+  the refusal's spelling of the declaration to write used the merged C
+  name, `const tables_PRIMES[] = [...]` for a module that wrote
+  `const PRIMES = [...]`; it now says `const PRIMES[] = [...]`.
+
+- **A library's catalog records the value of a constant written over other
+  constants.** `const DERIVED = BASE + 1` was recorded with the value `""`,
+  since only a literal initializer was rendered, so a binary importer of
+  the library had no value for it. The value is now the initializer folded
+  as the compiler folds a constant, the constants it names replaced by
+  their own values (`11` here); an operator the compiler leaves to the C
+  compiler, such as a shift, still records `""`, as docs/emit-lib.md says.
+
+- **`ae init` writes its files with LF line endings on Windows too.** It
+  opened them in text mode, so on Windows the starter `src/main.ae` had
+  CRLF line endings and `ae fmt --check` refused the program `ae init` had
+  just written.
+
+- **`__pure(f)` is a bool constant again in a condition and a `const`.**
+  Since its fold moved after type checking (#3900), the checker met the
+  query itself and typed it nothing: a bare `if __pure(add)` was refused
+  as "If condition must be boolean" and `const P = __pure(add)` as "const
+  initializer must be a compile-time constant expression". It is typed
+  `bool` and taken as a constant there now.
+
+- **A function over typed pointers goes where a function type's
+  parameters are `ptr`, at every place.** A comparator
+  `cmp_nodes(a: *Node, b: *Node) -> int` bound to a
+  `fn(ptr, ptr) -> int` local or returned as one compiled on 0.958, but an
+  argument was refused and a struct field store failed in gcc; #3910's
+  signature rule refused the binding and the result too. It is taken at an
+  argument, a `let`, a result, a struct literal's field, a store and a
+  message's field, and the compiler casts the function's address to the
+  slot's pointer type. A function over `ptr` where the slot passes `*T`
+  stays refused.
+
+- **A function refused by a field, a store or a message field is named by
+  its signature.** A named function of another signature given to a
+  struct literal's function field was refused as "it cannot take a value
+  of type int" (the function's result), a store into such a field as "Type
+  mismatch in assignment", and a message field as "expected ..., got int".
+  Each now says "expected fn(*Node, *Node) -> int, got fn(ptr, ptr) -> int"
+  and what goes there, as a `let` does.
+
+- **A function with no written result, passed only as a value, takes the
+  slot's types.** `twice(v) { return v * 2 }` given to a
+  `fn(long) -> long` was built as `int twice(int v)` and failed in gcc
+  against the slot's `int64_t (*)(int64_t)`: with its result not inferred
+  yet, the argument rule did not judge it at all, so its parameter never
+  took the slot's type. It is judged by its parameters now, takes the
+  slot's parameter types, and its result is the slot's (#3910).
+
+- **A package library's unused constant gets no static when the entry has
+  a constant of the same name.** The sweep named an imported constant by
+  the bare name its module wrote as well as its merged one, so an entry
+  file's own `const BASE` kept every package module's `BASE`, each a static
+  nothing referenced, and `gcc -Wall -Werror` failed. A constant is now
+  named only by its merged name, which every use of it carries (#3892).
+
+- **A named function goes into a function slot by its signature at every
+  place, a typed pointer result included.** A function's name types as its
+  result, and a struct literal's field, a store and a message's field
+  judged it by that first: a function returning `ptr` went where a
+  `fn(int) -> int` goes, and a message field built clean and was called
+  with the wrong arguments. A `*T` result where the slot returns `ptr`
+  (`pick(a: *Node) -> *Node` into a `fn(ptr) -> ptr`), which 0.958 bound
+  to a local and returned, was refused. Each place now judges a named
+  function by its parameters and result, a `*T` part fitting where the
+  slot's is `ptr` and not the reverse, and casts its address to the slot's
+  pointer type, so the C compiles with `-Wall -Werror`.
+
+- **A module constant named only in another constant's initializer gets no
+  static.** The C writes a scalar or string constant a file-scope
+  initializer names as its value, so with `const BASE = 10` and
+  `const DERIVED = BASE + 1`, a library or program using only `DERIVED`
+  still defined a `static const` for `BASE` that nothing referenced, and
+  `gcc -Wall -Werror` failed (#3892's own example; an aliased use,
+  `const T2 = kc.A1 * 2`, did the same). Such a constant now keeps its
+  declaration, which the C reads its value from, and gets no static (#3892).
+
+- **A function with no written result takes the slot's result even when a
+  return is a literal.** `clampy(v) { if v > 100 { return 100 }; return v }`
+  given to a `fn(long) -> long` was refused as `fn(unknown) -> int`: the
+  literal made its inferred result `int`, a guess from a body over a
+  parameter with no type. Such a result is no result yet, and the slot
+  gives it. A later slot of another signature names the types the function
+  was given (`got fn(long) -> long`, not `fn(long) -> unknown`) (#3910).
+
+### Security
+
+- **HTTP/2 against a libnghttp2 older than 1.61.0 is off by default, and a
+  server opts in with `http.server_allow_h2_older_nghttp2(server)`.** The
+  server sets nghttp2's flood limits on every session (the SETTINGS and
+  PING ack limits, the rapid reset limit for CVE-2023-44487 and the
+  CONTINUATION limit for CVE-2024-28182), but each exists only from the
+  libnghttp2 release that brought it, so against an older library a session
+  went without the ones it lacks and nothing beyond a build warning said
+  so. `http.server_set_h2` now refuses there, naming the version found, the
+  one needed (1.61.0) and the call. Distributions backport those fixes into
+  older versions (Ubuntu 24.04's 1.59.0, 22.04's 1.43.0): for such a
+  library a server calls `http.server_allow_h2_older_nghttp2` first, and
+  then serves HTTP/2 with every limit its libnghttp2 has. Without
+  libnghttp2, HTTP/2 stays unavailable and the call says so (#3750).
+
 ## [0.959.0]
 
 ### Changed
