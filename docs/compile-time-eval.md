@@ -134,7 +134,12 @@ The analysis is **conservative**: a function whose body it cannot see (an
 inside a body is opaque and left unjudged (the same boundary the `--with=` gate
 and effect tags have). A qualified call into an imported Aether module
 (`mod.fn()`) is followed into that module's function, so a setter reached
-through an import makes its caller impure just as a local one does. This is the determinism axis that complements the
+through an import makes its caller impure just as a local one does. A call is
+judged by what it resolved to, not only by how it is spelled: a function or
+`extern` a std capability module declares (std.fs, std.net, std.http,
+std.os) reaches that capability whether it is called as `fs.file_exists(p)`,
+through a std wrapper or from a module's body, in `__pure`, the effect tags
+and `--emit=effects` alike. This is the determinism axis that complements the
 capability (access-control) axis, a function can be capability-empty yet
 impure (reads a clock handed to it), or hold `fs` yet be pure for fixed input.
 `__pure` resolves at compile time, so it gates optimizations and library

@@ -13580,6 +13580,52 @@ static const char* effect_call_capability(const char* ns) {
     return NULL;
 }
 
+/* The module whose `extern` `ext` is, by the merged module that declares it
+ * (a module's own extern is not merged into the program, so a call to one
+ * points at the module's declaration, #3086), or NULL for the program's
+ * own. Indexed once per program by declaration address. */
+static StrMap g_extern_module = {0};
+static ASTNode* g_extern_module_program = NULL;
+
+static const char* extern_decl_module(ASTNode* program, const ASTNode* ext) {
+    if (!ext) return NULL;
+    if (ext->origin_module) return ext->origin_module;
+    if (g_extern_module_program != program) {
+        strmap_free(&g_extern_module);
+        strmap_init(&g_extern_module);
+        g_extern_module_program = program;
+        for (int i = 0; global_module_registry && i < global_module_registry->module_count; i++) {
+            AetherModule* m = global_module_registry->modules[i];
+            if (!m || !m->ast || !m->name || m->ast == program) continue;
+            for (int k = 0; k < m->ast->child_count; k++) {
+                ASTNode* d = m->ast->children[k];
+                if (d && d->type == AST_EXPORT_STATEMENT && d->child_count > 0) d = d->children[0];
+                if (!d || d->type != AST_EXTERN_FUNCTION) continue;
+                strmap_put(&g_extern_module, aether_internf("%p", (void*)d), (void*)m->name);
+            }
+        }
+    }
+    return (const char*)strmap_get(&g_extern_module, aether_internf("%p", (const void*)ext));
+}
+
+/* The capability a call reaches by what it resolved to, not by how it is
+ * spelled now (#3900 follow-up): the checker rewrites a qualified call to a
+ * std extern exported under its C name (`fs.file_exists` to
+ * `file_exists`, #1035), and once the effect and purity walks ran after
+ * checking, that call had no namespace left to read and counted as no
+ * effect. A function or extern a std capability module declares (std.fs,
+ * std.net, std.http, std.os, ...) reaches that capability, called directly,
+ * through a std wrapper or from a module's body. NULL for anything else. */
+static const char* effect_callee_capability(ASTNode* program, const ASTNode* call,
+                                            const ASTNode* def, const char** ns_out) {
+    const char* mod = def && def->origin_module ? def->origin_module : NULL;
+    if (!mod && call && call->callee_extern) mod = extern_decl_module(program, call->callee_extern);
+    if (!mod || strncmp(mod, "std.", 4) != 0) return NULL;
+    const char* ns = module_last_segment(mod);
+    if (ns_out) *ns_out = ns;
+    return effect_call_capability(ns);
+}
+
 /* The first definition named `name`, from the checker's index (#3499): a
  * scan of the program per call made checking grow with the square of its
  * size. */
@@ -13655,6 +13701,13 @@ static const char* effect_scan(ASTNode* program, ASTNode* node, const char* forb
         }
         {
             ASTNode* def = effect_resolve_callee(program, node->value);
+            const char* ns = NULL;
+            const char* cap = effect_callee_capability(program, node, def, &ns);
+            if (cap && strstr(forbid, cap)) {
+                if (dot) snprintf(outcall, outsz, "%s", node->value);
+                else snprintf(outcall, outsz, "%s.%s", ns, node->value);
+                return cap;
+            }
             const char* callee = def && def->value ? def->value : node->value;
             if (!strmap_has(visited, callee) && def && def->child_count > 0) {
                 strmap_put(visited, callee, NULL);
@@ -13954,8 +14007,9 @@ static int purity_scan(ASTNode* program, ASTNode* fn, ASTNode* node,
                 return 1;  /* fs/net/os → impure */
         }
         {
+            ASTNode* def = effect_resolve_callee_in(program, fn, node->value);
+            if (effect_callee_capability(program, node, def, NULL)) return 1;
             if (!strmap_has(visited, node->value)) {
-                ASTNode* def = effect_resolve_callee_in(program, fn, node->value);
                 if (def && def->child_count > 0) {
                     strmap_put(visited, node->value, NULL);
                     if (purity_scan(program, def, def->children[def->child_count - 1],
@@ -14038,6 +14092,15 @@ static void effect_collect(ASTNode* program, ASTNode* node, EffectSet* set,
     }
     /* A call through a value calls no function of its name (#3900). */
     if (node->type == AST_FUNCTION_CALL && node->value && !call_through_value(node)) {
+        /* What the call resolved to: a std capability module's function or
+         * extern, however the call is spelled now (effect_callee_capability). */
+        const char* rcap = effect_callee_capability(
+            program, node, effect_resolve_callee(program, node->value), NULL);
+        if (rcap) {
+            if (!strcmp(rcap, "fs"))  set->reach_fs = 1;
+            else if (!strcmp(rcap, "net")) set->reach_net = 1;
+            else if (!strcmp(rcap, "os"))  set->reach_os = 1;
+        }
         const char* dot = strchr(node->value, '.');
         if (dot) {
             size_t l = (size_t)(dot - node->value);

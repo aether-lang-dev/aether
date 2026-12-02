@@ -436,3 +436,5 @@ tests/integration/extern_fnptr_cast/
 tests/integration/pure_module_function/
 # fanout.ae calls one_cpu.c (--extra); test_fanout_one_cpu.sh builds and runs them together.
 tests/integration/fanout_one_cpu/
+# main.ae imports lib/ and two files are refused; test_pure_std_extern.sh runs and builds each.
+tests/integration/pure_std_extern/
