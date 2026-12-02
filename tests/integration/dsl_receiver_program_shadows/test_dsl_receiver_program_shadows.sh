@@ -30,6 +30,11 @@ AE="$ROOT/build/ae"
 
 [ -x "$AE" ] || { echo "  [SKIP] dsl_receiver_program_shadows: ae not built"; exit 0; }
 
+# The programs only built land in a directory of the test's own, removed on
+# exit. `-o /dev/null` wrote nul.exe into the source tree on Windows (#3959).
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
 fails=0
 
 # expect <file> <expected output, lines joined by spaces>
@@ -57,13 +62,13 @@ expect serve.ae "main.serve 5"
 # from the environment's OS (check_platform_env.py).
 case "$(uname -s 2>/dev/null)" in
     MINGW*|MSYS*|CYGWIN*)
-        out=$( cd "$SCRIPT_DIR" && AETHER_HOME="$ROOT" "$AE" build --lib lib guest_child.ae -o /dev/null 2>&1 ) ||
+        out=$( cd "$SCRIPT_DIR" && AETHER_HOME="$ROOT" "$AE" build --lib lib guest_child.ae -o "$tmp/guest_child" 2>&1 ) ||
             { echo "  [FAIL] dsl_receiver_program_shadows: guest_child.ae did not build:"; echo "$out" | head -20 | sed 's/^/          /'; fails=$((fails + 1)); }
         ;;
     *) expect guest_child.ae "local serve_exports" ;;
 esac
 
-out=$( cd "$SCRIPT_DIR" && AETHER_HOME="$ROOT" "$AE" build --lib lib local_call.ae -o /dev/null 2>&1 )
+out=$( cd "$SCRIPT_DIR" && AETHER_HOME="$ROOT" "$AE" build --lib lib local_call.ae -o "$tmp/local_call" 2>&1 )
 if [ $? -eq 0 ]; then
     echo "  [FAIL] dsl_receiver_program_shadows: local_call.ae built; a local named tag must hide dsl.tag"
     fails=$((fails + 1))
