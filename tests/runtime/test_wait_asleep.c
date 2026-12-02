@@ -10,7 +10,18 @@
  * thread waits; the CPU this thread spends in the wait must stay under 5% of
  * the wall time it waits. Read from the thread's own CPU clock:
  * GetThreadTimes on Windows (it ticks at 15.6 ms, fine against 50 ms),
- * CLOCK_THREAD_CPUTIME_ID elsewhere. */
+ * CLOCK_THREAD_CPUTIME_ID elsewhere.
+ *
+ * The cores park for a minute here, and so does the wait's own sleep
+ * (scheduler_set_core_park_ms): only a wake ends either before that. A
+ * wait that no poke woke would sit out its minute, past the bound on the
+ * wall time; with the usual 32 ms bound it would end on its own timeout and
+ * the test could not tell.
+ *
+ * Idle cores sleep in their park (#3968): two cores with nothing to do,
+ * parked, and the process's CPU over half a second. A park that returns at
+ * once, as the futex wait did on a 32-bit target with a 64-bit time_t (it
+ * read the timeout in the wrong layout, as 0), spins every idle core. */
 #include "test_harness.h"
 #include "../../runtime/actors/actor_state_machine.h"
 #include "../../runtime/actors/aether_send_message.h"
@@ -31,12 +42,32 @@ static double wa_thread_cpu_ms(void) {
     u.HighPart = user.dwHighDateTime;
     return (double)(k.QuadPart + u.QuadPart) / 10000.0;   // 100 ns units
 }
+static double wa_process_cpu_ms(void) {
+    FILETIME created, exited, kernel, user;
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return -1.0;
+    ULARGE_INTEGER k, u;
+    k.LowPart = kernel.dwLowDateTime;
+    k.HighPart = kernel.dwHighDateTime;
+    u.LowPart = user.dwLowDateTime;
+    u.HighPart = user.dwHighDateTime;
+    return (double)(k.QuadPart + u.QuadPart) / 10000.0;
+}
+static void wa_sleep_ms(int ms) { Sleep((DWORD)ms); }
 #else
 #include <time.h>
 static double wa_thread_cpu_ms(void) {
     struct timespec t;
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) != 0) return -1.0;
     return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
+}
+static double wa_process_cpu_ms(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t) != 0) return -1.0;
+    return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
+}
+static void wa_sleep_ms(int ms) {
+    struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000L };
+    while (nanosleep(&t, &t) != 0) {}
 }
 #endif
 
@@ -72,6 +103,7 @@ static void wa_step(WaActor* self) {
 TEST_CATEGORY(wait_for_idle_sleeps_while_actors_work, TEST_CATEGORY_RUNTIME) {
     // Two cores: one runs the ring, the other has nothing to do.
     scheduler_init(2);
+    scheduler_set_core_park_ms(60000);
     WaActor* ring[WA_RING];
     for (int i = 0; i < WA_RING; i++) {
         ring[i] = calloc(1, sizeof(WaActor));
@@ -100,6 +132,7 @@ TEST_CATEGORY(wait_for_idle_sleeps_while_actors_work, TEST_CATEGORY_RUNTIME) {
 
     scheduler_shutdown();
     scheduler_cleanup();
+    scheduler_set_core_park_ms(0);
     long hops = 0;
     for (int i = 0; i < WA_RING; i++) {
         hops += atomic_load(&ring[i]->hops);
@@ -111,5 +144,34 @@ TEST_CATEGORY(wait_for_idle_sleeps_while_actors_work, TEST_CATEGORY_RUNTIME) {
     ASSERT_TRUE(cpu0 >= 0.0);
     ASSERT_TRUE(hops > WA_RING);           // the ring ran
     ASSERT_TRUE(wall_ms >= 900.0);         // and the wait lasted it out
+    ASSERT_TRUE(wall_ms < 10000.0);        // woken, not out of its minute
     ASSERT_TRUE(cpu_ms < 0.05 * wall_ms);
+}
+
+static int wa_core_parked(int core) {
+    for (int waited = 0; waited < 10000; waited++) {
+        if (atomic_load(&schedulers[core].parked)) return 1;
+        wa_sleep_ms(1);
+    }
+    return 0;
+}
+
+TEST_CATEGORY(idle_cores_sleep_in_their_park, TEST_CATEGORY_RUNTIME) {
+    scheduler_init(2);
+    scheduler_start();
+    int parked = wa_core_parked(0) && wa_core_parked(1);
+    double cpu0 = wa_process_cpu_ms();
+    uint64_t wall0 = aether_now_ns();
+    wa_sleep_ms(500);
+    double wall_ms = (double)(aether_now_ns() - wall0) / 1e6;
+    double cpu_ms = wa_process_cpu_ms() - cpu0;
+    scheduler_shutdown();
+    scheduler_cleanup();
+    printf("  two idle cores: %.1f ms of the process's CPU in %.1f ms\n", cpu_ms, wall_ms);
+
+    ASSERT_TRUE(parked);
+    ASSERT_TRUE(cpu0 >= 0.0);
+    // A spinning core alone would spend about wall_ms. Parked, each wakes at
+    // most every 32 ms for a pass; the clock ticks at 15.6 ms on Windows.
+    ASSERT_TRUE(cpu_ms < 0.25 * wall_ms);
 }
