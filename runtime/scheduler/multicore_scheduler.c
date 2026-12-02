@@ -311,12 +311,12 @@ static atomic_int g_threads_joined = 0;
 // Whether scheduler_start() has created the threads this lifecycle.
 static atomic_int g_threads_started = 0;
 
-// Barrier: scheduler_start() spins here until every thread has finished its
-// setup (pin_to_core, send_buffer_init) and entered its main loop.  This
-// ensures that by the time scheduler_start() returns, all scheduler threads
-// are actively polling from_queues — eliminating the "thread created but not
-// yet scheduled" race that causes tests to time out before any messages are
-// processed.
+// Barrier: scheduler_start() sleeps on this word until every thread has
+// finished its setup (pin_to_core, send_buffer_init) and entered its main
+// loop (#3969).  This ensures that by the time scheduler_start() returns, all
+// scheduler threads are actively polling from_queues, which removes the
+// "thread created but not yet scheduled" race that causes tests to time out
+// before any messages are processed.
 static atomic_int g_threads_ready = 0;
 
 // Scheduler lifecycle: 0 = not initialized, 1 = scheduler_init() running,
@@ -488,7 +488,8 @@ static inline void aether_park_deadline(struct timespec* ts, int ms) {
 // average and 20.8 us at the 90th percentile, against 4.5 and 9.1 us now; a
 // lone wake costs about 2 us either way, the kernel's own.
 //
-// A core's `parked` sleeps this way (the park below).
+// Two words sleep this way: a core's `parked` (the park below) and the
+// count of cores that have started (scheduler_start, #3969).
 // ---------------------------------------------------------------------------
 
 #if defined(__linux__) && defined(SYS_futex)
@@ -3194,10 +3195,14 @@ void* AETHER_HOT scheduler_thread(void* arg) {
     }
 
     // Signal scheduler_start() that this thread is fully initialised and
-    // ready to drain from_queues.  scheduler_start() spins on g_threads_ready
-    // until it equals num_cores, so callers are guaranteed that every thread
-    // is in the polling loop before scheduler_start() returns.
-    atomic_fetch_add_explicit(&g_threads_ready, 1, memory_order_release);
+    // ready to drain from_queues.  scheduler_start() sleeps on
+    // g_threads_ready until it equals num_cores, so callers are guaranteed
+    // that every thread is in the polling loop before scheduler_start()
+    // returns. The last thread wakes it (#3969): an earlier one's count
+    // changes the word, which ends a sleep that has not started yet, and a
+    // sleep under way waits for the last.
+    if (atomic_fetch_add_explicit(&g_threads_ready, 1, memory_order_release) + 1 >= num_cores)
+        word_wake(&g_threads_ready, 1);
 
     // A core starts as one whose spin has ended: it parks until it is given
     // work, and spins only once it has had some (#3931). The spin is there
@@ -3894,8 +3899,8 @@ void scheduler_init(int cores) {
         schedulers[i].ready_in.cap = schedulers[i].ready_in.list ? READY_INITIAL : 0;
     }
     actor_park_init_once();
-    // The calls a parked core sleeps on (#3968), found before any thread
-    // sleeps on them.
+    // The calls a parked core and the start sleep on (#3968), found
+    // before any thread sleeps on them.
     word_wait_init();
     atomic_store_explicit(&g_sched_state, 2, memory_order_release);
 }
@@ -3945,8 +3950,16 @@ void scheduler_start(void) {
     // messages sit unprocessed until the thread finally gets scheduled, which
     // can be hundreds of milliseconds later under OS thread-scheduling pressure
     // (commonly observed in test suites that create/join many threads).
-    while (atomic_load_explicit(&g_threads_ready, memory_order_acquire) < num_cores) {
-        AETHER_PAUSE();
+    //
+    // Asleep, not spinning (#3969): the spin held a CPU that a thread still
+    // starting could have run on, which matters on a machine with few CPUs
+    // or a loaded one. The last thread wakes this one (once every core is
+    // ready), and a sleep woken early only reads the count again. On an
+    // idle i7-13700K the threads were all ready 0.15 to 0.2 ms after the
+    // start with 4 cores and 0.4 to 0.9 ms with 16, spinning or asleep.
+    int ready;
+    while ((ready = atomic_load_explicit(&g_threads_ready, memory_order_acquire)) < num_cores) {
+        word_wait(&g_threads_ready, ready, PARK_MS_MAX);
     }
 }
 
