@@ -87,12 +87,20 @@ jobs:
       with:
         version: 0.16.0
 
-    # Rust is on the runner image; Pony comes from ponyup, its installer,
-    # both pinned (a moving `latest-release` script piped to sh would run
-    # whatever that branch holds that day). ponyup takes the channel and the
-    # version as two words: `release-0.77.0` reads as a channel of that name,
-    # and the package "ponyc-release-0.77.0-latest-..." is not found.
+    # Rust is on the runner image; Pony comes from ponyup. The installer
+    # script and the ponyc version are pinned (a moving `latest-release`
+    # script piped to sh would run whatever that branch holds that day); the
+    # script itself installs the newest ponyup and takes no version. ponyup
+    # takes the channel and the version as two words: `release-0.77.0` reads
+    # as a channel of that name, and the package
+    # "ponyc-release-0.77.0-latest-..." is not found.
+    # Since ponyup 0.17.0 the lookup goes through the GitHub API, anonymous
+    # unless GITHUB_TOKEN is set: 60 requests an hour per IP, shared with
+    # every job on the runner's address, and a 403 when they are used up.
+    # The job's token (contents: read) has the repository's allowance.
     - name: Install Pony
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
       run: |
         curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/ponylang/ponyup/0.16.3/ponyup-init.sh | sh
         echo "$HOME/.local/share/ponyup/bin" >> "$GITHUB_PATH"
