@@ -480,12 +480,11 @@ typedef struct {
     AdaptiveBatchState batch_state;   // Adaptive batching (small, embedded)
 
     // Idle park (#1517). A core with no work and nothing registered with the
-    // poller sleeps here instead of spinning. The sleeper sets `parked` and
-    // then re-checks its queues, so a producer that reads parked==0 has
-    // already made its message visible to that check. The wait is timed as
-    // well, so a path that never signals costs latency, never a hang.
-    pthread_mutex_t park_mutex;
-    pthread_cond_t  park_cond;
+    // poller sleeps on this word instead of spinning (#3968). The sleeper
+    // sets `parked` and then re-checks its queues, so a producer that reads
+    // parked==0 has already made its message visible to that check; one that
+    // reads 1 takes it back to 0 and wakes the sleeper. The wait is timed as
+    // well, so a path that never wakes it costs latency, never a hang.
     atomic_int      parked;
     // 1 once a message went into one of this core's queues since the core
     // last drained them (#3541): its loops that step an actor many times

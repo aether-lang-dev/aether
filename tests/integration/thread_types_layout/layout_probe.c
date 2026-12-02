@@ -49,8 +49,6 @@ int main(void) {
     AT(Scheduler, actor_table);
     AT(Scheduler, foreign_lock);
     AT(Scheduler, running);
-    AT(Scheduler, park_mutex);
-    AT(Scheduler, park_cond);
     AT(Scheduler, parked);
     AT(Scheduler, control_pending);
     AT(Scheduler, io_registered_count);

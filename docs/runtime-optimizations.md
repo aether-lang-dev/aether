@@ -186,8 +186,14 @@ A core with nothing to do:
    reading no clock: the next message of a round trip or a stream usually
    arrives inside them.
 2. **Keeps spinning until `AETHER_IDLE_SPIN_NS` (2 ms)** of idle time.
-3. **Parks** on its condition variable, from 1 ms doubling to 32 ms, until a
-   sender wakes it.
+3. **Parks**, from 1 ms doubling to 32 ms, until a sender wakes it. It
+   sleeps on a word of its own (`parked`) with the platform's call for that
+   (#3968): `futex` on Linux, `WaitOnAddress` on Windows, `__ulock_wait` on
+   macOS, a condition variable elsewhere. The first sender that finds it
+   parked takes the word back to 0 and wakes it; the rest of a burst read 0
+   and wake no one. The condition variable it slept on cost a waking sender
+   a lock, the signal and an unlock, while the woken core went back to sleep
+   on the lock the sender still held.
 
 Through the whole spin it yields the processor (`sched_yield`,
 `SwitchToThread`) every `AETHER_IDLE_YIELD_PASSES` (16) passes, from the

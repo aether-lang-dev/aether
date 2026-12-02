@@ -465,19 +465,157 @@ static inline void aether_park_deadline(struct timespec* ts, int ms) {
     ts->tv_nsec = (long)(nsec % 1000000000LL);
 }
 
+// ---------------------------------------------------------------------------
+// Sleeping on a word (#3968)
+//
+// A thread with nothing to do sleeps until another thread changes a 32-bit
+// word it names, by the platform's own call for that: futex on Linux,
+// WaitOnAddress on Windows, __ulock_wait on macOS (what libc++'s
+// atomic::wait uses there); elsewhere one condition variable stands in for
+// all of them. word_wait() returns at once when the word no longer holds
+// `seen`, the value its caller read, so a change made between the caller's
+// last look and its call is never slept through. It may also return early
+// for no reason, and every caller looks again when it does. It is timed, as
+// every park in this file is: a wake that never came costs latency, never a
+// hang.
+//
+// The waker changes the word and then calls word_wake(), a single call that
+// reaches the kernel only when a thread sleeps on the word (Windows looks in
+// user space first). The condition variable the cores parked on cost the
+// thread that woke one a lock, the signal and an unlock, while the woken
+// thread went straight to sleep again on the lock the signaller still held
+// (#3968): on 4 CPUs of an i7-13700K under Windows, 7.7 us a wake on
+// average and 20.8 us at the 90th percentile, against 4.5 and 9.1 us now; a
+// lone wake costs about 2 us either way, the kernel's own.
+//
+// A core's `parked` sleeps this way (the park below).
+// ---------------------------------------------------------------------------
+
+#if defined(__linux__) && defined(SYS_futex)
+// The commands of <linux/futex.h>, by value: FUTEX_WAIT and FUTEX_WAKE with
+// FUTEX_PRIVATE_FLAG, as the words are this process's own.
+#define AETHER_FUTEX_WAIT_PRIVATE 128
+#define AETHER_FUTEX_WAKE_PRIVATE 129
+
+static void word_wait(atomic_int* word, int seen, int ms) {
+    struct timespec rel;   // FUTEX_WAIT's timeout is relative
+    rel.tv_sec = ms / 1000;
+    rel.tv_nsec = (long)(ms % 1000) * 1000000L;
+    syscall(SYS_futex, (int*)word, AETHER_FUTEX_WAIT_PRIVATE, seen, &rel, NULL, 0);
+}
+
+static void word_wake(atomic_int* word, int all) {
+    syscall(SYS_futex, (int*)word, AETHER_FUTEX_WAKE_PRIVATE, all ? INT_MAX : 1, NULL, NULL, 0);
+}
+
+static void word_wait_init(void) {}
+
+#elif defined(_WIN32)
+// Looked up once, by scheduler_init before any thread that sleeps exists,
+// from KernelBase, where Windows 8 and later have them: linked by name, they
+// would put Synchronization.lib on every program's link line. Without them
+// (Windows 7) a wait is a 1 ms sleep and a wake does nothing, which keeps
+// every caller correct, as each looks again.
+typedef BOOL (WINAPI *aether_wait_on_address_fn)(volatile VOID*, PVOID, SIZE_T, DWORD);
+typedef VOID (WINAPI *aether_wake_by_address_fn)(PVOID);
+static aether_wait_on_address_fn g_wait_on_address = NULL;
+static aether_wake_by_address_fn g_wake_by_address_single = NULL;
+static aether_wake_by_address_fn g_wake_by_address_all = NULL;
+
+static void word_wait_init(void) {
+    if (g_wait_on_address) return;
+    HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
+    if (!kb) return;
+    FARPROC wait = GetProcAddress(kb, "WaitOnAddress");
+    FARPROC one = GetProcAddress(kb, "WakeByAddressSingle");
+    FARPROC all = GetProcAddress(kb, "WakeByAddressAll");
+    if (!wait || !one || !all) return;
+    g_wake_by_address_single = (aether_wake_by_address_fn)(void*)one;
+    g_wake_by_address_all = (aether_wake_by_address_fn)(void*)all;
+    g_wait_on_address = (aether_wait_on_address_fn)(void*)wait;
+}
+
+static void word_wait(atomic_int* word, int seen, int ms) {
+    if (g_wait_on_address) g_wait_on_address((volatile VOID*)word, &seen, sizeof(int), (DWORD)ms);
+    else Sleep(1);
+}
+
+static void word_wake(atomic_int* word, int all) {
+    if (!g_wait_on_address) return;
+    if (all) g_wake_by_address_all((PVOID)word);
+    else g_wake_by_address_single((PVOID)word);
+}
+
+#elif defined(__APPLE__)
+// <sys/ulock.h>'s calls and flags, which libc++ declares the same way.
+extern int __ulock_wait(uint32_t operation, void* addr, uint64_t value, uint32_t timeout_us);
+extern int __ulock_wake(uint32_t operation, void* addr, uint64_t wake_value);
+#define AETHER_UL_COMPARE_AND_WAIT 1
+#define AETHER_ULF_WAKE_ALL        0x00000100
+#define AETHER_ULF_NO_ERRNO        0x01000000
+
+static void word_wait(atomic_int* word, int seen, int ms) {
+    if (ms <= 0) return;   // a timeout of 0 is no timeout to __ulock_wait
+    __ulock_wait(AETHER_UL_COMPARE_AND_WAIT | AETHER_ULF_NO_ERRNO, (void*)word,
+                 (uint64_t)(uint32_t)seen, (uint32_t)ms * 1000u);
+}
+
+static void word_wake(atomic_int* word, int all) {
+    __ulock_wake(AETHER_UL_COMPARE_AND_WAIT | AETHER_ULF_NO_ERRNO | (all ? AETHER_ULF_WAKE_ALL : 0),
+                 (void*)word, 0);
+}
+
+static void word_wait_init(void) {}
+
+#else
+// One lock and one condition for every word: a wake wakes every sleeper,
+// and each looks at its own word again. The word is read under the lock,
+// and a waker that changed it takes the lock before it broadcasts, so a
+// sleeper either reads the new value or is in its wait when the broadcast
+// comes.
+static pthread_mutex_t g_word_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_word_cond = PTHREAD_COND_INITIALIZER;
+
+static void word_wait(atomic_int* word, int seen, int ms) {
+    pthread_mutex_lock(&g_word_mutex);
+    if (atomic_load_explicit(word, memory_order_relaxed) == seen) {
+        struct timespec deadline;
+        aether_park_deadline(&deadline, ms);
+        pthread_cond_timedwait(&g_word_cond, &g_word_mutex, &deadline);
+    }
+    pthread_mutex_unlock(&g_word_mutex);
+}
+
+static void word_wake(atomic_int* word, int all) {
+    (void)word;
+    (void)all;
+    pthread_mutex_lock(&g_word_mutex);
+    pthread_cond_broadcast(&g_word_cond);
+    pthread_mutex_unlock(&g_word_mutex);
+}
+
+static void word_wait_init(void) {}
+#endif
+
 // Tell `target` it has work (#1517); every enqueue onto another core's queues
-// calls it. The mutex is touched only when someone is actually asleep.
+// calls it, and so does scheduler_stop().
 //
 // The sleeper stores `parked` and then looks at its queues; the caller has
 // stored its message and then loads `parked`. Each is a store followed by a
 // load of the other side's location, which a CPU may reorder (x86 does, from
 // its store buffer): with only release and acquire, both sides could read the
-// old value, the caller skip the signal and the core sleep on the message
-// until its timed wait ran out (#3087), up to PARK_MS_MAX, and on Windows,
-// whose timed waits end on its 15.6 ms timer tick, at least that. With a
+// old value, the caller skip the wake and the core sleep on the message until
+// its timed wait ran out (#3087), up to PARK_MS_MAX, and on Windows, whose
+// timed waits end on its 15.6 ms timer tick, at least that. With a
 // sequentially consistent fence on each side, here and in the park, at least
 // one sees the other's store, as the actor-thread park below does with
 // thread_parked.
+//
+// The caller that finds the core parked takes `parked` back to 0 and wakes
+// it (#3968); the core sleeps on that word only while it still holds 1, so a
+// wake that comes before the core's call to sleep ends the sleep before it
+// starts. Every other sender of a burst then reads 0 and wakes no one: the
+// burst pays one wake, whoever sends it.
 static inline void sched_wake(Scheduler* target) {
     atomic_thread_fence(memory_order_seq_cst);
     // The hint the target's stepping loops read to yield to its queues
@@ -487,11 +625,9 @@ static inline void sched_wake(Scheduler* target) {
     // target's line is not written on every send.
     if (!atomic_load_explicit(&target->inbound, memory_order_relaxed))
         atomic_store_explicit(&target->inbound, 1, memory_order_relaxed);
-    if (atomic_load_explicit(&target->parked, memory_order_relaxed)) {
-        pthread_mutex_lock(&target->park_mutex);
-        pthread_cond_signal(&target->park_cond);
-        pthread_mutex_unlock(&target->park_mutex);
-    }
+    if (atomic_load_explicit(&target->parked, memory_order_relaxed) &&
+        atomic_exchange_explicit(&target->parked, 0, memory_order_relaxed))
+        word_wake(&target->parked, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -542,10 +678,10 @@ static inline void move_end(ActorBase* actor) {
 // one actor; the others look at their inboxes and sleep again. The wait is
 // timed as well, so a wake that is missed costs latency, never a hang.
 //
-// The conditions are made once per process and never again. A core's own
-// park_mutex lives for one lifecycle (made by scheduler_init(), destroyed
-// with the core tables once its thread was joined); an actor thread is not
-// joined by the scheduler and may still be leaving the park when the next
+// The conditions are made once per process and never again, unlike what
+// lives for one lifecycle (made by scheduler_init(), destroyed with the core
+// tables once its thread was joined): an actor thread is not joined by the
+// scheduler and may still be leaving the park when the next
 // scheduler_init() runs.
 // ---------------------------------------------------------------------------
 
@@ -3529,7 +3665,7 @@ void* AETHER_HOT scheduler_thread(void* arg) {
                 // for its timeout and that is the sleep. With none registered
                 // it returns immediately, which is what used to turn this
                 // branch into an unbounded spin (#1517): a program with no I/O
-                // pegged every core forever. Park on the condvar instead.
+                // pegged every core forever. Park on `parked` instead (#3968).
                 // No longer than until the next receive timeout is due (#3540).
                 int io_events = scheduler_io_poll(sched, timers_park_ms(sched, park_ms));
                 if (io_events > 0) {
@@ -3539,11 +3675,10 @@ void* AETHER_HOT scheduler_thread(void* arg) {
                     // The poll above already blocked for park_ms.
                     if (park_ms < PARK_MS_MAX) park_ms *= 2;
                 } else {
-                    pthread_mutex_lock(&sched->park_mutex);
                     atomic_store_explicit(&sched->parked, 1, memory_order_relaxed);
                     // Publish `parked` BEFORE the last look at the queues,
                     // with the fence that pairs with sched_wake's: a producer
-                    // either sees parked==1 and signals, or its enqueue is
+                    // either sees parked==1 and wakes it, or its enqueue is
                     // seen here. Neither order sleeps on pending work.
                     atomic_thread_fence(memory_order_seq_cst);
                     // Its ready list too (#3540): another thread pushes into
@@ -3554,13 +3689,11 @@ void* AETHER_HOT scheduler_thread(void* arg) {
                     if (atomic_load_explicit(&sched->running, memory_order_acquire) &&
                         !has_pending_cross_core(sched) && sleep_ms > 0 && sched->ready_count == 0 &&
                         atomic_load_explicit(&sched->ready_in.count, memory_order_relaxed) == 0) {
-                        struct timespec deadline;
-                        aether_park_deadline(&deadline, sleep_ms);
-                        pthread_cond_timedwait(&sched->park_cond,
-                                               &sched->park_mutex, &deadline);
+                        // Until a waker takes `parked` back to 0, which ends
+                        // the sleep before it starts if it came first.
+                        word_wait(&sched->parked, 1, sleep_ms);
                     }
                     atomic_store_explicit(&sched->parked, 0, memory_order_release);
-                    pthread_mutex_unlock(&sched->park_mutex);
                     if (park_ms < PARK_MS_MAX) park_ms *= 2;
                 }
             }
@@ -3720,9 +3853,7 @@ void scheduler_init(int cores) {
         schedulers[i].io_map_capacity = schedulers[i].io_map ? AETHER_IO_MAX_FDS : 0;
         schedulers[i].io_registered_count = 0;
 
-        // This lifecycle's; scheduler_free_core_tables() destroys them.
-        pthread_mutex_init(&schedulers[i].park_mutex, NULL);
-        pthread_cond_init(&schedulers[i].park_cond, NULL);
+        // This lifecycle's; scheduler_free_core_tables() destroys it.
         pthread_mutex_init(&schedulers[i].foreign_lock, NULL);
         atomic_store_explicit(&schedulers[i].parked, 0, memory_order_relaxed);
         atomic_store_explicit(&schedulers[i].asking, 0, memory_order_relaxed);
@@ -3763,6 +3894,9 @@ void scheduler_init(int cores) {
         schedulers[i].ready_in.cap = schedulers[i].ready_in.list ? READY_INITIAL : 0;
     }
     actor_park_init_once();
+    // The calls a parked core sleeps on (#3968), found before any thread
+    // sleeps on them.
+    word_wait_init();
     atomic_store_explicit(&g_sched_state, 2, memory_order_release);
 }
 
@@ -3832,13 +3966,13 @@ void scheduler_stop(void) {
         atomic_store_explicit(&schedulers[i].running, 0, memory_order_release);
     }
 
-    // And wake anyone parked on the condvar, or shutdown waits out their
-    // timeout for no reason (#1517). The actor threads of each core too
-    // (#2592): they leave their loop once their core has stopped.
+    // And wake any core that is parked, or shutdown waits out its timeout
+    // for no reason (#1517): its park reads `running` after publishing
+    // `parked`, with the fence sched_wake pairs with. The actor threads of
+    // each core too (#2592): they leave their loop once their core has
+    // stopped.
     for (int i = 0; i < num_cores; i++) {
-        pthread_mutex_lock(&schedulers[i].park_mutex);
-        pthread_cond_broadcast(&schedulers[i].park_cond);
-        pthread_mutex_unlock(&schedulers[i].park_mutex);
+        sched_wake(&schedulers[i]);
         actor_park_broadcast(i);
     }
 }
@@ -4194,15 +4328,13 @@ static void scheduler_free_core_tables(void) {
         // Clean up thread resources
         schedulers[i].thread = 0;
 
-        // The core's park and foreign-send locks live for one lifecycle:
-        // scheduler_init() makes them and they end here, with the core's
-        // thread joined. On Windows a critical section that has once been
-        // contended holds a heap block (its 48-byte debug record) until
-        // DeleteCriticalSection, so making them again without this lost a
-        // block for each lock contended in the lifecycle: a wake that met
-        // the core at its park, two threads off the cores sending at once.
-        pthread_mutex_destroy(&schedulers[i].park_mutex);
-        pthread_cond_destroy(&schedulers[i].park_cond);
+        // The core's foreign-send lock lives for one lifecycle:
+        // scheduler_init() makes it and it ends here, with the core's thread
+        // joined. On Windows a critical section that has once been contended
+        // holds a heap block (its 48-byte debug record) until
+        // DeleteCriticalSection, so making it again without this lost a
+        // block for each lifecycle in which two threads off the cores sent
+        // at once.
         pthread_mutex_destroy(&schedulers[i].foreign_lock);
         // Finalize requests left at the stop: the actors end with the tables.
         free(schedulers[i].control);
