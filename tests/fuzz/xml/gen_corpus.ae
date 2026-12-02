@@ -123,5 +123,10 @@ main() {
         "3c6120783d22300a792220286c696e6520200a0d3d22093c792220286c696e6520200a0d3d22093c636f")
     hex_seed(dir, "crash_empty_cdata",
         "3c613e3c215b43444154415b5d5d3e3c2f613e")
+    // xml_pretty looked for a comment's, a PI's and a CDATA section's end
+    // with strstr, past the end of a document that ends in one.
+    seed(dir, "crash_pretty_tail_comment",
+        "<!-- head --><?pi d!ta?><a><!-- in -->t<?x( y?></a><!-- tail -->")
+    seed(dir, "crash_pretty_tail_pi", "<a/><?pi tail?>")
     seed(dir, "name_quote_amp", "<a><b\"c/><d&e/></a>")
 }
