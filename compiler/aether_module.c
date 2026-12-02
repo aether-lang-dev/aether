@@ -1491,6 +1491,12 @@ static int env_flag(const char* name) {
 static ASTNode* module_load_artifact(const char* file_path, const char* source,
                                      size_t source_len) {
     if (env_flag("AETHER_NO_AEA")) return NULL;
+    /* An artifact holds the AST, not the `#line` directives that map the
+     * source's lines (docs/line-directive.md): lexing is what records them.
+     * A source with one is parsed. */
+    if (source && (strncmp(source, "#line", 5) == 0 || strstr(source, "\n#line") ||
+                   strstr(source, " #line") || strstr(source, "\t#line")))
+        return NULL;
     char* source_rel = NULL;
     char* artifact = aea_artifact_path_for(file_path, &source_rel);
     if (!artifact) return NULL;
@@ -1542,7 +1548,7 @@ static ASTNode* module_parse_source(const char* file_path, char* source) {
     aether_error_set_source(file_path, source);
 
     int token_count = 0;
-    Token** tokens = lexer_tokenize(source, &token_count);
+    Token** tokens = lexer_tokenize_file(source, &token_count);
     if (!tokens) {
         aether_error_set_source(saved_err_filename, saved_err_source);
         lexer_restore(&saved);

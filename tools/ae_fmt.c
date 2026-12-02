@@ -38,7 +38,7 @@ static void buf_puts(Buf* b, const char* s){ buf_putn(b,s,strlen(s)); }
 static void buf_spaces(Buf* b, int n){ for(int i=0;i<n && buf_reserve(b,1);i++){ b->data[b->len++]=' '; b->data[b->len]=0; } }
 
 // ------------------------------------------------------------------- lexemes
-typedef enum { LX_TOKEN, LX_LINE_COMMENT, LX_BLOCK_COMMENT } LxKind;
+typedef enum { LX_TOKEN, LX_LINE_COMMENT, LX_BLOCK_COMMENT, LX_DIRECTIVE } LxKind;
 typedef struct {
     LxKind kind;
     char* text;         // exact source slice, NUL-terminated (owned)
@@ -150,6 +150,15 @@ static Lexeme* scan(const char* s, size_t* out_n, const char** err){
         Lexeme lx; lx.nl_before=pending_nl; lx.space_before=pending_sp;
         pending_nl=0; pending_sp=0;
 
+        /* A `#line` directive (docs/line-directive.md), alone on its line:
+         * kept verbatim and written at column 0, where a generator put it. */
+        if (c=='#' && strncmp(s+i,"#line",5)==0 && (v.n==0 || lx.nl_before>0)){
+            size_t st=i; while(s[i] && s[i]!='\n') i++;
+            size_t e=i; while(e>st && (s[e-1]==' '||s[e-1]=='\t'||s[e-1]=='\r')) e--;
+            lx.kind=LX_DIRECTIVE; lx.text=slice(s,st,e);
+            if(!lx.text||!lxvec_push(&v,lx)){ if(err)*err="out of memory"; lxvec_free(&v); return NULL; }
+            continue;
+        }
         if (c=='/' && s[i+1]=='/'){
             size_t st=i; while(s[i] && s[i]!='\n') i++;
             size_t e=i; while(e>st && (s[e-1]==' '||s[e-1]=='\t'||s[e-1]=='\r')) e--;
@@ -407,6 +416,12 @@ static char* layout(Lexeme* lex, size_t n){
     for (size_t k=0;k<n;k++){
         Lexeme* L=&lex[k];
         int first=(k==0);
+        if (L->kind==LX_DIRECTIVE){
+            if (!first) for (int q=0;q<(L->nl_before>=2?2:1);q++) buf_putc(&out,'\n');
+            buf_puts(&out, L->text);
+            line_started=0; after_inline_comment=0;
+            continue;
+        }
         int is_closer = (L->kind==LX_TOKEN) &&
                         (eq(L->text,"}")||eq(L->text,")")||eq(L->text,"]"));
 

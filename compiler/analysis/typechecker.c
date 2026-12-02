@@ -1001,6 +1001,20 @@ static const char* hidden_name_as_written(const char* name) {
     return name;
 }
 
+/* A bare name a selective import bound, for a hide / seal diagnostic, with
+ * the module it came from: `'system' of module 'std.os'` for
+ * `import std.os (system)`, and `'sh' of module 'std.os'` under an alias,
+ * whose name says nothing of where it came from. Any other name as it is. */
+static const char* hidden_bare_name_with_module(const char* name) {
+    if (!name || strchr(name, '.')) return name ? name : "?";
+    const char* q = find_import_alias(name);
+    const char* qdot = q ? strrchr(q, '.') : NULL;
+    if (!qdot || !global_module_registry) return name;
+    AetherModule* m = module_find_by_namespace(aether_intern_n(q, (size_t)(qdot - q)));
+    if (!m || !m->name) return name;
+    return aether_internf("%s' of module '%s", name, m->name);
+}
+
 void register_namespace(const char* ns) {
     // Check if already registered
     for (int i = 0; i < namespace_count; i++) {
@@ -2446,15 +2460,24 @@ static int param_has_default(ASTNode* param) {
 //               generating, which at the call is the calling
 //               function: the caller-site semantics we want. No
 //               rewrite needed.
-static void rewrite_caller_site_intrinsics(ASTNode* node, int call_line, int call_column) {
+//   A `#line` directive (docs/line-directive.md) maps the line codegen
+//   gives either, by the file the node is in: so both take the call's
+//   file too, and __FILE__ its line, or a default declared in another
+//   region of a generated file mapped the call by the declaration's.
+static void rewrite_caller_site_intrinsics(ASTNode* node, const ASTNode* call) {
     if (!node) return;
     if (node->type == AST_IDENTIFIER && node->value &&
-        strcmp(node->value, "__LINE__") == 0) {
-        node->line = call_line;
-        node->column = call_column;
+        (strcmp(node->value, "__LINE__") == 0 || strcmp(node->value, "__FILE__") == 0)) {
+        node->line = call->line;
+        node->column = call->column;
+        if (call->source_file &&
+            (!node->source_file || strcmp(node->source_file, call->source_file) != 0)) {
+            free(node->source_file);
+            node->source_file = strdup(call->source_file);
+        }
     }
     for (int i = 0; i < node->child_count; i++) {
-        rewrite_caller_site_intrinsics(node->children[i], call_line, call_column);
+        rewrite_caller_site_intrinsics(node->children[i], call);
     }
 }
 
@@ -6922,6 +6945,26 @@ static const char** collect_global_var_names(ASTNode* program, int* count) {
     return names;
 }
 
+/* The module-level `var`s a function merged from a module can store into:
+ * the modules' own, not the program's. In such a function a bare `g` is
+ * its own local even when the program has a `var g`, as codegen has it
+ * (module_global_var_index) and slice_own's is_global does (#3896). */
+static const char** collect_module_var_names(ASTNode* program, int* count) {
+    int n = 0;
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* d = global_var_decl(program->children[i]);
+        if (d && d->origin_module) n++;
+    }
+    const char** names = (const char**)malloc(sizeof(char*) * (size_t)(n > 0 ? n : 1));
+    if (!names) { *count = 0; return NULL; }
+    *count = 0;
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* d = global_var_decl(program->children[i]);
+        if (d && d->origin_module) names[(*count)++] = d->value;
+    }
+    return names;
+}
+
 // --- Unreachable code analysis ---
 
 /* Whether control never goes on past `node`: the missing-return analysis'
@@ -9452,6 +9495,8 @@ static int typecheck_program_checked(ASTNode* program) {
     int global_var_count = 0;
     const char** global_var_names = collect_global_var_names(program, &global_var_count);
     global_set_make(global_var_names, global_var_count);   /* #3835 */
+    int module_var_count = 0;
+    const char** module_var_names = collect_module_var_names(program, &module_var_count);
 
     // Third pass: unused variable + unreachable code analysis. Its
     // diagnostics name the file each definition came from, as the second
@@ -9468,9 +9513,13 @@ static int typecheck_program_checked(ASTNode* program) {
             iso_check_function(child, body);    // #479 Isolated[T] move check
             check_borrowed_param_frees(program, child, body);
             check_param_modes(program, child);
-            check_borrowed_ptr_params(program, child, body, global_var_names, global_var_count);
-            check_closures_ptr_params(program, body, global_var_names, global_var_count);
-            check_strings_into_keep(program, child, body, global_var_names, global_var_count);
+            /* What outlives the call: the program's vars are not a
+             * module function's to store into. */
+            const char** kept_in = child->origin_module ? module_var_names : global_var_names;
+            int kept_count = child->origin_module ? module_var_count : global_var_count;
+            check_borrowed_ptr_params(program, child, body, kept_in, kept_count);
+            check_closures_ptr_params(program, body, kept_in, kept_count);
+            check_strings_into_keep(program, child, body, kept_in, kept_count);
         } else if (child->type == AST_MAIN_FUNCTION && child->child_count > 0) {
             // main() has a BLOCK child containing the actual statements
             ASTNode* main_body = child->children[0];
@@ -9489,6 +9538,7 @@ static int typecheck_program_checked(ASTNode* program) {
 
     global_set_drop();
     free(global_var_names);
+    free(module_var_names);
 
     /* #2684: a function whose result is not void must return on every path.
      * Asked once the program type-checks: whether a `match` covers its type
@@ -23396,7 +23446,7 @@ static int bind_named_arguments(ASTNode* call, Symbol* symbol) {
         }
         if (is_def && param_has_default(params[j])) {
             ASTNode* d = clone_ast_node(params[j]->children[0]);
-            rewrite_caller_site_intrinsics(d, call->line, call->column);
+            rewrite_caller_site_intrinsics(d, call);
             slot[j] = d;
             src[j] = argc + defaults++;
             continue;
@@ -24196,6 +24246,15 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                          "Undefined function '%s'", call->value);
             }
             free(tmp);
+        } else if (call->value && name_blocked_by_hide(table, call->value)) {
+            /* A bare name the scope declined: a selective import's binding
+             * (`import std.os (system)`), a file-level function, an
+             * extern. It exists; the `hide` or `seal except` refused it,
+             * as for a qualified name above and a variable, not that it
+             * is undefined. */
+            error_msg = aether_internf(
+                     "'%s' is hidden in this scope by `hide` or `seal except`",
+                     hidden_bare_name_with_module(call->value));
         } else {
             error_msg = aether_internf(
                      "Undefined function '%s'", call->value ? call->value : "?");
@@ -24373,7 +24432,7 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                                    call->line, call->column);
                         return 0;
                     }
-                    rewrite_caller_site_intrinsics(default_clone, call->line, call->column);
+                    rewrite_caller_site_intrinsics(default_clone, call);
                     add_child(call, default_clone);
                     filled++;
                     param_idx++;
@@ -24466,7 +24525,7 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                 // Phase A2.2: rewrite source-location intrinsics in
                 // the clone so they capture the caller's location
                 // rather than the function definition's. Closes #265.
-                rewrite_caller_site_intrinsics(default_clone, call->line, call->column);
+                rewrite_caller_site_intrinsics(default_clone, call);
                 add_child(call, default_clone);
                 param_idx++;
             }

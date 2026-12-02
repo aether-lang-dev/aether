@@ -80,6 +80,20 @@ void aether_error_full(const char* message, int line, int column,
                        const char* suggestion, const char* context,
                        AetherErrorCode code);
 
+/* `#line N "file"` in Aether source (docs/line-directive.md): a tool that
+ * generates Aether says which file and line the text after the directive
+ * came from. The lexer records each directive against the file it read
+ * (aether_linemap_note: the line after physical line `at` is line
+ * `mapped_line` of `mapped_file`; NULL keeps the file the previous
+ * directive named). Tokens and AST nodes keep their physical lines;
+ * diagnostics and the generated C's `#line` translate them
+ * (aether_linemap_lookup), so a file's text, an excerpt and the files read
+ * (--emit-deps) stay the physical file's. lookup returns 1 and sets
+ * *out_file / *out_line when `line` of `file` is mapped, else 0 and leaves
+ * them alone. */
+void aether_linemap_note(const char* file, int at, const char* mapped_file, int mapped_line);
+int aether_linemap_lookup(const char* file, int line, const char** out_file, int* out_line);
+
 // Terminal color support: disabled by NO_COLOR env var or non-tty stderr
 /* `path` as the user should see it: relative to the directory the command
  * was typed in, when `ae` compiles from a project root it entered

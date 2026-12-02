@@ -1,0 +1,13 @@
+// The program's `ptr` var `g` is named like the module's locals: E0902 took
+// the module's `g = gp as *Box` for a store of a borrowed parameter into the
+// program's var, and refused the module.
+import gk
+
+var g: ptr = null
+
+main() {
+    b = gk.Box { x: 7 }
+    a = gk.read(&b)
+    c = gk.read_in_closure(&b)
+    println("read=${a} closure=${c} g_null=${g == null}")
+}

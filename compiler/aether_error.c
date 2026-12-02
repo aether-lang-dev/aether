@@ -196,6 +196,82 @@ static const char* get_common_suggestion(AetherErrorCode code) {
     }
 }
 
+/* The line maps `#line` directives make, one per file that has any. A
+ * file's entries are kept in order of the physical line they start at; a
+ * file is lexed more than once (an import reached twice), so noting a start
+ * already there replaces it rather than adding a second. */
+typedef struct { int start; const char* file; int line; } LineMapEntry;
+typedef struct { char* file; LineMapEntry* e; int n, cap; } LineMapFile;
+static LineMapFile* linemaps = NULL;
+static int linemap_count = 0, linemap_cap = 0;
+
+static LineMapFile* linemap_for(const char* file, int create) {
+    for (int i = 0; i < linemap_count; i++)
+        if (strcmp(linemaps[i].file, file) == 0) return &linemaps[i];
+    if (!create) return NULL;
+    if (linemap_count == linemap_cap) {
+        int cap = linemap_cap ? linemap_cap * 2 : 4;
+        LineMapFile* grown = (LineMapFile*)realloc(linemaps, (size_t)cap * sizeof *grown);
+        if (!grown) return NULL;
+        linemaps = grown;
+        linemap_cap = cap;
+    }
+    LineMapFile* m = &linemaps[linemap_count];
+    m->file = strdup(file);
+    if (!m->file) return NULL;
+    m->e = NULL;
+    m->n = m->cap = 0;
+    linemap_count++;
+    return m;
+}
+
+void aether_linemap_note(const char* file, int at, const char* mapped_file, int mapped_line) {
+    if (!file) return;
+    LineMapFile* m = linemap_for(file, 1);
+    if (!m) return;
+    int start = at + 1;
+    int i = m->n;
+    while (i > 0 && m->e[i - 1].start > start) i--;
+    /* Without a file, the one the directive before it named, as in C. */
+    if (!mapped_file) {
+        mapped_file = i > 0 ? m->e[i - 1].file : m->file;
+    } else {
+        mapped_file = strdup(mapped_file);
+        if (!mapped_file) return;
+    }
+    if (i > 0 && m->e[i - 1].start == start) {
+        m->e[i - 1].file = mapped_file;
+        m->e[i - 1].line = mapped_line;
+        return;
+    }
+    if (m->n == m->cap) {
+        int cap = m->cap ? m->cap * 2 : 8;
+        LineMapEntry* grown = (LineMapEntry*)realloc(m->e, (size_t)cap * sizeof *grown);
+        if (!grown) return;
+        m->e = grown;
+        m->cap = cap;
+    }
+    memmove(&m->e[i + 1], &m->e[i], (size_t)(m->n - i) * sizeof *m->e);
+    m->e[i].start = start;
+    m->e[i].file = mapped_file;
+    m->e[i].line = mapped_line;
+    m->n++;
+}
+
+int aether_linemap_lookup(const char* file, int line, const char** out_file, int* out_line) {
+    if (!file || line <= 0 || linemap_count == 0) return 0;
+    LineMapFile* m = linemap_for(file, 0);
+    if (!m) return 0;
+    for (int i = m->n - 1; i >= 0; i--) {
+        if (m->e[i].start <= line) {
+            if (out_file) *out_file = m->e[i].file;
+            if (out_line) *out_line = m->e[i].line + (line - m->e[i].start);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void aether_error_init(const char* filename, const char* source) {
     current_filename = filename;
     current_source = source;
@@ -300,6 +376,11 @@ void aether_error_report(AetherError* error) {
     const char* e_file = error->filename ? error->filename : current_filename;
     char* e_owned = NULL;
     const char* e_src = snippet_source_for(e_file, error->source_code, &e_owned);
+    /* A `#line` directive's file and line, for the location and the
+     * excerpt's gutter; the excerpt's text is the file's that was read. */
+    const char* e_shown = e_file;
+    int e_line = error->line;
+    aether_linemap_lookup(e_file, error->line, &e_shown, &e_line);
     
     // Print error header with code
     if (error->code != AETHER_ERR_NONE) {
@@ -321,8 +402,8 @@ void aether_error_report(AetherError* error) {
         fprintf(stderr, "  %s-->%s %s:%d:%d\n",
                 AETHER_COLOR_BLUE,
                 AETHER_COLOR_RESET,
-                aether_display_path(e_file, shown, sizeof shown),
-                error->line,
+                aether_display_path(e_shown, shown, sizeof shown),
+                e_line,
                 error->column);
     }
     
@@ -333,7 +414,7 @@ void aether_error_report(AetherError* error) {
         
         if (line) {
             // Line number width
-            int line_num_width = snprintf(NULL, 0, "%d", error->line);
+            int line_num_width = snprintf(NULL, 0, "%d", e_line);
             
             /* A long line is windowed around the caret rather than echoed
              * whole. Generated or minified source reaches thousands of columns,
@@ -359,7 +440,7 @@ void aether_error_report(AetherError* error) {
             // Print line with line number
             fprintf(stderr, "%s%*d |%s ", 
                     AETHER_COLOR_BLUE,
-                    line_num_width, error->line,
+                    line_num_width, e_line,
                     AETHER_COLOR_RESET);
             if (elided_left) fprintf(stderr, "...");
             fwrite(line + win_start, 1, (size_t)win_len, stderr);
@@ -413,6 +494,9 @@ void aether_warning_report(AetherError* warning) {
     const char* w_file = warning->filename ? warning->filename : current_filename;
     char* w_owned = NULL;
     const char* w_src = snippet_source_for(w_file, warning->source_code, &w_owned);
+    const char* w_shown = w_file;
+    int w_line = warning->line;
+    aether_linemap_lookup(w_file, warning->line, &w_shown, &w_line);
     
     // Print warning header (yellow instead of red)
     if (warning->code >= 1000) {
@@ -434,8 +518,8 @@ void aether_warning_report(AetherError* warning) {
         fprintf(stderr, "  %s-->%s %s:%d:%d\n",
                 AETHER_COLOR_BLUE,
                 AETHER_COLOR_RESET,
-                aether_display_path(w_file, shown, sizeof shown),
-                warning->line,
+                aether_display_path(w_shown, shown, sizeof shown),
+                w_line,
                 warning->column);
     }
     
@@ -445,11 +529,11 @@ void aether_warning_report(AetherError* warning) {
         const char* line = get_line(w_src, warning->line, &line_length);
         
         if (line) {
-            int line_num_width = snprintf(NULL, 0, "%d", warning->line);
+            int line_num_width = snprintf(NULL, 0, "%d", w_line);
             
             fprintf(stderr, "%s%*d |%s ",
                     AETHER_COLOR_BLUE,
-                    line_num_width, warning->line,
+                    line_num_width, w_line,
                     AETHER_COLOR_RESET);
             fwrite(line, 1, line_length, stderr);
             fprintf(stderr, "\n");
