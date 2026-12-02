@@ -1,0 +1,12 @@
+// A module that stores a borrowed `ptr` parameter in its own module-level
+// `var`: that outlives the call, and stays E0902 (see the driving test).
+exports(Box, hold)
+
+struct Box { x: int }
+
+var g: ptr = null
+
+hold(gp: ptr) -> int {
+    g = gp
+    return 1
+}

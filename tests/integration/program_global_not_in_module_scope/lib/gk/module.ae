@@ -1,0 +1,21 @@
+// A module whose `ptr` locals share a name with the importing program's
+// top-level `ptr` var `g` (see the driving test). Storing a borrowed `ptr`
+// parameter in a local keeps nothing past the call (E0902 does not apply).
+exports(Box, read, read_in_closure)
+
+struct Box { x: int }
+
+// `g` is this function's local.
+read(gp: ptr) -> int {
+    g = gp as *Box
+    return g.x
+}
+
+// `g` is a closure's own local.
+read_in_closure(gp: ptr) -> int {
+    f = || {
+        g = gp as *Box
+        return g.x
+    }
+    return f()
+}

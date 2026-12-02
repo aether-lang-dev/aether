@@ -6937,6 +6937,26 @@ static const char** collect_global_var_names(ASTNode* program, int* count) {
     return names;
 }
 
+/* The module-level `var`s a function merged from a module can store into:
+ * the modules' own, not the program's. In such a function a bare `g` is
+ * its own local even when the program has a `var g`, as codegen has it
+ * (module_global_var_index) and slice_own's is_global does (#3896). */
+static const char** collect_module_var_names(ASTNode* program, int* count) {
+    int n = 0;
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* d = global_var_decl(program->children[i]);
+        if (d && d->origin_module) n++;
+    }
+    const char** names = (const char**)malloc(sizeof(char*) * (size_t)(n > 0 ? n : 1));
+    if (!names) { *count = 0; return NULL; }
+    *count = 0;
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* d = global_var_decl(program->children[i]);
+        if (d && d->origin_module) names[(*count)++] = d->value;
+    }
+    return names;
+}
+
 // --- Unreachable code analysis ---
 
 /* Whether control never goes on past `node`: the missing-return analysis'
@@ -9411,6 +9431,8 @@ static int typecheck_program_checked(ASTNode* program) {
     int global_var_count = 0;
     const char** global_var_names = collect_global_var_names(program, &global_var_count);
     global_set_make(global_var_names, global_var_count);   /* #3835 */
+    int module_var_count = 0;
+    const char** module_var_names = collect_module_var_names(program, &module_var_count);
 
     // Third pass: unused variable + unreachable code analysis. Its
     // diagnostics name the file each definition came from, as the second
@@ -9427,9 +9449,13 @@ static int typecheck_program_checked(ASTNode* program) {
             iso_check_function(child, body);    // #479 Isolated[T] move check
             check_borrowed_param_frees(program, child, body);
             check_param_modes(program, child);
-            check_borrowed_ptr_params(program, child, body, global_var_names, global_var_count);
-            check_closures_ptr_params(program, body, global_var_names, global_var_count);
-            check_strings_into_keep(program, child, body, global_var_names, global_var_count);
+            /* What outlives the call: the program's vars are not a
+             * module function's to store into. */
+            const char** kept_in = child->origin_module ? module_var_names : global_var_names;
+            int kept_count = child->origin_module ? module_var_count : global_var_count;
+            check_borrowed_ptr_params(program, child, body, kept_in, kept_count);
+            check_closures_ptr_params(program, body, kept_in, kept_count);
+            check_strings_into_keep(program, child, body, kept_in, kept_count);
         } else if (child->type == AST_MAIN_FUNCTION && child->child_count > 0) {
             // main() has a BLOCK child containing the actual statements
             ASTNode* main_body = child->children[0];
@@ -9448,6 +9474,7 @@ static int typecheck_program_checked(ASTNode* program) {
 
     global_set_drop();
     free(global_var_names);
+    free(module_var_names);
 
     /* #2684: a function whose result is not void must return on every path.
      * Asked once the program type-checks: whether a `match` covers its type
