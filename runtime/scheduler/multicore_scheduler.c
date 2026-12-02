@@ -426,6 +426,16 @@ static atomic_int g_overflow_total = 0;
 #ifndef AETHER_IDLE_YIELD_PASSES
 #define AETHER_IDLE_YIELD_PASSES 16
 #endif
+// A thread that no core owns (the main thread, a foreign C thread) waiting
+// for room in a core's full channel yields the processor once every this
+// many looks (#3931). The core that makes the room may be waiting for this
+// very CPU: where threads outnumber CPUs the main thread shares one with a
+// core, and a channel fills exactly when its core is not running. It
+// yielded every 1000 looks, about 30 us of PAUSE, so the core it shared a
+// CPU with got it back about once per channel's worth of messages.
+#ifndef AETHER_FULL_YIELD_LOOKS
+#define AETHER_FULL_YIELD_LOOKS 16
+#endif
 
 // A core's park waits this long instead, when a test sets it (0: the
 // PARK_MS_MIN..PARK_MS_MAX steps above). Set to a minute, a wake that never
@@ -4858,7 +4868,7 @@ static void send_through_core(ActorBase* actor, Message msg, int from_core) {
         pthread_mutex_lock(&schedulers[target_core].foreign_lock);
         int retries = 0;
         while (!queue_enqueue(&schedulers[target_core].from_queues[MAX_CORES], actor, msg)) {
-            if (++retries % 1000 == 0) aether_sched_yield();
+            if (++retries % AETHER_FULL_YIELD_LOOKS == 0) aether_sched_yield();
             AETHER_PAUSE();
         }
         pthread_mutex_unlock(&schedulers[target_core].foreign_lock);
@@ -5111,7 +5121,7 @@ static void enqueue_foreign_batch(int c, void** actors, Message* msgs, int cnt) 
                                           actors + done, msgs + done, cnt - done);
             done += got;
             if (got > 0) continue;
-            if (++retries % 1000 == 0) aether_sched_yield();
+            if (++retries % AETHER_FULL_YIELD_LOOKS == 0) aether_sched_yield();
             AETHER_PAUSE();
         }
     }

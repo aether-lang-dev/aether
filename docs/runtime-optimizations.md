@@ -200,6 +200,11 @@ waited through every gap shorter than those, and a fan-out's gaps are: a
 fork-join's cores are given a batch about every 20 us by the main thread. With
 nothing else to run, the yield returns at once.
 
+A thread no core owns (the main thread, a foreign C thread) that finds a
+core's channel full yields every `AETHER_FULL_YIELD_LOOKS` (16) looks at it
+(#3931): a channel fills when its core is not running, and where threads
+outnumber CPUs that core may be waiting for this thread's CPU.
+
 Work stealing is tried while idle, between those steps.
 
 ### Cache Line Alignment
