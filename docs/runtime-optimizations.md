@@ -178,24 +178,24 @@ dispatch loops*, for the recognised shape.
 
 ### Progressive Backoff Strategy
 
-**Implementation:** `runtime/scheduler/multicore_scheduler.c`
+**Implementation:** `runtime/scheduler/multicore_scheduler.c` (`scheduler_thread`)
 
-Three-phase idle strategy:
+A core with nothing to do:
 
-1. **Tight spin with PAUSE/YIELD:** Low latency, used for the first 10,000 idle iterations
-2. **Work stealing:** After 5,000 idle cycles, scan for busy cores and steal actors
-3. **OS yield:** After 10,000 idle iterations, call `sched_yield()` and partially reset the counter
+1. **Spins with PAUSE/YIELD** for `AETHER_IDLE_SPIN_PASSES` (1024) passes,
+   reading no clock: the next message of a round trip or a stream usually
+   arrives inside them.
+2. **Keeps spinning until `AETHER_IDLE_SPIN_NS` (2 ms)** of idle time, and
+   yields the processor (`sched_yield`, `SwitchToThread`) every 64 passes of
+   it (#3931). A program has a core per CPU and its main thread besides, so
+   another thread with work (the main thread sending a fan-out, or a core
+   whose queue it waits to fill) is often waiting for this very CPU; without
+   the yield it waited out the whole spin, and a fork-join on 4 CPUs ran
+   about 20 times slower. With nothing else to run, the yield returns at once.
+3. **Parks** on its condition variable, from 1 ms doubling to 32 ms, until a
+   sender wakes it.
 
-```c
-if (idle_count < 10000) {
-    #if defined(__x86_64__) || defined(_M_X64)
-    __asm__ __volatile__("pause" ::: "memory");
-    #endif
-} else {
-    sched_yield();
-    idle_count = 5000;  // Partial reset to stay responsive
-}
-```
+Work stealing is tried while idle, between those steps.
 
 ### Cache Line Alignment
 

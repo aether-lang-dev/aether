@@ -3460,8 +3460,24 @@ void* AETHER_HOT scheduler_thread(void* arg) {
                 spinning = 0;
             }
             if (spinning) {
-                // Tight spin with architecture-specific pause
-                AETHER_PAUSE();
+                // Tight spin with architecture-specific pause, and past the
+                // first AETHER_IDLE_SPIN_PASSES passes the processor yielded
+                // every 64 (#3931). The spin assumed a CPU of its own, and a
+                // program's cores are one per CPU plus the main thread, so a
+                // thread with work (the main thread sending a fan-out, a core
+                // whose queue that thread was waiting to put a batch in)
+                // waited behind an idle core for its whole spin, 2 ms, every
+                // time there were more runnable threads than CPUs. With 4
+                // cores on 4 CPUs a fork-join's main thread spent most of its
+                // time spinning on a full queue whose core could not run:
+                // 1.1M messages a second, against 24M with the yield. A yield
+                // with nothing else to run returns at once, and the quick
+                // pauses (a round trip's turn) end within the first passes,
+                // which do not yield.
+                if (idle_count > AETHER_IDLE_SPIN_PASSES && (idle_count & 63) == 0)
+                    aether_sched_yield();
+                else
+                    AETHER_PAUSE();
             } else if (tls_overflow_any) {
                 // Messages of this core's still to deliver (#3611): its
                 // overflow buffer holds what the target core's queue had no
