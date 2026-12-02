@@ -14588,11 +14588,13 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                         // Find the first non-_message_id field of the reply message
                         const char* reply_field = NULL;
                         int reply_field_type = TYPE_INT;
+                        const char* reply_field_c_type = NULL;
                         if (reply_msg_name) {
                             MessageDef* reply_def = lookup_message(gen->message_registry, reply_msg_name);
                             if (reply_def && reply_def->fields) {
                                 reply_field = reply_def->fields->name;
                                 reply_field_type = reply_def->fields->type_kind;
+                                reply_field_c_type = reply_def->fields->c_type;
                             }
                         }
                         /* The C type the asker reads the reply as, one rule
@@ -14616,6 +14618,20 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                                 /* #3332: a reference is a pointer; as an int it lost its high half. */
                                 case TYPE_ACTOR_REF:  c_type = "void*"; c_zero = "NULL"; break;
                                 case TYPE_FUNCTION:   c_type = "_AeClosure"; c_zero = "(_AeClosure){0}"; break;
+                                /* #3958: a struct field is read whole, as the
+                                 * struct the message declares it as (the type
+                                 * the checker gives the ask), and a missing
+                                 * reply is that struct zeroed. A struct that
+                                 * owns strings is the asker's once read out:
+                                 * the field is cleared below, so the reply's
+                                 * release does not drop what the asker took. */
+                                case TYPE_STRUCT:
+                                    if (reply_msg_name && reply_field && reply_field_c_type) {
+                                        c_type = reply_field_c_type;
+                                        c_zero = cg_internf("(%s){0}", reply_field_c_type);
+                                        break;
+                                    }
+                                    c_type = "int"; c_zero = "0"; break;
                                 default:              c_type = "int"; c_zero = "0"; break;
                             }
                         }

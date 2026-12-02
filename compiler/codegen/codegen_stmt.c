@@ -6745,7 +6745,7 @@ static int call_may_hand_back_args(CodeGenerator* gen, ASTNode* call);
 void collect_stmt_struct_temps(CodeGenerator* gen, ASTNode* e,
                                ASTNode*** nodes, int* count, int* cap) {
     if (!e || e->type == AST_CLOSURE || e->type == AST_MATCH_STATEMENT) return;
-    if (e->type == AST_FUNCTION_CALL && e->node_type &&
+    if (struct_value_handed_over(e) && e->node_type &&
         e->node_type->kind == TYPE_STRUCT && struct_owning_strings(gen, e->node_type)) {
         if (*count == *cap) {
             *cap = *cap ? *cap * 2 : 4;
@@ -6871,7 +6871,7 @@ static int call_may_hand_back_args(CodeGenerator* gen, ASTNode* call) {
  * one in the arms of a `match` (#2993): an arm is a statement of its own. */
 static int holds_struct_call(CodeGenerator* gen, ASTNode* e) {
     if (!e || e->type == AST_CLOSURE || e->type == AST_MATCH_STATEMENT) return 0;
-    if (e->type == AST_FUNCTION_CALL && e->node_type && e->node_type->kind == TYPE_STRUCT &&
+    if (struct_value_handed_over(e) && e->node_type && e->node_type->kind == TYPE_STRUCT &&
         struct_owning_strings(gen, e->node_type)) return 1;
     for (int i = 0; i < e->child_count; i++) {
         if (e->type == AST_FUNCTION_CALL && borrowed_struct_literal_arg(gen, e, e->children[i]))
@@ -7029,7 +7029,9 @@ static void collect_value_struct_temps(CodeGenerator* gen, ASTNode* e, int kept,
                 break;
         }
     }
-    if (e->type == AST_FUNCTION_CALL && e->node_type &&
+    /* A call reaches here only as a temporary (a kept one returned above);
+     * an ask only when it is one. */
+    if (kept == TEMP_FREE && struct_value_handed_over(e) && e->node_type &&
         e->node_type->kind == TYPE_STRUCT && struct_owning_strings(gen, e->node_type))
         add_value_temp(e, nodes, count, cap);
     for (int i = 0; i < e->child_count; i++) {
@@ -7278,6 +7280,17 @@ int struct_take_shape(ASTNode* e) {
     }
     return e && (e->type == AST_IDENTIFIER || e->type == AST_MEMBER_ACCESS ||
                  e->type == AST_ARRAY_ACCESS || e->type == AST_IF_EXPRESSION);
+}
+
+/* #3958: a struct value handed over to what holds it, which nothing else
+ * holds: a call's result (R3's return hands the caller one reference) or an
+ * ask's, the reply's first field, which the asker takes out of the reply
+ * (the reply's release then skips it). Whatever holds it owns its strings:
+ * a local destroys it at scope exit, a statement that keeps nothing of it
+ * destroys it as a temporary. An ask used to be none of these, and every
+ * struct reply holding a string leaked it. */
+int struct_value_handed_over(ASTNode* e) {
+    return e && (e->type == AST_FUNCTION_CALL || e->type == AST_SEND_ASK);
 }
 
 /* Does local `name` own its struct value: is its scope-exit destroy
@@ -10086,14 +10099,16 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 /* #2921: a struct, tuple or optional position that owns,
                  * as an array position is: a call's tuple hands the part
                  * over, a tuple another place holds keeps it and the local
-                 * takes a reference of its own. */
+                 * takes a reference of its own. So does an ask's pair its
+                 * value, which the asker took out of the reply (#3958). */
                 if (pos_t && var->value && own_type_owns(gen, pos_t) &&
                     (pos_t->kind == TYPE_STRUCT || pos_t->kind == TYPE_TUPLE ||
                      pos_t->kind == TYPE_OPTIONAL || pos_t->kind == TYPE_FUNCTION) &&
                     !is_promoted_capture(gen, var->value) &&
                     !is_module_global_var(gen, var->value) &&
                     !is_actor_state_var(gen, var->value)) {
-                    int moved = rhs && rhs->type == AST_FUNCTION_CALL;
+                    int moved = rhs && (rhs->type == AST_FUNCTION_CALL ||
+                                        (rhs->type == AST_SEND_ASK && j == 0));
                     const char* src = cg_internf("_tup%d._%d", tmp_id, j);
                     const char* ct = get_c_type(pos_t);
                     if (strcmp(var->value, "_") == 0) {
@@ -10590,7 +10605,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         fprintf(gen->output, "; %s(_od); }\n", own_fn(gen, dt, "drop"));
                     else
                         fprintf(gen->output, "; (void)_od; }\n");
-                } else if ((drhs->type == AST_STRUCT_LITERAL || drhs->type == AST_FUNCTION_CALL) &&
+                } else if ((drhs->type == AST_STRUCT_LITERAL || struct_value_handed_over(drhs)) &&
                            drhs->node_type && drhs->node_type->kind != TYPE_STRING &&
                            drhs->node_type->kind != TYPE_FUNCTION &&
                            drhs->node_type->kind != TYPE_ARRAY &&
@@ -11508,9 +11523,11 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                          * scope exit. Gated on a function-call initializer
                          * (an owned, freshly-returned struct); a plain
                          * alias (`o2 = o`) is not a call and gets no
-                         * defer, so there's no double-free. */
-                        if (stmt->child_count > 0 && stmt->children[0] &&
-                            stmt->children[0]->type == AST_FUNCTION_CALL) {
+                         * defer, so there's no double-free. An ask's
+                         * struct reply is handed over the same way
+                         * (#3958). */
+                        if (stmt->child_count > 0 &&
+                            struct_value_handed_over(stmt->children[0])) {
                             push_struct_destroy_defer(gen, stmt->value, var_type,
                                                       stmt->line, stmt->column);
                         }
@@ -12827,7 +12844,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                      * one the subject is, which struct patterns read the
                      * fields of: nothing keeps it, so the match drops it at
                      * its end. */
-                    int subject_is_struct_call = match_expr->type == AST_FUNCTION_CALL &&
+                    int subject_is_struct_call = struct_value_handed_over(match_expr) &&
                                                  match_expr->node_type &&
                                                  match_expr->node_type->kind == TYPE_STRUCT;
                     has_subject_temps = value_temps_open_expr(gen, match_expr,
@@ -14628,7 +14645,7 @@ int field_read_can_hand_off(ASTNode* e) {
         if (obj->type == AST_IDENTIFIER) return 1;
         /* A call's struct result the statement keeps in a temporary
          * (collect_stmt_struct_temps) and destroys: reached through it. */
-        if (obj->type == AST_FUNCTION_CALL) return stmt_struct_temp_of(obj) != NULL;
+        if (struct_value_handed_over(obj)) return stmt_struct_temp_of(obj) != NULL;
         if (obj->type != AST_MEMBER_ACCESS || obj->child_count != 1) return 0;
         obj = obj->children[0];
     }
@@ -14655,7 +14672,7 @@ static const char* emit_field_owner(CodeGenerator* gen, ASTNode* obj, TempSeq* s
     while (root->type == AST_MEMBER_ACCESS && root->child_count == 1 &&
            root->children[0]->node_type && root->children[0]->node_type->kind != TYPE_PTR)
         root = root->children[0];
-    const char* temp = root->type == AST_FUNCTION_CALL ? stmt_struct_temp_of(root) : NULL;
+    const char* temp = struct_value_handed_over(root) ? stmt_struct_temp_of(root) : NULL;
     if (!temp) {
         fo = seq_let(gen, s, pt, "_ae_fo");
         fprintf(gen->output, "&(");
@@ -14701,7 +14718,7 @@ static const char* emit_field_owner_stmt(CodeGenerator* gen, ASTNode* obj) {
     while (root->type == AST_MEMBER_ACCESS && root->child_count == 1 &&
            root->children[0]->node_type && root->children[0]->node_type->kind != TYPE_PTR)
         root = root->children[0];
-    const char* temp = root->type == AST_FUNCTION_CALL ? stmt_struct_temp_of(root) : NULL;
+    const char* temp = struct_value_handed_over(root) ? stmt_struct_temp_of(root) : NULL;
     print_indent(gen);
     if (!temp) {
         fprintf(gen->output, "%s = &(", fo);
