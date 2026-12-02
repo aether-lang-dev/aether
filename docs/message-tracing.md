@@ -54,7 +54,7 @@ That keeps a traced build usable for ordinary runs while you are iterating.
 |---|---|
 | `send_local` | `scheduler_send_local` entered, the same-core path |
 | `send_remote` | `scheduler_send_remote` entered, the cross-core path |
-| `spsc_enqueue` | delivered through an `auto_process` actor's SPSC queue |
+| `spsc_enqueue` | delivered to the inbox of an actor with a thread of its own (`auto_process`), by `scheduler_actor_thread_deliver`. The name is from the per-actor SPSC queue this path used until #3292 |
 | `mailbox_send` | delivered through the actor's mailbox |
 | `receive` | dequeued for processing |
 | `step_begin` / `step_end` | the actor's `step()` ran |
@@ -62,8 +62,8 @@ That keeps a traced build usable for ordinary runs while you are iterating.
 
 The queue choices are separate events rather than a flag on one "sent" event,
 because "which path did this actually take" is usually the question a trace is
-opened to answer. A message that went through the SPSC queue and one that went
-through the mailbox are exactly the two cases whose difference matters.
+opened to answer. A message delivered to an actor thread's inbox and one
+delivered to a mailbox are exactly the two cases whose difference matters.
 
 Each event carries the timestamp, the core (`-1` is the main thread), the actor
 id, and the message id with its name.

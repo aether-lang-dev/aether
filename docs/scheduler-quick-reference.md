@@ -49,9 +49,7 @@ The cooperative scheduler polls actors with active timeouts even when their mail
 
 ## Cooperative Preemption
 
-Opt-in, zero cost when disabled. Two independent levels:
-
-**Scheduler-side** (`AETHER_PREEMPT=1`): After each `actor->step()` call in the drain loop, the scheduler checks elapsed time via `aether_now_ns()`. If the batch exceeds the threshold (default 1ms, configurable via `AETHER_PREEMPT_MS`), it breaks out and moves to the next actor. Cost when disabled: zero (branch skipped).
+**Scheduler-side**: always on, and bounded by messages, not time. A core steps one actor at most 64 messages in a row, and stops sooner when messages from other cores are waiting to be delivered (both drain loops in `multicore_scheduler.c`). `AETHER_PREEMPT` and `AETHER_PREEMPT_MS` are still read into the runtime's configuration, but nothing has acted on them since the drain loop was rewritten for #3090, which removed the time check they enabled.
 
 **Codegen-side** (`aetherc --preempt`): Inserts `sched_yield()` at the top of every `while` and `for` loop body. A `static int _aether_reductions` counter (initialized to 10000) controls frequency, yields only when the counter hits zero. Note this counter is a single file-scope global, not thread-local, so in a multi-threaded actor program it is shared across all threads. Cost when `--preempt` is not passed: zero (code not generated).
 
@@ -211,7 +209,7 @@ Both migration and work stealing use ascending core-id lock ordering to prevent 
 - `runtime/actors/actor_state_machine.h` - Message struct, mailbox
 - `runtime/scheduler/multicore_scheduler.h` - Scheduler API, ActorBase, spinlock
 - `runtime/scheduler/lockfree_queue.h` - Cross-core message queue
-- `runtime/actors/aether_spsc_queue.h` - Same-core SPSC queue
+- `runtime/actors/aether_spsc_queue.h` - SPSC ring the scheduler has not used since #3292 (`ActorBase.spsc_queue` stays NULL, kept for the layout)
 - `runtime/actors/aether_adaptive_batch.h` - Adaptive batch sizing
 
 ### Implementation

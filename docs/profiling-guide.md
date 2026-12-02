@@ -10,57 +10,57 @@ gcc -O2 -march=native -DAETHER_PROFILE your_app.c \
     -Iruntime -o your_app_profiled
 ```
 
-### 2. Run and Get Reports
+### 2. Print the Report
 
-```bash
-./your_app_profiled
+Nothing prints the counters on its own: the program calls the report
+functions, usually just before it exits.
+
+```c
+#include "runtime/utils/aether_runtime_profile.h"
+
+profile_print_report(num_cores);                 // per core, the operations counted
+profile_print_summary(num_cores);                // totals over the sends
+profile_dump_csv("profile.csv", num_cores);      // the same counts as CSV
 ```
 
-Output includes:
-- Per-core cycle counts for all operations
-- Average cycles per operation
-- Throughput estimates derived from cycle counts and the host's clock speed
-- CSV export for trend analysis
+`profile_reset()` clears the counters, to profile one phase of a program.
 
 ## Example Output
 
-The sample below shows the structure of a run. Real numbers depend on CPU, clock speed, build flags, and workload; always run the profiled build on your own target hardware to get meaningful figures.
+The sample shows the structure. Real numbers depend on the CPU, the build
+flags and the workload, so profile on the hardware you care about.
 
 ```
 --- Core 0 ---
-  Mailbox Send:         <N> ops,    <avg> cycles/op
-  Mailbox Receive:      <N> ops,    <avg> cycles/op
-  Batch Send:           <N> msgs,   <avg> cycles/msg
-  SPSC Enqueue:         <N> ops,    <avg> cycles/op
-  Actor Step:           <N> ops,    <avg> cycles/op
+  Mailbox Send:    <N> ops, <avg> cycles/op
+  Mailbox Receive: <N> ops, <avg> cycles/op
+  Batch Send:      <N> msgs, <avg> cycles/msg
 
 === Performance Summary ===
 Total Messages:   <N>
 Avg Cycles/Msg:   <avg>
-Throughput:       <N> M msg/sec  (= clock_GHz × 1000 / Avg_Cycles/Msg)
+Throughput:       <N> M msg/sec (at 3 GHz)
 ```
+
+A row is printed only when its count is above zero, and the summary's
+throughput assumes a 3 GHz clock, whatever the host's.
 
 ## What Gets Measured
 
-### Mailbox Operations
-- `mailbox_send()` - Single message send
-- `mailbox_receive()` - Single message receive
-- `mailbox_send_batch()` - Batched sends
-- `mailbox_receive_batch()` - Batched receives
+The runtime records these, in `runtime/actors/actor_state_machine.h`:
 
-### SPSC Queue (Same-Core Fast Path)
-- `spsc_enqueue()` - Lock-free enqueue
-- `spsc_dequeue()` - Lock-free dequeue
+- `mailbox_send()`: one message into a mailbox
+- `mailbox_receive()`: one message out of a mailbox
+- `mailbox_send_batch()` and the delivery of a run of messages from a core's
+  channel into a mailbox (`mailbox_send_strided()`): counted per message
 
-### Cross-Core Messaging
-- `queue_enqueue()` - Cross-core message queue
-- `queue_dequeue()` - Dequeue from shared queue
+They are all recorded under core 0: the mailbox functions do not know which
+core runs them, so a per-core breakdown is not available for them.
 
-### Scheduler
-- `actor_step()` - Actor processing time
-- Idle cycles
-- Atomic operation counts
-- Lock contention tracking
+The report and the CSV also have rows for batch receives, the SPSC queue
+(`aether_spsc_queue.h`), the cross-core queue, actor steps, atomic operations,
+lock contention and idle cycles. No runtime function records those; they fill
+only when your own code uses the matching macros (see Manual Instrumentation).
 
 ## Production Use
 
@@ -168,11 +168,11 @@ diff before.txt after.txt
 
 ### 2. Find Bottlenecks
 
-Look for operations with the highest cycle counts and compare them across runs:
+Compare the cycles per operation across runs of the same build and workload:
 
-- `Actor Step` dominating the report is the load signal, investigate handler code.
-- `SPSC Queue` cycles indicate same-core fast-path health; a sudden rise hints at queue-full or cache-line contention.
-- `Mailbox` cycles are the cross-core baseline; use it as the reference for relative changes.
+- `Mailbox Send` and `Batch Send` cover every message put in a mailbox, the deliveries from other cores included; a rise there is a rise in the cost of a send.
+- `Mailbox Receive` covers the messages taken one at a time.
+- For a handler's own cost, wrap it with `PROFILE_START()` and `PROFILE_END_ACTOR_STEP(core_id)` (Manual Instrumentation): the runtime does not time steps.
 
 ### 3. Monitor Production
 

@@ -22,9 +22,11 @@
  * the atomic RMW overhead of the general MPMC queue.
  */
 
-// 64 slots: sufficient for same-core auto_process actor threads while keeping
-// the embedded SPSC queue small enough for million-scale actor workloads.
-// (The SPSC is unused for normal actors; only auto_process = 1 actors use it.)
+// The scheduler has not used this queue since #3292: ActorBase.spsc_queue
+// stays NULL (kept for the layout), messages to an actor with a thread of its
+// own go to its inbox (scheduler_actor_thread_deliver), and messages between
+// cores go through the per-sender channels in scheduler/lockfree_queue.h.
+// tests/runtime/test_spsc_queue.c tests the queue on its own.
 #define SPSC_QUEUE_SIZE 64
 #define SPSC_QUEUE_MASK (SPSC_QUEUE_SIZE - 1)
 

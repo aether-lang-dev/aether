@@ -8,8 +8,8 @@ The optimizations are tiered by how they activate:
 
 - **Tier 0, platform capabilities (compile-time):** `AETHER_HAS_THREADS`, `AETHER_HAS_ATOMICS`, `AETHER_HAS_FILESYSTEM`, `AETHER_HAS_NETWORKING`, `AETHER_HAS_SIMD`, `AETHER_HAS_NUMA`, `AETHER_HAS_AFFINITY`. Auto-detected from the target; any flag can be forced off with `-DAETHER_NO_<FEATURE>` (e.g. `-DAETHER_NO_THREADING`). See [Platform Detection](architecture.md#platform-detection-tier-0).
 - **Tier 1, always on:** the Active Optimizations below (direct send, adaptive batching, message coalescing).
-- **Tier 2, auto-detected at startup:** SIMD batch processing (AVX2/NEON), MWAIT idle (x86 MONITOR/MWAIT), CPU core pinning (OS-dependent).
-- **Tier 3, opt-in:** lock-free mailboxes and message deduplication, see [Opt-In Features](#opt-in-features).
+- **Tier 2, at startup:** each core's thread is placed on a CPU: bound on Linux, given an affinity tag on macOS and an ideal CPU on Windows (both hints the OS may override, #3087). The runtime also detects AVX2 and MWAIT and records them in its configuration, but no runtime path uses either.
+- **Outside the scheduler:** a lock-free mailbox, message deduplication and SIMD batch helpers, as headers C code can call; see [Helpers Outside the Scheduler](#helpers-outside-the-scheduler).
 
 ## Active Optimizations
 
@@ -46,7 +46,7 @@ The scheduler drains multiple messages from the lock-free incoming queue in a si
 count = queue_dequeue_batch(&incoming_queue, buffer.actors, buffer.messages, batch_size);
 
 for (int i = 0; i < count; i++) {
-    // Redirect migrated actors, deliver to mailbox, or enqueue to SPSC
+    // Redirect migrated actors, deliver to the mailbox, or to the inbox of an actor with its own thread
 }
 ```
 
@@ -404,24 +404,27 @@ stable across all three samples, and about twice the allocator. Thread-local
 variable access is a larger cost in the actor hot path than actor allocation
 ever was.
 
-## Opt-In Features
+## Helpers Outside the Scheduler
 
-The following optimizations are available but disabled by default. Enable them via runtime configuration flags when appropriate for your workload.
+These headers hold working code with tests of their own, but no scheduler or
+compiler path calls them: a program gets none of them by setting a flag. The
+flags that name them (`AETHER_OPT_LOCKFREE_MAILBOX`, `AETHER_OPT_MESSAGE_DEDUP`,
+`AETHER_FLAG_LOCKFREE_MAILBOX`, `AETHER_FLAG_ENABLE_SIMD`) are recorded and
+printed by the runtime's configuration and change nothing else. C code that
+wants one includes the header and calls it.
 
 **Message Deduplication** (`runtime/actors/aether_message_dedup.h`)
-- Filters duplicate messages using a sliding window of message fingerprints
-- Enable via `AETHER_OPT_MESSAGE_DEDUP` flag
-- Trade-off: adds overhead, changes message delivery semantics
+- A sliding window of message fingerprints that tells whether a message was seen
+- Tested in `tests/runtime/test_scheduler_optimizations.c`
 
 **Lock-Free Mailbox** (`runtime/actors/lockfree_mailbox.h`)
-- SPSC atomic queue replacing standard ring buffer
-- Enable via `AETHER_OPT_LOCKFREE_MAILBOX` flag
-- Trade-off: slower for single-threaded workloads, faster under heavy contention
+- A single-producer single-consumer ring of 64 messages, as an alternative to the
+  mailbox in `actor_state_machine.h`
+- Tested in `tests/runtime/test_lockfree_mailbox.c`
 
 **SIMD Batch Processing** (`runtime/actors/aether_simd_batch.h`)
-- Vectorized message processing using AVX2 or NEON
-- Auto-detected based on hardware capabilities
-- Trade-off: overhead exceeds benefit for small message batches
+- Integer operations over a batch of messages with AVX2 (x86) or NEON (ARM)
+- Used by `runtime/examples/high_throughput_actor.c`
 
 ## Compiler Optimizations
 
@@ -548,24 +551,23 @@ Optimization Statistics:
   Linear loops collapsed: 3
 ```
 
-### Cooperative Preemption (Opt-In)
+### Cooperative Preemption
 
 **Implementation:** `runtime/scheduler/multicore_scheduler.c`, `compiler/codegen/codegen_stmt.c`
 
-Two independent mechanisms, both zero-cost when disabled:
-
-**Scheduler-side** (`AETHER_PREEMPT=1`): After each `actor->step()` in the drain loop, check elapsed time. If the batch exceeds the threshold (default 1ms), break and move to the next actor.
+**Scheduler-side** (always on): a core steps one actor at most 64 messages in a row, and stops sooner when messages from other cores are waiting to be delivered. The bound counts messages, not time.
 
 ```c
-uint64_t _drain_start = preempt_enabled ? aether_now_ns() : 0;
-while (...) {
-    actor->step(actor);
-    if (_drain_start && (aether_now_ns() - _drain_start) >= threshold_ns)
-        break;
+// both drain loops, abridged
+while (actor->mailbox.count > 0 && steps < 64 && actor is still this core's) {
+    step the actor;
+    if (inbound_pending(sched)) break;   // messages from other cores wait
 }
 ```
 
-**Codegen-side** (`aetherc --preempt`): Insert `sched_yield()` at loop back-edges. Reduction counter limits yield frequency to every 10000 iterations.
+`AETHER_PREEMPT` and `AETHER_PREEMPT_MS` are still read into the runtime's configuration, but nothing has acted on them since the drain loop was rewritten for #3090, which removed the time check they enabled.
+
+**Codegen-side** (`aetherc --preempt`): a yield to the operating system (`sched_yield()`, `SwitchToThread` on Windows) at loop back-edges, every 10,000 iterations. Other threads get the CPU during a long loop; the actors of the same core still wait for the handler to return.
 
 ```c
 // Generated at top of every while/for body when --preempt is active

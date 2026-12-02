@@ -1,141 +1,50 @@
 # Runtime Configuration - Quick Reference
 
-## What Does "Lock-Free" Mean?
+This page covers the C API in `runtime/aether_runtime.h` that records a
+runtime configuration, the environment variables the runtime reads, and what
+each platform gets. An Aether program needs none of it: the scheduler starts
+on its first spawn and sizes itself from the machine.
 
-**With Locks (Old):**
-```
-Thread 1: Lock → Do Work → Unlock
-Thread 2: [WAITING...] Lock → Do Work → Unlock  ← Blocked!
-```
-One thread blocks others.
+## The configuration API
 
-**Lock-Free (New):**
-```
-Thread 1: Do Work (atomic operations)
-Thread 2: Do Work (atomic operations)  ← No blocking!
-```
-Multiple threads work simultaneously.
-
-**Benefits:**
-- **No waiting** - threads never block each other
-- **Lower overhead** - eliminates mutex lock/unlock operations
-- **Scalable** - performance improves with more cores
-
----
-
-## Integrated Optimizations
-
-### What Was Implemented
-
-1. **Lock-Free Mailboxes**
-   - SPSC (Single Producer Single Consumer) atomic queue
-   - 64-byte cache line padding
-   - Runtime switchable
-
-2. **Runtime Configuration API**
-   - Control optimizations via flags
-   - Auto-detect CPU features
-   - Enabled by default without manual configuration
-
----
-
-## Usage
-
-### Option 1: Auto-Detect (Recommended)
 ```c
 #include "runtime/aether_runtime.h"
 
-int main() {
-    // One line - automatically enables best optimizations
-    aether_runtime_init(0, AETHER_FLAG_AUTO_DETECT);
-    
-    // Your code here...
-    
-    aether_runtime_shutdown();
-}
+aether_runtime_init(0, AETHER_FLAG_AUTO_DETECT | AETHER_FLAG_VERBOSE);
+const AetherRuntimeInitConfig* config = aether_runtime_get_config();
+if (aether_runtime_has_feature(AETHER_FLAG_ENABLE_MWAIT)) { /* ... */ }
+aether_runtime_print_config();
+aether_runtime_shutdown();
 ```
 
-**Example output on a modern CPU:**
-- Lock-free mailboxes: ENABLED
-- MWAIT idle: ENABLED
-- AVX2 SIMD: ENABLED
+`aether_runtime_init(num_cores, flags)` detects the CPU (`cpu_get_info()`),
+records a core count (`num_cores`, or the recommended count when it is 0) and
+the flags, and with `AETHER_FLAG_VERBOSE` prints them.
+`aether_runtime_get_config()` and `aether_runtime_has_feature()` read the
+record back. That is all the API does: no scheduler, compiler or standard
+library path reads the record, so neither the core count nor any flag below
+changes how actors run. The scheduler takes its core count from
+`cpu_recommend_cores()` itself, and its mailbox, queues and idle strategy are
+the ones [Runtime Optimizations](runtime-optimizations.md) describes, whatever
+the flags say. The verbose print lists them as "Recorded flags" and says so.
 
----
+## Flags
 
-### Option 2: Manual Control
-```c
-// Explicit flags - full control
-aether_runtime_init(8,
-    AETHER_FLAG_LOCKFREE_MAILBOX |  // Use lock-free mailboxes
-    AETHER_FLAG_ENABLE_SIMD      |  // Use AVX2 vectorization
-    AETHER_FLAG_ENABLE_MWAIT);      // Use MWAIT for idle
-```
-
----
-
-### Option 3: Compatibility Mode
-```c
-// No optimizations - works on any CPU
-aether_runtime_init(4, 0);  // 4 cores, no flags
-```
-
----
-
-### Option 4: Debug/Verbose
-```c
-// Print configuration on startup
-aether_runtime_init(0, 
-    AETHER_FLAG_AUTO_DETECT | 
-    AETHER_FLAG_VERBOSE);
-
-// Output:
-// ========================================
-//   Aether Runtime Configuration
-// ========================================
-// CPU: <detected processor>
-// Active Optimizations:
-//   Lock-free mailbox: ENABLED
-//   ...
-```
-
----
-
-## Available Flags
-
-| Flag | Hex | Description |
-|------|-----|-------------|
-| `AETHER_FLAG_AUTO_DETECT` | 0x01 | Auto-detect CPU features (recommended) |
-| `AETHER_FLAG_LOCKFREE_MAILBOX` | 0x02 | Use lock-free SPSC mailboxes |
+| Flag | Hex | What it does |
+|------|-----|--------------|
+| `AETHER_FLAG_AUTO_DETECT` | 0x01 | Also records `ENABLE_SIMD` when the CPU has AVX2, `ENABLE_MWAIT` when it has MONITOR/MWAIT, and always `LOCKFREE_MAILBOX` |
+| `AETHER_FLAG_LOCKFREE_MAILBOX` | 0x02 | Recorded only. The SPSC mailbox it names is `runtime/actors/lockfree_mailbox.h`, which no scheduler path uses |
 | `AETHER_FLAG_LOCKFREE_POOLS` | 0x04 | Deprecated: accepted and ignored. There is no message pool (#3374); a typed message's payload is a heap copy |
-| `AETHER_FLAG_ENABLE_SIMD` | 0x08 | Enable AVX2 vectorization |
-| `AETHER_FLAG_ENABLE_MWAIT` | 0x10 | Enable MWAIT idle strategy |
-| `AETHER_FLAG_VERBOSE` | 0x20 | Print configuration on init |
+| `AETHER_FLAG_ENABLE_SIMD` | 0x08 | Recorded only. No runtime path uses AVX2 |
+| `AETHER_FLAG_ENABLE_MWAIT` | 0x10 | Recorded only. No runtime path executes MWAIT; an idle core parks as [Runtime Optimizations](runtime-optimizations.md#progressive-backoff-strategy) describes |
+| `AETHER_FLAG_VERBOSE` | 0x20 | Prints the record when `aether_runtime_init` runs |
 
-**Combine flags with bitwise OR:**
-```c
-int flags = AETHER_FLAG_LOCKFREE_MAILBOX |
-            AETHER_FLAG_ENABLE_MWAIT;
-aether_runtime_init(8, flags);
-```
+Combine flags with bitwise OR.
 
----
+## Example: a mailbox from C
 
-## Performance Expectations
-
-Performance varies by hardware and workload. Use the profiling tools to measure throughput on your target platform.
-
-See [benchmarks/cross-language](../benchmarks/cross-language/) for detailed measurements.
-
----
-
-## Examples
-
-### Example 1: Simple Program
-Actors are produced by the Aether compiler: an `actor` block becomes a struct
-carrying a mailbox, and the runtime flags below decide which mailbox and pool
-implementations it uses. A C program embedding the runtime configures it and
-then drives compiler-generated actors, or its own structs built on the mailbox
-API in `runtime/actors/actor_state_machine.h`.
+A C program can drive the mailbox in `runtime/actors/actor_state_machine.h`
+directly. The configuration call is optional; it changes nothing below it.
 
 ```c
 #include "runtime/aether_runtime.h"
@@ -149,7 +58,6 @@ typedef struct Counter {
 } Counter;
 
 int main() {
-    // Initialize with auto-detect
     aether_runtime_init(0, AETHER_FLAG_AUTO_DETECT);
 
     Counter c = {0};
@@ -166,40 +74,9 @@ int main() {
 }
 ```
 
-### Example 2: Query Configuration
-```c
-const AetherRuntimeInitConfig* config = aether_runtime_get_config();
+To see the record on a given machine, build and run the example under
+`runtime/examples/`:
 
-if (config->use_lockfree_mailbox) {
-    printf("Using lock-free mailboxes!\n");
-}
-
-if (config->use_simd) {
-    printf("AVX2 SIMD enabled\n");
-}
-```
-
-### Example 3: Feature Check
-```c
-if (aether_runtime_has_feature(AETHER_FLAG_ENABLE_MWAIT)) {
-    printf("MWAIT is enabled\n");
-}
-```
-
----
-
-## Testing
-
-### Check CPU Features
-
-Use the verbose flag to see detected CPU features at startup:
-```c
-aether_runtime_init(0, AETHER_FLAG_AUTO_DETECT | AETHER_FLAG_VERBOSE);
-```
-
-### Run Configuration Example
-
-Build and run the C example under `runtime/examples/`:
 ```bash
 gcc -O2 -o runtime_config runtime/examples/runtime_config_example.c \
     runtime/aether_runtime.c runtime/config/aether_optimization_config.c \
@@ -240,38 +117,26 @@ is still in the queues or its overflow, which it then goes behind
 
 | Variable | Effect |
 |----------|--------|
-| `AETHER_SINGLE_CORE` | Pins all actors to core 0 (eliminates cross-core overhead) |
+| `AETHER_SINGLE_CORE` | Every actor spawned without a `core:` of its own is placed on core 0. Work stealing can still move one later |
 | `AETHER_VERBOSE` | Print the runtime configuration once, when the scheduler starts (a program compiled with `-DAETHER_VERBOSE` prints it too, once) |
-| `AETHER_PREEMPT` | Enable cooperative preemption (time-based drain loop break, default 1ms) |
-| `AETHER_PREEMPT_MS` | Override preemption threshold in milliseconds (default 1) |
-| `BENCHMARK_MESSAGES` | Sets message count for benchmark programs |
+| `AETHER_PREEMPT`, `AETHER_PREEMPT_MS` | Read into the configuration; nothing has acted on them since #3090 removed the drain loop's time check. A core steps one actor at most 64 messages in a row whatever they say ([Cooperative Preemption](actor-concurrency.md#cooperative-preemption)) |
+| `BENCHMARK_MESSAGES` | The message count of the programs in `benchmarks/cross-language` |
 
 ---
 
-## Best Practices
+## Platforms
 
-1. **Always use `AETHER_FLAG_AUTO_DETECT`** unless you have a specific reason not to
-2. **Use `AETHER_FLAG_VERBOSE`** during development to see what's enabled
-3. **Don't recompile** for different CPUs - auto-detect handles it
-4. **Test on target hardware** to verify optimizations are available
-5. **Profile first** - measure actual performance gains
+With threads, the scheduler starts one core thread per CPU the process may
+use (its affinity mask and any cgroup CPU quota, #3106), at most 16
+(`cpu_recommend_cores()`).
 
----
-
-## Cross-Platform Support
-
-| Platform | Lock-Free | MWAIT | SIMD | Thread Affinity | Status |
-|----------|-----------|-------|------|-----------------|--------|
-| **Intel x86** (2013+) | Yes | Yes | AVX2 | Hard | Full support |
-| **AMD Ryzen** | Yes | Yes | AVX2 | Hard | Full support |
-| **Apple Silicon** (M1/M2/M3) | Yes | No (WFE) | NEON | Advisory | P-cores only |
-| **Old x86** (pre-2013) | Yes | No | SSE4.2 | Hard | Partial |
-| **ARM Linux** | Yes | No (WFE) | NEON | Hard | Full support |
-| **Windows** | Yes | Yes | AVX2 | Advisory | Full support |
-| **WebAssembly** (Emscripten) | N/A | No | No | No | Cooperative scheduler |
-| **Embedded** (ARM bare-metal) | N/A | No | No | No | Cooperative scheduler |
-
-With `AETHER_FLAG_AUTO_DETECT`, the runtime enables the optimizations each platform supports.
+| Platform | Scheduler | Core threads |
+|----------|-----------|--------------|
+| **Linux** (x86-64, ARM) | One thread per CPU | Bound to a CPU each |
+| **macOS** | One thread per CPU; on Apple Silicon the performance and efficiency cores both count | An affinity tag per thread, a hint macOS may override, and the highest QoS class (`QOS_CLASS_USER_INTERACTIVE`) |
+| **Windows** | One thread per CPU | An ideal CPU per thread, a hint Windows may override (#3087) |
+| **WebAssembly** (Emscripten, WASI) | Cooperative, one thread | n/a |
+| **Built with `-DAETHER_NO_THREADING`** | Cooperative, one thread | n/a |
 
 ### Cooperative Mode
 
@@ -298,28 +163,3 @@ make stdlib EXTRA_CFLAGS="-DAETHER_NO_FILESYSTEM -DAETHER_NO_NETWORKING"
 AETHER_VERBOSE=1 ./program   # a program with actors: printed when its scheduler starts
 ```
 
-**Apple Silicon Notes:**
-- P-cores (Performance) detected via `hw.perflevel0.physicalcpu`
-- E-cores (Efficiency) excluded for consistent throughput
-- QoS hints encourage P-core scheduling
-- Thread affinity is advisory; macOS may migrate threads
-
----
-
-## Troubleshooting
-
-### Issue: "Optimization not enabled"
-**Solution:** Use `AETHER_FLAG_VERBOSE` to see why:
-```c
-aether_runtime_init(0, AETHER_FLAG_AUTO_DETECT | AETHER_FLAG_VERBOSE);
-```
-
-### Issue: "Performance not as expected"
-**Check:**
-1. CPU actually supports features (use `AETHER_FLAG_VERBOSE` to see detected capabilities)
-2. Flags are set correctly
-3. Actors created after `aether_runtime_init()`
-
-### Issue: "Works on development machine, not on server"
-**Reason:** Different CPU capabilities
-**Solution:** Use `AETHER_FLAG_AUTO_DETECT` - it adapts automatically

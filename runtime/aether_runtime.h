@@ -11,15 +11,15 @@
 #define AETHER_ERROR_NOT_INITIALIZED -3
 
 // Runtime configuration flags
-#define AETHER_FLAG_AUTO_DETECT      (1 << 0)  // Auto-detect CPU features (recommended)
-#define AETHER_FLAG_LOCKFREE_MAILBOX (1 << 1)  // Use lock-free SPSC mailboxes
+#define AETHER_FLAG_AUTO_DETECT      (1 << 0)  // Record the CPU features detected
+#define AETHER_FLAG_LOCKFREE_MAILBOX (1 << 1)  // Recorded only: no runtime path reads it
 // Deprecated (#3374): accepted and ignored. There is no message pool; the
 // flag stays defined so code that passes it still builds, and its bit is
 // never given another meaning. aether_runtime_has_feature() reports it off.
 // Removed at host ABI level 2 (docs/abi-policy.md, "Deprecated names").
 #define AETHER_FLAG_LOCKFREE_POOLS   (1 << 2)
-#define AETHER_FLAG_ENABLE_SIMD      (1 << 3)  // Enable AVX2 vectorization
-#define AETHER_FLAG_ENABLE_MWAIT     (1 << 4)  // Enable MWAIT for idle
+#define AETHER_FLAG_ENABLE_SIMD      (1 << 3)  // Recorded only: no runtime path uses AVX2
+#define AETHER_FLAG_ENABLE_MWAIT     (1 << 4)  // Recorded only: no runtime path runs MWAIT
 #define AETHER_FLAG_VERBOSE          (1 << 5)  // Print configuration on init
 
 // Runtime configuration structure
