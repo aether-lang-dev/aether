@@ -12,33 +12,35 @@ Both the benchmark runner (`run_benchmarks.ae`) and the visualization server (`v
 
 ## Patterns (5)
 
-| Pattern | What It Measures |
-|---------|-----------------|
-| **Ping-Pong** | Pure message-passing latency between two actors |
-| **Counting** | Single-actor unidirectional throughput |
-| **Thread Ring** | Scheduling overhead with 100 actors in a ring |
-| **Fork-Join** | Parallel fan-out throughput to 8 workers |
-| **Skynet** | Recursive 10-ary tree summing 1M leaves, actor creation + aggregation. Every language goes sequential below a subtree of 1000, so all create the same 1,111 concurrency units |
+| Pattern | What it measures | The rate counts |
+|---------|------------------|-----------------|
+| Ping-pong | One message back and forth between two units: the cost of a hand-off | round trips a second |
+| Counting | The main thread sends to one unit, which counts: throughput into one mailbox | messages a second |
+| Thread ring | One token around a ring of 100 units: a hand-off among many units | hops a second |
+| Fork-join | The main thread sends round-robin to 8 units: fan-out throughput | messages a second |
+| Skynet | A 10-ary tree summing 1M leaves: creating units and gathering their results. Every language goes sequential below a subtree of 1000, so all create the same 1,111 concurrency units | units a second |
 
 ## Languages (11)
 
 | Language | Runtime | Concurrency Model |
 |----------|---------|-------------------|
-| **Aether** | Native (Aether runtime) | Actors on the runtime's scheduler, one thread per core |
-| **C** | Native (pthread) | A thread per unit; single-sender mailboxes on C11 atomics |
-| **C++** | Native (std::thread) | A thread per unit; single-sender mailboxes on `std::atomic` |
-| **Go** | Go runtime | Goroutines with buffered channels |
-| **Rust** | Native (std::thread) | A thread per unit; single-sender mailboxes on `std` atomics |
-| **Java** | JVM | Platform threads and `LinkedTransferQueue`; virtual threads for the ring; `ForkJoinPool` for skynet |
-| **Zig** | Native (std.Thread) | A thread per unit; single-sender mailboxes on `std.atomic` |
-| **Elixir** | BEAM VM | Lightweight processes + mailboxes |
-| **Erlang** | BEAM VM | Lightweight processes + mailboxes |
-| **Pony** | Native (Pony runtime) | GC-free actors, ref capabilities |
-| **Scala** | JVM | As Java, through the same `java.util.concurrent` |
+| Aether | Native (Aether runtime) | Actors on the runtime's scheduler, one thread per usable CPU up to 16 |
+| C | Native (pthread) | A thread per unit; single-sender mailboxes on C11 atomics |
+| C++ | Native (std::thread) | A thread per unit; single-sender mailboxes on `std::atomic` |
+| Go | Go runtime | Goroutines with buffered channels |
+| Rust | Native (std::thread) | A thread per unit; single-sender mailboxes on `std` atomics |
+| Java | JVM | Platform threads and `LinkedTransferQueue`; virtual threads for the ring; `ForkJoinPool` for skynet |
+| Zig | Native (std.Thread) | A thread per unit; single-sender mailboxes on `std.atomic` |
+| Elixir | BEAM VM | Lightweight processes and mailboxes |
+| Erlang | BEAM VM | Lightweight processes and mailboxes |
+| Pony | Native (Pony runtime) | GC-free actors, reference capabilities |
+| Scala | JVM | As Java, through the same `java.util.concurrent` |
 
 All 11 languages implement all 5 patterns, 55 in total.
 
-They make two kinds of entry, and each is ranked only against its own kind (`FAIRNESS.md`, "Two tiers"): **runtimes** (Aether, Go, Erlang, Elixir, Pony), which schedule their own units and own their unbounded mailboxes, and **threads + queue** (C, C++, Rust, Zig, Java, Scala), OS threads joined by a queue. The second tier is the floor a runtime is read against, not its competition.
+They make two kinds of entry, and each is ranked only against its own kind (`FAIRNESS.md`, "Two tiers"): runtimes (Aether, Go, Erlang, Elixir, Pony), which schedule their own units and own their unbounded mailboxes, and threads + queue (C, C++, Rust, Zig, Java, Scala), OS threads joined by a queue. The second tier is the floor a runtime is read against, not its competition.
+
+The latest results, with how to read them, are in [docs/performance-benchmarks.md](../../docs/performance-benchmarks.md).
 
 See [FAIRNESS.md](FAIRNESS.md) for the rules the suite holds itself to and the
 audits that produced them. In short: standard library only, the same number of
@@ -52,10 +54,11 @@ would use, fixed by the shape of the work rather than picked per pattern.
 
 ### Statistical approach
 
-- Each benchmark runs **5 times** (`BENCH_RUNS=N`) after **1 warmup run**
-  (`BENCH_WARMUP=N`), the same for every language. Skynet runs **25 times**
-  (`BENCH_SKYNET_RUNS=N`): one run takes about 0.3 ms, short enough that a
-  median of five is mostly scheduling jitter (#3868)
+- Each benchmark runs 5 times (`BENCH_RUNS=N`) after 1 warmup run
+  (`BENCH_WARMUP=N`), the same for every language. Skynet runs 25 times
+  (`BENCH_SKYNET_RUNS=N`): a run of the fastest entries takes under a
+  millisecond, short enough that a median of five is mostly scheduling
+  jitter (#3868)
 - The **median** of the timed runs is reported, with the minimum, the maximum
   and the coefficient of variation (sample standard deviation over the mean)
 - Every run's value is stored in the results JSON
@@ -64,18 +67,19 @@ would use, fixed by the shape of the work rather than picked per pattern.
 
 | Metric | Description |
 |--------|-------------|
-| **Throughput** (M msg/s) | Messages per second, median of the runs |
-| **Per CPU-s** (M msg/CPU-s) | Messages per second of CPU time (user + system, every thread): what a message cost, which wall-clock throughput hides for a runtime that spins |
-| **Latency** (ns/msg) | Nanoseconds per message |
-| **CPU s** | CPU time of a run |
-| **Memory** (MB) | Peak resident set size (RSS) |
-| **Relative** (%) | Percentage of the fastest language of the same tier |
-| **CV%** | Coefficient of variation, the run-to-run stability. Standard statistical bands drive the colour coding: low, moderate or high variance, whatever the language |
-| **Range** | Minimum and maximum throughput across the runs |
-| **Efficiency** | Throughput per MB of memory |
+| Throughput (M/s) | Units of work a second (round trips, messages, hops or units, by pattern), median of the runs |
+| Per CPU-s (M/CPU-s) | The same per second of CPU time (user + system, every thread), less what a run of 1,000 messages costs: what a message cost, which wall-clock throughput hides for a runtime that spins |
+| ns/msg | Wall-clock nanoseconds per unit of work, the inverse of throughput; a latency only where one message is in flight at a time |
+| CPU s | CPU time of a run, start-up included |
+| Memory (MB) | Peak resident set size (RSS) |
+| Relative (%) | Percentage of the fastest language of the same tier |
+| CV% | Coefficient of variation, the run-to-run stability. Standard statistical bands drive the colour coding: low, moderate or high variance, whatever the language |
+| Range | Minimum and maximum throughput across the runs |
+| Efficiency | Throughput per MB of memory |
 
-CPU time and memory come from `/usr/bin/time` (`-v` on Linux, `-l` on macOS)
-and read n/a on Windows, where MSYS's `time` cannot see a native program.
+CPU time comes from bash's `time` (milliseconds), and peak memory from
+`/usr/bin/time` (`-v` on Linux, `-l` on macOS). Both read n/a on Windows,
+where MSYS's `/usr/bin/time` cannot see a native program.
 
 ### Fairness
 
@@ -101,7 +105,9 @@ and read n/a on Windows, where MSYS's `time` cannot see a native program.
 
 - Wall-clock time from each language's monotonic clock, around the creation
   of the units and all the messages
-- CPU time and peak memory via `/usr/bin/time`
+- CPU time via bash's `time`, less the median of three runs at 1,000
+  messages (a process's start, a VM's boot, its exit; #3965); peak memory
+  via `/usr/bin/time`
 - Correctness: every result checked against the value a correct run prints
 
 ## Configuration
@@ -126,12 +132,12 @@ See [config.md](config.md) for the toolchains each language needs.
 
 After running, open `http://localhost:8080` for an interactive dashboard:
 
-- **Summary**: Aether's rank among the runtimes (and overall), throughput, efficiency, spread
-- **Tiers**: each row's tier; ranks and Relative are within it
-- **Charts**: Throughput and memory bar charts
-- **Sortable table**: Click any column header: throughput, latency, memory, CV%, efficiency
-- **Pattern tabs**: Switch between all 5 patterns
-- **Methodology**: Inline explanation of metrics and color coding
+- Summary: Aether's rank among the runtimes (and overall), the runtimes whose ranges overlap Aether's, throughput, CPU per message, efficiency, spread
+- Tiers: each row's tier; ranks and Relative are within it
+- Charts: throughput and memory bar charts
+- Sortable table: click any column header (throughput, ns/msg, memory, CV%, efficiency and the rest)
+- Pattern tabs: one per pattern
+- Methodology: an explanation of each metric and of the colour coding
 
 Results stored as JSON in `visualize/results_*.json` with full metadata.
 

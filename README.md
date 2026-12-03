@@ -69,23 +69,36 @@ The load-bearing features:
 
 ## Benchmarks
 
-A cross-language suite based on the [Savina actor benchmarks](https://dl.acm.org/doi/10.1145/2687357.2687368): 11 languages, 5 patterns, each language in its own idiom (Aether's actors, Go's goroutines and channels, threads with atomic mailboxes in C, C++, Rust and Zig, processes on the BEAM). Millions of messages a second, more is better:
+[benchmarks/cross-language](benchmarks/cross-language/) holds a message-passing suite: five patterns from the [Savina actor benchmarks](https://dl.acm.org/doi/10.1145/2687357.2687368) (Imam and Sarkar, 2014), each written in eleven languages with the language's own concurrency tools and standard library. Every implementation creates the same units and sends the same messages, every result is checked against a known value, and each row reports the median of several runs with its range and CPU time. [FAIRNESS.md](benchmarks/cross-language/FAIRNESS.md) has the rules and the audits behind them.
 
-| Pattern | Aether | C | Rust | Go | Erlang | Aether's place |
-|---|---|---|---|---|---|---|
-| Ping-pong | **12.44** | 5.70 | 9.15 | 2.63 | 1.27 | 1st of 11 |
-| Counting | 31.74 | 30.62 | 24.58 | 15.50 | 7.68 | 2nd (C++ 33.30) |
-| Thread ring | **18.08** | 0.09 | 0.09 | 5.38 | 2.50 | 1st |
-| Skynet | 0.85 | 0.03 | 0.02 | 0.83 | 0.35 | 2nd (Pony 1.13) |
-| Fork-join | 1.69 | **20.07** | 7.09 | 13.58 | 1.58 | 9th, [#3931](https://github.com/aether-lang-dev/aether/issues/3931) |
+The entries are compared within two groups:
+- Runtimes schedule their own units and give each an unbounded mailbox: Aether, Go, Pony, Erlang and Elixir.
+- Threads and a queue run an OS thread per unit, joined by a standard-library queue or, where the library has none, the suite's single-producer ring: C, C++, Rust, Zig, Java and Scala. They are the floor the runtimes are read against.
 
-Measured on 2026-12-01 with 0.958.0, on GitHub's ubuntu-24.04 runner (Intel Xeon Platinum 8370C, 4 cores): 1,000,000 messages, the median of 5 timed runs after a warm-up (25 for skynet, whose runs are short) ([run 46693274891](https://github.com/aether-lang-dev/aether/actions/runs/46693274891), whose artifact has all 11 languages with CPU time, memory and run-to-run spread). In the thread ring and skynet the languages with a thread per unit pay for thread switches, which is what those two patterns measure. Fork-join is a known weakness, and its issue has the profile plan.
+The runtimes, in millions a second (higher is better), with the fastest thread-and-queue entry beside them:
+
+| Pattern | Aether | Go | Pony | Erlang | Elixir | Fastest thread + queue |
+|---|---:|---:|---:|---:|---:|---|
+| Ping-pong (round trips) | 16.44 | 3.47 | 1.00 | 1.66 | 1.69 | C++ 8.25 |
+| Counting | 49.52 | 24.01 | 13.47 | 10.16 | 8.38 | C++ 79.00 |
+| Thread ring (hops) | 23.58 | 6.99 | 1.91 | 3.28 | 3.28 | Java 0.96 |
+| Fork-join | 20.19 | 19.04 | 15.38 | 1.63 | 1.58 | C 23.92 |
+| Skynet (units) | 1.43 | 1.34 | 1.35 | 0.49 | 0.53 | Scala 0.09 |
+
+Where Aether is behind, or the run does not settle the order:
+- Fork-join: Aether and Go are 6% apart, with ranges of 19.19 to 21.24 and 18.72 to 19.31; Pony's runs spread from 14.96 to 25.18. Aether spends more CPU per message than both: 5.08 million messages per CPU-second against Go's 8.06 and Pony's 7.63.
+- Counting: C++'s two threads on a single-producer ring deliver 79.00, 1.6 times Aether's rate.
+- Skynet: Aether, Go and Pony fall within one another's ranges.
+
+Measured on 2 December 2026 at commit 40fb137c3 (Aether 0.962.0 and the changes of #3971), on GitHub's ubuntu-24.04 runner with an Intel Xeon 6975P-C (4 vCPUs, two threads a core): 1,000,000 messages, the median of 5 timed runs after one warm-up, 25 for skynet, whose runs take under a millisecond ([run 46995496305](https://github.com/aether-lang-dev/aether/actions/runs/46995496305); its artifact has all eleven languages with CPU time, memory and every run's value). The runner's CPU model changes between runs, so figures compare only within one run.
+
+Fork-join was ninth of eleven at 1.69 million a second in 0.958.0. On the same CPU model (Xeon 8370C) it ran at 16.20 once the scheduler changes of [#3931](https://github.com/aether-lang-dev/aether/issues/3931) were in; [Performance benchmarks](docs/performance-benchmarks.md#fork-join-why-aether-was-ninth-and-what-changed) gives the cause and each change's measurements.
 
 ```bash
-make benchmark    # builds the runner, runs all 55 benchmarks, serves the results at http://localhost:8080
+make benchmark    # builds every language, runs the 55 benchmarks, serves the results at http://localhost:8080
 ```
 
-[Performance benchmarks](docs/performance-benchmarks.md) has the methodology; the runner and its results server are written in Aether ([benchmarks/cross-language/](benchmarks/cross-language/)).
+The runner and its results server are Aether programs ([benchmarks/cross-language/](benchmarks/cross-language/)).
 
 ## Quick Start
 
