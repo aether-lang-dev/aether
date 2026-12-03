@@ -76,9 +76,11 @@ compile $stdlib_flags "--emit-catalog-header=$out/emitted/stdlib.h" \
 rm -f "$out/stdlib.log"
 
 # The examples, each on its own; one that needs its directory's build is
-# listed in PROVENANCE instead.
+# listed in PROVENANCE instead. A dot-file is no example: it is a tool's
+# scratch copy (the fmt_gate test formats `._fmt_gate_tmp_<pid>.ae` beside
+# each file it samples), and read here it made two runs differ.
 skipped=""
-for src in $(find examples -name '*.ae' | LC_ALL=C sort); do
+for src in $(find examples -name '*.ae' -not -name '.*' | LC_ALL=C sort); do
     dst="$out/emitted/$(dirname "$src")"
     mkdir -p "$dst"
     if ! compile "$root/$src" "$dst/$(basename "$src" .ae).c" > /dev/null 2>&1; then
@@ -97,7 +99,7 @@ make -s runtime/aether_version.h VERSION="$(tr -d '[:space:]' < VERSION)" > /dev
 # The sources, as laid out in the tree, without tests.
 find runtime include std examples -type f \
     \( -name '*.c' -o -name '*.h' -o -name '*.ae' -o -iname 'LICENSE*' -o -iname 'COPYING*' \) \
-    -not -path '*/tests/*' | LC_ALL=C sort | while read -r f; do
+    -not -path '*/tests/*' -not -name '.*' | LC_ALL=C sort | while read -r f; do
     mkdir -p "$out/$(dirname "$f")"
     cp "$f" "$out/$f"
 done

@@ -152,8 +152,9 @@ fi
 # Deterministic sample for tiers 2 and 3: every 12th program file.
 # LC_ALL=C pins collation so every platform samples the SAME files;
 # locale-dependent sort orders gave Windows a different sample than
-# Linux on the first CI round.
-find examples tests -name '*.ae' -type f 2>/dev/null | LC_ALL=C sort | \
+# Linux on the first CI round. A dot-file is another test's scratch copy
+# (emit_c_corpus plants one), which would shift the sample.
+find examples tests -name '*.ae' -not -name '.*' -type f 2>/dev/null | LC_ALL=C sort | \
     awk 'NR % 12 == 1' > "$TMPDIR/sample.txt"
 
 # Tier 2: idempotence. fmt writes in place, so it runs on copies, under the
