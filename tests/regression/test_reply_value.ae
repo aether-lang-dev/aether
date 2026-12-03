@@ -23,6 +23,7 @@ message GetP {}
 message GetNamedHeld {}
 message GetNamedFresh {}
 message GetTuple {}
+message Get3 {}
 message GetOptInt {}
 message GetOptNone {}
 message GetOptStr {}
@@ -48,6 +49,11 @@ actor B {
         GetTuple() -> {
             calls = calls + 1
             t = (calls, "tuple-${calls}")
+            reply t
+        }
+        Get3() -> {
+            calls = calls + 1
+            t = (calls, "a-${calls}", "b-${calls}")
             reply t
         }
         GetOptInt() -> {
@@ -128,6 +134,19 @@ main() {
     check(uv == 4000000000, "a uint32 above int's range")
     println("f32 and uint32: ok")
 
+    // Two names after an ask are the reply and the reason (#3151), a tuple
+    // reply whole in the first; any other count destructures the reply.
+    p, perr = b ? GetTuple {}
+    pn, ps = p
+    check(string.equals(perr, "") == 1, "the pair's reason is empty: '${perr}'")
+    check(string.equals(ps, "tuple-${pn}") == 1, "a tuple reply is the pair's first name: ${pn} ${ps}")
+    x3, y3, z3 = b ? Get3 {}
+    check(string.equals(y3, "a-${x3}") == 1 && string.equals(z3, "b-${x3}") == 1,
+          "a 3-tuple reply destructured: ${x3} ${y3} ${z3}")
+    _, _, z4 = b ? Get3 {}
+    check(string.length(z4) > 2, "a 3-tuple reply with `_` slots: ${z4}")
+    println("destructured replies: ${pn} ${ps} ${x3} ${y3} ${z3}")
+
     if mem.heap_in_use_exact() {
         grown = mem.steady_growth(|| {
                 a = b ? GetNamedHeld {}
@@ -144,6 +163,13 @@ main() {
                 oo = b ? GetOptStr {}
                 check(string.length(oo ?? "") > 0, "an optional string in the window")
                 _ = b ? GetOptStr {}
+                n3, s3, t3 = b ? Get3 {}
+                n3, s3, t3 = b ? Get3 {}
+                check(n3 > 0 && string.length(s3) + string.length(t3) > 0, "a 3-tuple in the window")
+                _, _, u3 = b ? Get3 {}
+                check(string.length(u3) > 0, "a 3-tuple with `_` slots in the window")
+                pt, pe = b ? GetTuple {}
+                check(string.length(second(pt)) > 0 && string.length(pe) == 0, "a pair in the window")
             }, 8)
         check(grown == 0, "a value reply grew the heap by ${grown} bytes a round")
     }

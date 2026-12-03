@@ -8136,7 +8136,28 @@ typedef struct {
     int closure_owned;
 } TuplePosOwn;
 
-static TuplePosOwn tuple_pos_own(CodeGenerator* gen, ASTNode* rhs, ASTNode* callee_def, int j) {
+/* `v, err = actor ? Msg {}` (#3151): two names after an ask are the reply
+ * and the reason none came, the status pair, as the checker reads them
+ * (typecheck_statement), whatever the reply's type. Any other destructure
+ * of an ask destructures the reply, a tuple. */
+static int destructure_is_ask_pair(ASTNode* stmt) {
+    return stmt && stmt->type == AST_TUPLE_DESTRUCTURE && stmt->child_count == 3 &&
+           stmt->children[2] && stmt->children[2]->type == AST_SEND_ASK;
+}
+
+/* Does the tuple `rhs` gives a destructure hand over its part at position
+ * `j` (R3)? A call's tuple does, every part. So does an ask's (#3963): the
+ * replier took the value for the asker, every part of it; in the status
+ * pair (`ask_pair`) that value is position 0, and the reason at 1 is a
+ * literal the pair lends. */
+static int tuple_part_handed_over(ASTNode* rhs, int ask_pair, int j) {
+    if (!rhs) return 0;
+    if (rhs->type == AST_FUNCTION_CALL) return 1;
+    return rhs->type == AST_SEND_ASK && (!ask_pair || j == 0);
+}
+
+static TuplePosOwn tuple_pos_own(CodeGenerator* gen, ASTNode* rhs, ASTNode* callee_def, int j,
+                                 int ask_pair) {
     Type* rhs_type = rhs ? rhs->node_type : NULL;
     Type* pt = rhs_type && rhs_type->kind == TYPE_TUPLE && j < rhs_type->tuple_count
                ? rhs_type->tuple_types[j] : NULL;
@@ -8167,12 +8188,15 @@ static TuplePosOwn tuple_pos_own(CodeGenerator* gen, ASTNode* rhs, ASTNode* call
     po.is_closure = pt && pt->kind == TYPE_FUNCTION && !pt->is_fnptr;
     po.closure_owned = po.is_closure && rhs && rhs->type == AST_FUNCTION_CALL &&
                        !call_is_extern(gen, rhs);
-    /* `v, err = actor ? Msg {}` (#3151): the reply was copied for the
-     * asker, who owns it as a single ask's binding does; the reason is a
-     * literal the pair lends. */
+    /* An ask's value is the asker's (tuple_part_handed_over): every part
+     * of a tuple reply, and in the status pair the reply, not the reason.
+     * The pair's rule held for every ask, so a 3-tuple reply's parts after
+     * the first were taken as lent and leaked. */
     if (rhs && rhs->type == AST_SEND_ASK) {
-        po.is_heap = po.is_string && j == 0;
-        po.closure_owned = po.is_closure && j == 0;
+        int owned = tuple_part_handed_over(rhs, ask_pair, j);
+        po.is_heap = po.is_string && owned;
+        po.opt_owned = pt && is_opt_string_type(pt) && owned;
+        po.closure_owned = po.is_closure && owned;
     }
     return po;
 }
@@ -8189,7 +8213,7 @@ static int tuple_call_discard_owns(CodeGenerator* gen, ASTNode* call) {
         call->node_type->kind != TYPE_TUPLE) return 0;
     ASTNode* def = tuple_call_def(gen, call);
     for (int j = 0; j < call->node_type->tuple_count; j++) {
-        TuplePosOwn po = tuple_pos_own(gen, call, def, j);
+        TuplePosOwn po = tuple_pos_own(gen, call, def, j, 0);
         if (po.is_heap || po.opt_owned || po.closure_owned) return 1;
     }
     return 0;
@@ -8207,7 +8231,7 @@ static void emit_tuple_call_discard(CodeGenerator* gen, ASTNode* call) {
     generate_expression(gen, call);
     fprintf(gen->output, ";");
     for (int j = 0; j < call->node_type->tuple_count; j++) {
-        TuplePosOwn po = tuple_pos_own(gen, call, def, j);
+        TuplePosOwn po = tuple_pos_own(gen, call, def, j, 0);
         if (po.is_heap)
             fprintf(gen->output, " if (%s._%d) aether_heap_str_free(%s._%d);", td, j, td, j);
         else if (po.opt_owned)
@@ -9946,7 +9970,8 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
             const char* tuple_type_name = rhs_type ? get_c_type(rhs_type) : "_tuple_unknown";
             static int tuple_tmp_counter = 0;
             int tmp_id = tuple_tmp_counter++;
-            if (rhs->type == AST_SEND_ASK && rhs_type && rhs_type->kind == TYPE_TUPLE &&
+            int ask_pair = destructure_is_ask_pair(stmt);
+            if (ask_pair && rhs_type && rhs_type->kind == TYPE_TUPLE &&
                 rhs_type->tuple_count == 2) {
                 /* `v, err = actor ? Msg {}` (#3151): the ask writes why no
                  * reply came, and the pair is its value and the reason, ""
@@ -10017,7 +10042,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
             for (int j = 0; j < var_count; j++) {
                 ASTNode* var = stmt->children[j];
 
-                TuplePosOwn po = tuple_pos_own(gen, rhs, callee_def, j);
+                TuplePosOwn po = tuple_pos_own(gen, rhs, callee_def, j, ask_pair);
                 int pos_is_string = po.is_string;
                 int pos_is_heap = po.is_heap;
                 int pos_opt_owned = po.opt_owned;
@@ -10036,7 +10061,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                  * tuple another place holds keeps its own, and the local
                  * retains each. Thrown away, a call's are dropped. */
                 if (pos_t && is_sized_array_param(pos_t) && var->value) {
-                    int moved = rhs && rhs->type == AST_FUNCTION_CALL;
+                    int moved = tuple_part_handed_over(rhs, ask_pair, j);
                     const char* src = cg_internf("_tup%d._%d", tmp_id, j);
                     const char* et = get_c_type(pos_t->element_type);
                     if (strcmp(var->value, "_") == 0) {
@@ -10079,8 +10104,8 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     !is_promoted_capture(gen, var->value) &&
                     !is_module_global_var(gen, var->value) &&
                     !is_actor_state_var(gen, var->value)) {
-                    int moved = rhs && (rhs->type == AST_FUNCTION_CALL ||
-                                        rhs->type == AST_TUPLE_LITERAL);
+                    int moved = tuple_part_handed_over(rhs, ask_pair, j) ||
+                                (rhs && rhs->type == AST_TUPLE_LITERAL);
                     const char* src = cg_internf("_tup%d._%d", tmp_id, j);
                     if (strcmp(var->value, "_") == 0) {
                         if (moved) {
@@ -10109,16 +10134,16 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 /* #2921: a struct, tuple or optional position that owns,
                  * as an array position is: a call's tuple hands the part
                  * over, a tuple another place holds keeps it and the local
-                 * takes a reference of its own. So does an ask's pair its
-                 * value, which the asker took out of the reply (#3958). */
+                 * takes a reference of its own. So does an ask's tuple
+                 * every part, and its status pair the reply, which the
+                 * asker took out of the reply (#3958, tuple_part_handed_over). */
                 if (pos_t && var->value && own_type_owns(gen, pos_t) &&
                     (pos_t->kind == TYPE_STRUCT || pos_t->kind == TYPE_TUPLE ||
                      pos_t->kind == TYPE_OPTIONAL || pos_t->kind == TYPE_FUNCTION) &&
                     !is_promoted_capture(gen, var->value) &&
                     !is_module_global_var(gen, var->value) &&
                     !is_actor_state_var(gen, var->value)) {
-                    int moved = rhs && (rhs->type == AST_FUNCTION_CALL ||
-                                        (rhs->type == AST_SEND_ASK && j == 0));
+                    int moved = tuple_part_handed_over(rhs, ask_pair, j);
                     const char* src = cg_internf("_tup%d._%d", tmp_id, j);
                     const char* ct = get_c_type(pos_t);
                     if (strcmp(var->value, "_") == 0) {
