@@ -14,6 +14,216 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.964.0]
+
+### Fixed
+
+- **An actor or a message from a module is named with its module in spawn,
+  send and ask.** `spawn(notes.Notes())` stopped with "Expected LEFT_PAREN,
+  got DOT", `ref ! notes.Hi {}` was read as the postfix unwrap and `ref ?
+  notes.Ping {}` as a ternary, so a program that moved its actor into a
+  module had to switch to the bare names in exactly these places. The three
+  forms and `try_send(ref, notes.Hi {})` now take `mod.Name`, through an
+  alias too (`import notes as n`), and the qualifier is held as a type's
+  is: a module the file imports that defines and exports the name (#3950).
+
+- **A named function passed to an extern's function pointer parameter is
+  cast to the C parameter's type.** A comparator over `*Node` passed the
+  checker where `extern qsort(..., cmp: fn(ptr, ptr) -> int)` takes one,
+  and the call was emitted as written, so the C compiler refused it
+  (`expected 'int (*)(const void *, const void *)'`). The argument now
+  meets the one rule a function meets in an Aether function slot (#3953),
+  its signature, and goes as its address: cast to the parameter's type, or
+  through `void*` where a C header declares the extern (libc, `@c_import`),
+  whose own type no Aether type spells. A function of another signature is
+  refused naming both, where the C compiler refused it or, for a prototype
+  Aether writes, took it as `void*`; `f as fn(...)` still passes it as
+  written (#3951).
+
+- **`__pure` judges a module's function, and a name of no function is an
+  error.** `__pure(mod.f)` did not parse, and a module function named any
+  other way (selectively imported, or bare in its own module) folded to
+  `false`: the fold looked the name up as written, where the merged program
+  holds `mod_f`. `__pure(nosuch)` folded to `false` with no diagnostic. The
+  query now names the function as a call to it is named (qualified,
+  aliased, selective, a module's own), the merge renaming it with every
+  other reference, and judges it by the same scan as the program's own; a
+  name that resolves to no function is an error naming it, with "did you
+  mean" where one is close (#3952).
+
+- **The slow-clients rate round judges the server, not the client's
+  sleeps.** Its client sent a chunk after each `sleep(250)`, so a runner
+  that woke it late added the delay to every chunk after, and one freeze of
+  a second left the server a gap it rightly answered 408, failing the round
+  (macOS ARM64). The client now paces itself by the clock, a late wake-up
+  made up at the next chunk, measures its own sends against the server's
+  limits, and reports "client too slow, not judged" when it fell behind. A
+  sweep of an injected freeze from 0 to 1500 ms (`SLOW_RATE_SWEEP=<seed>`)
+  shows 200 for every schedule the limits accept and 408 for every one they
+  do not; each run checks a 1 s freeze is answered 408 (#3955).
+
+- **A call to a std capability extern counts as that capability again.**
+  The checker rewrites `fs.file_exists(p)` to the extern's C name, and once
+  the purity and effect walks ran after checking (#3900) that call had no
+  namespace left to read: `__pure` called a function that reads the
+  filesystem pure (0.959.0 said impure), and so its callers and a module
+  function doing the same. The walks now judge a call by the module that
+  declares what it resolved to, directly, through a std wrapper or from a
+  module's body, in `__pure`, `--emit=effects` and the effect tags, which
+  now also refuse a `@no_fs` function calling such an extern (accepted on
+  0.959.0 too). A call through a value stays no call of the function of
+  its name (#3900).
+
+- **A receive arm and a reply name a module's message with its module too.**
+  `notes.Ping() -> { ... }` in a receive did not parse ("Expected ARROW, got
+  DOT"); it now matches as `Ping() ->` does. `reply notes.Pong { v: 9 }`
+  was read as a struct value, where `reply Pong { v: 9 }` gives the asker
+  the reply's first field; it now means the same. No program relied on the
+  struct: a reply carrying a struct value, qualified or not, is refused by
+  the C compiler (on 0.959.0 too). A reply of a module's plain struct,
+  `reply geo.Point { ... }`, is parsed as it was (#3950 follow-up).
+
+- **A request body that stalls past the idle timeout is answered 408 over
+  OpenSSL on Windows too.** The read under the body's deadline recorded
+  the timeout (WSAETIMEDOUT) and then turned the socket back to blocking,
+  and a successful `ioctlsocket` sets Windows' last socket error to 0, so
+  the body read saw no timeout and the connection closed with no answer;
+  plain HTTP and the pure-Aether TLS server answered 408. The error is now
+  kept across the mode change. The slow-clients harness checks a 1 s stall
+  through all three backends on every run (#3957).
+
+- **An ask whose reply's first field is a struct gives the asker that
+  struct.** The checker typed `q = b ? Get {}` as the struct while the
+  generated C read the field as an int, so gcc stopped with "type mismatch in
+  conditional expression". The field is now read whole, as the struct the
+  reply message declares, on both the statement-expression and the C11 path.
+  A struct holding a string is the asker's once taken out of the reply, as a
+  struct a call returns is: a local, an argument, a discarded value, a
+  literal's field and the value of `v, err = b ? Get {}` each reclaim it once,
+  and the pair form no longer leaked a reply's closure either (#3958).
+
+- **`reply v` hands the asker a value of any type.** The reply's C slot came
+  from a switch over scalar kinds on each side, and every other kind became an
+  int: a struct, a tuple or an optional reply stopped gcc ("aggregate value
+  used where an integer was expected"), and an `f32` lost its fraction. Both
+  sides now take the value's own C type from one rule. A value that owns a
+  string (a struct, a tuple or an optional holding one) is taken for the asker
+  and released once by whatever then holds it. `reply Point { x: 1 }` builds
+  the struct `Point` when no message of that name exists (#3963).
+
+- **The benchmark suite's CPU per message covers the messages.** Each run's
+  CPU time was read from `/usr/bin/time` in hundredths of a second, and the
+  messages per CPU-second divided by the whole process's CPU, so a JVM's or a
+  BEAM's start was counted into every message and a fast pattern's figure was
+  off by up to a factor of 2 from rounding. The runner now reads the CPU time
+  in milliseconds from bash's `time` and subtracts what a run of 1,000
+  messages costs (the median of three). The results record that start-up cost
+  as `startup_cpu_seconds`, and each machine's hardware threads per core
+  (#3965).
+
+- **docs/runtime-optimizations.md states what C compilers do with a counting
+  loop as measured.** It said clang cannot collapse a loop over a variable
+  bound; clang 21.1.0 collapses every shape the page lists at `-O2`, and gcc
+  16.2.0 collapses the constant ones and keeps a loop for the linear, scaled
+  and mixed ones. Both tables now hold those results (#3964).
+
+- **The runtime docs describe the scheduler as it runs.** They described a
+  per-actor SPSC queue unused since #3292, a 32-slot mailbox (16 since
+  #3776), a time-based drain limit behind `AETHER_PREEMPT` that #3090
+  removed, lock-free mailbox, SIMD and MWAIT flags that nothing reads,
+  profiler timings nothing records, and P-core-only scheduling on Apple
+  Silicon, where every CPU is used. The docs, the header comments and
+  `runtime_config_example.c` now say what the code does, and the verbose
+  configuration print calls its flags recorded rather than active.
+
+- **The cross-language benchmark job no longer fails on a download limit.**
+  Since ponyup 0.17.0 the Pony release lookup goes through the GitHub API,
+  and anonymously it shares 60 requests an hour with every job on the
+  runner's address; the install step now passes the job's read-only
+  `GITHUB_TOKEN`, as ponyup documents. sbt fetched itself and Scala from
+  Maven Central on every run, and Central answers a busy shared address
+  with HTTP 429; setup-java now caches sbt's downloads between runs.
+
+### Performance
+
+- **An idle core's spin yields the processor, so a fan-out is not held up
+  where threads outnumber CPUs.** A program has a core per CPU and its main
+  thread besides, and a core with nothing to do spun 2 ms before parking
+  without giving up its CPU. A thread with work queued for that CPU (the
+  main thread sending a fork-join's fan-out, or the core whose full queue
+  it was waiting on) waited out the spin at every batch: with 4 cores on 4
+  CPUs, as on the cross-language suite's runner, fork-join ran 1.0M
+  messages a second (0.27M per CPU-second), and 200000 messages on one CPU
+  took 3.8 s. Past its first 1024 passes the spin now yields every 64: 20.5M
+  a second (4.9M per CPU-second) on 4 CPUs, and 20 ms for the 200000 on
+  one. The other patterns and `make bench-core` are unchanged (#3931).
+
+- **An idle core's spin yields the processor from its first passes, so a
+  fan-out on as many cores as CPUs gets the CPU it waits for.** The spin
+  yielded only past its first 1024 passes (about 60 us), and the gaps a
+  fan-out leaves are shorter: a fork-join's cores are idle 10 to 20 us
+  between the main thread's batches, so with 4 cores on 4 CPUs they never
+  yielded, and the main thread, which shares a CPU with one of them, spent
+  42 of its 53 ms of sending waiting on full channels whose cores could not
+  run. The spin now yields every 16 passes from the first. Fork-join on 4
+  CPUs: 16.4M to 27.8M messages a second, 5.2M to 8.9M per CPU-second. A
+  stream to one actor whose core shares the main thread's CPU (the suite's
+  counting, in its slow mode): 8.3M to 18.0M a second. Ping-pong, the
+  thread ring and skynet are unchanged within noise (#3931).
+
+- **The main thread waiting for room in a full channel yields the
+  processor every 16 looks, not every 1000.** A channel fills when its
+  core is not running, and where threads outnumber CPUs that core can be
+  waiting for the main thread's own CPU: it got the CPU back about once per
+  channel's worth of messages. A stream to one actor whose core shares the
+  main thread's CPU (the suite's counting in its slow mode, which made its
+  runs bimodal): 18.0M to 48.3M messages a second, against 61.5M with a CPU
+  each. Fork-join on 4 CPUs: 27.8M to 32.3M a second, 8.9M to 9.8M per
+  CPU-second (#3931).
+
+- **A core that has had no work does not spin.** Every core of a program
+  spun for 2 ms as the program started, whether an actor ever ran on it:
+  with 16 cores, 27 to 30 ms of the 75 ms of CPU a 1M-message stream to one
+  actor took. A core now parks until it is first given work, and spins only
+  after work, for the message that comes a moment after the last. Counting
+  on 16 cores: 15.5M to 27.4M messages per CPU-second at the same rate;
+  skynet's CPU 22 ms to 8 ms; ping-pong 7.5M to 9.5M per CPU-second
+  (#3931).
+
+- **Waking a parked core costs its sender less, and a burst wakes it once.**
+  A parked core slept on a condition variable, so the sender that woke it
+  took the core's lock, signalled and unlocked, and the woken core went back
+  to sleep on the lock the sender still held. A core now sleeps on its
+  `parked` word with the platform's own call (`futex` on Linux,
+  `WaitOnAddress` on Windows, `__ulock_wait` on macOS, a condition variable
+  elsewhere), and the first sender that finds it parked takes the word back
+  to 0 and wakes it, so the rest of a burst wake no one (#3968). On 4 CPUs of
+  an i7-13700K under Windows the sender's mean cost per wake fell from 7.7 us
+  to 4.5 us (median of 11 runs of 200 wakes) and its 90th percentile from
+  20.8 us to 9.1 us; a single uncontended wake stays about 2 us, the kernel's
+  own.
+
+- **`scheduler_start` sleeps while the cores start.** It spun on the count
+  of cores ready, holding a CPU that a starting core could have run on. It
+  now sleeps on that count with the call a parked core sleeps on, and the
+  last core to be ready wakes it (#3969). On an idle i7-13700K the start
+  took as long as before: all cores ready 0.16 ms after the call with 4
+  CPUs and 0.49 ms with all of them, 16 cores (medians of 11 runs, inside
+  the spinning start's ranges).
+
+- **`wait_for_idle()` sleeps while the actors work.** It polled the message
+  counters with a yield between counts, and a yield with nothing else to run
+  returns at once, so the waiting thread held a whole CPU for as long as the
+  actors worked: 984 ms of CPU in a 1 s wait. It now sleeps on a word, and a
+  thread that handled messages wakes it once it runs out of work (a core
+  after a few idle passes, an actor's own thread as it goes idle); woken, it
+  confirms quiet exactly as before (#3966). The same wait now uses 0 ms. On
+  the benchmark suite's ping-pong and thread ring, 1M messages on 4 CPUs of
+  an i7-13700K, messages per CPU-second rose from 10.9 to 21.3 M and from
+  14.8 to 26.4 M at the same throughput, and a thread ring no longer slows
+  by a fifth when the waiting thread lands on the other hardware thread of
+  the ring's core. 2,000 short waits in a row take 61 ms instead of 88.
+
 ## [0.963.0]
 
 ### Added
