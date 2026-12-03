@@ -5,4 +5,5 @@
   passed on. An ask whose value nothing binds gives it back: a bare `b ? Get
   {}` statement, `_ = b ? Get {}`, and a `string?` reply under `!`, `??`, a
   comparison or a `match`. `_ = f()` of a `*StringSeq` compiles, and a bare
-  `f()` statement of one releases it (#3963).
+  `f()` statement of one releases it. `reply Item { ... }` in a module's
+  actor builds that module's own struct `Item` (#3963).

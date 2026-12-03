@@ -4588,9 +4588,43 @@ static void ss_rewrite_type(const SsScope* sc, Type* t, const ASTNode* at) {
         ss_rewrite_type(sc, t->param_types[i], at);
 }
 
+/* Does the program or a loaded module define a message `name`? Messages
+ * are merged under their bare names, one per build. */
+static int ss_ast_has_message(const ASTNode* ast, const char* name) {
+    for (int i = 0; ast && i < ast->child_count; i++) {
+        const ASTNode* d = ast->children[i];
+        if (d && d->type == AST_EXPORT_STATEMENT && d->child_count > 0) d = d->children[0];
+        if (d && d->type == AST_MESSAGE_DEFINITION && d->value && strcmp(d->value, name) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static int ss_build_has_message(const char* name) {
+    if (ss_ast_has_message(g_ss_program, name)) return 1;
+    for (int mi = 0; global_module_registry && mi < global_module_registry->module_count; mi++) {
+        AetherModule* m = global_module_registry->modules[mi];
+        if (m && ss_ast_has_message(m->ast, name)) return 1;
+    }
+    return 0;
+}
+
 static void ss_rewrite_node(const SsScope* sc, ASTNode* n) {
     if (!n) return;
     ss_rewrite_type(sc, n->node_type, n);
+    /* #3963: `reply Name { ... }` written bare is the message form, and the
+     * struct Name's value when no message has that name (the checker's
+     * drop_actor_form_qualifiers turns it into the struct literal). Then
+     * Name is a struct name written here, resolved as a struct literal's
+     * is: a module's own struct is merged as `<ns>_Name`, and the checker,
+     * looking for a struct `Name`, found none and left a message nothing
+     * defines, which code generation refused. */
+    if (n->type == AST_REPLY_STATEMENT && n->child_count > 0 && n->children[0] &&
+        n->children[0]->type == AST_MESSAGE_CONSTRUCTOR && n->children[0]->value &&
+        !n->children[0]->node_type && !ss_build_has_message(n->children[0]->value)) {
+        ASTNode* lit = n->children[0];
+        ss_rename(&lit->value, ss_resolve(sc, lit->value, NULL, lit->line, lit->column));
+    }
     switch (n->type) {
         case AST_STRUCT_LITERAL:
         case AST_PTR_AS_STRUCT_CAST:

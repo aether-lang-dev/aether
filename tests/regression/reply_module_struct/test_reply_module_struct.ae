@@ -1,0 +1,42 @@
+// Regression (#3963): `reply Item { ... }` written bare in a module's actor,
+// where Item is that module's own struct, replies the struct's value. The
+// merge names a module's struct `<ns>_Item`, and the checker looked for a
+// struct `Item` to tell the struct form from the message form: it found
+// none and left a message nothing defines, so code generation stopped with
+// "reply references unknown message type 'Item'". The name is now resolved
+// where the module's other struct names are, in the merge. The program has
+// a struct `Item` of its own, with other fields, which the module's reply
+// must not reach.
+
+import std.mem
+import std.string
+import shop
+
+extern exit(code: int)
+
+struct Item { v: int }
+
+check(ok: bool, what: string) {
+    if !ok {
+        println("FAIL: ${what}")
+        exit(1)
+    }
+}
+
+main() {
+    s = spawn(shop.Shop())
+    it = s ? shop.GetItem {}
+    check(string.equals(it.name, "item-1") == 1 && it.n == 1, "the module's struct: ${it.name} ${it.n}")
+    mine = Item { v: 7 }
+    check(mine.v == 7, "the program's own Item")
+    println("item ${it.name} ${it.n}, own ${mine.v}")
+
+    if mem.heap_in_use_exact() {
+        grown = mem.steady_growth(|| {
+                r = s ? shop.GetItem {}
+                check(string.length(r.name) > 0, "a module struct reply in the window")
+            }, 8)
+        check(grown == 0, "a module struct reply grew the heap by ${grown} bytes a round")
+    }
+    println("OK")
+}
