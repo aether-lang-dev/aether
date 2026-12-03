@@ -1799,10 +1799,13 @@ static int extern_returns_heap_string(ASTNode* ext) {
 /* Is `e` a string sequence its taker owns, moved rather than retained
  * (R3): a sequence literal, or a call of an Aether function or a closure
  * returning `*StringSeq` (a return hands one reference over), or of an
- * extern whose result says `@heap` (R4: `string.seq_tail` lends). */
+ * extern whose result says `@heap` (R4: `string.seq_tail` lends), or an
+ * ask (#3963: the replier took the sequence for the asker, as it takes a
+ * closure, closure_value_is_fresh). Taken as lent, the ask's sequence was
+ * retained once more and its own reference never given back. */
 int seq_value_is_fresh(CodeGenerator* gen, ASTNode* e) {
     if (!e || !e->node_type || !is_string_seq_ptr_type(e->node_type)) return 0;
-    if (e->type == AST_ARRAY_LITERAL) return 1;
+    if (e->type == AST_ARRAY_LITERAL || e->type == AST_SEND_ASK) return 1;
     if (e->type != AST_FUNCTION_CALL || !e->value) return 0;
     ASTNode* ext = gen->program ? find_extern_declaration_in_scope(
                                       gen, codegen_normalise_callee(e->value))

@@ -24,6 +24,7 @@ message GetNamedHeld {}
 message GetNamedFresh {}
 message GetTuple {}
 message Get3 {}
+message GetSeq {}
 message GetOptInt {}
 message GetOptNone {}
 message GetOptStr {}
@@ -55,6 +56,11 @@ actor B {
             calls = calls + 1
             t = (calls, "a-${calls}", "b-${calls}")
             reply t
+        }
+        GetSeq() -> {
+            calls = calls + 1
+            sq = string.split_to_seq("x-${calls},y,z", ",")
+            reply sq
         }
         GetOptInt() -> {
             let o: int? = 5
@@ -98,6 +104,10 @@ second(t: (int, string)) -> string {
 
 fetch(b: actor_ref) -> Named {
     return b ? GetNamedHeld {}
+}
+
+fetch_seq(b: actor_ref) -> *StringSeq {
+    return b ? GetSeq {}
 }
 
 main() {
@@ -147,6 +157,11 @@ main() {
     check(string.length(z4) > 2, "a 3-tuple reply with `_` slots: ${z4}")
     println("destructured replies: ${pn} ${ps} ${x3} ${y3} ${z3}")
 
+    sq = b ? GetSeq {}
+    check(string.seq_length(sq) == 3 && string.length(string.seq_head(sq)) > 2,
+          "a string sequence reply")
+    println("sequence: ${string.seq_head(sq)} of ${string.seq_length(sq)}")
+
     if mem.heap_in_use_exact() {
         grown = mem.steady_growth(|| {
                 a = b ? GetNamedHeld {}
@@ -170,6 +185,11 @@ main() {
                 check(string.length(u3) > 0, "a 3-tuple with `_` slots in the window")
                 pt, pe = b ? GetTuple {}
                 check(string.length(second(pt)) > 0 && string.length(pe) == 0, "a pair in the window")
+                qs = b ? GetSeq {}
+                qs = b ? GetSeq {}
+                check(string.seq_length(qs) == 3, "a sequence in the window")
+                check(string.seq_length(fetch_seq(b)) == 3, "a returned sequence in the window")
+                check(string.seq_length(b ? GetSeq {}) == 3, "a sequence argument in the window")
             }, 8)
         check(grown == 0, "a value reply grew the heap by ${grown} bytes a round")
     }
