@@ -18,6 +18,9 @@ extern exit(code: int)
 
 struct P { x: int }
 struct Named { name: string, n: int }
+struct Lbl { s: string }
+struct Num { v: int }
+type Tag = Lbl | Num
 
 message GetP {}
 message GetNamedHeld {}
@@ -25,6 +28,10 @@ message GetNamedFresh {}
 message GetTuple {}
 message Get3 {}
 message GetSeq {}
+message GetTag {}
+message GetOptNamed {}
+message GetFn {}
+message GetName {}
 message GetOptInt {}
 message GetOptNone {}
 message GetOptStr {}
@@ -61,6 +68,26 @@ actor B {
             calls = calls + 1
             sq = string.split_to_seq("x-${calls},y,z", ",")
             reply sq
+        }
+        GetTag() -> {
+            calls = calls + 1
+            let tg: Tag = Lbl { s: "lbl-${calls}" }
+            reply tg
+        }
+        GetOptNamed() -> {
+            calls = calls + 1
+            let on: Named? = Named { name: "on-${calls}", n: calls }
+            reply on
+        }
+        GetFn() -> {
+            calls = calls + 1
+            tag = "fn-${calls}"
+            fv = |x: int| { return x + string.length(tag) }
+            reply fv
+        }
+        GetName() -> {
+            calls = calls + 1
+            reply "name-${calls}"
         }
         GetOptInt() -> {
             let o: int? = 5
@@ -162,6 +189,19 @@ main() {
           "a string sequence reply")
     println("sequence: ${string.seq_head(sq)} of ${string.seq_length(sq)}")
 
+    // An ask's value used where nothing binds it: the statement or the
+    // expression that uses it owns it.
+    ou = (b ? GetOptStr {})!
+    check(string.starts_with(ou, "opt-") == 1, "an optional string reply unwrapped: ${ou}")
+    oc = b ? GetOptStr {} ?? "none"
+    check(string.starts_with(oc, "opt-") == 1, "an optional string reply coalesced: ${oc}")
+    let om: string = match b ? GetOptStr {} {
+        none -> "none"
+        some(v) -> v
+    }
+    check(string.starts_with(om, "opt-") == 1, "a match over an optional string reply: ${om}")
+    println("used in place: ${ou} ${oc} ${om}")
+
     if mem.heap_in_use_exact() {
         grown = mem.steady_growth(|| {
                 a = b ? GetNamedHeld {}
@@ -190,6 +230,26 @@ main() {
                 check(string.seq_length(qs) == 3, "a sequence in the window")
                 check(string.seq_length(fetch_seq(b)) == 3, "a returned sequence in the window")
                 check(string.seq_length(b ? GetSeq {}) == 3, "a sequence argument in the window")
+                b ? GetTuple {}
+                b ? GetOptStr {}
+                b ? GetSeq {}
+                b ? GetTag {}
+                b ? GetOptNamed {}
+                b ? GetFn {}
+                _ = b ? GetSeq {}
+                _ = b ? GetFn {}
+                _ = b ? GetName {}
+                check(string.length(b ? GetOptStr {} ?? "") > 0, "a coalesced optional in the window")
+                vz = b ? GetOptStr {} ?? "z"
+                check(string.length(vz) > 1, "a coalesced optional bound in the window")
+                check(string.length((b ? GetOptStr {})!) > 0, "an unwrapped optional in the window")
+                check((b ? GetOptStr {}) != none, "an optional compared in the window")
+                check((b ? GetOptStr {}) != "x", "an optional compared to a string in the window")
+                let mw: int = match b ? GetOptStr {} {
+                    none -> 0
+                    some(v) -> string.length(v)
+                }
+                check(mw > 0, "a match over an optional in the window")
             }, 8)
         check(grown == 0, "a value reply grew the heap by ${grown} bytes a round")
     }

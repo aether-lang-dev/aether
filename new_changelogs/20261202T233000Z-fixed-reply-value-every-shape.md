@@ -2,4 +2,7 @@
   more names after an ask destructure a tuple reply, and each name owns its
   part; two names stay the reply and the reason no reply came, a tuple reply
   whole in the first. A `*StringSeq` reply is the asker's, bound, returned or
-  passed on (#3963).
+  passed on. An ask whose value nothing binds gives it back: a bare `b ? Get
+  {}` statement, `_ = b ? Get {}`, and a `string?` reply under `!`, `??`, a
+  comparison or a `match`. `_ = f()` of a `*StringSeq` compiles, and a bare
+  `f()` statement of one releases it (#3963).
