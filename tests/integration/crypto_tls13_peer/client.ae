@@ -23,7 +23,8 @@ main() {
         println("ERR: ${herr}")
         return
     }
-    println("OK")
+    // The group agreed, which a case may name (the ML-KEM-1024 groups).
+    println("OK group=${tls13_client.conn_group(conn)}")
     if os.getenv("CLIENT_TICKET") == "1" {
         t, terr = tls13_client.conn_get_ticket(conn)
         if terr != "" {

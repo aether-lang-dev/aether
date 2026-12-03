@@ -35,6 +35,10 @@
 #   #3367  a message the server's flight cannot hold ends it at once.
 #   #3369  the client names secp384r1 without a share and follows a
 #          HelloRetryRequest for it; the ServerHello must be for that group.
+#   CNSA 2.0 the ML-KEM-1024 groups, SecP384r1MLKEM1024 and MLKEM1024: the
+#          client names them without a share and follows a HelloRetryRequest
+#          for either; the pure server takes a share of either, prefers it
+#          to x25519, and asks for it when it is named alone.
 #   #3379  one change_cipher_spec (the byte 1) in a client handshake; no
 #          application data before a ClientHello.
 #   #3368  the client reads what the server sent before it closes a failed
@@ -384,12 +388,27 @@ run_case "HRR: secp256r1, which has a share" "hrr=group:0017" "ERR" "ALERT 47"
 run_case "HRR: secp521r1, never offered" "hrr=group:0019" "ERR" "ALERT 47"
 run_case "HRR: secp384r1, named without a share, followed (#3369)" "hrr=group:0018" "OK" "FINISHED"
 run_case "HRR: secp384r1, then a ServerHello for x25519 (#3369)" "hrr=group:0018;sh_group=x25519" "ERR" "ALERT 47"
+# The ML-KEM-1024 groups of CNSA 2.0 (NSA PP-26-4956): the client names
+# SecP384r1MLKEM1024 and MLKEM1024 without a share and follows a
+# HelloRetryRequest for either; the scripted peer computes its side from
+# the drafts, apart from tls13_server.
+run_case "HRR: SecP384r1MLKEM1024, named without a share, followed" "hrr=group:11ed" "OK group=4589" "FINISHED"
+run_case "HRR: MLKEM1024, named without a share, followed" "hrr=group:0202" "OK group=514" "FINISHED"
+run_case "HRR: secp384r1 still followed beside them" "hrr=group:0018" "OK group=24" "FINISHED"
+run_case "HRR: SecP384r1MLKEM1024, then a ServerHello for x25519" "hrr=group:11ed;sh_group=x25519" "ERR" "ALERT 47"
 run_case "HRR: asking for no change" "hrr=none" "ERR" "ALERT 47"
 run_case "HRR: an empty cookie" "hrr=emptycookie" "ERR" "ALERT 50"
 run_case "HRR: a second one" "hrr=cookie,twice" "ERR" "ALERT 10"
 run_case "HRR: then a ServerHello with another suite" "hrr=cookie,suite" "ERR" "ALERT 47"
 run_case "HRR: compression method 1 (#3364)" "hrr=cookie,comp" "ERR" "ALERT 50"
 HRR=ok run_cf_case "server HRR: asks for x25519, then the handshake" "ok" "CLOSED" "ACCEPTED"
+# The pure server takes the ML-KEM-1024 groups of CNSA 2.0 and secp384r1;
+# peerclient computes its side from the drafts, apart from tls13_client.
+GROUP=p384mlkem1024 run_cf_case "server: a SecP384r1MLKEM1024 share alone" "ok" "GROUP 4589 CLOSED" "ACCEPTED"
+GROUP=mlkem1024 run_cf_case "server: an MLKEM1024 share alone" "ok" "GROUP 514 CLOSED" "ACCEPTED"
+GROUP=p384 run_cf_case "server: a secp384r1 share alone" "ok" "GROUP 24 CLOSED" "ACCEPTED"
+GROUP=pref run_cf_case "server: x25519 and SecP384r1MLKEM1024 shares, the second taken" "ok" "GROUP 4589 CLOSED" "ACCEPTED"
+HRR=kem run_cf_case "server HRR: SecP384r1MLKEM1024 named alone, asked for, then the handshake" "ok" "GROUP 4589 CLOSED" "ACCEPTED"
 HRR=noshare run_cf_case "server HRR: the second ClientHello without the share" "ok" "HRR ALERT 47" "REFUSED"
 HRR=sid run_cf_case "server HRR: the second ClientHello with another session id" "ok" "HRR ALERT 47" "REFUSED"
 HRR=suite run_cf_case "server HRR: the second ClientHello with another suite" "ok" "HRR ALERT 47" "REFUSED"

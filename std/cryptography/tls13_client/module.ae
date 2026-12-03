@@ -11,7 +11,10 @@
 // Subset (matches #1298):
 //   - TLS 1.3 only; key shares for X25519MLKEM768 (post-quantum hybrid,
 //     RFC 10024), x25519 and secp256r1 in every ClientHello, so the server
-//     picks without a HelloRetryRequest; conn_group() reports its choice
+//     picks without a HelloRetryRequest; SecP384r1MLKEM1024 and MLKEM1024
+//     (the ML-KEM-1024 groups of CNSA 2.0) and secp384r1 named without a
+//     share, for a server that asks for one in a HelloRetryRequest;
+//     conn_group() reports its choice
 //   - cipher suites: TLS_CHACHA20_POLY1305_SHA256 and TLS_AES_128_GCM_SHA256
 //     (negotiated from the ServerHello)
 //   - server CertificateVerify: ECDSA-P256, ECDSA-P384, or RSA-PSS-rsae-SHA256
@@ -1054,8 +1057,11 @@ fn connect_full_on(sock: @keep ptr, host: string, x25519_priv: ptr, client_cert:
     // X25519MLKEM768 first (the hybrid post-quantum group, RFC 10024), then
     // x25519 and secp256r1. The hybrid share reuses the caller's x25519
     // scalar, as Chrome and Go do, so one X25519 public covers both entries.
-    // secp384r1 is named too, without a share, as BoringSSL does: a server
-    // that wants it asks in a HelloRetryRequest (#3369).
+    // SecP384r1MLKEM1024, MLKEM1024 and secp384r1 are named too, without a
+    // share, as BoringSSL does for secp384r1: a server that wants one asks
+    // in a HelloRetryRequest (#3369). An ML-KEM-1024 share is 1568 bytes or
+    // more, which every ClientHello would carry for the few servers that
+    // prefer it.
     p256_priv = fresh_p256_priv()
     rnd = rand_into(32)
     sid = rand_into(32)
@@ -1081,9 +1087,7 @@ fn connect_full_on(sock: @keep ptr, host: string, x25519_priv: ptr, client_cert:
     bytes.copy_from_bytes(hybrid, ek_len, x_pub, 0, 32)
     bytes.wipe_free(ek) // dk carries what decapsulation needs
 
-    // secp384r1 is named with no share, for a server that asks for it in a
-    // HelloRetryRequest (#3369).
-    ch = tls13_hs.client_hello_offer(rnd, bytes.view(sid)[0..32], tls13_hs.GROUP_X25519MLKEM768, bytes.view(hybrid)[0..ek_len + 32], tls13_hs.GROUP_X25519, bytes.view(x_pub)[0..x_pub_len], tls13_hs.GROUP_SECP256R1, bytes.view(p_pub)[0..p_pub_len], host, tls13_hs.GROUP_SECP384R1)
+    ch = tls13_hs.client_hello_offer(rnd, bytes.view(sid)[0..32], tls13_hs.GROUP_X25519MLKEM768, bytes.view(hybrid)[0..ek_len + 32], tls13_hs.GROUP_X25519, bytes.view(x_pub)[0..x_pub_len], tls13_hs.GROUP_SECP256R1, bytes.view(p_pub)[0..p_pub_len], host, tls13_hs.GROUP_SECP384R1MLKEM1024, tls13_hs.GROUP_MLKEM1024, tls13_hs.GROUP_SECP384R1)
     bytes.wipe_free(p_pub); bytes.wipe_free(hybrid) // copied into the CH
     pub = x_pub // cleanup_hello frees this
     ch_len = bytes.length(ch)
@@ -1099,8 +1103,8 @@ fn connect_full_on(sock: @keep ptr, host: string, x25519_priv: ptr, client_cert:
     rio = recio_new(sock)
 
     // The ServerHello, after at most one HelloRetryRequest (RFC 8446 4.1.4,
-    // #3325). Every group but secp384r1 has a share here, so a
-    // HelloRetryRequest asks for a secp384r1 share (#3369) or a cookie; the
+    // #3325). The groups named without a share are the ones a
+    // HelloRetryRequest may ask for (#3369), or it asks for a cookie; the
     // second ClientHello is the first with that share alone, or the cookie.
     // `shares` are the groups the ClientHello the server answers has shares
     // for: a ServerHello must pick one of them (4.2.8).
@@ -1127,7 +1131,7 @@ fn connect_full_on(sock: @keep ptr, host: string, x25519_priv: ptr, client_cert:
         bytes.copy_from_bytes(sh, 0, shrec, 5, sh_msg_len)
         perr = tls13_hs.parse_server_hello(bytes.view(sh)[0..sh_msg_len], &parsed)
         if string.equals(perr, "") == 1 {
-            ha, herr = check_hello_fields(&parsed, sh, sid, retried, hrr_suite, GB_ALL | GB_SECP384R1, shares)
+            ha, herr = check_hello_fields(&parsed, sh, sid, retried, hrr_suite, GB_ALL | GB_NAMED, shares)
             if ha != 0 {
                 parsed.alert = ha
                 perr = herr
@@ -1155,21 +1159,40 @@ fn connect_full_on(sock: @keep ptr, host: string, x25519_priv: ptr, client_cert:
             tr = transcript_retry(tr, bytes.view(ch)[0..ch_len], bytes.view(sh)[0..sh_msg_len], halgo)
             pch = tls13_hs.PskCh { buf: null, buf_len: 0, binder_off: 0, truncated_len: 0 }
             // check_hello_fields let through only a group named without a
-            // share: secp384r1, whose share replaces the others (4.1.2).
+            // share, whose share replaces the others (4.1.2). After it the
+            // ServerHello may be for that group alone, so an ML-KEM-1024
+            // decapsulation key takes the ML-KEM-768 one's place in `dk`.
             share = bytes.new(0)
             share_len = 0
-            if parsed.group == tls13_hs.GROUP_SECP384R1 {
-                p384_priv = fresh_p384_priv()
-                if p384_priv == null {
+            if parsed.group != 0 {
+                rerr = ""
+                if parsed.group == tls13_hs.GROUP_SECP384R1 || parsed.group == tls13_hs.GROUP_SECP384R1MLKEM1024 {
+                    p384_priv = fresh_p384_priv()
+                    if p384_priv == null { rerr = "no randomness available for the handshake" }
+                }
+                if rerr == "" && (parsed.group == tls13_hs.GROUP_SECP384R1MLKEM1024 || parsed.group == tls13_hs.GROUP_MLKEM1024) {
+                    ek2, dk2, kerr2 = mlkem.mlkem1024_keygen()
+                    if kerr2 != "" {
+                        rerr = kerr2
+                    } else {
+                        bytes.wipe_free(dk)
+                        dk = dk2
+                        bytes.wipe_free(share)
+                        share, share_len = pq1024_client_share(parsed.group, p384_priv, ek2)
+                        bytes.wipe_free(ek2)
+                    }
+                } else if rerr == "" {
+                    bytes.wipe_free(share)
+                    share, share_len = keyshare_for_group(tls13_hs.GROUP_SECP384R1, p384_priv)
+                }
+                if rerr != "" {
                     bytes.wipe_free(share)
                     free_hello_keys(dk, p256_priv, p384_priv)
                     bytes.wipe_free(sh); bytes.wipe_free(shrec)
                     cleanup_hello(pub, rnd, sid, ch); transcript_free(tr); recio_free(rio)
-                    return null, "no randomness available for the handshake"
+                    return null, rerr
                 }
-                bytes.wipe_free(share)
-                share, share_len = keyshare_for_group(tls13_hs.GROUP_SECP384R1, p384_priv)
-                shares = GB_SECP384R1
+                shares = group_bit(parsed.group)
             }
             tls13_hs.client_hello_retry(bytes.view(ch)[0..ch_len], parsed.group, bytes.view(share)[0..share_len], bytes.view(sh)[parsed.cookie_off..parsed.cookie_off + parsed.cookie_len], &pch)
             bytes.wipe_free(share)
@@ -1211,6 +1234,8 @@ fn connect_full_on(sock: @keep ptr, host: string, x25519_priv: ptr, client_cert:
     } else if parsed.group == tls13_hs.GROUP_X25519MLKEM768 {
         shared, agerr = hybrid_shared(dk, x25519_priv, parsed.key_share, parsed.key_share_len)
         shared_len = 64
+    } else if parsed.group == tls13_hs.GROUP_SECP384R1MLKEM1024 || parsed.group == tls13_hs.GROUP_MLKEM1024 {
+        shared, shared_len, agerr = pq1024_shared(parsed.group, dk, p384_priv, parsed.key_share, parsed.key_share_len)
     } else if parsed.group == tls13_hs.GROUP_X25519 || parsed.group == tls13_hs.GROUP_SECP256R1 || parsed.group == tls13_hs.GROUP_SECP384R1 {
         priv = x25519_priv
         if parsed.group == tls13_hs.GROUP_SECP256R1 { priv = p256_priv }
@@ -1233,8 +1258,8 @@ fn connect_full_on(sock: @keep ptr, host: string, x25519_priv: ptr, client_cert:
         return null, agerr
     }
 
-    // Derive keys from the shared secret (32 bytes classical, 48 for
-    // secp384r1, 64 hybrid) and run the shared post-ServerHello handshake
+    // Derive keys from the shared secret (32 bytes classical or MLKEM1024,
+    // 48 for secp384r1, 64 X25519MLKEM768, 80 SecP384r1MLKEM1024) and run the shared post-ServerHello handshake
     // tail (flight read, auth, Finished). check_hello_fields made sure the
     // suite is one offered.
     offered = tls13_hs.OFFER_ALPN | tls13_hs.OFFER_STATUS
@@ -1256,19 +1281,82 @@ fn connect_full_on(sock: @keep ptr, host: string, x25519_priv: ptr, client_cert:
 
 // The groups a ClientHello names in supported_groups, and the ones it
 // carries a key share for, as bits (check_hello_fields). GB_ALL are the
-// full handshake's shares; it names GB_SECP384R1 without one (#3369).
+// full handshake's shares; it names GB_NAMED without one (#3369).
 const GB_X25519MLKEM768 = 1
 const GB_X25519 = 2
 const GB_SECP256R1 = 4
 const GB_ALL = 7
 const GB_SECP384R1 = 8
+const GB_SECP384R1MLKEM1024 = 16
+const GB_MLKEM1024 = 32
+const GB_NAMED = 56
 
 fn group_bit(g: int) -> int {
     if g == tls13_hs.GROUP_X25519MLKEM768 { return GB_X25519MLKEM768 }
     if g == tls13_hs.GROUP_X25519 { return GB_X25519 }
     if g == tls13_hs.GROUP_SECP256R1 { return GB_SECP256R1 }
     if g == tls13_hs.GROUP_SECP384R1 { return GB_SECP384R1 }
+    if g == tls13_hs.GROUP_SECP384R1MLKEM1024 { return GB_SECP384R1MLKEM1024 }
+    if g == tls13_hs.GROUP_MLKEM1024 { return GB_MLKEM1024 }
     return 0
+}
+
+// The client share of SecP384r1MLKEM1024 (the secp384r1 point of
+// `p384_priv`, 97 bytes, then the ML-KEM-1024 encapsulation key `ek`,
+// 1568) or MLKEM1024 (`ek` alone): (fresh bytes, length).
+fn pq1024_client_share(group: int, p384_priv: ptr, ek: ptr) -> (ptr, int) {
+    if group == tls13_hs.GROUP_MLKEM1024 {
+        out = bytes.new(1568); bytes.set(out, 1567, 0)
+        bytes.copy_from_bytes(out, 0, ek, 0, 1568)
+        return out, 1568
+    }
+    pt, pt_len = keyshare_for_group(tls13_hs.GROUP_SECP384R1, p384_priv)
+    out = bytes.new(pt_len + 1568); bytes.set(out, pt_len + 1567, 0)
+    bytes.copy_from_bytes(out, 0, pt, 0, pt_len)
+    bytes.copy_from_bytes(out, pt_len, ek, 0, 1568)
+    bytes.wipe_free(pt)
+    return out, pt_len + 1568
+}
+
+// The shared secret of SecP384r1MLKEM1024 or MLKEM1024 (tls13_hs says how
+// each is laid out) from the server's share: the secp384r1 ECDH secret (48)
+// then the ML-KEM-1024 one (32), or the ML-KEM one alone. (secret, its
+// length, "") or (null, 0, why).
+fn pq1024_shared(group: int, dk: ptr, p384_priv: ptr, server_ks: ptr, server_ks_len: int) -> (ptr, int, string) {
+    ct_at = 0
+    want = 1568
+    name = "MLKEM1024"
+    if group == tls13_hs.GROUP_SECP384R1MLKEM1024 {
+        ct_at = 97
+        want = 1665
+        name = "SecP384r1MLKEM1024"
+    }
+    if server_ks_len != want { return null, 0, "${name} server share is not ${want} bytes" }
+    ct = bytes.new(1568); bytes.set(ct, 1567, 0)
+    bytes.copy_from_bytes(ct, 0, server_ks, ct_at, 1568)
+    mlk_ss, merr = mlkem.mlkem1024_decaps(dk, ct)
+    bytes.wipe_free(ct)
+    if merr != "" || mlk_ss == null {
+        if mlk_ss != null { bytes.wipe_free(mlk_ss) }
+        if merr == "" { merr = "decapsulation failed" }
+        return null, 0, merr
+    }
+    if group == tls13_hs.GROUP_MLKEM1024 { return mlk_ss, 32, "" }
+    pt = bytes.new(97); bytes.set(pt, 96, 0)
+    bytes.copy_from_bytes(pt, 0, server_ks, 0, 97)
+    ec_ss, eerr = ecdhe_shared(tls13_hs.GROUP_SECP384R1, p384_priv, pt, 97)
+    bytes.wipe_free(pt)
+    if eerr != "" || ec_ss == null {
+        bytes.wipe_free(mlk_ss)
+        if ec_ss != null { bytes.wipe_free(ec_ss) }
+        if eerr == "" { eerr = "secp384r1 agreement failed" }
+        return null, 0, eerr
+    }
+    shared = bytes.new(80); bytes.set(shared, 79, 0)
+    bytes.copy_from_bytes(shared, 0, ec_ss, 0, 48)
+    bytes.copy_from_bytes(shared, 48, mlk_ss, 0, 32)
+    bytes.wipe_free(ec_ss); bytes.wipe_free(mlk_ss)
+    return shared, 80, ""
 }
 
 // The ServerHello or HelloRetryRequest `p` (parsed from `sh`) against the
@@ -1364,7 +1452,8 @@ fn hybrid_shared(dk: ptr, x25519_priv: ptr, server_ks: ptr, server_ks_len: int) 
 
 // The key exchange group the handshake settled on: tls13_hs.GROUP_X25519MLKEM768
 // (0x11EC), GROUP_X25519 (0x001D), GROUP_SECP256R1 (0x0017) or, after a
-// HelloRetryRequest, GROUP_SECP384R1 (0x0018).
+// HelloRetryRequest, GROUP_SECP384R1 (0x0018), GROUP_SECP384R1MLKEM1024
+// (0x11ED) or GROUP_MLKEM1024 (0x0202).
 conn_group(conn: ptr) -> int {
     if conn == null { return 0 }
     c = conn as *ClientConn
