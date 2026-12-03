@@ -95,7 +95,8 @@ else
     done
 fi
 
-for src in $(find examples -name '*.ae' | LC_ALL=C sort); do
+# Not a dot-file: that is a tool's scratch copy, such as fmt_gate's.
+for src in $(find examples -name '*.ae' -not -name '.*' | LC_ALL=C sort); do
     ref="$work/ref.c"
     if ! "$aetherc" "$src" "$ref" >/dev/null 2>&1; then
         skipped=$((skipped + 1))

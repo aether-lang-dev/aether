@@ -9,7 +9,10 @@
 #      sources they name, LICENSE, and a PROVENANCE that names the source
 #      commit, the compiler and its sha256, and lists the examples left out;
 #   3. no path of the checkout is in the generated C;
-#   4. it refuses an OUT that exists or lies inside the checkout.
+#   4. it refuses an OUT that exists or lies inside the checkout;
+#   5. it leaves out dot-files: a tool's scratch copy beside an example (the
+#      fmt_gate test's `._fmt_gate_tmp_<pid>.ae`, written while this test
+#      ran beside it) made the two runs differ.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 NAME=emit_c_corpus
@@ -20,12 +23,20 @@ case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*) echo "  [SKIP] $NAME: the corpus is built on Linux"; exit 0 ;;
 esac
 command -v diff >/dev/null 2>&1 || { echo "  [SKIP] $NAME: no diff to compare two trees with"; exit 0; }
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+TMP="$(mktemp -d)"
+# A scratch copy as fmt_gate leaves one beside an example, there for both runs.
+PROBE="$ROOT/examples/01-language/._emit_c_corpus_probe_$$.ae"
+trap 'rm -rf "$TMP"; rm -f "$PROBE"' EXIT
+cp "$ROOT/examples/01-language/01-hello.ae" "$PROBE" 2>/dev/null ||
+    printf 'main() {\n    println("probe")\n}\n' > "$PROBE"
 fail() { echo "  [FAIL] $NAME: $1"; [ -n "${2:-}" ] && [ -f "$2" ] && sed -n '1,10s/^/        /p' "$2"; exit 1; }
 
 sh "$ROOT/scripts/emit-c-corpus.sh" "$AETHERC" "$TMP/a" > "$TMP/a.log" 2>&1 || fail "the first run failed" "$TMP/a.log"
 sh "$ROOT/scripts/emit-c-corpus.sh" "$AETHERC" "$TMP/b" > "$TMP/b.log" 2>&1 || fail "the second run failed" "$TMP/b.log"
 diff -r "$TMP/a" "$TMP/b" > "$TMP/ab.diff" 2>&1 || fail "two runs gave different trees" "$TMP/ab.diff"
+find "$TMP/a" -name '._emit_c_corpus_probe_*' > "$TMP/probe.txt"
+[ -s "$TMP/probe.txt" ] && fail "the corpus holds a dot-file, a tool's scratch copy" "$TMP/probe.txt"
+rm -f "$PROBE"
 
 for f in emitted/stdlib.c emitted/stdlib.h emitted/stdlib.catalog.json build/emitted-c/stdlib.ae \
          LICENSE PROVENANCE runtime/aether_version.h std/string/module.ae; do
