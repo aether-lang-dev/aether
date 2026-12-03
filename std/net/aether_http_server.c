@@ -940,6 +940,12 @@ static int conn_ssl_read_due(HttpConn* c, void* buf, int len) {
     conn_sock_nonblocking(c, 1);
     int n;
     for (;;) {
+        /* As the other branches of conn_recv_due do: the error a caller
+         * reads after this read is this read's. OpenSSL's socket BIO
+         * clears it before each recv as well (sock_read), so an EAGAIN
+         * from the WANT_READ before does not outlive it; this does not
+         * rest on that. */
+        conn_clear_sock_error();
         n = SSL_read(ssl, buf, len);
         if (n > 0) break;
         int e = SSL_get_error(ssl, n);

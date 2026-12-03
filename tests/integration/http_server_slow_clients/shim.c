@@ -29,6 +29,9 @@
  *   chunked     a chunked body
  *   stall       20000 bytes of a 100000-byte body, then nothing: past the
  *               idle timeout the handler had the 20000 and answered 200
+ *   cut         10 bytes of a 100-byte body, then the client's half shut:
+ *               a close, answered by a close at once, not 408 (a read
+ *               error must not read as a timeout)
  *
  * and two that must succeed:
  *
@@ -520,6 +523,49 @@ static void round_body(int backend, const char* kind) {
     client_close(s);
     http_server_free(server);
     expect_cut(label, elapsed, status, 408);
+}
+
+/* A client that goes away mid-body: the head and 10 of a 100-byte body,
+ * a pause long enough for the server's read to find nothing more and wait
+ * (well inside the idle timeout and the body budget), then the client's
+ * half of the connection shut, no close_notify. That is a close, not a
+ * slow client: the server closes with no answer, at once. A read error
+ * taken for a timeout answers 408, as if the client had been too slow. */
+static void round_body_cut(int backend) {
+    char label[64];
+    snprintf(label, sizeof(label), "cut %s", backend_name[backend]);
+    HttpServer* server = start_server(backend, 0, label);
+    if (!server) return;
+    client_sock s = client_connect(http_server_port(server));
+    if (s == CLIENT_BAD) { report(label, 0, -1, -1, "connect"); http_server_free(server); return; }
+    void* tls = NULL;
+    if (backend != PLAIN) {
+        tls = slow_tls_connect((int)s);
+        if (!tls) {
+            printf("round[%s]: skipped, %s\n", label,
+                   slow_tls_available() ? "the TLS handshake failed" : "no TLS client in this build");
+            if (slow_tls_available()) g_fail++;
+            client_close(s);
+            http_server_free(server);
+            return;
+        }
+    }
+    const char* req = "POST /len HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\n0123456789";
+    if (tls) slow_tls_write(tls, req, (int)strlen(req));
+    else send_all(s, req, (int)strlen(req));
+    sleep_ms(300);
+#ifdef _WIN32
+    shutdown(s, SD_SEND);
+#else
+    shutdown(s, SHUT_WR);
+#endif
+    int64_t t0 = now_ms();
+    int64_t elapsed = readable(s, CLIENT_WAIT_MS) ? now_ms() - t0 : -1;
+    int status = elapsed >= 0 ? read_status(s, tls, NULL, 0) : -1;
+    slow_tls_free(tls);
+    client_close(s);
+    http_server_free(server);
+    expect_cut(label, elapsed, status, 0);
 }
 
 /* The rate rounds' client (#3955): 12000 bytes as 12 chunks of 1000, chunk
@@ -1755,6 +1801,7 @@ int http_slow_clients_probe(void) {
     if (WANT("read")) round_body(PLAIN, "read");
     if (WANT("chunked")) round_body(PLAIN, "chunked");
     if (WANT("stall")) round_body(PLAIN, "stall");
+    if (WANT("cut")) for (int b = PLAIN; b <= AETHER; b++) round_body_cut(b);
     /* A client frozen SLOW_PROBE_STALL_MS before the chunk the seed picks,
      * judged as any rate round is: a late runner, replayed. */
     const char* stall = getenv("SLOW_PROBE_STALL_MS");

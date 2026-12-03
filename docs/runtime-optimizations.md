@@ -231,7 +231,7 @@ typedef struct __attribute__((aligned(64))) {
     char padding[63];
 } OptimizedSpinlock;
 
-#define MAILBOX_SIZE 32   // 32 slots, small per-actor footprint for scaling to millions
+#define MAILBOX_SIZE 16   // 16 slots (#3776), small per-actor footprint for scaling to millions
 ```
 
 ### Power-of-2 Buffer Sizing
@@ -282,13 +282,13 @@ The benchmark build uses `-flto` for both compilation and linking, enabling cros
 
 The `cpu_recommend_cores` function uses CPUID on x86 and falls back to OS-level APIs (`sysctl` on macOS, `sysconf` on Linux, `GetNativeSystemInfo` on Windows) when CPUID returns zero (ARM, virtualized environments). It then takes no more threads than the CPUs the process may use, `aether_cpu_available()`: the affinity mask (`taskset`, a cpuset cgroup, a Windows job or `start /affinity`) and, on Linux, a cgroup CPU quota (`docker --cpus`, a Kubernetes limit). The cap of 16 still applies. The machine's count started 16 scheduler threads for a 2-CPU container, which then preempted each other (#3106). `std.worker` and the HTTP server size their pools the same way.
 
-### Apple Silicon P-Core Detection
+### Apple Silicon Core Count and Placement
 
 **Implementation:** `runtime/utils/aether_cpu_detect.c`, `runtime/scheduler/multicore_scheduler.c`
 
-On Apple Silicon (M1/M2/M3), the runtime detects and uses only Performance cores (P-cores) to ensure consistent throughput. Efficiency cores (E-cores) are excluded because they run at lower clock speeds and can cause variance in benchmarks.
+On Apple Silicon the scheduler starts one core thread per CPU, performance and efficiency cores both, up to 16: `cpu_get_info()` counts every CPU (`HW_NCPU`). `cpu_recommend_cores()` has a branch that counts performance cores only (`hw.perflevel0.physicalcpu`), but it runs only when `cpu_get_info()` found no count, which does not happen on macOS. Each core thread runs at `QOS_CLASS_USER_INTERACTIVE`, the highest quality-of-service class, with an affinity tag; both are hints macOS may override.
 
-Detection uses `sysctlbyname("hw.perflevel0.physicalcpu")` to query the P-core count. Combined with `QOS_CLASS_USER_INTERACTIVE` thread priority, this encourages macOS to schedule actor threads on P-cores.
+Whether performance cores alone would serve better has not been measured: GitHub's macOS runners are virtual machines with one performance level (3 CPUs, `hw.nperflevels` 1), so the comparison needs a physical Apple Silicon machine.
 
 **Platform-specific thread affinity:**
 
