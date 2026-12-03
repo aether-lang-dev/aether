@@ -84,10 +84,10 @@ An actor the compiler generates holds the base as its first member instead, `Act
 
 ### Mailbox
 
-Each actor has a ring buffer mailbox with 32 slots (power-of-2 for fast masking):
+Each actor has a ring buffer mailbox with 16 slots (#3776; a power of two for fast masking, and a build may choose another with `-DMAILBOX_SIZE=n`):
 
 ```c
-#define MAILBOX_SIZE 32
+#define MAILBOX_SIZE 16
 #define MAILBOX_MASK (MAILBOX_SIZE - 1)
 
 typedef struct {
@@ -98,11 +98,11 @@ typedef struct {
 } Mailbox;
 ```
 
-The mailbox is a single-producer single-consumer (SPSC) queue. The owning scheduler thread delivers messages and calls the actor's step function. `count` is `_Atomic` to handle the rare case where work-stealing transfers an actor between cores mid-flight. Cross-core messages arrive via the scheduler's per-sender lock-free incoming queues and are delivered to the mailbox by the owning core.
+One thread owns a mailbox at a time and is its only writer, as producer and as consumer (#3541): the scheduler thread of the core that runs the actor, or the actor's own thread for an `auto_process` actor. That thread delivers messages and calls the actor's step function, so `count` is read and then stored with no read-modify-write. It stays `_Atomic`, each store a release, for the threads that read it without owning the mailbox (a work steal's look at a candidate, an actor thread's park). Messages from another core, or from a thread that is not a core, arrive through the receiving core's single-producer single-consumer channels (`runtime/scheduler/lockfree_queue.h`), one per sending core and one that every thread that is not a core shares under a lock (`foreign_lock`, #2083), and are delivered to the mailbox by that core.
 
 ### A bounded mailbox
 
-The 32 slots are not a limit: what a full mailbox cannot take waits in the core queues, the senders' deferred sends and the actor's overflow, without bound. An actor declared `@mailbox(bound: N)` (#2974) takes at most N messages that its step has not taken yet, wherever they wait. The generated spawn sets `ActorBase.mailbox_bound`; `mailbox_pending` counts the messages accepted for the actor and not yet taken or dropped:
+The 16 slots are not a limit: what a full mailbox cannot take waits in the core queues, the senders' deferred sends and the actor's overflow, without bound. An actor declared `@mailbox(bound: N)` (#2974) takes at most N messages that its step has not taken yet, wherever they wait. The generated spawn sets `ActorBase.mailbox_bound`; `mailbox_pending` counts the messages accepted for the actor and not yet taken or dropped:
 
 - A send takes its place before it routes (`aether_mailbox_admit`, a compare-and-swap loop, exact: refused only while N are pending), in `scheduler_send_local` and `scheduler_send_remote`; `scheduler_send_many` sends a bounded actor's messages through them one at a time, and the main thread's batch takes each one's place as it joins the batch. The bound sits beside `dead`, on the line of the fields a send from another core reads (#3540), so an unbounded actor's send pays one load and a branch on a line it reads anyway.
 - Refused, it is never blocked on (a blocked sender can be a core's thread that the actor's own core waits on): a plain `!` is released and counted (`ActorBase.full_drops`, `scheduler_full_drops()`, `actors.full_drops(ref)`), reported once on stderr; an ask fails at once with `AETHER_ASK_FULL`, "the mailbox is full"; `scheduler_try_send` (`try_send(ref, Msg { ... })`) returns the reason, "the mailbox is full" or "the actor is dead", to its caller, and counts nothing.
@@ -220,7 +220,7 @@ An ask made in a handler blocks its core's scheduler thread. Only a core's own s
 
 A relief that did something is followed by the next 50 µs later (`ASK_RELIEF_BUSY_NS`). One that found nothing is followed by the next after twice the last gap, up to 8 ms (`ASK_RELIEF_IDLE_MAX_NS`). An actor stepping on this thread (the asker, and any actor below it on the stack) holds its step lock and stays. Nothing is stepped inside the waiting handler: an actor run there that asked the asker could never be answered. Moved to another core, it runs on that core's thread, and an ask of the asker waits there until the asker's handler is done.
 
-An actor with more messages queued than its mailbox holds (32) moves too (#3241). Left in a queue, one of its messages would hold it on the waiting core, and moved without it, its senders' next messages would leave through other queues and could overtake it. So a message the relief finds for an actor whose mailbox is full goes, in order, into an overflow that belongs to the actor: its `inbox`, the unbounded FIFO an actor with a thread of its own takes every message in (#2598), made the first time. There, as in the mailbox, the message is the actor's and no longer counted in flight, and the actor moves with mailbox and overflow together. From then on the overflow holds the actor's newest messages:
+An actor with more messages queued than its mailbox holds (16) moves too (#3241). Left in a queue, one of its messages would hold it on the waiting core, and moved without it, its senders' next messages would leave through other queues and could overtake it. So a message the relief finds for an actor whose mailbox is full goes, in order, into an overflow that belongs to the actor: its `inbox`, the unbounded FIFO an actor with a thread of its own takes every message in (#2598), made the first time. There, as in the mailbox, the message is the actor's and no longer counted in flight, and the actor moves with mailbox and overflow together. From then on the overflow holds the actor's newest messages:
 
 - every delivery to it while its overflow holds anything goes behind it: the loop's batch, a local send, a relief, the deferred-send flush, the send buffer;
 - every step refills the mailbox from it once the mailbox is down to half, so the mailbox never runs empty while the overflow holds anything, and the loops that step an actor while its mailbox has messages drain both;
@@ -387,12 +387,10 @@ RSS flat), `tests/integration/panic_actor_step_drain/` (scheduler barrier).
 
 ## Cooperative Preemption
 
-By default, message handlers run to completion. A tight compute loop inside a handler will block that core's scheduler thread. For programs where this is a concern, cooperative preemption can be enabled:
+Message handlers run to completion. A tight compute loop inside a handler holds its core's scheduler thread until it returns, and the other actors of that core wait for it.
 
-- **Scheduler-side**: `AETHER_PREEMPT=1` enables time-based drain loop breaks. After each `actor->step()` call, the scheduler checks elapsed time and yields if the threshold (default 1ms, configurable via `AETHER_PREEMPT_MS`) is exceeded. Cost when disabled: zero.
-- **Codegen-side**: `aetherc --preempt` inserts `sched_yield()` calls at loop back-edges in generated C code. A reduction counter (10000 iterations) triggers the yield. Cost when not compiled with `--preempt`: zero (code not generated).
-
-Both levels are independent and can be used alone or together.
+- **Scheduler-side**: always on, and bounded by messages, not time. A core steps one actor at most 64 messages in a row, and stops sooner when messages from other cores are waiting to be delivered. `AETHER_PREEMPT` and `AETHER_PREEMPT_MS` are still read into the runtime's configuration, but nothing has acted on them since the drain loop was rewritten for #3090.
+- **Codegen-side**: `aetherc --preempt` inserts a yield to the operating system (`sched_yield()`, `SwitchToThread` on Windows) at loop back-edges in the generated C, every 10,000 iterations. It lets other threads use the CPU during a long loop; the actors of the same core still wait for the handler to return. Without `--preempt` the code is not generated.
 
 ## Single-Core Runtime
 

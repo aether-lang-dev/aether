@@ -261,13 +261,16 @@ void scheduler_send_remote(ActorBase* actor, Message msg, int from_core);
 ### Configuration Flags
 
 ```c
-#define AETHER_FLAG_AUTO_DETECT      (1 << 0)  // Detect CPU features
-#define AETHER_FLAG_LOCKFREE_MAILBOX (1 << 1)  // Lock-free mailboxes
+#define AETHER_FLAG_AUTO_DETECT      (1 << 0)  // Record the CPU features detected
+#define AETHER_FLAG_LOCKFREE_MAILBOX (1 << 1)  // Recorded only: no runtime path reads it
 #define AETHER_FLAG_LOCKFREE_POOLS   (1 << 2)  // Deprecated: accepted and ignored (#3374)
-#define AETHER_FLAG_ENABLE_SIMD      (1 << 3)  // SIMD optimizations
-#define AETHER_FLAG_ENABLE_MWAIT     (1 << 4)  // MWAIT for idle
+#define AETHER_FLAG_ENABLE_SIMD      (1 << 3)  // Recorded only: no runtime path uses AVX2
+#define AETHER_FLAG_ENABLE_MWAIT     (1 << 4)  // Recorded only: no runtime path runs MWAIT
 #define AETHER_FLAG_VERBOSE          (1 << 5)  // Print config on init
 ```
+
+`aether_runtime_init` records these flags and `aether_runtime_get_config` reads
+them back; the scheduler reads none of them ([Runtime Configuration](runtime-config.md)).
 
 ## Actor Structure Requirements
 

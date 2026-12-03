@@ -1,0 +1,23 @@
+// #3952 fixture: a function with no effects, one that writes a module
+// global, one that calls it, and one that asks about its own.
+exports(area, bump, bump_twice, own_area_is_pure)
+
+var count = 0
+
+area(w: int, h: int) -> int {
+    return w * h
+}
+
+bump() -> int {
+    count = count + 1
+    return count
+}
+
+bump_twice() -> int {
+    bump()
+    return bump()
+}
+
+own_area_is_pure() -> bool {
+    return __pure(area)
+}

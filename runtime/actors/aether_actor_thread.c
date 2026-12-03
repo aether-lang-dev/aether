@@ -137,6 +137,9 @@ void* aether_actor_thread(void* arg) {
         // time, the threads it waited on barely ran (the scheduler tests
         // that start one took most of the hour the memory job took).
         if (idle < AETHER_ACTOR_THREAD_SPINS) {
+            // Out of work: a wait_for_idle() asleep is told, once per idle
+            // stretch, after the counts of what this thread handled (#3966).
+            if (idle == 0) scheduler_quiet_poke();
             idle++;
             AETHER_CPU_PAUSE();
         } else if (!scheduler_actor_thread_park(actor)) {
@@ -148,6 +151,8 @@ void* aether_actor_thread(void* arg) {
     // the death is finalized here, on the thread that owns the mailbox and
     // takes the inbox, while it is still a reader (#2974, #3298).
     scheduler_actor_thread_finalize(actor);
+    // What the finalize dropped is counted handled (#3966).
+    scheduler_quiet_poke();
 
     // Done reading: a released actor this thread stepped can be reclaimed.
     scheduler_reader_offline();

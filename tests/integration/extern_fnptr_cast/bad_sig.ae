@@ -1,0 +1,13 @@
+// A function C would call with the wrong arguments is refused, naming both
+// signatures, as for an Aether function pointer parameter.
+extern qsort(base: ptr, n: long, size: long, cmp: fn(ptr, ptr) -> int)
+extern malloc(n: long) -> ptr
+
+by_value(a: int, b: int) -> int {
+    return a - b
+}
+
+main() {
+    buf = malloc(12)
+    qsort(buf, 3, 4, by_value)
+}

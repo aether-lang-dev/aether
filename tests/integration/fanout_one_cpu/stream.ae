@@ -1,0 +1,40 @@
+// #3931: a stream from the main thread to one actor with every thread of
+// the program on one CPU, so the actor's core shares the CPU with the main
+// thread: the cross-language suite's counting when the main thread lands on
+// the counter's CPU. STREAM_ANY_CPU=1 runs the same stream on the CPUs the
+// process was given, for the test to compare against.
+
+message Tick { value: int }
+
+actor Counter {
+    state long sum = 0
+
+    receive {
+        Tick(value) -> {
+            sum = sum + value
+        }
+    }
+}
+
+extern fanout_one_cpu() -> int
+
+main() {
+    if getenv("STREAM_ANY_CPU") == 0 {
+        if fanout_one_cpu() == 0 {
+            println("skip: no way to put this process on one CPU here")
+            return
+        }
+    }
+    total = 1000000
+    start = clock_ns()
+    c = spawn(Counter())
+    i = 0
+    while i < total {
+        c ! Tick { value: i }
+        i = i + 1
+    }
+    wait_for_idle()
+    long elapsed_ms = (clock_ns() - start) / 1000000
+    println("sum ${c.sum}")
+    println("elapsed_ms ${elapsed_ms}")
+}

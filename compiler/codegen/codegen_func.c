@@ -197,6 +197,8 @@ static int extern_is_c_import(const ASTNode* ext) {
     return annotation_has_marker(ext->annotation, "c_import");
 }
 
+static int extern_name_is_libc_conflict(const char* name);
+
 // Register an extern function's parameter types for call-site cast emission.
 // Called whenever generate_extern_declaration() processes a function.
 void register_extern_func(CodeGenerator* gen, ASTNode* ext) {
@@ -228,6 +230,10 @@ void register_extern_func(CodeGenerator* gen, ASTNode* ext) {
     }
     gen->extern_registry[idx].param_count = ext->child_count;
     gen->extern_registry[idx].is_variadic = extern_is_varargs(ext);
+    gen->extern_registry[idx].header_owned =
+        extern_is_c_import(ext) ||
+        extern_name_is_libc_conflict(gen->extern_registry[idx].c_name
+                                         ? gen->extern_registry[idx].c_name : ext->value);
     gen->extern_registry[idx].ret_type = ext->node_type;
     gen->extern_registry[idx].params = NULL;
     gen->extern_registry[idx].param_full = NULL;
@@ -803,6 +809,13 @@ int is_extern_vararg_position(CodeGenerator* gen, const char* func_name, int arg
     int idx = find_extern_registry_index(gen, func_name);
     return idx >= 0 && gen->extern_registry[idx].is_variadic &&
            arg_idx >= gen->extern_registry[idx].param_count;
+}
+
+/* #3951: does a C header declare extern `func_name` (a libc name or
+ * `@c_import`), so that its parameters have the header's C types? */
+int extern_header_owns_prototype(CodeGenerator* gen, const char* func_name) {
+    int idx = find_extern_registry_index(gen, func_name);
+    return idx >= 0 && gen->extern_registry[idx].header_owned;
 }
 
 /* Is argument `arg_idx` of a call to `func_name` in a C-variadic `...`:

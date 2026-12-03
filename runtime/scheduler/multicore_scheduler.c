@@ -311,12 +311,12 @@ static atomic_int g_threads_joined = 0;
 // Whether scheduler_start() has created the threads this lifecycle.
 static atomic_int g_threads_started = 0;
 
-// Barrier: scheduler_start() spins here until every thread has finished its
-// setup (pin_to_core, send_buffer_init) and entered its main loop.  This
-// ensures that by the time scheduler_start() returns, all scheduler threads
-// are actively polling from_queues — eliminating the "thread created but not
-// yet scheduled" race that causes tests to time out before any messages are
-// processed.
+// Barrier: scheduler_start() sleeps on this word until every thread has
+// finished its setup (pin_to_core, send_buffer_init) and entered its main
+// loop (#3969).  This ensures that by the time scheduler_start() returns, all
+// scheduler threads are actively polling from_queues, which removes the
+// "thread created but not yet scheduled" race that causes tests to time out
+// before any messages are processed.
 static atomic_int g_threads_ready = 0;
 
 // Scheduler lifecycle: 0 = not initialized, 1 = scheduler_init() running,
@@ -360,11 +360,23 @@ static inline void count_sent(uint64_t n) {
     else atomic_fetch_add_explicit(&main_thread_sent, n, memory_order_relaxed);
 }
 
-/* `n` messages handled or dropped on this thread, after it is done with them. */
+/* Tells a wait_for_idle() asleep that the program may have gone quiet
+ * (#3966), after the caller's counts: defined with the wait below. */
+static void quiet_poke(void);
+extern AETHER_TLS int aether_in_actor_thread;
+
+/* `n` messages handled or dropped on this thread, after it is done with them.
+ * A thread that is no core's, nor an actor's own (which tells the wait as it
+ * runs out of work, aether_actor_thread), tells a sleeping wait_for_idle()
+ * at once: it has no loop that goes idle (#3966). */
 static inline void count_processed(uint64_t n) {
     int me = t_core;
-    if (likely(me >= 0)) counter_add_own(&schedulers[me].messages_processed, n);
-    else atomic_fetch_add_explicit(&g_foreign_processed, n, memory_order_release);
+    if (likely(me >= 0)) {
+        counter_add_own(&schedulers[me].messages_processed, n);
+    } else {
+        atomic_fetch_add_explicit(&g_foreign_processed, n, memory_order_release);
+        if (!aether_in_actor_thread) quiet_poke();
+    }
 }
 
 void scheduler_count_processed(int n) {
@@ -421,6 +433,27 @@ static atomic_int g_overflow_total = 0;
 #ifndef AETHER_IDLE_SPIN_PASSES
 #define AETHER_IDLE_SPIN_PASSES 1024
 #endif
+// The spin yields the processor once every this many passes, from its first
+// (#3931). A power of two.
+#ifndef AETHER_IDLE_YIELD_PASSES
+#define AETHER_IDLE_YIELD_PASSES 16
+#endif
+// A core that handled messages tells a sleeping wait_for_idle() once it has
+// found nothing to do on this many passes in a row (#3966). Fewer than
+// AETHER_IDLE_SPIN_PASSES, so it does before any park.
+#ifndef AETHER_QUIET_POKE_PASSES
+#define AETHER_QUIET_POKE_PASSES 16
+#endif
+// A thread that no core owns (the main thread, a foreign C thread) waiting
+// for room in a core's full channel yields the processor once every this
+// many looks (#3931). The core that makes the room may be waiting for this
+// very CPU: where threads outnumber CPUs the main thread shares one with a
+// core, and a channel fills exactly when its core is not running. It
+// yielded every 1000 looks, about 30 us of PAUSE, so the core it shared a
+// CPU with got it back about once per channel's worth of messages.
+#ifndef AETHER_FULL_YIELD_LOOKS
+#define AETHER_FULL_YIELD_LOOKS 16
+#endif
 
 // A core's park waits this long instead, when a test sets it (0: the
 // PARK_MS_MIN..PARK_MS_MAX steps above). Set to a minute, a wake that never
@@ -450,19 +483,215 @@ static inline void aether_park_deadline(struct timespec* ts, int ms) {
     ts->tv_nsec = (long)(nsec % 1000000000LL);
 }
 
+// ---------------------------------------------------------------------------
+// Sleeping on a word (#3968)
+//
+// A thread with nothing to do sleeps until another thread changes a 32-bit
+// word it names, by the platform's own call for that: futex on Linux,
+// WaitOnAddress on Windows, __ulock_wait on macOS (what libc++'s
+// atomic::wait uses there); elsewhere one condition variable stands in for
+// all of them. word_wait() returns at once when the word no longer holds
+// `seen`, the value its caller read, so a change made between the caller's
+// last look and its call is never slept through. It may also return early
+// for no reason, and every caller looks again when it does. It is timed, as
+// every park in this file is: a wake that never came costs latency, never a
+// hang.
+//
+// The waker changes the word and then calls word_wake(), a single call that
+// reaches the kernel only when a thread sleeps on the word (Windows looks in
+// user space first). The condition variable the cores parked on cost the
+// thread that woke one a lock, the signal and an unlock, while the woken
+// thread went straight to sleep again on the lock the signaller still held
+// (#3968): on 4 CPUs of an i7-13700K under Windows, 7.7 us a wake on
+// average and 20.8 us at the 90th percentile, against 4.5 and 9.1 us now; a
+// lone wake costs about 2 us either way, the kernel's own.
+//
+// Three words sleep this way: a core's `parked` (the park below), the count
+// of cores that have started (scheduler_start, #3969), and the quiet word
+// wait_for_idle() sleeps on (#3966).
+// ---------------------------------------------------------------------------
+
+#if defined(__linux__) && defined(SYS_futex)
+// The commands of <linux/futex.h>, by value: FUTEX_WAIT and FUTEX_WAKE with
+// FUTEX_PRIVATE_FLAG, as the words are this process's own.
+#define AETHER_FUTEX_WAIT_PRIVATE 128
+#define AETHER_FUTEX_WAKE_PRIVATE 129
+
+static void word_wait(atomic_int* word, int seen, int ms) {
+    struct timespec rel;   // FUTEX_WAIT's timeout is relative
+    rel.tv_sec = ms / 1000;
+    rel.tv_nsec = (long)(ms % 1000) * 1000000L;
+    syscall(SYS_futex, (int*)word, AETHER_FUTEX_WAIT_PRIVATE, seen, &rel, NULL, 0);
+}
+
+static void word_wake(atomic_int* word, int all) {
+    syscall(SYS_futex, (int*)word, AETHER_FUTEX_WAKE_PRIVATE, all ? INT_MAX : 1, NULL, NULL, 0);
+}
+
+static void word_wait_init(void) {}
+
+#elif defined(_WIN32)
+// Looked up once, by scheduler_init before any thread that sleeps exists,
+// from KernelBase, where Windows 8 and later have them: linked by name, they
+// would put Synchronization.lib on every program's link line. Without them
+// (Windows 7) a wait is a 1 ms sleep and a wake does nothing, which keeps
+// every caller correct, as each looks again.
+typedef BOOL (WINAPI *aether_wait_on_address_fn)(volatile VOID*, PVOID, SIZE_T, DWORD);
+typedef VOID (WINAPI *aether_wake_by_address_fn)(PVOID);
+static aether_wait_on_address_fn g_wait_on_address = NULL;
+static aether_wake_by_address_fn g_wake_by_address_single = NULL;
+static aether_wake_by_address_fn g_wake_by_address_all = NULL;
+
+static void word_wait_init(void) {
+    if (g_wait_on_address) return;
+    HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
+    if (!kb) return;
+    FARPROC wait = GetProcAddress(kb, "WaitOnAddress");
+    FARPROC one = GetProcAddress(kb, "WakeByAddressSingle");
+    FARPROC all = GetProcAddress(kb, "WakeByAddressAll");
+    if (!wait || !one || !all) return;
+    g_wake_by_address_single = (aether_wake_by_address_fn)(void*)one;
+    g_wake_by_address_all = (aether_wake_by_address_fn)(void*)all;
+    g_wait_on_address = (aether_wait_on_address_fn)(void*)wait;
+}
+
+static void word_wait(atomic_int* word, int seen, int ms) {
+    if (g_wait_on_address) g_wait_on_address((volatile VOID*)word, &seen, sizeof(int), (DWORD)ms);
+    else Sleep(1);
+}
+
+static void word_wake(atomic_int* word, int all) {
+    if (!g_wait_on_address) return;
+    if (all) g_wake_by_address_all((PVOID)word);
+    else g_wake_by_address_single((PVOID)word);
+}
+
+#elif defined(__APPLE__)
+// <sys/ulock.h>'s calls and flags, which libc++ declares the same way.
+extern int __ulock_wait(uint32_t operation, void* addr, uint64_t value, uint32_t timeout_us);
+extern int __ulock_wake(uint32_t operation, void* addr, uint64_t wake_value);
+#define AETHER_UL_COMPARE_AND_WAIT 1
+#define AETHER_ULF_WAKE_ALL        0x00000100
+#define AETHER_ULF_NO_ERRNO        0x01000000
+
+static void word_wait(atomic_int* word, int seen, int ms) {
+    if (ms <= 0) return;   // a timeout of 0 is no timeout to __ulock_wait
+    __ulock_wait(AETHER_UL_COMPARE_AND_WAIT | AETHER_ULF_NO_ERRNO, (void*)word,
+                 (uint64_t)(uint32_t)seen, (uint32_t)ms * 1000u);
+}
+
+static void word_wake(atomic_int* word, int all) {
+    __ulock_wake(AETHER_UL_COMPARE_AND_WAIT | AETHER_ULF_NO_ERRNO | (all ? AETHER_ULF_WAKE_ALL : 0),
+                 (void*)word, 0);
+}
+
+static void word_wait_init(void) {}
+
+#else
+// One lock and one condition for every word: a wake wakes every sleeper,
+// and each looks at its own word again. The word is read under the lock,
+// and a waker that changed it takes the lock before it broadcasts, so a
+// sleeper either reads the new value or is in its wait when the broadcast
+// comes.
+static pthread_mutex_t g_word_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_word_cond = PTHREAD_COND_INITIALIZER;
+
+static void word_wait(atomic_int* word, int seen, int ms) {
+    pthread_mutex_lock(&g_word_mutex);
+    if (atomic_load_explicit(word, memory_order_relaxed) == seen) {
+        struct timespec deadline;
+        aether_park_deadline(&deadline, ms);
+        pthread_cond_timedwait(&g_word_cond, &g_word_mutex, &deadline);
+    }
+    pthread_mutex_unlock(&g_word_mutex);
+}
+
+static void word_wake(atomic_int* word, int all) {
+    (void)word;
+    (void)all;
+    pthread_mutex_lock(&g_word_mutex);
+    pthread_cond_broadcast(&g_word_cond);
+    pthread_mutex_unlock(&g_word_mutex);
+}
+
+static void word_wait_init(void) {}
+#endif
+
+// ---------------------------------------------------------------------------
+// The wait for quiet, asleep (#3966)
+//
+// wait_for_idle() polled while messages were pending: 200 PAUSEs, a yield,
+// a count of every core's counters, and again, for as long as the actors
+// worked. A yield with nothing else to run returns at once, so the waiting
+// thread held a CPU throughout: 984 ms of CPU in a 1 s wait on a ring of
+// actors (test_wait_asleep), and on the benchmark suite's thread ring, 1M
+// messages on 4 CPUs of an i7-13700K, 37 ms of the process's 73. With the
+// cores bound to their CPUs, as on Linux, and main on the other hardware
+// thread of the ring's physical core, that spin slowed the ring itself:
+// 21.6 M msg/s against 27.1 to 27.9 with main on any other CPU.
+//
+// It now sleeps on g_quiet_seq while anything is pending
+// (scheduler_wait_quiet), and is woken when the program may have gone quiet: by a core that
+// handled messages, once it has found nothing to do on
+// AETHER_QUIET_POKE_PASSES passes of its loop in a row; by an actor's own
+// thread as it runs out of work; by any other thread as it counts a message
+// handled. Woken, it counts again: it sleeps again while anything is
+// pending, and otherwise confirms quiescence as it always did.
+//
+// Nobody pays for the wake while nobody waits: a core pays a fence and one
+// relaxed load once per idle stretch, after its last message, and no send
+// pays anything. While the wait sleeps, the first poke takes g_quiet_armed
+// back to 0 and wakes it; every later one reads 0. One wake per sleep.
+//
+// Ordering. The wait reads g_quiet_seq, stores g_quiet_armed = 1, fences
+// (seq_cst), counts every core, and sleeps on g_quiet_seq only while it
+// still holds what it read. A poker has made its counts (count_processed's
+// stores, a queue's head, g_overflow_total, control_pending), then fences
+// (seq_cst) and loads g_quiet_armed. Each side stores, fences and loads
+// what the other stored, so by the fences' total order either the wait's
+// count sees the poker's counts, or the poker's load sees the arm, or a 0
+// that another poker's exchange left after taking the same arm, whose wake
+// is the wait's. The poker that takes the arm bumps g_quiet_seq after its
+// exchange and then wakes every sleeper: each read g_quiet_seq before its
+// arm, so the bump changes the word under its sleep, which ends, or never
+// starts. A wait that arms again after a wake counts after the fence of the
+// poker that took its previous arm (that poker's exchange read the arm
+// before the new one), so it sees that poker's counts too.
+// ---------------------------------------------------------------------------
+static atomic_int g_quiet_seq = 0;     // the word the wait sleeps on
+static atomic_int g_quiet_armed = 0;   // 1: a wait may sleep, wake it
+
+static void quiet_poke(void) {
+    atomic_thread_fence(memory_order_seq_cst);
+    if (likely(!atomic_load_explicit(&g_quiet_armed, memory_order_relaxed))) return;
+    if (!atomic_exchange_explicit(&g_quiet_armed, 0, memory_order_relaxed)) return;
+    atomic_fetch_add_explicit(&g_quiet_seq, 1, memory_order_release);
+    word_wake(&g_quiet_seq, 1);
+}
+
+void scheduler_quiet_poke(void) {
+    quiet_poke();
+}
+
 // Tell `target` it has work (#1517); every enqueue onto another core's queues
-// calls it. The mutex is touched only when someone is actually asleep.
+// calls it, and so does scheduler_stop().
 //
 // The sleeper stores `parked` and then looks at its queues; the caller has
 // stored its message and then loads `parked`. Each is a store followed by a
 // load of the other side's location, which a CPU may reorder (x86 does, from
 // its store buffer): with only release and acquire, both sides could read the
-// old value, the caller skip the signal and the core sleep on the message
-// until its timed wait ran out (#3087), up to PARK_MS_MAX, and on Windows,
-// whose timed waits end on its 15.6 ms timer tick, at least that. With a
+// old value, the caller skip the wake and the core sleep on the message until
+// its timed wait ran out (#3087), up to PARK_MS_MAX, and on Windows, whose
+// timed waits end on its 15.6 ms timer tick, at least that. With a
 // sequentially consistent fence on each side, here and in the park, at least
 // one sees the other's store, as the actor-thread park below does with
 // thread_parked.
+//
+// The caller that finds the core parked takes `parked` back to 0 and wakes
+// it (#3968); the core sleeps on that word only while it still holds 1, so a
+// wake that comes before the core's call to sleep ends the sleep before it
+// starts. Every other sender of a burst then reads 0 and wakes no one: the
+// burst pays one wake, whoever sends it.
 static inline void sched_wake(Scheduler* target) {
     atomic_thread_fence(memory_order_seq_cst);
     // The hint the target's stepping loops read to yield to its queues
@@ -472,11 +701,9 @@ static inline void sched_wake(Scheduler* target) {
     // target's line is not written on every send.
     if (!atomic_load_explicit(&target->inbound, memory_order_relaxed))
         atomic_store_explicit(&target->inbound, 1, memory_order_relaxed);
-    if (atomic_load_explicit(&target->parked, memory_order_relaxed)) {
-        pthread_mutex_lock(&target->park_mutex);
-        pthread_cond_signal(&target->park_cond);
-        pthread_mutex_unlock(&target->park_mutex);
-    }
+    if (atomic_load_explicit(&target->parked, memory_order_relaxed) &&
+        atomic_exchange_explicit(&target->parked, 0, memory_order_relaxed))
+        word_wake(&target->parked, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -527,10 +754,10 @@ static inline void move_end(ActorBase* actor) {
 // one actor; the others look at their inboxes and sleep again. The wait is
 // timed as well, so a wake that is missed costs latency, never a hang.
 //
-// The conditions are made once per process and never again. A core's own
-// park_mutex lives for one lifecycle (made by scheduler_init(), destroyed
-// with the core tables once its thread was joined); an actor thread is not
-// joined by the scheduler and may still be leaving the park when the next
+// The conditions are made once per process and never again, unlike what
+// lives for one lifecycle (made by scheduler_init(), destroyed with the core
+// tables once its thread was joined): an actor thread is not joined by the
+// scheduler and may still be leaving the park when the next
 // scheduler_init() runs.
 // ---------------------------------------------------------------------------
 
@@ -760,9 +987,10 @@ static int control_post(int core, ActorBase* actor) {
 
 /* The core's finalize requests, on its thread where it steps nothing, or
  * from its relief: an actor stepping lower on this thread is finalized by
- * its own step's end instead. One that moved is passed to its core. */
-static void control_run(Scheduler* sched) {
-    if (likely(!atomic_load_explicit(&sched->control_pending, memory_order_acquire))) return;
+ * its own step's end instead. One that moved is passed to its core. How
+ * many it took: each changes what wait_for_idle() counts (#3966). */
+static int control_run(Scheduler* sched) {
+    if (likely(!atomic_load_explicit(&sched->control_pending, memory_order_acquire))) return 0;
     while (atomic_flag_test_and_set_explicit(&sched->control_lock, memory_order_acquire)) AETHER_PAUSE();
     ActorBase** list = sched->control;
     int n = sched->control_count;
@@ -792,6 +1020,7 @@ static void control_run(Scheduler* sched) {
         atomic_fetch_sub_explicit(&sched->control_pending, 1, memory_order_release);
     }
     free(list);
+    return n;
 }
 
 /* An ask the ended actor is waiting in, as its core's innermost ask, ends at
@@ -1009,10 +1238,14 @@ static int drain_steps_again(ActorBase* actor, void* ctx) {
 // turn (an inline send, a relief) would deliver those entries again and
 // leave the outer loop counting from a buffer it changed (#3247): the inner
 // call leaves the flush to the one under way.
+//
+// Returns how many entries left the buffers, delivered, queued or dropped,
+// and how many messages it stepped: each changes what wait_for_idle()
+// counts (#3966).
 static AETHER_TLS int tls_overflow_flushing = 0;
 
-static void overflow_flush_ex(int from_core, int own) {
-    if (!tls_overflow_any || tls_overflow_flushing) return;
+static int overflow_flush_ex(int from_core, int own) {
+    if (!tls_overflow_any || tls_overflow_flushing) return 0;
     tls_overflow_flushing = 1;
     int from_idx = (from_core >= 0 && from_core < MAX_CORES) ? from_core : MAX_CORES;
     int any = 0;
@@ -1147,10 +1380,11 @@ static void overflow_flush_ex(int from_core, int own) {
     for (int t = 0; t < num_cores && !left; t++) left = tls_overflow[t].count > 0;
     tls_overflow_any = left;
     tls_overflow_flushing = 0;
+    return flushed + direct_processed;
 }
 
-static void overflow_flush(int from_core) {
-    overflow_flush_ex(from_core, 1);
+static int overflow_flush(int from_core) {
+    return overflow_flush_ex(from_core, 1);
 }
 
 // The CPUs this process may run on, in ascending order, read by the thread
@@ -3043,15 +3277,29 @@ void* AETHER_HOT scheduler_thread(void* arg) {
     }
 
     // Signal scheduler_start() that this thread is fully initialised and
-    // ready to drain from_queues.  scheduler_start() spins on g_threads_ready
-    // until it equals num_cores, so callers are guaranteed that every thread
-    // is in the polling loop before scheduler_start() returns.
-    atomic_fetch_add_explicit(&g_threads_ready, 1, memory_order_release);
+    // ready to drain from_queues.  scheduler_start() sleeps on
+    // g_threads_ready until it equals num_cores, so callers are guaranteed
+    // that every thread is in the polling loop before scheduler_start()
+    // returns. The last thread wakes it (#3969): an earlier one's count
+    // changes the word, which ends a sleep that has not started yet, and a
+    // sleep under way waits for the last.
+    if (atomic_fetch_add_explicit(&g_threads_ready, 1, memory_order_release) + 1 >= num_cores)
+        word_wake(&g_threads_ready, 1);
 
-    int idle_count = 0;
+    // A core starts as one whose spin has ended: it parks until it is given
+    // work, and spins only once it has had some (#3931). The spin is there
+    // for a message that comes a moment after the last, and a core that
+    // has had none has no last. Started spinning, every core of a program
+    // spun its 2 ms at once at the start, whether any actor ever ran on it:
+    // with 16 cores, 27 to 30 ms of the 75 ms of CPU a 1M-message stream
+    // to one actor took.
+    int idle_count = AETHER_IDLE_SPIN_PASSES + 1;
     int park_ms = PARK_MS_MIN;
     uint64_t idle_since = 0;   // when this idle stretch began (#3540)
-    int spinning = 1;          // within AETHER_IDLE_SPIN_NS of it
+    int spinning = 0;          // within AETHER_IDLE_SPIN_NS of it
+    // This core changed what wait_for_idle() counts since it last told it
+    // (#3966): it handled, dropped or moved messages, or finalized deaths.
+    int quiet_due = 0;
 
     // From here on this thread reads its table: publish an epoch first (#2509).
     reclaim_core_online(sched);
@@ -3077,12 +3325,12 @@ void* AETHER_HOT scheduler_thread(void* arg) {
         }
 
         // Deaths to finalize here, posted from elsewhere (#2974).
-        control_run(sched);
+        if (control_run(sched)) quiet_due = 1;
 
         // Flush any deferred sends from the previous iteration before draining
         // from_queues.  This ensures deferred messages land on every loop and
         // prevents them from indefinitely blocking behind a saturated queue.
-        overflow_flush(sched->core_id);
+        if (overflow_flush(sched->core_id)) quiet_due = 1;
 
         // Poll I/O events (non-blocking) — delivers MSG_IO_READY to actor mailboxes.
         // Must run every iteration so I/O events are picked up promptly,
@@ -3350,7 +3598,17 @@ void* AETHER_HOT scheduler_thread(void* arg) {
         if (!work_done) {
             idle_count++;
             atomic_fetch_add_explicit(&sched->idle_cycles, 1, memory_order_relaxed);
-            
+
+            // Nothing to do for a few passes after changing the counts: the
+            // program may have gone quiet, and a wait_for_idle() asleep is
+            // told (#3966). A pass that only flushed or finalized changed
+            // them too, without resetting idle_count, so it is told on the
+            // next idle pass.
+            if (unlikely(quiet_due) && idle_count >= AETHER_QUIET_POKE_PASSES) {
+                quiet_due = 0;
+                quiet_poke();
+            }
+
             // WORK STEALING: After significant idle time, try to steal work.
             // Safe with atomic mailbox.count: mailbox_send uses release on count++
             // and mailbox_receive uses acquire on count read, establishing the
@@ -3460,8 +3718,31 @@ void* AETHER_HOT scheduler_thread(void* arg) {
                 spinning = 0;
             }
             if (spinning) {
-                // Tight spin with architecture-specific pause
-                AETHER_PAUSE();
+                // Spin with the architecture's pause, and yield the processor
+                // every AETHER_IDLE_YIELD_PASSES passes, from the first
+                // (#3931). The spin assumed a CPU of its own, and a program's
+                // cores are one per CPU plus the main thread, so a thread
+                // with work (the main thread sending a fan-out, a core whose
+                // queue that thread was waiting to put a batch in) waited
+                // behind an idle core for its whole spin, 2 ms, every time
+                // there were more runnable threads than CPUs: 1.1M fork-join
+                // messages a second on 4 CPUs. Yielding only past the first
+                // AETHER_IDLE_SPIN_PASSES passes still held the CPU through
+                // every gap shorter than those passes (about 60 us), and a
+                // fan-out's gaps are shorter: each core of a fork-join on 4
+                // CPUs is given a batch about every 20 us by the main thread,
+                // so the cores never yielded: the main thread spent 42 of its
+                // 53 ms of sending waiting on full channels whose cores could
+                // not run, and a stream to one actor whose core shared the
+                // main thread's CPU ran at 8M messages a second against 61M
+                // on CPUs of their own. A yield with nothing else to run
+                // returns at once (a fraction of a microsecond), so a pause
+                // shorter than a few passes, a round trip's turn, still finds
+                // the core spinning.
+                if ((idle_count & (AETHER_IDLE_YIELD_PASSES - 1)) == 0)
+                    aether_sched_yield();
+                else
+                    AETHER_PAUSE();
             } else if (tls_overflow_any) {
                 // Messages of this core's still to deliver (#3611): its
                 // overflow buffer holds what the target core's queue had no
@@ -3484,7 +3765,7 @@ void* AETHER_HOT scheduler_thread(void* arg) {
                 // for its timeout and that is the sleep. With none registered
                 // it returns immediately, which is what used to turn this
                 // branch into an unbounded spin (#1517): a program with no I/O
-                // pegged every core forever. Park on the condvar instead.
+                // pegged every core forever. Park on `parked` instead (#3968).
                 // No longer than until the next receive timeout is due (#3540).
                 int io_events = scheduler_io_poll(sched, timers_park_ms(sched, park_ms));
                 if (io_events > 0) {
@@ -3494,11 +3775,10 @@ void* AETHER_HOT scheduler_thread(void* arg) {
                     // The poll above already blocked for park_ms.
                     if (park_ms < PARK_MS_MAX) park_ms *= 2;
                 } else {
-                    pthread_mutex_lock(&sched->park_mutex);
                     atomic_store_explicit(&sched->parked, 1, memory_order_relaxed);
                     // Publish `parked` BEFORE the last look at the queues,
                     // with the fence that pairs with sched_wake's: a producer
-                    // either sees parked==1 and signals, or its enqueue is
+                    // either sees parked==1 and wakes it, or its enqueue is
                     // seen here. Neither order sleeps on pending work.
                     atomic_thread_fence(memory_order_seq_cst);
                     // Its ready list too (#3540): another thread pushes into
@@ -3509,19 +3789,18 @@ void* AETHER_HOT scheduler_thread(void* arg) {
                     if (atomic_load_explicit(&sched->running, memory_order_acquire) &&
                         !has_pending_cross_core(sched) && sleep_ms > 0 && sched->ready_count == 0 &&
                         atomic_load_explicit(&sched->ready_in.count, memory_order_relaxed) == 0) {
-                        struct timespec deadline;
-                        aether_park_deadline(&deadline, sleep_ms);
-                        pthread_cond_timedwait(&sched->park_cond,
-                                               &sched->park_mutex, &deadline);
+                        // Until a waker takes `parked` back to 0, which ends
+                        // the sleep before it starts if it came first.
+                        word_wait(&sched->parked, 1, sleep_ms);
                     }
                     atomic_store_explicit(&sched->parked, 0, memory_order_release);
-                    pthread_mutex_unlock(&sched->park_mutex);
                     if (park_ms < PARK_MS_MAX) park_ms *= 2;
                 }
             }
         } else {
             idle_count = 0;
             park_ms = PARK_MS_MIN;
+            quiet_due = 1;
             atomic_store_explicit(&sched->idle_cycles, 0, memory_order_relaxed);
         }
         
@@ -3675,9 +3954,7 @@ void scheduler_init(int cores) {
         schedulers[i].io_map_capacity = schedulers[i].io_map ? AETHER_IO_MAX_FDS : 0;
         schedulers[i].io_registered_count = 0;
 
-        // This lifecycle's; scheduler_free_core_tables() destroys them.
-        pthread_mutex_init(&schedulers[i].park_mutex, NULL);
-        pthread_cond_init(&schedulers[i].park_cond, NULL);
+        // This lifecycle's; scheduler_free_core_tables() destroys it.
         pthread_mutex_init(&schedulers[i].foreign_lock, NULL);
         atomic_store_explicit(&schedulers[i].parked, 0, memory_order_relaxed);
         atomic_store_explicit(&schedulers[i].asking, 0, memory_order_relaxed);
@@ -3718,6 +3995,9 @@ void scheduler_init(int cores) {
         schedulers[i].ready_in.cap = schedulers[i].ready_in.list ? READY_INITIAL : 0;
     }
     actor_park_init_once();
+    // The calls a parked core, the start and wait_for_idle() sleep on
+    // (#3968), found before any thread sleeps on them.
+    word_wait_init();
     atomic_store_explicit(&g_sched_state, 2, memory_order_release);
 }
 
@@ -3766,8 +4046,16 @@ void scheduler_start(void) {
     // messages sit unprocessed until the thread finally gets scheduled, which
     // can be hundreds of milliseconds later under OS thread-scheduling pressure
     // (commonly observed in test suites that create/join many threads).
-    while (atomic_load_explicit(&g_threads_ready, memory_order_acquire) < num_cores) {
-        AETHER_PAUSE();
+    //
+    // Asleep, not spinning (#3969): the spin held a CPU that a thread still
+    // starting could have run on, which matters on a machine with few CPUs
+    // or a loaded one. The last thread wakes this one (once every core is
+    // ready), and a sleep woken early only reads the count again. On an
+    // idle i7-13700K the threads were all ready 0.15 to 0.2 ms after the
+    // start with 4 cores and 0.4 to 0.9 ms with 16, spinning or asleep.
+    int ready;
+    while ((ready = atomic_load_explicit(&g_threads_ready, memory_order_acquire)) < num_cores) {
+        word_wait(&g_threads_ready, ready, PARK_MS_MAX);
     }
 }
 
@@ -3787,13 +4075,13 @@ void scheduler_stop(void) {
         atomic_store_explicit(&schedulers[i].running, 0, memory_order_release);
     }
 
-    // And wake anyone parked on the condvar, or shutdown waits out their
-    // timeout for no reason (#1517). The actor threads of each core too
-    // (#2592): they leave their loop once their core has stopped.
+    // And wake any core that is parked, or shutdown waits out its timeout
+    // for no reason (#1517): its park reads `running` after publishing
+    // `parked`, with the fence sched_wake pairs with. The actor threads of
+    // each core too (#2592): they leave their loop once their core has
+    // stopped.
     for (int i = 0; i < num_cores; i++) {
-        pthread_mutex_lock(&schedulers[i].park_mutex);
-        pthread_cond_broadcast(&schedulers[i].park_cond);
-        pthread_mutex_unlock(&schedulers[i].park_mutex);
+        sched_wake(&schedulers[i]);
         actor_park_broadcast(i);
     }
 }
@@ -3927,6 +4215,23 @@ void scheduler_wait(void) {
     scheduler_wait_quiet(1);
 }
 
+/* One sleep of the wait while messages are pending (#3966; the protocol is
+ * described with quiet_poke): armed, it counts again, and sleeps only if
+ * something is still pending, until a poke or the park's timed bound. */
+static void quiet_sleep(void) {
+    int seen = atomic_load_explicit(&g_quiet_seq, memory_order_acquire);
+    atomic_store_explicit(&g_quiet_armed, 1, memory_order_relaxed);
+    atomic_thread_fence(memory_order_seq_cst);
+    if (count_pending_messages() == 0) return;
+    // As long as a core's park when a test sets it (#3087): a wake that
+    // never came shows as a stall, not as a delay a slow machine explains.
+    int ms = atomic_load_explicit(&g_core_park_ms, memory_order_relaxed);
+    word_wait(&g_quiet_seq, seen, ms > 0 ? ms : PARK_MS_MAX);
+    // The poker's bump, read with acquire: the counts it made before are
+    // seen by the count that follows.
+    (void)atomic_load_explicit(&g_quiet_seq, memory_order_acquire);
+}
+
 static void scheduler_wait_quiet(int countdowns) {
     batch_flush_pending();
     // Check if scheduler is still running
@@ -4002,14 +4307,22 @@ static void scheduler_wait_quiet(int countdowns) {
         (void)stall_checks;
 #endif
 
-        // Adaptive wait: spin for fast drain, usleep only for bulk.
-        // usleep() has ~10µs minimum latency on macOS; during the
-        // convergence phase (pending < 10k), this dominates wall time.
-        if (pending <= 10000) {
-            for (int sp = 0; sp < 200; sp++) AETHER_PAUSE();
-            aether_sched_yield();
+        // Quiet: the next count of the stability check, a moment later, as
+        // before; after the fifth, the wait is over, and the pause that
+        // followed it waited for no count (#3966: about 7 us of the
+        // detection's 35 to 38 us on an i7-13700K). Not quiet: asleep until
+        // a thread that has handled messages finds nothing more to do. It
+        // polled here, 200 PAUSEs and a yield between counts while 10,000 or
+        // fewer were pending (a 100 us sleep above that), and the yield,
+        // with nothing else to run, returned at once: the wait held a CPU
+        // for as long as the actors worked.
+        if (pending == 0) {
+            if (stable_count < 5) {
+                for (int sp = 0; sp < 200; sp++) AETHER_PAUSE();
+                aether_sched_yield();
+            }
         } else {
-            aether_usleep(100);  // 100 microseconds
+            quiet_sleep();
         }
     }
 }
@@ -4149,15 +4462,13 @@ static void scheduler_free_core_tables(void) {
         // Clean up thread resources
         schedulers[i].thread = 0;
 
-        // The core's park and foreign-send locks live for one lifecycle:
-        // scheduler_init() makes them and they end here, with the core's
-        // thread joined. On Windows a critical section that has once been
-        // contended holds a heap block (its 48-byte debug record) until
-        // DeleteCriticalSection, so making them again without this lost a
-        // block for each lock contended in the lifecycle: a wake that met
-        // the core at its park, two threads off the cores sending at once.
-        pthread_mutex_destroy(&schedulers[i].park_mutex);
-        pthread_cond_destroy(&schedulers[i].park_cond);
+        // The core's foreign-send lock lives for one lifecycle:
+        // scheduler_init() makes it and it ends here, with the core's thread
+        // joined. On Windows a critical section that has once been contended
+        // holds a heap block (its 48-byte debug record) until
+        // DeleteCriticalSection, so making it again without this lost a
+        // block for each lifecycle in which two threads off the cores sent
+        // at once.
         pthread_mutex_destroy(&schedulers[i].foreign_lock);
         // Finalize requests left at the stop: the actors end with the tables.
         free(schedulers[i].control);
@@ -4830,7 +5141,7 @@ static void send_through_core(ActorBase* actor, Message msg, int from_core) {
         pthread_mutex_lock(&schedulers[target_core].foreign_lock);
         int retries = 0;
         while (!queue_enqueue(&schedulers[target_core].from_queues[MAX_CORES], actor, msg)) {
-            if (++retries % 1000 == 0) aether_sched_yield();
+            if (++retries % AETHER_FULL_YIELD_LOOKS == 0) aether_sched_yield();
             AETHER_PAUSE();
         }
         pthread_mutex_unlock(&schedulers[target_core].foreign_lock);
@@ -5083,7 +5394,7 @@ static void enqueue_foreign_batch(int c, void** actors, Message* msgs, int cnt) 
                                           actors + done, msgs + done, cnt - done);
             done += got;
             if (got > 0) continue;
-            if (++retries % 1000 == 0) aether_sched_yield();
+            if (++retries % AETHER_FULL_YIELD_LOOKS == 0) aether_sched_yield();
             AETHER_PAUSE();
         }
     }

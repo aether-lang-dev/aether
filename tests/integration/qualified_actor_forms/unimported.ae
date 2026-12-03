@@ -1,0 +1,5 @@
+// A qualifier that names no imported module is reported.
+main() {
+    a = spawn(chat.Notes())
+    a ! chat.Hi {}
+}

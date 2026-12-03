@@ -23,6 +23,7 @@ static ASTNode* aether_typecheck_program_node(void);
 #include "../aether_error.h"
 #include "../aether_module.h"
 #include "../aether_defines.h"
+#include "../aether_diagnostics.h"
 #include <ctype.h>
 #include <errno.h>
 #include "contract_eval.h"
@@ -4069,8 +4070,15 @@ static void reject_argument_not_passed(ASTNode* call, ASTNode* arg, Type* arg_ty
     /* A function into a function slot, but the erased `fn`'s (which
      * is_type_compatible takes as it is): judged by its signature, as the
      * generated C calls it. A named function with no parameters and no
-     * result is not the erased `fn`, though its closure type reads as one. */
-    if (!extern_callee && from->kind == TYPE_FUNCTION && slot->kind == TYPE_FUNCTION &&
+     * result is not the erased `fn`, though its closure type reads as one.
+     * #3951: a named function into an extern's function pointer parameter
+     * meets the same rule, and is cast the same way below: the call was
+     * emitted as written, so a `*T` comparator for a `fn(ptr, ptr) -> int`
+     * passed here and the C compiler refused the call. Any other value into
+     * an extern's is the extern check's (a closure has no C function
+     * pointer to give). */
+    if ((!extern_callee || named) && from->kind == TYPE_FUNCTION &&
+        slot->kind == TYPE_FUNCTION &&
         !fn_type_is_erased(slot) && (named || !fn_type_is_erased(from))) {
         if (fn_argument_calls_right(from, slot, named)) {
             /* #3910: a parameter the function leaves to inference takes
@@ -8016,6 +8024,88 @@ static void qual_check_node(const QualCtx* ctx, ASTNode* n) {
     for (int i = 0; i < n->child_count; i++) qual_check_node(ctx, n->children[i]);
 }
 
+/* #3950: `spawn(mod.Actor())`, `ref ! mod.Msg { ... }` and `ref ? mod.Msg
+ * { ... }` carry `mod` on the spawn call's or the message's parsed type, for
+ * check_qualified_types to hold. Actors and messages are one namespace
+ * across the build, so once held the form is the unqualified one: the type
+ * goes, and the checker types the node as it types `spawn(Actor())` or
+ * `Msg { ... }`. A receive arm's `mod.Msg(...)` pattern the same.
+ *
+ * `reply mod.Name { ... }` written bare was parsed as the qualified literal
+ * it would be for a struct (the merge resolves a module's struct by it),
+ * and marked: when Name is a message, it is the message form, as `reply
+ * Name { ... }` is, and the asker gets the reply's first field. It was
+ * read as a struct value, which no reply could carry: the generated C
+ * refused every such program, so none relied on it. A struct stays the
+ * value it was.
+ *
+ * Walks the whole merged program, a module's merged copy of its code
+ * included. */
+static int program_has_message(ASTNode* program, const char* name) {
+    for (int i = 0; program && name && i < program->child_count; i++) {
+        ASTNode* c = program->children[i];
+        if (c && c->type == AST_EXPORT_STATEMENT && c->child_count > 0) c = c->children[0];
+        if (c && c->type == AST_MESSAGE_DEFINITION && c->value && strcmp(c->value, name) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* Does the merged program define a struct `name` (#3963)? */
+static int program_has_struct(ASTNode* program, const char* name) {
+    for (int i = 0; program && name && i < program->child_count; i++) {
+        ASTNode* c = program->children[i];
+        if (c && c->type == AST_EXPORT_STATEMENT && c->child_count > 0) c = c->children[0];
+        if (c && c->type == AST_STRUCT_DEFINITION && c->value && strcmp(c->value, name) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static void drop_actor_form_qualifiers(ASTNode* program, ASTNode* n) {
+    if (!n) return;
+    int actor_form = n->type == AST_MESSAGE_CONSTRUCTOR || n->type == AST_MESSAGE_PATTERN ||
+                     (n->type == AST_FUNCTION_CALL && n->value &&
+                      strncmp(n->value, "spawn_", 6) == 0);
+    if (actor_form && n->node_type && n->node_type->kind == TYPE_STRUCT &&
+        n->node_type->qualifier) {
+        free_type(n->node_type);
+        n->node_type = NULL;
+    }
+    if (n->type == AST_REPLY_STATEMENT && n->annotation &&
+        strcmp(n->annotation, "bare_qualified") == 0 && n->child_count > 0) {
+        ASTNode* lit = n->children[0];
+        if (lit && lit->type == AST_STRUCT_LITERAL && lit->value &&
+            program_has_message(program, lit->value)) {
+            lit->type = AST_MESSAGE_CONSTRUCTOR;
+            for (int i = 0; i < lit->child_count; i++)
+                if (lit->children[i] && lit->children[i]->type == AST_ASSIGNMENT)
+                    lit->children[i]->type = AST_FIELD_INIT;
+            if (lit->node_type) free_type(lit->node_type);
+            lit->node_type = NULL;
+        }
+        free(n->annotation);
+        n->annotation = NULL;
+    }
+    /* #3963: `reply Name { ... }` written bare is parsed as the message
+     * form, and when Name is a struct and no message it is the struct
+     * value, as the qualified form above leaves it: one meaning for the
+     * spelling, qualified or not. It reached code generation as a message
+     * nothing defined, and stopped there. */
+    if (n->type == AST_REPLY_STATEMENT && n->child_count > 0) {
+        ASTNode* lit = n->children[0];
+        if (lit && lit->type == AST_MESSAGE_CONSTRUCTOR && lit->value && !lit->node_type &&
+            !program_has_message(program, lit->value) &&
+            program_has_struct(program, lit->value)) {
+            lit->type = AST_STRUCT_LITERAL;
+            for (int i = 0; i < lit->child_count; i++)
+                if (lit->children[i] && lit->children[i]->type == AST_FIELD_INIT)
+                    lit->children[i]->type = AST_ASSIGNMENT;
+        }
+    }
+    for (int i = 0; i < n->child_count; i++) drop_actor_form_qualifiers(program, n->children[i]);
+}
+
 static void check_qualified_types(ASTNode* program) {
     QualCtx prog = { program, NULL };
     for (int i = 0; i < program->child_count; i++) {
@@ -8553,6 +8643,7 @@ static int typecheck_program_checked(ASTNode* program) {
     /* `mod.T` / `*mod.T`: the module has the type (before the passes below
      * rewrite struct-named types into enums, distincts and sums). */
     check_qualified_types(program);
+    drop_actor_form_qualifiers(program, program);
 
     // Trusted names in `sandbox.enforce(perms, foo, bar) { ... }`: validate
     // them, mark the calls they cover, and reduce each such call to the
@@ -13601,6 +13692,52 @@ static const char* effect_call_capability(const char* ns) {
     return NULL;
 }
 
+/* The module whose `extern` `ext` is, by the merged module that declares it
+ * (a module's own extern is not merged into the program, so a call to one
+ * points at the module's declaration, #3086), or NULL for the program's
+ * own. Indexed once per program by declaration address. */
+static StrMap g_extern_module = {0};
+static ASTNode* g_extern_module_program = NULL;
+
+static const char* extern_decl_module(ASTNode* program, const ASTNode* ext) {
+    if (!ext) return NULL;
+    if (ext->origin_module) return ext->origin_module;
+    if (g_extern_module_program != program) {
+        strmap_free(&g_extern_module);
+        strmap_init(&g_extern_module);
+        g_extern_module_program = program;
+        for (int i = 0; global_module_registry && i < global_module_registry->module_count; i++) {
+            AetherModule* m = global_module_registry->modules[i];
+            if (!m || !m->ast || !m->name || m->ast == program) continue;
+            for (int k = 0; k < m->ast->child_count; k++) {
+                ASTNode* d = m->ast->children[k];
+                if (d && d->type == AST_EXPORT_STATEMENT && d->child_count > 0) d = d->children[0];
+                if (!d || d->type != AST_EXTERN_FUNCTION) continue;
+                strmap_put(&g_extern_module, aether_internf("%p", (void*)d), (void*)m->name);
+            }
+        }
+    }
+    return (const char*)strmap_get(&g_extern_module, aether_internf("%p", (const void*)ext));
+}
+
+/* The capability a call reaches by what it resolved to, not by how it is
+ * spelled now (#3900 follow-up): the checker rewrites a qualified call to a
+ * std extern exported under its C name (`fs.file_exists` to
+ * `file_exists`, #1035), and once the effect and purity walks ran after
+ * checking, that call had no namespace left to read and counted as no
+ * effect. A function or extern a std capability module declares (std.fs,
+ * std.net, std.http, std.os, ...) reaches that capability, called directly,
+ * through a std wrapper or from a module's body. NULL for anything else. */
+static const char* effect_callee_capability(ASTNode* program, const ASTNode* call,
+                                            const ASTNode* def, const char** ns_out) {
+    const char* mod = def && def->origin_module ? def->origin_module : NULL;
+    if (!mod && call && call->callee_extern) mod = extern_decl_module(program, call->callee_extern);
+    if (!mod || strncmp(mod, "std.", 4) != 0) return NULL;
+    const char* ns = module_last_segment(mod);
+    if (ns_out) *ns_out = ns;
+    return effect_call_capability(ns);
+}
+
 /* The first definition named `name`, from the checker's index (#3499): a
  * scan of the program per call made checking grow with the square of its
  * size. */
@@ -13676,6 +13813,13 @@ static const char* effect_scan(ASTNode* program, ASTNode* node, const char* forb
         }
         {
             ASTNode* def = effect_resolve_callee(program, node->value);
+            const char* ns = NULL;
+            const char* cap = effect_callee_capability(program, node, def, &ns);
+            if (cap && strstr(forbid, cap)) {
+                if (dot) snprintf(outcall, outsz, "%s", node->value);
+                else snprintf(outcall, outsz, "%s.%s", ns, node->value);
+                return cap;
+            }
             const char* callee = def && def->value ? def->value : node->value;
             if (!strmap_has(visited, callee) && def && def->child_count > 0) {
                 strmap_put(visited, callee, NULL);
@@ -13975,8 +14119,9 @@ static int purity_scan(ASTNode* program, ASTNode* fn, ASTNode* node,
                 return 1;  /* fs/net/os → impure */
         }
         {
+            ASTNode* def = effect_resolve_callee_in(program, fn, node->value);
+            if (effect_callee_capability(program, node, def, NULL)) return 1;
             if (!strmap_has(visited, node->value)) {
-                ASTNode* def = effect_resolve_callee_in(program, fn, node->value);
                 if (def && def->child_count > 0) {
                     strmap_put(visited, node->value, NULL);
                     if (purity_scan(program, def, def->children[def->child_count - 1],
@@ -14059,6 +14204,15 @@ static void effect_collect(ASTNode* program, ASTNode* node, EffectSet* set,
     }
     /* A call through a value calls no function of its name (#3900). */
     if (node->type == AST_FUNCTION_CALL && node->value && !call_through_value(node)) {
+        /* What the call resolved to: a std capability module's function or
+         * extern, however the call is spelled now (effect_callee_capability). */
+        const char* rcap = effect_callee_capability(
+            program, node, effect_resolve_callee(program, node->value), NULL);
+        if (rcap) {
+            if (!strcmp(rcap, "fs"))  set->reach_fs = 1;
+            else if (!strcmp(rcap, "net")) set->reach_net = 1;
+            else if (!strcmp(rcap, "os"))  set->reach_os = 1;
+        }
         const char* dot = strchr(node->value, '.');
         if (dot) {
             size_t l = (size_t)(dot - node->value);
@@ -14649,6 +14803,9 @@ static void resolve_purity_queries(ASTNode* node, ASTNode* program,
     if (!node) return;
     if (node->type == AST_PURITY_QUERY && node->value) {
         int pure = func_is_pure(program, node->value, globals, nglobals);
+        /* The reference child (#3952) has been resolved; a literal has none. */
+        for (int i = 0; i < node->child_count; i++) free_ast_node(node->children[i]);
+        node->child_count = 0;
         node->type = AST_LITERAL;
         free(node->value);
         node->value = strdup(pure ? "true" : "false");
@@ -18779,6 +18936,79 @@ static int untyped_literal(const ASTNode* n) {
     return n && (n->type == AST_NULL_LITERAL || n->type == AST_NONE_LITERAL);
 }
 
+/* #3952: the function a `__pure(name)` names, resolved as a call to that name
+ * written there resolves (lookup_qualified_symbol: a module's `mod.f`, an
+ * alias's `m.f`, a selectively imported `f`, a module's own bare `f`). The
+ * query is rewritten to the definition's merged name, which the purity fold
+ * looks up after checking; it looked up the name as written, so a module
+ * function was "no function" there and folded to `false`, as did a name
+ * that named nothing at all, silently. That is now an error naming it, with
+ * the closest function's name. An extern or a builtin stays as it is: its
+ * body is unseen, so it folds to `false`. */
+static int resolve_purity_query_name(ASTNode* q, SymbolTable* table) {
+    /* The name as written, for the diagnostic; the child, the reference as
+     * the merge left it (a module's own `f` renamed to its merged name, an
+     * alias's prefix to the module's namespace), for the lookup. */
+    ASTNode* ref = q->child_count > 0 ? q->children[0] : NULL;
+    if (!q->value || !ref || !ref->value) return 0;
+    const char* written = q->value;
+    Symbol* sym = strchr(ref->value, '.') ? lookup_qualified_symbol(table, ref->value)
+                                          : lookup_symbol(table, ref->value);
+    if (sym && sym->is_function) {
+        if (sym->node && (sym->node->type == AST_FUNCTION_DEFINITION ||
+                          sym->node->type == AST_BUILDER_FUNCTION) &&
+            sym->node->value && strcmp(sym->node->value, q->value) != 0) {
+            free(q->value);
+            q->value = strdup(sym->node->value);
+        }
+        return 1;
+    }
+    /* The closest function name the query could have meant: a member of
+     * the module the prefix names, or a function visible here. */
+    const char* suggestion = NULL;
+    const char* dot = strchr(written, '.');
+    if (dot) {
+        const char* prefix = aether_intern_n(written, (size_t)(dot - written));
+        Symbol* alias = resolve_module_alias(table, prefix);
+        AetherModule* m = module_find_by_name_or_leaf(
+            alias && alias->alias_target ? module_namespace_of(alias->alias_target) : prefix);
+        const char** names = NULL;
+        int n = 0;
+        for (int i = 0; m && m->ast && i < m->ast->child_count; i++) {
+            ASTNode* d = m->ast->children[i];
+            if (d && d->type == AST_EXPORT_STATEMENT && d->child_count > 0) d = d->children[0];
+            if (!d || !d->value || (d->type != AST_FUNCTION_DEFINITION &&
+                                    d->type != AST_BUILDER_FUNCTION)) continue;
+            names = aether_xrealloc(names, sizeof(char*) * (size_t)(n + 1));
+            names[n++] = d->value;
+        }
+        const char* member = find_similar_identifier(dot + 1, names, n);
+        if (member) suggestion = aether_internf("%s.%s", prefix, member);
+        free(names);
+    } else {
+        const char** names = NULL;
+        int n = 0;
+        for (SymbolTable* s = table; s; s = s->parent) {
+            for (Symbol* y = s->symbols; y; y = y->next) {
+                if (!y->is_function || !y->name || strchr(y->name, '.') ||
+                    lookup_symbol(table, y->name) != y) continue;
+                names = aether_xrealloc(names, sizeof(char*) * (size_t)(n + 1));
+                names[n++] = y->name;
+            }
+        }
+        suggestion = find_similar_identifier(written, names, n);
+        free(names);
+    }
+    const char* msg = sym ? aether_internf("`__pure` takes a function, and '%s' is not one",
+                                           written)
+                          : aether_internf("`__pure` names no function '%s'", written);
+    const char* hint = suggestion ? aether_internf("did you mean '%s'?", suggestion)
+                                  : "name a function the program or an imported module "
+                                    "defines, as a call to it would";
+    type_error_code_hint(msg, hint, q->line, q->column, AETHER_ERR_UNDEFINED_FUNC);
+    return 0;
+}
+
 int typecheck_expression(ASTNode* expr, SymbolTable* table) {
     if (!expr) return 0;
 
@@ -19211,6 +19441,10 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
             // address of a struct's field table.
             set_node_type(expr, create_type(TYPE_PTR));
             return 1;
+
+        case AST_PURITY_QUERY:
+            set_node_type(expr, create_type(TYPE_BOOL));
+            return resolve_purity_query_name(expr, table);
 
         case AST_BITSET_LITERAL: {
             // #1046 `bit_set[E]{ E.A, E.B }`. The element type must resolve to an

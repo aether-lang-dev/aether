@@ -40,14 +40,15 @@
 
 /* Event kinds. The set exists to answer "which path did this message actually
  * take", so the queue choices are distinct events rather than a flag: a
- * message that went through the SPSC queue and one that went through the
+ * message delivered to an actor thread's inbox and one delivered to a
  * mailbox are the two cases whose difference a trace is usually opened to
- * explain. */
+ * explain. The names stay as traces print them; AE_TRACE_SPSC_ENQUEUE is
+ * named for the per-actor SPSC queue that path used until #3292. */
 typedef enum {
     AE_TRACE_SEND_LOCAL = 0,   /* scheduler_send_local entered              */
     AE_TRACE_SEND_REMOTE,      /* scheduler_send_remote entered             */
-    AE_TRACE_SEND_INLINE,      /* the direct-send bypass ran step() inline  */
-    AE_TRACE_SPSC_ENQUEUE,     /* delivered to an auto_process actor's SPSC */
+    AE_TRACE_SEND_INLINE,      /* reserved: nothing emits it               */
+    AE_TRACE_SPSC_ENQUEUE,     /* delivered to an actor thread's inbox      */
     AE_TRACE_MAILBOX_SEND,     /* delivered to the actor's mailbox          */
     AE_TRACE_RECEIVE,          /* dequeued for processing                   */
     AE_TRACE_STEP_BEGIN,       /* step() entered for this message           */

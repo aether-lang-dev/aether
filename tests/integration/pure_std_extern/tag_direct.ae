@@ -1,0 +1,10 @@
+import std.fs
+
+@no_fs
+direct(p: string) -> int {
+    return fs.file_exists(p)
+}
+
+main() {
+    println("${direct(".")}")
+}

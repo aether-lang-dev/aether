@@ -4,6 +4,7 @@
 #include "aether_optimization_config.h"
 #include "../utils/aether_cpu_detect.h"
 #include "../utils/aether_once.h"
+#include "../actors/aether_adaptive_batch.h"   /* MIN_BATCH_SIZE, MAX_BATCH_SIZE for the print */
 #include <stdio.h>
 #include <string.h>
 
@@ -146,26 +147,26 @@ void aether_print_config(void) {
 
     printf("TIER 1 - ALWAYS ON:\n");
     printf("  [ON] Direct Send          - Same-core bypass\n");
-    printf("  [ON] Adaptive Batching    - Dynamic 4-64 batch size\n");
+    printf("  [ON] Adaptive Batching    - Dynamic %d-%d batch size\n", MIN_BATCH_SIZE, MAX_BATCH_SIZE);
     printf("  [ON] Message Coalescing   - Amortises atomics across bursts\n\n");
 
-    printf("TIER 2 - AUTO-DETECTED:\n");
-    printf("  [%s] SIMD Processing      - %d-bit vectors%s\n",
-           g_hw_caps.simd_available ? "ON" : "OFF",
-           g_hw_caps.simd_width,
-           g_hw_caps.simd_available ? "" : " (CPU lacks AVX2/NEON)");
-    printf("  [%s] MWAIT Idle           - Sub-µs wake latency%s\n",
-           g_hw_caps.mwait_available ? "ON" : "OFF",
-           g_hw_caps.mwait_available ? "" : " (CPU lacks MONITOR/MWAIT)");
-    printf("  [%s] CPU Pinning          - Thread affinity%s\n\n",
+    printf("TIER 2 - AT STARTUP:\n");
+    printf("  [%s] CPU Pinning          - Thread affinity%s\n",
            g_hw_caps.cpu_pinning_available ? "ON" : "OFF",
            g_hw_caps.cpu_pinning_available ? "" : " (OS unsupported)");
+    /* Detected and shown; no runtime path uses SIMD or MWAIT
+     * (docs/runtime-config.md). */
+    printf("  CPU has SIMD (%d-bit):     %s\n", g_hw_caps.simd_width,
+           g_hw_caps.simd_available ? "yes" : "no");
+    printf("  CPU has MONITOR/MWAIT:    %s\n",
+           g_hw_caps.mwait_available ? "yes" : "no");
+    printf("  (detected only: no runtime path uses SIMD or MWAIT)\n\n");
 
-    printf("TIER 3 - OPT-IN:\n");
-    printf("  [%s] Lock-free Mailbox   - AETHER_OPT_LOCKFREE_MAILBOX\n",
-           atomic_load(&g_aether_config.use_lockfree_mailbox) ? "ON" : "off");
-    printf("  [%s] Message Dedup       - AETHER_OPT_MESSAGE_DEDUP\n\n",
-           atomic_load(&g_aether_config.use_message_dedup) ? "ON" : "off");
+    printf("RECORDED OPTIONS (no runtime path reads them):\n");
+    printf("  Lock-free Mailbox   - AETHER_OPT_LOCKFREE_MAILBOX: %s\n",
+           atomic_load(&g_aether_config.use_lockfree_mailbox) ? "set" : "not set");
+    printf("  Message Dedup       - AETHER_OPT_MESSAGE_DEDUP: %s\n\n",
+           atomic_load(&g_aether_config.use_message_dedup) ? "set" : "not set");
 
     printf("Cache line: %d bytes\n", g_hw_caps.cache_line_size);
     printf("====================================\n\n");

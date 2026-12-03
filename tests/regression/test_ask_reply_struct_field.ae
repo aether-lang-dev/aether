@@ -1,0 +1,104 @@
+// Regression (#3958): an ask gives the asker its reply's first field, and a
+// struct there is read whole, as that struct. The checker gave the ask the
+// struct's type while the generated C read the field as an int, so gcc
+// refused the program ("type mismatch in conditional expression").
+//
+// A struct first field, a struct after a scalar first field (the asker gets
+// the scalar), a struct nested in one, and a struct holding a string. The
+// reply copied the string for the asker, who takes the struct out of the
+// reply: the reply's release must not drop it, and whatever holds the
+// struct then owns it (a local, a statement's temporary, a literal's field,
+// the value of `v, err = actor ? Msg {}`), so it is reclaimed once, as a
+// struct a call returns is.
+
+import std.mem
+import std.string
+
+extern exit(code: int)
+
+struct P { x: int }
+struct Outer { inner: P, y: int }
+struct Named { name: string, n: int }
+struct Holder { item: Named, k: int }
+
+message GetP {}
+message GetMixed {}
+message GetNested {}
+message GetNamed {}
+
+message PReply { p: P }
+message MixedReply { n: int, p: P }
+message NestedReply { o: Outer }
+message NamedReply { v: Named, tag: string }
+
+actor B {
+    state calls = 0
+    receive {
+        GetP() -> { reply PReply { p: P { x: 3 } } }
+        GetMixed() -> { reply MixedReply { n: 7, p: P { x: 9 } } }
+        GetNested() -> { reply NestedReply { o: Outer { inner: P { x: 11 }, y: 12 } } }
+        GetNamed() -> {
+            calls = calls + 1
+            label = "named-${calls}"
+            reply NamedReply { v: Named { name: label, n: calls }, tag: "t-${calls}" }
+        }
+    }
+}
+
+check(ok: bool, what: string) {
+    if !ok {
+        println("FAIL: ${what}")
+        exit(1)
+    }
+}
+
+name_of(v: Named) -> string {
+    return v.name
+}
+
+fetch(b: actor_ref) -> Named {
+    return b ? GetNamed {}
+}
+
+main() {
+    b = spawn(B())
+
+    q = b ? GetP {}
+    check(q.x == 3, "a struct first field: x is ${q.x}")
+    println("struct first field: ${q.x}")
+
+    m = b ? GetMixed {}
+    check(m == 7, "a scalar first field before a struct: ${m}")
+    println("scalar before a struct: ${m}")
+
+    o = b ? GetNested {}
+    check(o.inner.x == 11 && o.y == 12, "a nested struct: ${o.inner.x} ${o.y}")
+    println("nested struct: ${o.inner.x} ${o.y}")
+
+    v = b ? GetNamed {}
+    check(string.equals(v.name, "named-1") == 1 && v.n == 1, "a struct holding a string: ${v.name} ${v.n}")
+    println("struct holding a string: ${v.name} ${v.n}")
+
+    check(string.equals(name_of(b ? GetNamed {}), "named-2") == 1, "a struct ask as an argument")
+    w, err = b ? GetNamed {}
+    check(string.equals(w.name, "named-3") == 1 && err == "", "a struct ask's pair: ${w.name} [${err}]")
+    println("pair: ${w.name}")
+
+    if mem.heap_in_use_exact() {
+        grown = mem.steady_growth(|| {
+                a = b ? GetNamed {}
+                a = b ? GetNamed {}
+                check(a.n > 0 && string.length(a.name) > 0, "a struct reply in the window")
+                check(string.length(name_of(b ? GetNamed {})) > 0, "an argument in the window")
+                _ = b ? GetNamed {}
+                r = fetch(b)
+                check(string.length(r.name) > 0, "a returned struct reply in the window")
+                h = Holder { item: b ? GetNamed {}, k: 1 }
+                check(string.length(h.item.name) > 0, "a literal's field in the window")
+                p, _e = b ? GetNamed {}
+                check(string.length(p.name) > 0, "a pair in the window")
+            }, 8)
+        check(grown == 0, "a struct reply grew the heap by ${grown} bytes a round")
+    }
+    println("OK")
+}

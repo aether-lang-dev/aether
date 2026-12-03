@@ -1121,6 +1121,7 @@ TEST_SRC = tests/runtime/test_harness.c \
            tests/runtime/test_channel_pass.c \
            tests/runtime/test_ask_message.c \
            tests/runtime/test_wait_inside_actor.c \
+           tests/runtime/test_wait_asleep.c \
            tests/runtime/test_step_context.c \
            tests/runtime/test_exec_accounts.c \
            tests/runtime/test_abi_layout.c \
@@ -3902,6 +3903,7 @@ check-tests:
 	if [ -n "$$py" ]; then \
 	    $$py tests/scripts/test_check_test_verdicts.py && \
 	    $$py tests/scripts/check_test_verdicts.py && \
+	    $$py tests/scripts/test_check_sweep_prune.py && \
 	    $$py tests/scripts/check_sweep_prune.py && \
 	    $$py tests/scripts/test_check_module_specs.py && \
 	    $$py tests/scripts/check_module_specs.py && \

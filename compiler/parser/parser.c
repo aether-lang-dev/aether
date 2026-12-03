@@ -85,6 +85,9 @@ Token* peek_ahead(Parser* parser, int offset) {
     return parser->tokens[pos];
 }
 
+static int qualified_type_name_at(Parser* parser, int offset);
+static Type* parse_type_name_qualifier(Parser* parser);
+
 /* #3115: the offset of the `]` that closes the `[` at offset `open` from the
  * current token, on that `[`'s line; -1 when there is none. A declaration's
  * array type may hold an expression (`Pair[N + 1] ps`), so the lookaheads
@@ -1873,8 +1876,9 @@ static ASTNode* parse_primary_expression_inner(Parser* parser) {
         if (!target) return NULL;
         if (!expect_token(parser, TOKEN_COMMA)) return NULL;
         Token* name = peek_token(parser);
-        if (!name || name->type != TOKEN_IDENTIFIER || !name->value ||
-            name->value[0] < 'A' || name->value[0] > 'Z') {
+        if ((!name || name->type != TOKEN_IDENTIFIER || !name->value ||
+             name->value[0] < 'A' || name->value[0] > 'Z') &&
+            !qualified_type_name_at(parser, 0)) {   /* #3950: `mod.Msg` */
             parser_error(parser, "try_send(ref, Msg { ... }) takes a message, as `!` does");
             return NULL;
         }
@@ -2055,7 +2059,27 @@ static ASTNode* parse_primary_expression_inner(Parser* parser) {
                     if (!expect_token(parser, TOKEN_LEFT_PAREN)) return NULL;
                     Token* fname = expect_token(parser, TOKEN_IDENTIFIER);
                     if (!fname) return NULL;
-                    ASTNode* node = create_ast_node(AST_PURITY_QUERY, fname->value, line, column);
+                    /* #3952: a module's function by its module, `mod.f`
+                     * (an alias too), as a call names it; the checker
+                     * resolves the name as it resolves the call's. */
+                    char* qname = strdup(fname->value);
+                    while (peek_token(parser) && peek_token(parser)->type == TOKEN_DOT &&
+                           peek_ahead(parser, 1) &&
+                           peek_ahead(parser, 1)->type == TOKEN_IDENTIFIER) {
+                        advance_token(parser);   /* . */
+                        char* longer = parser_strf("%s.%s", qname, advance_token(parser)->value);
+                        free(qname);
+                        qname = longer;
+                    }
+                    ASTNode* node = create_ast_node(AST_PURITY_QUERY, qname, line, column);
+                    /* The function is also its child, a reference to it as
+                     * a value (`f`, or `mod.f` as a qualified value is
+                     * spelled), so the merge renames it where it renames
+                     * every reference to a function (a module's own bare
+                     * `f`, an alias's prefix) and reachability sees it. */
+                    add_child(node, create_ast_node(AST_IDENTIFIER, qname, fname->line,
+                                                    fname->column));
+                    free(qname);
                     node->node_type = create_type(TYPE_BOOL);
                     if (!expect_token(parser, TOKEN_RIGHT_PAREN)) {
                         free_ast_node(node);
@@ -2493,20 +2517,31 @@ static ASTNode* parse_primary_expression_inner(Parser* parser) {
                 return NULL;
             }
 
+            /* #3950: `spawn(mod.Actor())` names an actor with its module,
+             * as every other name from a module may be. */
+            Type* qualified = parse_type_name_qualifier(parser);
             Token* actor_name = expect_token(parser, TOKEN_IDENTIFIER);
             if (!actor_name) {
+                free_type(qualified);
                 parser_error(parser, "Expected actor name inside spawn(...)");
                 return NULL;
             }
 
             // Expect () after actor name (constructor args)
-            if (!expect_token(parser, TOKEN_LEFT_PAREN)) return NULL;
-            if (!expect_token(parser, TOKEN_RIGHT_PAREN)) return NULL;
+            if (!expect_token(parser, TOKEN_LEFT_PAREN) ||
+                !expect_token(parser, TOKEN_RIGHT_PAREN)) {
+                free_type(qualified);
+                return NULL;
+            }
 
             // Internal representation: AST_FUNCTION_CALL with spawn_ActorName
             char* func_name = parser_strf("spawn_%s", actor_name->value);
             ASTNode* spawn_call = create_ast_node(AST_FUNCTION_CALL, func_name, line, column);
             free(func_name);
+            /* The qualifier rides on the call's type until
+             * check_qualified_types has held it to the module, which then
+             * drops it: the call is the unqualified spawn from there on. */
+            spawn_call->node_type = qualified;
 
             // Optional core placement hint: spawn(Actor(), core: N)
             Token* next = peek_token(parser);
@@ -3280,9 +3315,14 @@ static ASTNode* parse_postfix_expression(Parser* parser) {
         // `?` actor-ask handler below uses to reject ternary misuse.
         if (op->type == TOKEN_EXCLAIM) {
             Token* after = peek_ahead(parser, 1);
+            /* #3950: or a message named with its module, `mod.Msg`, on the
+             * line of the `!` (an unwrap is never followed there by a
+             * qualified name). */
             int is_fire_forget = (after && after->type == TOKEN_IDENTIFIER &&
                                   after->value && after->value[0] >= 'A' &&
-                                  after->value[0] <= 'Z');
+                                  after->value[0] <= 'Z') ||
+                                 (after && after->line == op->line &&
+                                  qualified_type_name_at(parser, 1));
             if (!is_fire_forget) {
                 // Unwrap-or-trap: yields the tuple's first slot, panics
                 // if the trailing error slot is non-empty.
@@ -3314,7 +3354,14 @@ static ASTNode* parse_postfix_expression(Parser* parser) {
             // (uppercase identifier). If we see a lowercase identifier, a
             // literal, '(', or '-', it is almost certainly an attempted ternary.
             Token* after_q = peek_ahead(parser, 1); // token after '?'
-            if (after_q && (
+            /* #3950: a message named with its module, `mod.Msg`, is an
+             * ask, unless a `:` follows it as in an attempted ternary
+             * `c ? a.B : d`. */
+            Token* after_name = peek_ahead(parser, 4);
+            int qualified_ask = after_q && after_q->line == op->line &&
+                                qualified_type_name_at(parser, 1) &&
+                                !(after_name && after_name->type == TOKEN_COLON);
+            if (after_q && !qualified_ask && (
                     (after_q->type == TOKEN_IDENTIFIER && after_q->value &&
                      after_q->value[0] >= 'a' && after_q->value[0] <= 'z') ||
                     after_q->type == TOKEN_NUMBER     ||
@@ -5642,10 +5689,15 @@ ASTNode* parse_message_definition(Parser* parser) {
 // Parse message pattern in receive block
 // Syntax: MessageName(field1, field2) or MessageName(field1: var1, field2)
 ASTNode* parse_message_pattern(Parser* parser) {
+    /* A message from a module, named with it (`notes.Ping(...) ->`), as in
+     * a send (#3950): the qualifier rides on the pattern's type until
+     * check_qualified_types has held it. */
+    Type* qualified = parse_type_name_qualifier(parser);
     Token* msg_name = expect_token(parser, TOKEN_IDENTIFIER);
-    if (!msg_name) return NULL;
+    if (!msg_name) { free_type(qualified); return NULL; }
 
     ASTNode* pattern = create_ast_node(AST_MESSAGE_PATTERN, msg_name->value, msg_name->line, msg_name->column);
+    pattern->node_type = qualified;
 
     // Check for field destructuring
     if (match_token(parser, TOKEN_LEFT_PAREN)) {
@@ -5699,6 +5751,15 @@ ASTNode* parse_reply_statement(Parser* parser) {
     Token* brace = peek_ahead(parser, 1);
     if (!(head && head->type == TOKEN_IDENTIFIER &&
           brace && brace->type == TOKEN_LEFT_BRACE)) {
+        /* `reply mod.Name { ... }` written bare: a message from a module
+         * is the message form, as `reply Name { ... }` is, and a struct
+         * from one is the struct value it always was. Only the checker
+         * knows which Name is, after the merge has resolved module
+         * structs, so it is parsed as the qualified literal and marked
+         * (drop_actor_form_qualifiers). Parenthesized, it is a value. */
+        Token* after_name = peek_ahead(parser, 3);
+        int bare_qualified = qualified_type_name_at(parser, 0) && after_name &&
+                             after_name->type == TOKEN_LEFT_BRACE;
         int errors_before = aether_error_count();
         ASTNode* value_expr = parse_expression(parser);
         if (!value_expr) {
@@ -5707,6 +5768,7 @@ ASTNode* parse_reply_statement(Parser* parser) {
         }
         ASTNode* reply_stmt = create_ast_node(AST_REPLY_STATEMENT, NULL,
                                               reply_token->line, reply_token->column);
+        if (bare_qualified) reply_stmt->annotation = strdup("bare_qualified");
         add_child(reply_stmt, value_expr);
         match_token(parser, TOKEN_SEMICOLON);
         return reply_stmt;
@@ -5759,14 +5821,43 @@ ASTNode* parse_reply_statement(Parser* parser) {
     return reply_stmt;
 }
 
+/* #3950: is the token at `offset` the start of a module-qualified type name,
+ * `mod.Name`, written on one line with a capitalised `Name` (a message or an
+ * actor, as the unqualified forms require)? */
+static int qualified_type_name_at(Parser* parser, int offset) {
+    Token* q = peek_ahead(parser, offset);
+    Token* dot = peek_ahead(parser, offset + 1);
+    Token* name = peek_ahead(parser, offset + 2);
+    return q && q->type == TOKEN_IDENTIFIER && q->value &&
+           dot && dot->type == TOKEN_DOT && dot->line == q->line &&
+           name && name->type == TOKEN_IDENTIFIER && name->value &&
+           name->line == q->line && name->value[0] >= 'A' && name->value[0] <= 'Z';
+}
+
+/* `mod.Name` at the current token: consumes `mod` and `.`, and gives the
+ * qualified type the node naming `Name` carries, as a qualified struct
+ * literal's does, so check_qualified_types holds `mod` to a module this file
+ * imports that defines and exports `Name`. NULL when the name is bare. */
+static Type* parse_type_name_qualifier(Parser* parser) {
+    if (!qualified_type_name_at(parser, 0)) return NULL;
+    Token* q = advance_token(parser);   /* mod */
+    advance_token(parser);              /* . */
+    Type* t = create_type(TYPE_STRUCT);
+    t->struct_name = strdup(peek_token(parser)->value);
+    t->qualifier = aether_intern(q->value);
+    return t;
+}
+
 // Parse message constructor (for send operations)
-// Syntax: MessageName { field1: expr1, field2: expr2 }
+// Syntax: MessageName { field1: expr1, field2: expr2 }, or mod.MessageName { ... }
 ASTNode* parse_message_constructor(Parser* parser) {
+    Type* qualified = parse_type_name_qualifier(parser);
     Token* msg_name = expect_token(parser, TOKEN_IDENTIFIER);
-    if (!msg_name) return NULL;
-    
+    if (!msg_name) { free_type(qualified); return NULL; }
+
     ASTNode* constructor = create_ast_node(AST_MESSAGE_CONSTRUCTOR, msg_name->value, msg_name->line, msg_name->column);
-    
+    constructor->node_type = qualified;
+
     if (match_token(parser, TOKEN_LEFT_BRACE)) {
         while (!match_token(parser, TOKEN_RIGHT_BRACE)) {
             if (is_at_end(parser)) {

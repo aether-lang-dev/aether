@@ -1,0 +1,15 @@
+// #3950 fixture: an actor and its messages exported by a module.
+message Hi {}
+message Ping {}
+message Pong { v: int }
+message Add { by: int }
+exports(Notes, Hi, Ping, Pong, Add)
+
+actor Notes {
+    state n = 0
+    receive {
+        Hi() -> { n = n + 1 }
+        Add(by) -> { n = n + by }
+        Ping() -> { reply Pong { v: n } }
+    }
+}

@@ -413,6 +413,8 @@ void erase_string_retype_casts(ASTNode* node);
 void emit_message_string_copy(CodeGenerator* gen, const char* lv, ASTNode* init);
 const char* message_binding_move_place(CodeGenerator* gen, ASTNode* init);
 ASTNode* message_field_init_expr(ASTNode* message, const char* name);
+/* #3963: the C type a reply travels in, for the replier and the asker. */
+const char* reply_slot_c_type(int kind, Type* t, const char* field_c_type);
 /* Does some return site of `fn_def` hand back a heap string? Memoised on
  * the definition; the callers' ownership decisions and the bare-fn adapter
  * read the same verdict. */
@@ -571,6 +573,7 @@ int is_aether_extern_param(CodeGenerator* gen, const char* func_name, int param_
 /* #2914: is argument `arg_idx` of a call to extern `func_name` a C vararg,
  * past the declared parameters of an extern declared with `...`? */
 int is_extern_vararg_position(CodeGenerator* gen, const char* func_name, int arg_idx);
+int extern_header_owns_prototype(CodeGenerator* gen, const char* func_name);
 /* R4: is argument `arg_idx` of a call to `func_name` in a C-variadic `...`,
  * an extern's or an Aether function's? */
 int is_vararg_call_position(CodeGenerator* gen, const char* func_name, int arg_idx);
@@ -693,6 +696,9 @@ ASTNode* owning_struct_field_def_n(CodeGenerator* gen, ASTNode* field, int* len)
  * views a struct owned elsewhere (a variable, a field, an element, an `if`
  * over such), which a take copies or moves, rather than a fresh one? */
 int struct_take_shape(ASTNode* e);
+/* #3958: is `e` a struct value handed over to what holds it, which nothing
+ * else holds: a call's result or an ask's (see the definition). */
+int struct_value_handed_over(ASTNode* e);
 void emit_struct_take(CodeGenerator* gen, ASTNode* e, const char* sname,
                       const char* target);
 const char* struct_owning_strings(CodeGenerator* gen, Type* t);

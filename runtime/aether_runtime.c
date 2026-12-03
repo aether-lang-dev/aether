@@ -216,30 +216,22 @@ void aether_runtime_print_config(void) {
     printf("Cores: %d (using %d)\n", cpu->num_cores, config->num_cores);
     printf("Cache line: %d bytes\n\n", cpu->cache_line_size);
     
-    printf("Active Optimizations:\n");
-    printf("  Lock-free mailbox: %s\n", config->use_lockfree_mailbox ? "ENABLED" : "disabled");
-    printf("  MWAIT idle:        %s", config->use_mwait ? "ENABLED" : "disabled");
+    /* A record, not the scheduler's settings: no scheduler, compiler or
+     * standard library path reads these (docs/runtime-config.md). */
+    printf("Recorded flags:\n");
+    printf("  Lock-free mailbox: %s\n", config->use_lockfree_mailbox ? "set" : "not set");
+    printf("  MWAIT idle:        %s", config->use_mwait ? "set" : "not set");
     if (config->use_mwait && !cpu->mwait_supported) {
         printf(" (WARNING: CPU doesn't support MWAIT!)");
     }
     printf("\n");
-    printf("  SIMD vectorize:    %s", config->use_simd ? "ENABLED" : "disabled");
+    printf("  SIMD vectorize:    %s", config->use_simd ? "set" : "not set");
     if (config->use_simd && !cpu->avx2_supported) {
         printf(" (WARNING: CPU doesn't support AVX2!)");
     }
     printf("\n\n");
-    
-    printf("Tier:\n");
-    if (config->use_lockfree_mailbox && config->use_simd && config->use_mwait) {
-        printf("  MAXIMUM:  lock-free mailbox + SIMD + MWAIT idle\n");
-    } else if (config->use_lockfree_mailbox && config->use_simd) {
-        printf("  HIGH:     lock-free mailbox + SIMD\n");
-    } else if (config->use_lockfree_mailbox) {
-        printf("  MODERATE: lock-free mailbox only\n");
-    } else {
-        printf("  BASELINE: locks-based mailbox, no SIMD, no MWAIT\n");
-    }
-    printf("  (Run benchmarks/cross-language to measure on this host.)\n");
+    printf("The scheduler reads none of these flags; its mailbox, queues and idle\n");
+    printf("wait are the same with any of them.\n");
     
     printf("\n========================================\n\n");
 }

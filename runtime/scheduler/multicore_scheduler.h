@@ -480,12 +480,11 @@ typedef struct {
     AdaptiveBatchState batch_state;   // Adaptive batching (small, embedded)
 
     // Idle park (#1517). A core with no work and nothing registered with the
-    // poller sleeps here instead of spinning. The sleeper sets `parked` and
-    // then re-checks its queues, so a producer that reads parked==0 has
-    // already made its message visible to that check. The wait is timed as
-    // well, so a path that never signals costs latency, never a hang.
-    pthread_mutex_t park_mutex;
-    pthread_cond_t  park_cond;
+    // poller sleeps on this word instead of spinning (#3968). The sleeper
+    // sets `parked` and then re-checks its queues, so a producer that reads
+    // parked==0 has already made its message visible to that check; one that
+    // reads 1 takes it back to 0 and wakes the sleeper. The wait is timed as
+    // well, so a path that never wakes it costs latency, never a hang.
     atomic_int      parked;
     // 1 once a message went into one of this core's queues since the core
     // last drained them (#3541): its loops that step an actor many times
@@ -922,6 +921,11 @@ void scheduler_countdown_leave(void);
  * a count those threads share. An actor thread credits each step that took
  * a message here. */
 void scheduler_count_processed(int n);
+/* Tells a wait_for_idle() that sleeps while messages are pending that this
+ * thread, which handled some, has run out of work (#3966): an actor thread
+ * calls it as it goes idle, after its counts. A fence and one load while no
+ * wait sleeps. */
+void scheduler_quiet_poke(void);
 /* Puts `msg` in an auto_process actor's inbox and wakes its thread if it
  * sleeps (#2598, #2592). From any thread; the message is counted as sent by
  * the caller. Every send to such an actor ends here. */

@@ -8,8 +8,8 @@ The optimizations are tiered by how they activate:
 
 - **Tier 0, platform capabilities (compile-time):** `AETHER_HAS_THREADS`, `AETHER_HAS_ATOMICS`, `AETHER_HAS_FILESYSTEM`, `AETHER_HAS_NETWORKING`, `AETHER_HAS_SIMD`, `AETHER_HAS_NUMA`, `AETHER_HAS_AFFINITY`. Auto-detected from the target; any flag can be forced off with `-DAETHER_NO_<FEATURE>` (e.g. `-DAETHER_NO_THREADING`). See [Platform Detection](architecture.md#platform-detection-tier-0).
 - **Tier 1, always on:** the Active Optimizations below (direct send, adaptive batching, message coalescing).
-- **Tier 2, auto-detected at startup:** SIMD batch processing (AVX2/NEON), MWAIT idle (x86 MONITOR/MWAIT), CPU core pinning (OS-dependent).
-- **Tier 3, opt-in:** lock-free mailboxes and message deduplication, see [Opt-In Features](#opt-in-features).
+- **Tier 2, at startup:** each core's thread is placed on a CPU: bound on Linux, given an affinity tag on macOS and an ideal CPU on Windows (both hints the OS may override, #3087). The runtime also detects AVX2 and MWAIT and records them in its configuration, but no runtime path uses either.
+- **Outside the scheduler:** a lock-free mailbox, message deduplication and SIMD batch helpers, as headers C code can call; see [Helpers Outside the Scheduler](#helpers-outside-the-scheduler).
 
 ## Active Optimizations
 
@@ -46,7 +46,7 @@ The scheduler drains multiple messages from the lock-free incoming queue in a si
 count = queue_dequeue_batch(&incoming_queue, buffer.actors, buffer.messages, batch_size);
 
 for (int i = 0; i < count; i++) {
-    // Redirect migrated actors, deliver to mailbox, or enqueue to SPSC
+    // Redirect migrated actors, deliver to the mailbox, or to the inbox of an actor with its own thread
 }
 ```
 
@@ -178,24 +178,46 @@ dispatch loops*, for the recognised shape.
 
 ### Progressive Backoff Strategy
 
-**Implementation:** `runtime/scheduler/multicore_scheduler.c`
+**Implementation:** `runtime/scheduler/multicore_scheduler.c` (`scheduler_thread`)
 
-Three-phase idle strategy:
+A core with nothing to do:
 
-1. **Tight spin with PAUSE/YIELD:** Low latency, used for the first 10,000 idle iterations
-2. **Work stealing:** After 5,000 idle cycles, scan for busy cores and steal actors
-3. **OS yield:** After 10,000 idle iterations, call `sched_yield()` and partially reset the counter
+1. **Spins with PAUSE/YIELD** for `AETHER_IDLE_SPIN_PASSES` (1024) passes,
+   reading no clock: the next message of a round trip or a stream usually
+   arrives inside them.
+2. **Keeps spinning until `AETHER_IDLE_SPIN_NS` (2 ms)** of idle time.
+3. **Parks**, from 1 ms doubling to 32 ms, until a sender wakes it. It
+   sleeps on a word of its own (`parked`) with the platform's call for that
+   (#3968): `futex` on Linux, `WaitOnAddress` on Windows, `__ulock_wait` on
+   macOS, a condition variable elsewhere. The first sender that finds it
+   parked takes the word back to 0 and wakes it; the rest of a burst read 0
+   and wake no one. The condition variable it slept on cost a waking sender
+   a lock, the signal and an unlock, while the woken core went back to sleep
+   on the lock the sender still held.
 
-```c
-if (idle_count < 10000) {
-    #if defined(__x86_64__) || defined(_M_X64)
-    __asm__ __volatile__("pause" ::: "memory");
-    #endif
-} else {
-    sched_yield();
-    idle_count = 5000;  // Partial reset to stay responsive
-}
-```
+Through the whole spin it yields the processor (`sched_yield`,
+`SwitchToThread`) every `AETHER_IDLE_YIELD_PASSES` (16) passes, from the
+first (#3931). A program has a core per CPU and its main thread besides, so
+another thread with work (the main thread sending a fan-out, or a core whose
+queue it waits to fill) is often waiting for this very CPU. Without a yield
+it waited out the whole spin, and a fork-join on 4 CPUs ran about 20 times
+slower; with a yield only after the first 1024 passes (about 60 us) it still
+waited through every gap shorter than those, and a fan-out's gaps are: a
+fork-join's cores are given a batch about every 20 us by the main thread. With
+nothing else to run, the yield returns at once.
+
+A thread no core owns (the main thread, a foreign C thread) that finds a
+core's channel full yields every `AETHER_FULL_YIELD_LOOKS` (16) looks at it
+(#3931): a channel fills when its core is not running, and where threads
+outnumber CPUs that core may be waiting for this thread's CPU.
+
+A core that has had no work since it started, or since its last park, does
+not spin: it parks until a sender wakes it (#3931). The spin is for the
+message that comes a moment after the last one, and a core that has had none
+has no last. Every core used to spin its 2 ms at the start of a program,
+whether or not an actor ever ran on it.
+
+Work stealing is tried while idle, between those steps.
 
 ### Cache Line Alignment
 
@@ -303,7 +325,7 @@ typedef struct {
 } Scheduler;
 ```
 
-Each scheduler core adds only to its own counters, so there is no cross-core write contention on the hot path. The counters are declared `_Atomic uint64_t` because they are read cross-thread by the idle check, which keeps torn reads off weakly-ordered architectures (e.g. ARM64). A core's thread is the only writer of its pair, so it adds with a load and a release store, not with an atomic read-modify-write (#3541): `++` on an `_Atomic` is a sequentially consistent one, a lock-prefixed instruction on x86 at every send and every inline step. Threads that are no core's (the main thread, a host's, an actor's own thread) count on shared counters with atomic adds. The `wait_for_idle()` Aether builtin lowers to the C function `scheduler_wait()`, which sums across all cores to determine when all in-flight messages have been processed. `scheduler_wait()` is non-destructive -- it only waits for quiescence and does not stop scheduler threads, so it can be called multiple times between phases of message sending.
+Each scheduler core adds only to its own counters, so there is no cross-core write contention on the hot path. The counters are declared `_Atomic uint64_t` because they are read cross-thread by the idle check, which keeps torn reads off weakly-ordered architectures (e.g. ARM64). A core's thread is the only writer of its pair, so it adds with a load and a release store, not with an atomic read-modify-write (#3541): `++` on an `_Atomic` is a sequentially consistent one, a lock-prefixed instruction on x86 at every send and every inline step. Threads that are no core's (the main thread, a host's, an actor's own thread) count on shared counters with atomic adds. The `wait_for_idle()` Aether builtin lowers to the C function `scheduler_wait()`, which sums across all cores to determine when all in-flight messages have been processed. `scheduler_wait()` is non-destructive -- it only waits for quiescence and does not stop scheduler threads, so it can be called multiple times between phases of message sending. While messages are pending it sleeps, on a word as a parked core does (#3966), and a thread that handled messages wakes it once it runs out of work: a core after a few passes of its loop with nothing to do, an actor's own thread as it goes idle. Woken, it counts again, and five quiet counts in a row end the wait, as before. It used to poll, a yield between counts, and held a CPU for as long as the actors worked.
 
 ```c
 // Hot path: no atomic read-modify-write (count_sent, #3541)
@@ -382,24 +404,27 @@ stable across all three samples, and about twice the allocator. Thread-local
 variable access is a larger cost in the actor hot path than actor allocation
 ever was.
 
-## Opt-In Features
+## Helpers Outside the Scheduler
 
-The following optimizations are available but disabled by default. Enable them via runtime configuration flags when appropriate for your workload.
+These headers hold working code with tests of their own, but no scheduler or
+compiler path calls them: a program gets none of them by setting a flag. The
+flags that name them (`AETHER_OPT_LOCKFREE_MAILBOX`, `AETHER_OPT_MESSAGE_DEDUP`,
+`AETHER_FLAG_LOCKFREE_MAILBOX`, `AETHER_FLAG_ENABLE_SIMD`) are recorded and
+printed by the runtime's configuration and change nothing else. C code that
+wants one includes the header and calls it.
 
 **Message Deduplication** (`runtime/actors/aether_message_dedup.h`)
-- Filters duplicate messages using a sliding window of message fingerprints
-- Enable via `AETHER_OPT_MESSAGE_DEDUP` flag
-- Trade-off: adds overhead, changes message delivery semantics
+- A sliding window of message fingerprints that tells whether a message was seen
+- Tested in `tests/runtime/test_scheduler_optimizations.c`
 
 **Lock-Free Mailbox** (`runtime/actors/lockfree_mailbox.h`)
-- SPSC atomic queue replacing standard ring buffer
-- Enable via `AETHER_OPT_LOCKFREE_MAILBOX` flag
-- Trade-off: slower for single-threaded workloads, faster under heavy contention
+- A single-producer single-consumer ring of 64 messages, as an alternative to the
+  mailbox in `actor_state_machine.h`
+- Tested in `tests/runtime/test_lockfree_mailbox.c`
 
 **SIMD Batch Processing** (`runtime/actors/aether_simd_batch.h`)
-- Vectorized message processing using AVX2 or NEON
-- Auto-detected based on hardware capabilities
-- Trade-off: overhead exceeds benefit for small message batches
+- Integer operations over a batch of messages with AVX2 (x86) or NEON (ARM)
+- Used by `runtime/examples/high_throughput_actor.c`
 
 ## Compiler Optimizations
 
@@ -448,15 +473,15 @@ The guard keeps everything unchanged when the loop would not run at all. `N` can
 
 **The one wrap the closed form cannot follow** is the counter's own last step: when `c0 + step*T` passes the counter type's maximum, the loop wraps round and carries on. That is checked at run time, and the loop then runs as written.
 
-**What this handles that the C compiler cannot:**
+**What the C compiler does with the same loops.** The C equivalent of each shape, 64-bit counters and accumulators, a parameter `n` as the bound, compiled with `-O2 -fwrapv` (#3964):
 
-| Loop type | Clang `-O2` | Aether collapse |
-|-----------|------------|-----------------|
-| `while i < 10 { total += 5; i++ }` | Collapses (constant bound, scalar evolution) | Collapses |
-| `while i < n { total += 5; i++ }` | Cannot collapse (variable bound) | **Collapses** |
-| Multi-accumulator `while i < n { a += 3; b += 7; i++ }` | Cannot collapse | **Collapses** |
+| Loop | clang 21.1.0 | gcc 16.2.0 | Aether |
+|---|---|---|---|
+| `while i < 10 { total += 5; i++ }` | closed form | closed form | collapses |
+| `while i < n { total += 5; i++ }` | closed form | closed form | collapses |
+| `while i < n { a += 3; b += 7; i++ }` | closed form | closed form | collapses |
 
-For constant-bound loops the Aether collapse is redundant with clang's scalar evolution pass, so both emit equivalent O(1) code. The unique value is for *variable-bound* loops, which clang cannot analyze without the semantics that Aether's type system provides (no aliasing, no pointers, no side effects in the body).
+Both C compilers' scalar evolution turns a sum of loop-invariant addends into its closed form whatever the bound, so for these shapes the Aether collapse gives the same code the C compiler would. It is done before C so that it does not depend on the C compiler's version and level, and the counter sums below are where it adds something under gcc.
 
 **Detection requirements (all must hold):**
 1. Condition is `var < bound` or `var <= bound`, both `int` or `long`
@@ -509,14 +534,16 @@ That is Σ(k = 0 … T−1) (j₀ + k·step). When the accumulator's statement c
 
 Also handles a scaled counter: `total = total + j * 3` multiplies the sum by 3. The loop computes `j * 3` in the product's own type, so a scaled sum is collapsed only when that product is at least as wide as the accumulator (an `int` product feeding a `long` accumulator could wrap where the sum does not).
 
-**Why clang cannot do this:** LLVM's Scalar Evolution (SCEV) identifies induction variables but does not synthesize the triangular-number closed form in the code generator. Polly (an optional LLVM extension, rarely enabled) can do affine loop transformations but is not part of the standard `-O2` pipeline.
+**What the C compiler does with the same loops**, measured as above (#3964):
 
-| Loop type | Clang `-O2` | Aether collapse |
-|-----------|------------|-----------------|
-| `while j < n { total += 5; j++ }` | Cannot collapse (variable bound) | Series collapse |
-| `while j < n { total += j; j++ }` | Cannot collapse (addend = counter) | **Linear collapse** |
-| `while j < n { total += j * 3; j++ }` | Cannot collapse | **Linear collapse (scaled)** |
-| Mixed: `while j < n { a += 5; b += j; j++ }` | Cannot collapse | **Both in one pass** |
+| Loop | clang 21.1.0 | gcc 16.2.0 | Aether |
+|---|---|---|---|
+| `while j < n { total += 5; j++ }` | closed form | closed form | series collapse |
+| `while j < n { total += j; j++ }` | closed form | loop | linear collapse |
+| `while j < n { total += j * 3; j++ }` | closed form | loop | linear collapse (scaled) |
+| `while j < n { a += 5; b += j; j++ }` | closed form | loop | both, in one pass |
+
+clang's scalar evolution computes the triangular sum's closed form too (a multiply and a shift, no loop). gcc keeps the loop for every shape that adds the counter, so on Linux and Windows, where gcc builds Aether's C by default, these are the shapes the collapse makes O(1).
 
 **Reported in optimization stats:**
 ```
@@ -524,24 +551,23 @@ Optimization Statistics:
   Linear loops collapsed: 3
 ```
 
-### Cooperative Preemption (Opt-In)
+### Cooperative Preemption
 
 **Implementation:** `runtime/scheduler/multicore_scheduler.c`, `compiler/codegen/codegen_stmt.c`
 
-Two independent mechanisms, both zero-cost when disabled:
-
-**Scheduler-side** (`AETHER_PREEMPT=1`): After each `actor->step()` in the drain loop, check elapsed time. If the batch exceeds the threshold (default 1ms), break and move to the next actor.
+**Scheduler-side** (always on): a core steps one actor at most 64 messages in a row, and stops sooner when messages from other cores are waiting to be delivered. The bound counts messages, not time.
 
 ```c
-uint64_t _drain_start = preempt_enabled ? aether_now_ns() : 0;
-while (...) {
-    actor->step(actor);
-    if (_drain_start && (aether_now_ns() - _drain_start) >= threshold_ns)
-        break;
+// both drain loops, abridged
+while (actor->mailbox.count > 0 && steps < 64 && actor is still this core's) {
+    step the actor;
+    if (inbound_pending(sched)) break;   // messages from other cores wait
 }
 ```
 
-**Codegen-side** (`aetherc --preempt`): Insert `sched_yield()` at loop back-edges. Reduction counter limits yield frequency to every 10000 iterations.
+`AETHER_PREEMPT` and `AETHER_PREEMPT_MS` are still read into the runtime's configuration, but nothing has acted on them since the drain loop was rewritten for #3090, which removed the time check they enabled.
+
+**Codegen-side** (`aetherc --preempt`): a yield to the operating system (`sched_yield()`, `SwitchToThread` on Windows) at loop back-edges, every 10,000 iterations. Other threads get the CPU during a long loop; the actors of the same core still wait for the handler to return.
 
 ```c
 // Generated at top of every while/for body when --preempt is active

@@ -12036,6 +12036,8 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
                             ? (reply_expr->node_type ? (int)reply_expr->node_type->kind
                                                      : (int)TYPE_INT)
                             : (int)TYPE_UNKNOWN;
+                    gen->reply_type_map[gen->reply_type_count].value_type =
+                        reply_expr ? reply_expr->node_type : NULL;
                     gen->reply_type_count++;
                 }
             }

@@ -1,0 +1,5 @@
+import shapes as sh
+
+main() {
+    println("alias ${__pure(sh.area)} ${__pure(sh.bump_twice)}")
+}

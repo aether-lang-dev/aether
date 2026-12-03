@@ -65,7 +65,13 @@ would use, so that the suite adds no unfairness of its own.
     keeps cores spinning while it waits gets a wall-clock rate from cores it
     occupies. Each language's wait strategy is written down below, and the
     results carry each run's CPU time and the messages per CPU-second beside
-    the wall-clock rate, so that cost is visible rather than hidden.
+    the wall-clock rate, so that cost is visible rather than hidden. The CPU
+    time is read in milliseconds (bash's `time`), and the messages per
+    CPU-second divide by the timed run's CPU less what a run of 1,000
+    messages costs, the median of three: a process's start, a VM's boot and
+    its exit are not the messages' cost, and counted in full they were most
+    of a JVM's or a BEAM's (#3965). The results record that start-up cost
+    as `startup_cpu_seconds`.
 12. **Rank like with like.** A language is ranked within its tier (below),
     never in one list of all eleven.
 
@@ -102,7 +108,7 @@ not as their competition. The rules above hold in both tiers unchanged.
 
 | Language | Concurrency units | Mailbox | How a receiver waits |
 |---|---|---|---|
-| Aether | actors on the runtime's scheduler, one thread per core | the runtime's | the scheduler spins about 10,000 idle passes with the CPU's pause hint, then parks (`runtime/scheduler/multicore_scheduler.c`) |
+| Aether | actors on the runtime's scheduler, one thread per core | the runtime's | an idle core spins with the CPU's pause hint, yielding the processor every 16 passes: the first 1,024 passes read no clock, then it keeps spinning up to 2 ms in all, then parks; a core that has had no work since it started or last parked does not spin (`runtime/scheduler/multicore_scheduler.c`) |
 | C | pthreads | `c/mailbox.h`: a ring of sequence-numbered slots on C11 atomics | spins up to 1,000 pauses, then sleeps on a condition variable; the ring sleeps at once; skynet joins |
 | C++ | `std::thread` | `cpp/mailbox.hpp`, the same ring on `std::atomic` | as C, on `std::condition_variable` |
 | Rust | `std::thread` (scoped) | `rust/src/mailbox.rs`, the same ring on `std` atomics | as C, on `std::sync::Condvar` |

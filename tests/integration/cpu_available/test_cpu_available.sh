@@ -33,7 +33,21 @@ esac
 [ "$N" -ge 1 ] || { echo "  [FAIL] unconstrained: expected >= 1, got $N"; fail=1; }
 
 # An affinity mask is the one limit that can be applied from a shell without
-# root or a container runtime.
+# root or a container runtime. On Windows it is `start /affinity`, whose
+# mask the process's GetProcessAffinityMask reads (#3931: a process confined
+# to fewer CPUs than it found would start a scheduler thread per CPU found).
+case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*)
+        if [ "$N" -ge 2 ] && command -v cmd >/dev/null 2>&1; then
+            ONE=$(cd "$TMPDIR" && cmd //c "start /affinity 1 /wait /b probe.exe" | tr -d '\r')
+            TWO=$(cd "$TMPDIR" && cmd //c "start /affinity 3 /wait /b probe.exe" | tr -d '\r')
+            [ "$ONE" = "1" ] || { echo "  [FAIL] start /affinity 1: expected 1, got '$ONE'"; fail=1; }
+            [ "$TWO" = "2" ] || { echo "  [FAIL] start /affinity 3: expected 2, got '$TWO'"; fail=1; }
+            [ "$fail" = "0" ] && echo "  [PASS] cpu_available: 3/3 - unconstrained $N, affinity masks of 1 and 2 CPUs honoured"
+            exit $fail
+        fi
+        ;;
+esac
 if command -v taskset >/dev/null 2>&1 && [ "$N" -ge 2 ]; then
     ONE=$(taskset -c 0 "$TMPDIR/probe")
     [ "$ONE" = "1" ] || { echo "  [FAIL] taskset -c 0: expected 1, got $ONE"; fail=1; }

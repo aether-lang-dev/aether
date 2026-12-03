@@ -357,7 +357,11 @@ typedef struct {
         int param_count;
         int is_variadic;     // declared with a trailing `...`: an argument
                              //   past param_count is a C vararg (#2914)
-        Type* ret_type;      // #1286: the declared return type (borrowed from
+        int header_owned;    // a C header declares it (a libc name or
+                             //   `@c_import`), so its parameters have the
+                             //   header's C types, not the ones Aether spells
+                             //   (#3951)
+        Type* ret_type;     // #1286: the declared return type (borrowed from
                              // the extern's AST), so a call returning `T[]`
                              // can be wrapped into a slice view.
     }* extern_registry;
@@ -658,6 +662,8 @@ typedef struct {
         int scalar_kind;     // TypeKind of a bare-expression reply
                              // (`reply count`, #1324); TYPE_UNKNOWN for
                              // message-constructor replies
+        Type* value_type;    // #3963: that reply's type, the expression's
+                             // own (the tree holds it); NULL otherwise
     }* reply_type_map;
     int reply_type_count;
     int reply_type_capacity;

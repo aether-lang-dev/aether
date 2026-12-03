@@ -327,14 +327,10 @@ For platforms without pthreads (WebAssembly, embedded, bare-metal), the cooperat
 
 Actors with `receive { ... } after N -> { ... }` carry `timeout_ns` and `last_activity_ns` fields in `ActorBase`. The generated step function checks `_aether_clock_ns()` before `mailbox_receive()`. If the idle duration exceeds the threshold, the timeout handler fires (one-shot, cancelled when any message arrives). The cooperative scheduler polls timeout-active actors even when their mailbox is empty; the multicore one keeps each core's armed countdowns in a min-heap of deadlines (#3540), fires the due ones each pass, and parks no longer than until the earliest.
 
-### Cooperative Preemption (Opt-In)
+### Cooperative Preemption
 
-Two independent mechanisms prevent long-running handlers from starving other actors:
-
-1. **Scheduler-side** (`AETHER_PREEMPT=1`): Time-based drain loop break after configurable threshold (default 1ms)
-2. **Codegen-side** (`aetherc --preempt`): `sched_yield()` inserted at loop back-edges with reduction counter (every 10000 iterations)
-
-Both are zero-cost when disabled. This matches Go's cooperative preemption model (pre-1.14).
+1. **Scheduler-side**: a core steps one actor at most 64 messages in a row, and stops sooner when messages from other cores are waiting. The bound counts messages, not time; `AETHER_PREEMPT` and `AETHER_PREEMPT_MS` are read into the configuration but have had no effect since #3090.
+2. **Codegen-side** (`aetherc --preempt`): a yield to the operating system (`sched_yield()`, `SwitchToThread` on Windows) at loop back-edges, every 10,000 iterations. Other threads get the CPU during a long loop; the actors of the same core still wait for the handler to return. Without `--preempt` the code is not generated.
 
 ### Platform Detection (Tier 0)
 

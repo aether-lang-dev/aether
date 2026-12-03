@@ -1,0 +1,10 @@
+import fsmod
+
+@no_fs
+via_module(p: string) -> int {
+    return fsmod.probe(p)
+}
+
+main() {
+    println("${via_module(".")}")
+}

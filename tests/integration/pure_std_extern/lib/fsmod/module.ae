@@ -1,0 +1,8 @@
+// A module whose function reaches the filesystem through std's extern.
+import std.fs
+
+exports(probe)
+
+probe(p: string) -> int {
+    return fs.file_exists(p)
+}

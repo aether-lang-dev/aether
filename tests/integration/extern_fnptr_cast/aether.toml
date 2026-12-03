@@ -1,0 +1,5 @@
+[[bin]]
+name = "probe"
+path = "probe.ae"
+
+extra_sources = ["pair.c"]

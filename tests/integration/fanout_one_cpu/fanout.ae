@@ -1,0 +1,47 @@
+// #3931: a fan-out from the main thread to 8 workers with every thread of
+// the program on one CPU. The program has a core per CPU it found and the
+// main thread besides, so there are more threads with work than CPUs; a core
+// with nothing to do spun 2 ms before it parked, holding the CPU the main
+// thread or a core with work was waiting for, at every batch.
+
+message Work { value: int }
+
+actor Worker {
+    state long sum = 0
+
+    receive {
+        Work(value) -> {
+            sum = sum + value
+        }
+    }
+}
+
+extern fanout_one_cpu() -> int
+
+main() {
+    if fanout_one_cpu() == 0 {
+        println("skip: no way to put this process on one CPU here")
+        return
+    }
+    total = 200000
+    start = clock_ns()
+    w0 = spawn(Worker())
+    w1 = spawn(Worker())
+    w2 = spawn(Worker())
+    w3 = spawn(Worker())
+    w4 = spawn(Worker())
+    w5 = spawn(Worker())
+    w6 = spawn(Worker())
+    w7 = spawn(Worker())
+    workers = [w0, w1, w2, w3, w4, w5, w6, w7]
+    i = 0
+    while i < total {
+        workers[i % 8] ! Work { value: i }
+        i = i + 1
+    }
+    wait_for_idle()
+    long elapsed_ms = (clock_ns() - start) / 1000000
+    long sum = w0.sum + w1.sum + w2.sum + w3.sum + w4.sum + w5.sum + w6.sum + w7.sum
+    println("sum ${sum}")
+    println("elapsed_ms ${elapsed_ms}")
+}

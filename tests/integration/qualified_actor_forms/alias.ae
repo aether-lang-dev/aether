@@ -1,0 +1,12 @@
+// #3950: the same three forms through an aliased import.
+import notes as n
+
+main() {
+    a = spawn(n.Notes())
+    a ! n.Hi {}
+    a ! n.Hi {}
+    a ! n.Add { by: 40 }
+    r = a ? n.Ping {}
+    println("alias ${r}")
+    wait_for_idle()
+}

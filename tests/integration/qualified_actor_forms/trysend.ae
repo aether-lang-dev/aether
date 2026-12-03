@@ -1,0 +1,9 @@
+// try_send takes a qualified message as `!` does.
+import notes as n
+main() {
+    a = spawn(n.Notes())
+    e = try_send(a, n.Add { by: 3 })
+    r = a ? n.Ping {}
+    println("try_send '${e}' ${r}")
+    wait_for_idle()
+}

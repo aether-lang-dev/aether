@@ -1,0 +1,21 @@
+// A receive arm and a reply naming the module's messages qualified, in an
+// actor of the program's own: `notes.Add(by) ->` matches as `Add(by) ->`
+// does, and `reply notes.Pong { v: ... }` gives the asker the first field,
+// as `reply Pong { v: ... }` does.
+import notes
+
+actor Echo {
+    state added = 0
+    receive {
+        notes.Add(by) -> { added = added + by }
+        notes.Ping() -> { reply notes.Pong { v: added + 9 } }
+    }
+}
+
+main() {
+    e = spawn(Echo())
+    e ! notes.Add { by: 1 }
+    v = e ? notes.Ping {}
+    println("reply ${v}")
+    wait_for_idle()
+}

@@ -1,0 +1,30 @@
+// The purity scan counts a call that reaches a std capability module's
+// extern however it is spelled after checking: directly (`fs.file_exists`,
+// which the checker rewrites to its C name), through a std wrapper
+// (`fs.exists`), and from a module's body (`fsmod.probe`).
+import std.fs
+import fsmod
+
+direct(p: string) -> int {
+    return fs.file_exists(p)
+}
+
+wrapper(p: string) -> int {
+    return fs.exists(p)
+}
+
+via_module(p: string) -> int {
+    return fsmod.probe(p)
+}
+
+calls_direct(p: string) -> int {
+    return direct(p) + 1
+}
+
+pure_one(x: int) -> int {
+    return x * 2
+}
+
+main() {
+    println("direct ${__pure(direct)} wrapper ${__pure(wrapper)} module ${__pure(via_module)} caller ${__pure(calls_direct)} pure ${__pure(pure_one)}")
+}

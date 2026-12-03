@@ -5986,6 +5986,22 @@ void emit_message_publishes(CodeGenerator* gen, ASTNode* message, const char* lv
     }
 }
 
+/* #3963: the C type a reply travels in, one rule for the replier
+ * (AST_REPLY_STATEMENT) and the asker (AST_SEND_ASK): the value's own C
+ * type, a message field's as the message declares it (`field_c_type`), an
+ * expression reply's from its type `t`. Each side had a switch over scalar
+ * kinds that gave every other kind `int`: a struct, a tuple or an optional
+ * reply did not compile, and an f32 lost its fraction on the way. An array
+ * is no value C hands over by copy, and where no reply was found nothing
+ * says what comes back: both keep `int`, as before. */
+const char* reply_slot_c_type(int kind, Type* t, const char* field_c_type) {
+    if (kind == TYPE_ARRAY || kind == TYPE_UNKNOWN || kind == TYPE_VOID) return "int";
+    if (field_c_type) return field_c_type;
+    if (!t || t->kind == TYPE_ARRAY || t->kind == TYPE_UNKNOWN || t->kind == TYPE_VOID)
+        return "int";
+    return get_c_type(t);
+}
+
 /* The expression a message constructor gives field `name`, or NULL. */
 ASTNode* message_field_init_expr(ASTNode* message, const char* name) {
     for (int i = 0; message && i < message->child_count; i++) {
@@ -10766,7 +10782,13 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
             {
                 const char* cb_sym = lookup_c_callback_symbol(gen, expr->value);
                 if (cb_sym) {
-                    fprintf(gen->output, "%s", cb_sym);
+                    /* Cast as the fn_addr emit below casts (#3951). */
+                    if (expr->annotation && strcmp(expr->annotation, "fn_addr") == 0 &&
+                        is_fnptr_type(expr->node_type))
+                        fprintf(gen->output, "((%s)%s)",
+                                fnptr_c_spelling(expr->node_type, NULL), cb_sym);
+                    else
+                        fprintf(gen->output, "%s", cb_sym);
                     break;
                 }
             }
@@ -13532,7 +13554,24 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                                             ? NULL
                                             : fresh_composite_arg_type(gen, arg,
                                                   ext_name ? extern_param_t : expected_type);
-                        if (fresh_t) {
+                        /* #3951: a named function's address into the
+                         * function pointer parameter of an extern a C
+                         * header declares goes through `void*`, which C
+                         * converts to the header's pointer type (qsort's
+                         * comparator takes `const void*`, which no Aether
+                         * type spells); an extern whose prototype Aether
+                         * emits gets the cast to its own parameter type
+                         * (the fn_addr emit). */
+                        int header_fn_addr = ext_name && arg->type == AST_IDENTIFIER &&
+                                             arg->annotation &&
+                                             strcmp(arg->annotation, "fn_addr") == 0 &&
+                                             is_fnptr_type(arg->node_type) &&
+                                             extern_header_owns_prototype(gen, ext_name);
+                        if (header_fn_addr) {
+                            fprintf(gen->output, "((void*)");
+                            generate_expression(gen, arg);
+                            fprintf(gen->output, ")");
+                        } else if (fresh_t) {
                             emit_composite_arg_temp(gen, arg, fresh_t);
                         } else if (array_literal_arg_temp(gen, arg)) {
                         } else if (ext_name && arg->node_type &&
@@ -14554,10 +14593,12 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                         // an expression reply (#1324).
                         const char* reply_msg_name = NULL;
                         int reply_scalar_kind = TYPE_UNKNOWN;
+                        Type* reply_value_type = NULL;
                         for (int r = 0; r < gen->reply_type_count; r++) {
                             if (strcmp(gen->reply_type_map[r].request_msg, message->value) == 0) {
                                 reply_msg_name = gen->reply_type_map[r].reply_msg;
                                 reply_scalar_kind = gen->reply_type_map[r].scalar_kind;
+                                reply_value_type = gen->reply_type_map[r].value_type;
                                 break;
                             }
                         }
@@ -14565,37 +14606,33 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                         // Find the first non-_message_id field of the reply message
                         const char* reply_field = NULL;
                         int reply_field_type = TYPE_INT;
+                        const char* reply_field_c_type = NULL;
                         if (reply_msg_name) {
                             MessageDef* reply_def = lookup_message(gen->message_registry, reply_msg_name);
                             if (reply_def && reply_def->fields) {
                                 reply_field = reply_def->fields->name;
                                 reply_field_type = reply_def->fields->type_kind;
+                                reply_field_c_type = reply_def->fields->c_type;
                             }
                         }
-                        /* The C type the asker reads the reply as, one rule
-                         * for a message field, an expression reply and the
-                         * no-reply fallback, on both paths (#2528). Keep in
-                         * sync with the AST_REPLY_STATEMENT scalar emission. */
-                        const char* c_type = "int";
-                        const char* c_zero = "0";
-                        {
-                            int k = (reply_msg_name && reply_field) ? reply_field_type
-                                  : (reply_scalar_kind != TYPE_UNKNOWN) ? reply_scalar_kind : TYPE_INT;
-                            switch (k) {
-                                case TYPE_FLOAT:      c_type = "double"; c_zero = "0.0"; break;
-                                case TYPE_LONGDOUBLE: c_type = "long double"; c_zero = "0.0L"; break;
-                                case TYPE_BOOL:       c_type = "int"; c_zero = "0"; break;
-                                case TYPE_STRING:     c_type = "const char*"; c_zero = "NULL"; break;
-                                case TYPE_INT64:      c_type = "int64_t"; c_zero = "0"; break;
-                                case TYPE_UINT64:     c_type = "uint64_t"; c_zero = "0"; break;
-                                case TYPE_DURATION:   c_type = "int64_t"; c_zero = "0"; break;
-                                case TYPE_PTR:        c_type = "void*"; c_zero = "NULL"; break;
-                                /* #3332: a reference is a pointer; as an int it lost its high half. */
-                                case TYPE_ACTOR_REF:  c_type = "void*"; c_zero = "NULL"; break;
-                                case TYPE_FUNCTION:   c_type = "_AeClosure"; c_zero = "(_AeClosure){0}"; break;
-                                default:              c_type = "int"; c_zero = "0"; break;
-                            }
-                        }
+                        /* The C type the asker reads the reply as: the one
+                         * reply_slot_c_type gives the replier too (#3963), a
+                         * message field's as the message declares it, an
+                         * expression reply's from its type, and `int` where
+                         * no reply was found. A missing reply is that type
+                         * zeroed. A value that owns something is the
+                         * asker's once read out (#2528, #3958): a message
+                         * field is cleared below, so the reply's release
+                         * does not drop what the asker took, and an
+                         * expression reply's buffer is freed whole. */
+                        int from_field = reply_msg_name && reply_field;
+                        int reply_kind = from_field ? reply_field_type
+                                       : (reply_scalar_kind != TYPE_UNKNOWN) ? reply_scalar_kind
+                                                                             : TYPE_INT;
+                        const char* c_type = reply_slot_c_type(
+                            reply_kind, from_field ? NULL : reply_value_type,
+                            from_field ? reply_field_c_type : NULL);
+                        const char* c_zero = cg_internf("(%s){0}", c_type);
 
                         int timeout_ms = ask_timeout_ms(expr);
 

@@ -33,7 +33,11 @@
  * and two that must succeed:
  *
  *   rate        12000 bytes at 4000 a second: past the 1 s budget, but
- *               above the minimum rate, which extends it (200, len=12000)
+ *               above the minimum rate, which extends it (200, len=12000);
+ *               paced by the clock and judged only when the client kept up
+ *               by its own measure (#3955), and a client frozen 1 s before
+ *               a chunk answered 408. SLOW_PROBE_ONLY=ratesweep sweeps the
+ *               freeze from 0 to 1500 ms through every backend.
  *   sleep       a handler that sleeps 1.5 s between two reads of a body
  *               that has all arrived: the server's own time does not count
  *               against the client (200, read=40000)
@@ -118,6 +122,7 @@ void slow_tls_explain(void);
 #define TRICKLE_MS     4000   /* how long a slow client keeps sending */
 #define LIMIT_MS       2400   /* the budget and a margin; the old code took TRICKLE_MS + IDLE_MS */
 #define CLIENT_WAIT_MS 5000
+#define LOOP_IDLE_MS   5000   /* the proxy event loop gateway's idle timeout */
 
 enum { PLAIN = 0, OPENSSL = 1, AETHER = 2 };
 static const char* backend_name[] = { "plain", "openssl", "aether" };
@@ -517,11 +522,136 @@ static void round_body(int backend, const char* kind) {
     expect_cut(label, elapsed, status, 408);
 }
 
+/* The rate rounds' client (#3955): 12000 bytes as 12 chunks of 1000, chunk
+ * i sent at t0 + (i + 1) * 250 ms by the clock, 4000 bytes a second. Paced
+ * by the clock, a late wake-up is made up at the next chunk, not added to
+ * every one after it, as a sleep(250) between chunks added it.
+ *
+ * The verdict is the server's only when the client kept to a schedule the
+ * server's limits accept. The client measures its own sends and runs them
+ * through those limits (rate_client_schedule): no wait between two sends
+ * reaching the idle timeout, and the body budget (BUDGET_MS, less the time
+ * waited, plus a millisecond per byte at MIN_RATE) never spent. A client
+ * whose own sends fell behind (a runner that froze it for a second) is
+ * reported "client too slow, not judged", neither passed nor failed: the
+ * server's 408 to it is right. RATE_MARGIN_MS either side of a limit is
+ * too close to call from the client's clock, and is not judged either.
+ *
+ * SLOW_PROBE_STALL_MS freezes the client that long before one chunk (which
+ * one by SLOW_PROBE_SEED), a late runner replayed. SLOW_PROBE_ONLY=ratesweep
+ * sweeps the freeze from 0 to 1500 ms, and there a schedule below the limits
+ * is judged too: the server must answer 200 to every schedule above them and
+ * 408 to every one below, the proof that the round judges the server and
+ * not the client's sleeps. */
+#define RATE_CHUNKS     12
+#define RATE_CHUNK      1000
+#define RATE_EVERY_MS   250
+#define RATE_MARGIN_MS  150
+#define RATE_WINDOW_MS  60000   /* the server's default body rate window */
+
+enum { RATE_KEPT_UP = 0, RATE_TOO_CLOSE = 1, RATE_TOO_SLOW = 2 };
+
+typedef struct {
+    int64_t elapsed;       /* from the head's send until the answer, -1 for none */
+    int     status;
+    char    body[128];
+    int     schedule;      /* RATE_KEPT_UP, RATE_TOO_CLOSE or RATE_TOO_SLOW */
+    int64_t worst_gap;     /* the longest wait between two of its sends */
+    int64_t least_budget;  /* the least the body budget came to */
+} RateRun;
+
+/* What the server's limits make of the sends at `sent[0]` (the head) to
+ * `sent[n - 1]`: the longest gap between two against `idle_ms`, and the body
+ * budget as the server keeps it (conn_recv_body). */
+static int rate_client_schedule(const int64_t* sent, int n, int idle_ms, RateRun* r) {
+    int64_t budget = BUDGET_MS;
+    r->worst_gap = 0;
+    r->least_budget = budget;
+    for (int i = 1; i < n; i++) {
+        int64_t gap = sent[i] - sent[i - 1];
+        if (gap > r->worst_gap) r->worst_gap = gap;
+        budget -= gap;
+        if (budget < r->least_budget) r->least_budget = budget;
+        budget += (int64_t)RATE_CHUNK * 1000 / MIN_RATE;
+        if (budget > RATE_WINDOW_MS) budget = RATE_WINDOW_MS;
+    }
+    if (r->worst_gap >= idle_ms + RATE_MARGIN_MS || r->least_budget <= -RATE_MARGIN_MS)
+        return RATE_TOO_SLOW;
+    if (r->worst_gap <= idle_ms - RATE_MARGIN_MS && r->least_budget >= RATE_MARGIN_MS)
+        return RATE_KEPT_UP;
+    return RATE_TOO_CLOSE;
+}
+
+/* The injected freeze: SLOW_PROBE_STALL_MS before chunk SLOW_PROBE_SEED
+ * picks (-1 for none), for a sweep to set. */
+static int g_rate_stall_ms;
+static int g_rate_stall_at = -1;
+
+/* Send the rate body on `s` (through `tls` when set) and read the answer.
+ * Stops sending once the server has answered or closed. */
+static RateRun rate_send(client_sock s, void* tls, int idle_ms) {
+    static const char head[] = "POST /len HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 12000\r\n\r\n";
+    static char chunk[RATE_CHUNK];
+    memset(chunk, 'z', sizeof(chunk));
+    RateRun r;
+    memset(&r, 0, sizeof(r));
+    int64_t sent[RATE_CHUNKS + 1];
+    int n = 0;
+    int64_t t0 = now_ms();
+    int ok = tls ? slow_tls_write(tls, head, (int)sizeof(head) - 1) == (int)sizeof(head) - 1
+                 : send_all(s, head, (int)sizeof(head) - 1) == 0;
+    sent[n++] = now_ms();
+    for (int i = 0; ok && i < RATE_CHUNKS; i++) {
+        int64_t due = t0 + (int64_t)(i + 1) * RATE_EVERY_MS;
+        int answered = 0;
+        for (int64_t left = due - now_ms(); left > 0; left = due - now_ms())
+            if ((answered = readable(s, (int)left)) != 0) break;
+        /* The injected freeze: the wake-up at `due` comes that much late. */
+        if (!answered && i == g_rate_stall_at) sleep_ms(g_rate_stall_ms);
+        if (answered || readable(s, 0)) break;   /* the server answered or closed */
+        ok = tls ? slow_tls_write(tls, chunk, RATE_CHUNK) == RATE_CHUNK
+                 : send_all(s, chunk, RATE_CHUNK) == 0;
+        if (ok) sent[n++] = now_ms();
+    }
+    /* Cut short, the schedule is what was sent and the wait since, which
+     * the server spent waiting too. */
+    if (n < RATE_CHUNKS + 1) sent[n++] = now_ms();
+    r.schedule = rate_client_schedule(sent, n, idle_ms, &r);
+    r.status = read_status(s, tls, r.body, (int)sizeof(r.body));
+    r.elapsed = now_ms() - t0;
+    return r;
+}
+
+/* The round's verdict: judged only when the client kept up, or, in a sweep,
+ * when it fell clearly behind: then `want_slow` is the status it must get
+ * (0 outside a sweep, where such a round is not judged). */
+static void rate_report(const char* label, RateRun r, int want_slow) {
+    size_t blen = strlen(r.body);
+    while (blen > 0 && (r.body[blen - 1] == '\n' || r.body[blen - 1] == '\r')) r.body[--blen] = 0;
+    char note[256];
+    snprintf(note, sizeof(note), "%s%sworst_gap_ms=%lld least_budget_ms=%lld", r.body,
+             blen ? " " : "", (long long)r.worst_gap, (long long)r.least_budget);
+    if (r.schedule == RATE_KEPT_UP) {
+        report(label, r.status == 200 && strcmp(r.body, "len=12000") == 0, r.elapsed, r.status,
+               note);
+    } else if (r.schedule == RATE_TOO_SLOW && want_slow) {
+        report(label, r.status == want_slow, r.elapsed, r.status, note);
+    } else {
+        printf("round[%s]: elapsed_ms=%lld status=%d %s client %s, not judged\n", label,
+               (long long)r.elapsed, r.status, note,
+               r.schedule == RATE_TOO_SLOW ? "too slow" : "too close to the limit");
+    }
+}
+
 /* 12000 bytes at 4000 a second: three times the 1 s budget, but above the
  * minimum rate, which extends it. */
-static void round_rate(int backend) {
-    char label[64];
-    snprintf(label, sizeof(label), "rate %s", backend_name[backend]);
+static void round_rate(int backend, int want_slow) {
+    char label[96];
+    if (g_rate_stall_at >= 0)
+        snprintf(label, sizeof(label), "rate %s stall %d ms at %d", backend_name[backend],
+                 g_rate_stall_ms, g_rate_stall_at);
+    else
+        snprintf(label, sizeof(label), "rate %s", backend_name[backend]);
     HttpServer* server = start_server(backend, 0, label);
     if (!server) return;
     client_sock s = client_connect(http_server_port(server));
@@ -534,24 +664,30 @@ static void round_rate(int backend) {
         http_server_free(server);
         return;
     }
-    static const char head[] = "POST /len HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 12000\r\n\r\n";
-    static char chunk[1000];
-    memset(chunk, 'z', sizeof(chunk));
-    int64_t t0 = now_ms();
-    if (tls) slow_tls_write(tls, head, (int)sizeof(head) - 1);
-    else send_all(s, head, (int)sizeof(head) - 1);
-    for (int i = 0; i < 12; i++) {
-        sleep_ms(250);
-        if (tls) slow_tls_write(tls, chunk, (int)sizeof(chunk));
-        else send_all(s, chunk, (int)sizeof(chunk));
-    }
-    char body[128] = "";
-    int status = read_status(s, tls, body, (int)sizeof(body));
-    int64_t elapsed = now_ms() - t0;
+    RateRun r = rate_send(s, tls, IDLE_MS);
     slow_tls_free(tls);
     client_close(s);
     http_server_free(server);
-    report(label, status == 200 && strcmp(body, "len=12000") == 0, elapsed, status, body);
+    rate_report(label, r, want_slow);
+}
+
+/* The sweep (#3955): a freeze of 0 to 1500 ms before a chunk the seed picks,
+ * through each backend. Every schedule the limits accept gets 200 and every
+ * one they do not gets 408; one too close to call from the client's clock is
+ * not judged. */
+static void round_rate_sweep(void) {
+    const char* seed_env = getenv("SLOW_PROBE_SEED");
+    unsigned seed = seed_env && *seed_env ? (unsigned)strtoul(seed_env, NULL, 10) : 1u;
+    for (int stall = 0; stall <= 1500; stall += 100) {
+        for (int b = PLAIN; b <= AETHER; b++) {
+            g_rate_stall_ms = stall;
+            g_rate_stall_at = (int)((seed * 2654435761u + (unsigned)stall + (unsigned)b) %
+                                    RATE_CHUNKS);
+            round_rate(b, 408);
+        }
+    }
+    g_rate_stall_at = -1;
+    g_rate_stall_ms = 0;
 }
 
 /* A handler that sleeps 1.5 s between two reads of a body that has all
@@ -628,7 +764,7 @@ static Gateway loop_gateway(const char* label, int tls, int max_conns) {
     if (!loop_upstream()) { printf("FAIL: [%s] upstream\n", label); g_fail++; return g; }
     HttpServer* s = http_server_create(0);
     if (!s) { printf("FAIL: [%s] server_create\n", label); g_fail++; return g; }
-    const char* err = http_server_set_keepalive_raw(s, 1, 0, 5000LL * 1000000LL);
+    const char* err = http_server_set_keepalive_raw(s, 1, 0, (int64_t)LOOP_IDLE_MS * 1000000LL);
     if (!*err) err = http_server_set_head_timeout_raw(s, (int64_t)BUDGET_MS * 1000000LL);
     if (!*err) err = http_server_set_body_timeout_raw(s, (int64_t)BUDGET_MS * 1000000LL, MIN_RATE);
     if (!*err) err = http_server_set_tls_handshake_timeout_raw(s, (int64_t)BUDGET_MS * 1000000LL);
@@ -722,29 +858,19 @@ static void round_loop_slow(const char* kind) {
 }
 
 /* 12000 bytes at 4000 a second through the loop: past the 1 s budget, but
- * above the minimum rate. */
+ * above the minimum rate. The client paced and judged as round_rate's
+ * (#3955), against the gateway's 5 s idle timeout. */
 static void round_loop_rate(void) {
     const char* label = "loop rate";
     Gateway g = loop_gateway(label, 0, 0);
     if (!g.server) return;
     client_sock s = client_connect(http_server_port(g.server));
     if (s == CLIENT_BAD) { report(label, 0, -1, -1, "connect"); loop_gateway_free(g); return; }
-    static const char head[] = "POST /len HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 12000\r\n\r\n";
-    static char chunk[1000];
-    memset(chunk, 'z', sizeof(chunk));
-    int64_t t0 = now_ms();
-    send_all(s, head, (int)sizeof(head) - 1);
-    for (int i = 0; i < 12; i++) {
-        sleep_ms(250);
-        send_all(s, chunk, (int)sizeof(chunk));
-    }
-    char body[128] = "";
-    int status = read_status(s, NULL, body, (int)sizeof(body));
-    int64_t elapsed = now_ms() - t0;
+    RateRun r = rate_send(s, NULL, LOOP_IDLE_MS);
     client_close(s);
     int ran = on_loop(g, label);
     loop_gateway_free(g);
-    if (ran) report(label, status == 200 && strcmp(body, "len=12000") == 0, elapsed, status, body);
+    if (ran) rate_report(label, r, 0);
 }
 
 /* The loop's connection bound, 4 here. Four connections partway through a
@@ -1629,7 +1755,29 @@ int http_slow_clients_probe(void) {
     if (WANT("read")) round_body(PLAIN, "read");
     if (WANT("chunked")) round_body(PLAIN, "chunked");
     if (WANT("stall")) round_body(PLAIN, "stall");
-    if (WANT("rate")) for (int b = PLAIN; b <= AETHER; b++) round_rate(b);
+    /* A client frozen SLOW_PROBE_STALL_MS before the chunk the seed picks,
+     * judged as any rate round is: a late runner, replayed. */
+    const char* stall = getenv("SLOW_PROBE_STALL_MS");
+    if (stall && *stall) {
+        const char* seed = getenv("SLOW_PROBE_SEED");
+        g_rate_stall_ms = atoi(stall);
+        g_rate_stall_at = (int)((unsigned)(seed && *seed ? atoi(seed) : 1) % RATE_CHUNKS);
+    }
+    if (WANT("rate")) {
+        for (int b = PLAIN; b <= AETHER; b++) round_rate(b, 0);
+        /* One point of the sweep every run, through every backend: a 1 s
+         * freeze, which the limits do not accept, is answered 408 (#3957:
+         * OpenSSL on Windows closed with none). */
+        if (g_rate_stall_at < 0) {
+            g_rate_stall_ms = 1000;
+            g_rate_stall_at = 5;
+            for (int b = PLAIN; b <= AETHER; b++) round_rate(b, 408);
+            g_rate_stall_at = -1;
+            g_rate_stall_ms = 0;
+        }
+    }
+    /* The injected-stall sweep (#3955), run only when asked for by name. */
+    if (only && strcmp(only, "ratesweep") == 0) round_rate_sweep();
     if (WANT("sleep")) round_sleep();
     if (WANT("park")) round_park();
     if (WANT("perip")) { round_per_ip(0); round_per_ip(1); }
