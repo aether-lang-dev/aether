@@ -34,7 +34,6 @@ import std.string
 import std.bytes
 import std.mem
 import std.encoding
-import std.fs
 import std.cryptography.hmac
 // Pure-Aether SHA-2, used as the fallback when the toolchain was built
 // without OpenSSL — the default for a Windows source build, where this
@@ -52,7 +51,7 @@ exports(
     cryptography_release_random_bytes,
     cryptography_digest_new_raw, cryptography_digest_final_hex_raw, cryptography_digest_final_bytes_raw,
     cryptography_digest_free_raw,
-    sha256_hex, sha256_file, hash_hex, hash_supported,
+    sha256_hex, hash_hex, hash_supported,
     hmac_sha256_hex, hmac_sha256_bytes,
     sha256_bytes, hash_bytes, legacy_algorithm,
     random_bytes, random_buffer, random_hex, random_base64,
@@ -116,16 +115,14 @@ sha256_hex(data: byte[]) -> {
     return out, ""
 }
 
-// sha256_file(path) — the SHA-256 of a whole file, as lowercase hex. Reads the
-// file's bytes (binary-safe, via std.fs) then digests them with sha256_hex, so
-// it matches `sha256sum <path>`'s hash. Returns (hex, "") on success, ("", err)
-// when the file can't be read or the digest is unavailable. The one-shot form
-// callers reach for instead of shelling out to `sha256sum`.
-sha256_file(path: string) -> {
-    data, len, rerr = fs.read_binary(path)
-    if string.length(rerr) > 0 { return "", rerr }
-    return sha256_hex(string.bytes(data)[0..len])
-}
+// A file's SHA-256 (what `sha256sum <path>` prints) composes from two calls,
+// so this module needs no filesystem access:
+//
+//     h = cryptography.sha256_hex(fs.read_bytes(path)!)!
+//
+// (sha256_file(path), which did that read here, was removed: it was the
+// only reason std.cryptography imported std.fs, so every --emit=lib build
+// using any of std.cryptography needed --with=fs.)
 
 // Algorithm-by-name digest dispatch. `algo` is a string like "sha256"
 // or "sha384" — useful when the algorithm is config-driven rather

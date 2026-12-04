@@ -1423,6 +1423,19 @@ static int view_of_fresh(ASTNode* e) {
            strncmp(e->value, "__slice_", 8) != 0;
 }
 
+/* Is `e` a call's `(value, err)` result unwrapped (`f()!`) to its slice?
+ * The slice is the reference the call handed over, in a tuple nothing else
+ * holds, as a call's own slice result is: moved into a place it is not
+ * copied, and given to a call it is the call's to release. (Before,
+ * `b = fs.read_bytes(p)!` held the bytes twice and leaked one, and
+ * `count(f()!)` released them nowhere.) */
+static int unwrap_of_fresh(ASTNode* e) {
+    if (!e || e->type != AST_TUPLE_UNWRAP || e->child_count < 1 || !type_is_slice(e->node_type))
+        return 0;
+    ASTNode* c = e->children[0];
+    return c && c->type == AST_FUNCTION_CALL && c->value && strncmp(c->value, "__slice_", 8) != 0;
+}
+
 /* The arms' values of the `match` values being rewritten (rewrite_match_value):
  * each is the match's value, not a statement's, so none is read in place
  * (mark_in_place). A stack, for a `match` in an arm's statements. */
@@ -1564,6 +1577,11 @@ static void rewrite_value(Ctx* c, Frame* f, ASTNode** slot, Use use) {
              * no counted buffer. */
             rewrite(c, f, slot);
             return;
+        case AST_TUPLE_UNWRAP:
+            /* `f()!`: the reference the call handed over, as `f()` is. */
+            rewrite(c, f, slot);
+            if (use == C_MOVE && !unwrap_of_fresh(e)) wrap(slot, "__slice_copy");
+            return;
         default:
             /* Any other read of a slice (an optional's value, a cast) is a
              * copy of what a place holds. */
@@ -1628,7 +1646,7 @@ static int slice_temp_arg(Ctx* c, ASTNode* call, int i) {
     int branches = a && type_is_slice(a->node_type) &&
                    (a->type == AST_IF_EXPRESSION ||
                     (a->type == AST_MATCH_STATEMENT && match_gives_fresh(a)) ||
-                    view_of_fresh(a));
+                    view_of_fresh(a) || unwrap_of_fresh(a));
     if (!a || (!branches && (a->type != AST_FUNCTION_CALL || !type_is_slice(a->node_type) ||
                              !a->value || strncmp(a->value, "__slice_", 8) == 0)))
         return 0;

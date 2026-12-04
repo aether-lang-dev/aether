@@ -162,6 +162,7 @@
     <li><a href="#rename">rename</a></li>
     <li><a href="#file_stat">file_stat</a></li>
     <li><a href="#read_binary">read_binary</a></li>
+    <li><a href="#read_bytes">read_bytes</a></li>
     <li><a href="#copy_raw">copy_raw</a></li>
     <li><a href="#move_raw">move_raw</a></li>
     <li><a href="#realpath_raw">realpath_raw</a></li>
@@ -1081,6 +1082,12 @@
       <pre class="usage"><code>read_binary(path) <span class="arrow">-&gt;</span> (string, int, string)</code></pre>
       <p class="signature"><span class="sig-params">path: string</span></p>
       <p class="doc">Binary-safe file read. Preserves embedded NULs and reports the exact byte length. Returns (content, length, &quot;&quot;) on success, (&quot;&quot;, 0, error) on failure. The returned string is a length-aware copy: `string.length(content)` equals the returned `length` even when the payload contains NULs. Under the hood the copy goes through `string_new_with_length` rather than `string_concat`, which is strlen-based and would silently truncate at the first embedded NUL. The TLS buffer inside the runtime is released after the copy completes, so the caller doesn't have to manage lifetime. On failure the error names the path and the cause — &quot;&lt;path&gt;: No such file or directory&quot;, &quot;&lt;path&gt;: Permission denied&quot;, or, for a sandbox refusal, &quot;&lt;path&gt;: blocked by sandbox policy (no fs_read grant for this path)&quot;. That last one is deliberately distinct: a policy refusal is not a filesystem failure, and reporting it as one sends people looking at the disk instead of at their grants. LIFETIME: the error string is BORROWED from thread-local storage, valid only until this thread's next failed read. Print it, or copy it with `string.concat(err, &quot;&quot;)`, before issuing another read. Do not free it. The bytes are the caller's, released like any other string (#3168).</p>
+    </div>
+    <div class="function" id="read_bytes" data-name="read_bytes">
+      <h3 class="function-name">read_bytes <span class="kind">fn</span></h3>
+      <pre class="usage"><code>read_bytes(path) <span class="arrow">-&gt;</span> (byte[], string)</code></pre>
+      <p class="signature"><span class="sig-params">path: string</span></p>
+      <p class="doc">read_bytes(path) -&gt; (byte[], err): the file's bytes as one slice, for any byte[] consumer, so a read composes with it in one expression: h = cryptography.sha256_hex(fs.read_bytes(path)!)! Binary-safe (the slice's .len is the file's length, NULs included). The slice is a read-only view that holds the bytes it reads, as string.bytes(s)'s does: it stays valid wherever it is kept, and the bytes go with the last view of them. Copy them into a buffer of your own to change them. An empty file gives an empty slice and &quot;&quot;. On failure, (empty, err), with err as read_binary's (and BORROWED, as it says).</p>
     </div>
     <div class="function" id="copy_raw" data-name="copy_raw">
       <h3 class="function-name">copy_raw <span class="kind">extern</span></h3>

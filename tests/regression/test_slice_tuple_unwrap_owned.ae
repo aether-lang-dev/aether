@@ -1,0 +1,64 @@
+// Regression: a call's `(byte[], err)` result unwrapped with `!` holds the
+// buffer once.
+//
+// `f()!` gives the slice the call handed over, in a tuple nothing else
+// holds, as `f()` itself does. Moved into a place (`b = f()!`) it was copied,
+// taking a second reference that nothing gave back; given to a call
+// (`count(f()!)`, `sha256_hex(fs.read_bytes(p)!)!`) it was released by
+// nothing. Each leaked the buffer once per call (LeakSanitizer / valgrind /
+// `leaks` report it). The values are checked here; the CI leak gates check
+// the counts.
+
+extern exit(code: int)
+
+fresh(n: int) -> (byte[], string) {
+    b = make([]byte, n)
+    i = 0
+    while i < n {
+        b[i] = i + 1
+        i = i + 1
+    }
+    return b, ""
+}
+
+failing() -> (byte[], string) {
+    return null, "no bytes"
+}
+
+count(b: byte[]) -> int {
+    return b.len
+}
+
+last(b: byte[]) -> int {
+    return b[b.len - 1]
+}
+
+kept(n: int) -> byte[] {
+    return fresh(n)!
+}
+
+main() {
+    total = 0
+    i = 0
+    while i < 500 {
+        // moved into a local
+        b = fresh(8)!
+        if b.len != 8 || b[7] != 8 { println("FAIL bound: len ${b.len}"); exit(1) }
+        // given to a call that does not keep it
+        if count(fresh(16)!) != 16 { println("FAIL argument"); exit(1) }
+        if last(fresh(4)!) != 4 { println("FAIL argument element"); exit(1) }
+        // returned from a function, then kept
+        k = kept(3)
+        if k[2] != 3 { println("FAIL returned"); exit(1) }
+        total = total + b.len + k.len
+        i = i + 1
+    }
+    if total != 500 * 11 { println("FAIL total ${total}"); exit(1) }
+
+    // the error path still reports, and the `or` form is unaffected
+    _v, err = failing()
+    if err != "no bytes" { println("FAIL error: ${err}"); exit(1) }
+
+    println("PASS test_slice_tuple_unwrap_owned")
+    return 0
+}

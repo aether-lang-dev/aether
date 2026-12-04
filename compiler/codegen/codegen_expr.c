@@ -781,7 +781,8 @@ static void arg_drain_select(CodeGenerator* gen, ASTNode* expr, int first_arg,
          * callee that keeps it takes its own reference), and the call releases
          * it as the local it would have been bound to would be. */
         if ((arg->type == AST_FUNCTION_CALL || arg->type == AST_IF_EXPRESSION ||
-             arg->type == AST_MATCH_STATEMENT || arg->type == AST_SLICE_EXPR) &&
+             arg->type == AST_MATCH_STATEMENT || arg->type == AST_SLICE_EXPR ||
+             arg->type == AST_TUPLE_UNWRAP) &&
             type_is_slice(arg->node_type) &&
             annotation_has_marker(arg->annotation, "slice_temp")) {
             if (mode != ARG_SEL_OPERATOR && borrowed && !arg_drain_lookup(arg)) {

@@ -35,7 +35,9 @@ main() {
 
 `read` and `write` carry every byte of a string, embedded NULs included.
 `read_binary` and `write_binary` take or return an explicit length, for
-callers that hold a raw buffer rather than a string.
+callers that hold a raw buffer rather than a string. `read_bytes(path)` gives
+the file as one `byte[]` slice, which composes with any `byte[]` consumer:
+`cryptography.sha256_hex(fs.read_bytes(path)!)!` is what `sha256sum` prints.
 
 Every entry point carries bytes verbatim on every platform, `open` included:
 a handle from `fs.open(path, "w")` is binary on Windows too, so a `\n` is one
@@ -133,7 +135,7 @@ main() {
 
 ## Exports
 
-`read`, `write`, `write_binary`, `write_atomic`, `read_binary`, `pread`,
+`read`, `write`, `write_binary`, `write_atomic`, `read_binary`, `read_bytes`, `pread`,
 `pwrite`, `pread_into`, `copy`, `move`, `rename`, `delete`, `unlink`,
 `exists`, `size`, `mtime`, `file_stat`, `stat` (and `Stat`), `realpath`, `chmod`, `ftruncate`,
 `fsync`, `symlink`, `hard_link`, `readlink`; `create_dir`, `create_dir_with_mode`,
