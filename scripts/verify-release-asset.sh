@@ -146,6 +146,33 @@ else
     say "the signature of SHA256SUMS was not checked: cosign is not installed"
 fi
 
+# The second signature, ML-DSA-87 over the same SHA256SUMS (release.yml's
+# sign job, once its key exists), checked against the public key committed
+# beside this script. A release without one predates it; one this openssl
+# cannot check (before 3.5) is said so, not failed; one that does not verify
+# is refused.
+has_mldsa="$(gh release view "$tag" --repo "$repo" --json assets \
+    -q '[.assets[] | select(.name == "SHA256SUMS.mldsa87.sig")] | length')"
+mldsa_pub="$(cd "$(dirname "$0")/.." && pwd)/release-keys/aether-release-mldsa87.pub.pem"
+if [ "$has_mldsa" = 1 ]; then
+    if [ ! -s "$mldsa_pub" ]; then
+        say "the ML-DSA-87 signature was not checked: no release-keys/ beside this script"
+    else
+        gh release download "$tag" --repo "$repo" --dir "$work" --pattern SHA256SUMS.mldsa87.sig ||
+            die "cannot download SHA256SUMS.mldsa87.sig of $tag"
+        rc=0
+        sh "$(dirname "$0")/verify-mldsa-signature.sh" "$mldsa_pub" "$work/SHA256SUMS" \
+            "$work/SHA256SUMS.mldsa87.sig" >/dev/null 2>&1 || rc=$?
+        case "$rc" in
+            0) say "the ML-DSA-87 signature of SHA256SUMS verified" ;;
+            3) say "the ML-DSA-87 signature was not checked: this openssl has no ML-DSA (3.5 or later)" ;;
+            *) die "the ML-DSA-87 signature of SHA256SUMS of $tag does not verify" ;;
+        esac
+    fi
+else
+    say "$tag has no ML-DSA-87 signature (it predates the second signature)"
+fi
+
 # Anchored: --signer-workflow matches a prefix, and so takes the release
 # workflow run from any branch or tag. gh's own report is kept and shown on
 # a failure: its one-line error is the same for a certificate that names

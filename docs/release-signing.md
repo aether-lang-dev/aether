@@ -24,6 +24,39 @@ uploading, `publish` checks every asset against `SHA256SUMS` and that the file
 lists every asset, so what is published is what was signed. A release is
 published with all three or not at all.
 
+## The second signature: ML-DSA-87
+
+cosign's certificate is ECDSA P-256, a 256-bit elliptic curve. A second,
+independent signature rests on no curve at all: **`SHA256SUMS.mldsa87.sig`**,
+ML-DSA-87 (FIPS 204, the signature CNSA 2.0 names) over the same
+`SHA256SUMS`, made by the `sign` job with OpenSSL 3.5. A forger would have to
+break both.
+
+Unlike cosign's, this one has a key. Its private half is the
+`release-signing` environment's secret `RELEASE_MLDSA87_KEY`, which only
+`main` may deploy to; its public half is committed at
+`release-keys/aether-release-mldsa87.pub.pem`. The `sign` job checks every
+signature it makes against that file, so a secret that is not its other half
+fails the release rather than publishing a signature nothing can verify.
+
+Until the key exists the job signs with cosign alone and says so in the run
+summary. To make it, once, with an OpenSSL 3.5 or later:
+
+```sh
+sh scripts/release-mldsa-keygen.sh /path/outside/the/repo/mldsa87.pem
+```
+
+then put that PEM's text in `RELEASE_MLDSA87_KEY`, commit the public key it
+wrote, and keep the private file offline or delete it. The script will not
+replace a committed public key: every installer that pins it would stop
+trusting new releases.
+
+`scripts/verify-release-asset.sh` checks the signature when a release has one
+and the local openssl has ML-DSA, says so when it cannot, and refuses one that
+does not verify. get.sh and `ae version install` do not check it yet; until
+they do, and until a release carries it, there is no floor for it as there is
+for `SHA256SUMS` (`signed_since`).
+
 ## What the installers check
 
 `get.sh`, `ae version install`, `ae install` and `ae upgrade` verify a release
@@ -107,6 +140,10 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
     --certificate-identity-regexp "$id" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     SHA256SUMS
+
+# The second signature, when the release has one (OpenSSL 3.5 or later)
+sh scripts/verify-mldsa-signature.sh release-keys/aether-release-mldsa87.pub.pem \
+    SHA256SUMS SHA256SUMS.mldsa87.sig
 
 # The archive's build provenance
 gh attestation verify aether-*-linux-x86_64.tar.gz --repo aether-lang-dev/aether \

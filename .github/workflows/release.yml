@@ -1190,10 +1190,19 @@ jobs:
   # granted here only: this job cannot write the repository, and the
   # publish job, which can, cannot mint a token. get.sh, `ae version
   # install` and `ae upgrade` verify them (docs/release-signing.md).
+  #
+  # A second signature, independent of the first: ML-DSA-87 (FIPS 204, the
+  # CNSA 2.0 signature) over the same SHA256SUMS, SHA256SUMS.mldsa87.sig,
+  # with a key held in the release-signing environment's RELEASE_MLDSA87_KEY
+  # and its public half committed at release-keys/. cosign's certificate is
+  # ECDSA P-256, a 256-bit curve; this one rests on no curve at all. Until
+  # the key is there the job signs with cosign alone and says so, so a
+  # release does not fail for it (scripts/release-mldsa-keygen.sh makes one).
   sign:
     name: Sign -- SHA256SUMS and provenance
     needs: [tag, build, build-freebsd, build-android]
     runs-on: ubuntu-26.04
+    environment: release-signing
     if: |
       always() && needs.build.result == 'success'
       && needs.build-freebsd.result == 'success'
@@ -1243,6 +1252,41 @@ jobs:
           --certificate-oidc-issuer https://token.actions.githubusercontent.com \
           SHA256SUMS
 
+    # The public key comes from this workflow's commit, not the tag's (the
+    # rule at the build job's checkout): the tag can predate it.
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        path: wf
+        persist-credentials: false
+        sparse-checkout: |
+          release-keys
+          scripts/verify-mldsa-signature.sh
+        sparse-checkout-cone-mode: false
+
+    - name: Sign SHA256SUMS with ML-DSA-87 (the second signature)
+      working-directory: dist
+      env:
+        MLDSA_KEY: ${{ secrets.RELEASE_MLDSA87_KEY }}
+      run: |
+        set -eu
+        pub="$GITHUB_WORKSPACE/wf/release-keys/aether-release-mldsa87.pub.pem"
+        if [ -z "$MLDSA_KEY" ]; then
+          echo "::notice::The release-signing environment has no RELEASE_MLDSA87_KEY yet: SHA256SUMS is signed with cosign alone (scripts/release-mldsa-keygen.sh)."
+          echo "### SHA256SUMS signed with cosign alone: no ML-DSA-87 key yet" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+        [ -s "$pub" ] || { echo "::error::RELEASE_MLDSA87_KEY is set, and release-keys/aether-release-mldsa87.pub.pem is not committed"; exit 1; }
+        openssl list -signature-algorithms | grep -q 'ML-DSA-87' ||
+          { echo "::error::$(openssl version) has no ML-DSA-87 (OpenSSL 3.5 or later)"; exit 1; }
+        umask 077
+        key="$RUNNER_TEMP/mldsa87.pem"
+        printf '%s\n' "$MLDSA_KEY" > "$key"
+        openssl pkeyutl -sign -rawin -inkey "$key" -in SHA256SUMS -out SHA256SUMS.mldsa87.sig
+        rm -f "$key"
+        # It verifies against the committed public key, as an installer
+        # checks it: a secret that is not that key's other half fails here.
+        sh "$GITHUB_WORKSPACE/wf/scripts/verify-mldsa-signature.sh" "$pub" SHA256SUMS SHA256SUMS.mldsa87.sig
+
     - name: Attest build provenance
       uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
       with:
@@ -1255,6 +1299,8 @@ jobs:
         path: |
           dist/SHA256SUMS
           dist/SHA256SUMS.sigstore.json
+          dist/SHA256SUMS.mldsa87.sig
+        if-no-files-found: error
         retention-days: 7
 
   publish:
@@ -1402,6 +1448,7 @@ jobs:
           aether-*-sysroot.tar.xz
           SHA256SUMS
           SHA256SUMS.sigstore.json
+          SHA256SUMS.mldsa87.sig
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
