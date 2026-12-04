@@ -525,8 +525,11 @@ static inline void aether_park_deadline(struct timespec* ts, int ms) {
 // 0 ns, so every park returned at once and every idle core spun. There the
 // 64-bit call, SYS_futex_time64 (Linux 5.1), takes two 64-bit values, and
 // an older kernel that does not have it answers ENOSYS and gets the old
-// call with two longs. A 64-bit target's call reads two 64-bit values; so
-// does x32's, whose long is 32 bits.
+// call with two longs. So does a seccomp filter that refuses the call it
+// does not know with EPERM (Docker before 20.10, libseccomp before 2.4.2):
+// FUTEX_WAIT itself never fails with EPERM, and taken for a finished wait
+// it would return every park at once. A 64-bit target's call reads two
+// 64-bit values; so does x32's, whose long is 32 bits.
 #if defined(__x86_64__) && defined(__ILP32__)
 typedef long long aether_futex_time;   // x32: the 64-bit call
 #else
@@ -537,7 +540,7 @@ static void word_wait(atomic_int* word, int seen, int ms) {
 #if defined(SYS_futex_time64) && !defined(__LP64__) && !(defined(__x86_64__) && defined(__ILP32__))
     long long rel64[2] = { ms / 1000, (long long)(ms % 1000) * 1000000LL };
     if (syscall(SYS_futex_time64, (int*)word, AETHER_FUTEX_WAIT_PRIVATE, seen, rel64, NULL, 0) == 0 ||
-        errno != ENOSYS)
+        (errno != ENOSYS && errno != EPERM))
         return;
 #endif
     aether_futex_time rel[2] = { ms / 1000, (aether_futex_time)(ms % 1000) * 1000000L };

@@ -150,7 +150,7 @@ tbody tr:hover { background: #1c2128; }
     <div class="methodology" id="legend" style="border-left-color:var(--accent);">
       <strong>How to read this table</strong><br>
       <strong>Throughput</strong>: Messages processed per second of wall-clock time (higher is better). Median of the runs.<br>
-      <strong>Per CPU-s</strong>: Messages processed per second of CPU time (user + system, every thread), the median of the runs. The CPU time is the timed run's less what a run of 1,000 messages costs (the process's start, a JVM's or a BEAM's boot, its exit), so it covers the messages, as the throughput's clock does. A runtime that spins while it waits keeps its cores busy: its wall-clock throughput can look high while each message costs more CPU. This column shows that cost. n/a where the platform's <code>time</code> cannot see the program (Windows) or where the messages took under a millisecond of CPU.<br>
+      <strong>Per CPU-s</strong>: Messages processed per second of CPU time (user + system, every thread), the median of the runs. The CPU time is the timed run's less what a run of 1,000 messages costs (the process's start, a JVM's or a BEAM's boot, its exit), so it covers the messages, as the throughput's clock does. A runtime that spins while it waits keeps its cores busy: its wall-clock throughput can look high while each message costs more CPU. This column shows that cost. n/a where the platform's <code>time</code> cannot see the program (Windows) where the messages took under a millisecond of CPU, or when a run sends 1,000 messages or fewer (then it is all start-up).<br>
       <strong>CPU s</strong>: Median CPU seconds (user + system) per run, start-up included, read in milliseconds.<br>
       <strong>ns/msg</strong>: Wall-clock nanoseconds per unit of work, the inverse of throughput. It is a latency only where one message is in flight at a time (ping-pong, the thread ring); where messages overlap (counting, fork-join) it is not.<br>
       <strong>Memory</strong>: Peak resident set size in megabytes, the median of the runs. Includes runtime overhead (JVM ≈ 50 to 100 MB, BEAM ≈ 60 MB, native ≈ 1 to 5 MB). n/a where it cannot be measured.<br>
@@ -291,8 +291,8 @@ function render() {
   document.getElementById('summary').innerHTML = `
     <div class="summary-item">
       <div class="summary-label">Aether, by median</div>
-      <div class="summary-value">#${aeRank}</div>
-      <div class="summary-detail">of ${runtimes.length} runtimes · #${aeOverall} of ${langs.length} overall · ${overlap.length?`range overlaps ${overlap.join(', ')}`:'no other runtime\'s range overlaps'}</div>
+      <div class="summary-value">${ae?`#${aeRank}`:'n/a'}</div>
+      <div class="summary-detail">${ae?`of ${runtimes.length} runtimes · #${aeOverall} of ${langs.length} overall · ${overlap.length?`range overlaps ${overlap.join(', ')}`:'no other runtime\'s range overlaps'}`:'no Aether result in this run'}</div>
     </div>
     <div class="summary-item">
       <div class="summary-label">Throughput</div>

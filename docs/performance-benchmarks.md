@@ -171,7 +171,7 @@ All eleven languages implement all five patterns.
 
 ### Statistics
 
-Each benchmark runs 5 times (`BENCH_RUNS`) after 1 warm-up run (`BENCH_WARMUP`), the same for every language; skynet runs 25 times (`BENCH_SKYNET_RUNS`), because one run takes under a millisecond and a median of five is mostly scheduling jitter. The median throughput is reported, with the minimum, the maximum and the coefficient of variation. Every run's value is stored.
+Each benchmark runs 5 times (`BENCH_RUNS`) after 1 warm-up run (`BENCH_WARMUP`), the same for every language; skynet runs 25 times (`BENCH_SKYNET_RUNS`), because a run of the fastest entries takes under a millisecond and a median of five is mostly scheduling jitter. The median throughput is reported, with the minimum, the maximum and the coefficient of variation. Every run's value is stored.
 
 | Metric | Description |
 |--------|-------------|
@@ -194,7 +194,7 @@ The CV bands the results page colours by are general statistical bands, the same
 ### Measurement
 
 - Wall-clock time from each language's monotonic clock, around the creation of the units and every message.
-- CPU time from bash's `time`, user and system in milliseconds, for the process and every thread. Per CPU-s takes off the median CPU time of three runs at 1,000 messages, which is what a process's start, a VM's boot and its exit cost, so it covers the same work the wall-clock rate does (#3965). Where a run's CPU time less that is under a millisecond, Per CPU-s is not given.
+- CPU time from bash's `time`, user and system in milliseconds, for the process and every thread. Per CPU-s takes off the median CPU time of three runs at 1,000 messages, which is what a process's start, a VM's boot and its exit cost, so it covers the same work the wall-clock rate does (#3965). Per CPU-s is not given where a run's CPU time less that is under a millisecond, nor at all when `BENCHMARK_MESSAGES` is 1,000 or fewer, where a timed run is all start-up and exit.
 - Peak memory from `/usr/bin/time` (`-v` on Linux, `-l` on macOS). On Windows neither CPU nor memory is measured: MSYS's `/usr/bin/time` sees only itself and reads 0 s and about 5 MB for any native program.
 - Every run's checksum is checked against the value a correct run prints (skynet: 499,999,500,000 for 1,000,000 leaves, and 1,111 units); a wrong one is reported as `[FAIL]` and not measured.
 
