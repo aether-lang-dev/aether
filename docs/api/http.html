@@ -36,6 +36,10 @@
     <li><a href="#put">put</a></li>
     <li><a href="#delete">delete</a></li>
     <li><a href="#status_text">status_text</a></li>
+    <li><a href="#TLS_KX_ANY">TLS_KX_ANY</a></li>
+    <li><a href="#TLS_KX_PQ">TLS_KX_PQ</a></li>
+    <li><a href="#TLS_KX_PQ1024">TLS_KX_PQ1024</a></li>
+    <li><a href="#set_tls_key_exchange_policy">set_tls_key_exchange_policy</a></li>
     <li><a href="#server_create">server_create</a></li>
     <li><a href="#server_bind_raw">server_bind_raw</a></li>
     <li><a href="#server_error">server_error</a></li>
@@ -399,6 +403,25 @@
       <pre class="usage"><code>status_text(code) <span class="arrow">-&gt;</span> string</code></pre>
       <p class="signature"><span class="sig-params">code: int</span></p>
       <p class="doc">The reason phrase registered for a status code (&quot;Not Found&quot; for 404), or &quot;&quot; for a code nobody registered. Names a status a std.http.client response carries as well as the ones the wrappers below report.</p>
+    </div>
+    <div class="function" id="TLS_KX_ANY" data-name="TLS_KX_ANY">
+      <h3 class="function-name">TLS_KX_ANY <span class="kind">const</span></h3>
+      <pre class="usage"><code>TLS_KX_ANY = 0</code></pre>
+      <p class="doc">TLS key exchange policies (the values of std.cryptography.tls13_hs's KX_*). TLS_KX_ANY, the default, takes any group the two sides share. TLS_KX_PQ takes only a group with ML-KEM in it (X25519MLKEM768 and the like), so no session rests on an elliptic curve alone, whatever becomes of 256-bit curves. TLS_KX_PQ1024 takes only the ML-KEM-1024 groups CNSA 2.0 names (SecP384r1MLKEM1024, MLKEM1024). Either of the last two needs TLS 1.3.</p>
+    </div>
+    <div class="function" id="TLS_KX_PQ" data-name="TLS_KX_PQ">
+      <h3 class="function-name">TLS_KX_PQ <span class="kind">const</span></h3>
+      <pre class="usage"><code>TLS_KX_PQ = 1</code></pre>
+    </div>
+    <div class="function" id="TLS_KX_PQ1024" data-name="TLS_KX_PQ1024">
+      <h3 class="function-name">TLS_KX_PQ1024 <span class="kind">const</span></h3>
+      <pre class="usage"><code>TLS_KX_PQ1024 = 2</code></pre>
+    </div>
+    <div class="function" id="set_tls_key_exchange_policy" data-name="set_tls_key_exchange_policy">
+      <h3 class="function-name">set_tls_key_exchange_policy <span class="kind">fn</span></h3>
+      <pre class="usage"><code>set_tls_key_exchange_policy(policy) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">policy: int</span></p>
+      <p class="doc">Set the key exchange policy for every TLS connection this process makes or accepts from here on, client and server, on either backend: OpenSSL (each connection gets the policy's groups and TLS 1.3 as its floor) and the pure Aether one (tls13_client / tls13_server, which read the same setting). A peer that cannot agree to an allowed group fails the handshake; an OpenSSL without ML-KEM (before 3.5, LibreSSL) refuses every connection under TLS_KX_PQ or TLS_KX_PQ1024, rather than make one without the policy. &quot;&quot; or why not. err = http.set_tls_key_exchange_policy(http.TLS_KX_PQ)</p>
     </div>
     <div class="function" id="server_create" data-name="server_create">
       <h3 class="function-name">server_create <span class="kind">extern</span></h3>

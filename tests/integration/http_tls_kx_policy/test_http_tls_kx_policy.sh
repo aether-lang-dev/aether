@@ -7,12 +7,13 @@
 #
 #   either:      any/any connects (the default is unchanged).
 #   no ML-KEM:   a client under PQ or PQ1024 is refused before it connects,
-#                with why; a server under PQ refuses an any client. A policy
+#                with why; a server under PQ refuses an any client (and the
+#                client lives to report it: no SIGPIPE). A policy
 #                is never quietly dropped.
-#   ML-KEM:      PQ/PQ and PQ1024/PQ1024 connect; a PQ1024 server turns
-#                away an any client (whose groups hold no ML-KEM-1024), and a
-#                PQ1024 client an any server... which offers every group, so
-#                that one connects, over ML-KEM-1024.
+#   ML-KEM:      PQ/PQ and PQ1024/PQ1024 connect, and so does a PQ1024
+#                client to an any server (which takes every group); a PQ1024
+#                server turns away an any client, whose default groups hold
+#                no ML-KEM-1024.
 #
 # Skips without openssl on PATH or without OpenSSL in the build.
 

@@ -2267,7 +2267,7 @@ static void ev_take_submissions(EvDriver* d) {
             SSL_CTX_free(ctx);
             const char* kx_why = NULL;
             if (c->ssl && aether_tls_kx_apply(c->ssl, aether_tls_kx_policy_server(), &kx_why) != 0) {
-                fprintf(stderr, "[http] TLS: %s\n", kx_why);
+                /* Refused rather than served without the policy. */
                 SSL_free(c->ssl);
                 c->ssl = NULL;
             }

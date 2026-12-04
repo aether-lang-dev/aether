@@ -1791,8 +1791,8 @@ static int conn_tls_accept(HttpConn* conn, SSL_CTX* ctx, int64_t due_ms) {
     if (!ssl) return -1;
     const char* kx_why = NULL;
     if (aether_tls_kx_apply(ssl, aether_tls_kx_policy_server(), &kx_why) != 0) {
-        /* Refused, with why, rather than served without the policy. */
-        fprintf(stderr, "[http] TLS: %s\n", kx_why);
+        /* Refused rather than served without the policy: an OpenSSL with no
+         * ML-KEM cannot keep one, and the client sees the handshake fail. */
         SSL_free(ssl);
         return -1;
     }
