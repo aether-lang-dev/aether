@@ -5,6 +5,7 @@
 #include "../utils/aether_cpu_detect.h"
 #include "../utils/aether_once.h"
 #include "../actors/aether_adaptive_batch.h"   /* MIN_BATCH_SIZE, MAX_BATCH_SIZE for the print */
+#include "../scheduler/multicore_scheduler.h"  /* SCHEDULER_DRAIN_BATCH, the cap of a pass */
 #include <stdio.h>
 #include <string.h>
 
@@ -147,7 +148,10 @@ void aether_print_config(void) {
 
     printf("TIER 1 - ALWAYS ON:\n");
     printf("  [ON] Direct Send          - Same-core bypass\n");
-    printf("  [ON] Adaptive Batching    - Dynamic %d-%d batch size\n", MIN_BATCH_SIZE, MAX_BATCH_SIZE);
+    /* The adaptive size reaches MAX_BATCH_SIZE; a pass takes at most
+     * SCHEDULER_DRAIN_BATCH of it. */
+    printf("  [ON] Adaptive Batching    - %d to %d messages a pass\n", MIN_BATCH_SIZE,
+           MAX_BATCH_SIZE < SCHEDULER_DRAIN_BATCH ? MAX_BATCH_SIZE : SCHEDULER_DRAIN_BATCH);
     printf("  [ON] Message Coalescing   - Amortises atomics across bursts\n\n");
 
     printf("TIER 2 - AT STARTUP:\n");

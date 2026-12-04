@@ -495,8 +495,8 @@ builds a few programs (hello-world, a stateful actor, an actor pipeline, ping-po
 
 **macOS:**
 - May need `xcode-select --install` for command line tools
-- Homebrew GCC recommended: `brew install gcc`
-- Apple Silicon (M1/M2/M3): Runtime auto-detects P-cores for consistent performance
+- CI builds and tests with Apple Clang from the command line tools (which also answers to `gcc`); Homebrew GCC (`brew install gcc`) is optional
+- Apple Silicon: the runtime starts one scheduler thread per CPU, performance and efficiency cores both (up to 16), at the highest quality-of-service class; macOS decides which cores they run on
 - Thread affinity is advisory on macOS; occasional benchmark variance is normal
 
 **Linux:**

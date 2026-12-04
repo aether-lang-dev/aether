@@ -273,9 +273,15 @@ run_lang(i: int, pattern: string, cfg: Settings) -> string {
     // the CPU per message covers the region the rate's clock covers
     // (FAIRNESS.md rules 5 and 11). A process's start counted in full put a
     // JVM's or a BEAM's boot into every message. -1 when it cannot be
-    // measured; the CPU per message is then the whole process's.
+    // measured; the CPU per message is then the whole process's. At
+    // BASE_MSGS messages or fewer a timed run is all start-up too, the
+    // difference measures nothing, and no CPU per message is given.
     base_cpu = -1.0
-    if string.length(cfg.time_cmd) > 0 {
+    no_region = 0
+    if cfg.msgs <= BASE_MSGS {
+        no_region = 1
+    }
+    if string.length(cfg.time_cmd) > 0 && no_region == 0 {
         base_env = "BENCHMARK_MESSAGES=${BASE_MSGS}"
         if pattern == "skynet" {
             base_env = "BENCHMARK_MESSAGES=${BASE_MSGS} SKYNET_LEAVES=${BASE_MSGS}"
@@ -348,7 +354,7 @@ run_lang(i: int, pattern: string, cfg: Settings) -> string {
                 cpu_ok = 0
             } else {
                 cpu[r] = c
-                if region >= 0.001 {
+                if no_region == 0 && region >= 0.001 {
                     per_cpu[r] = work / region
                 } else {
                     per_cpu_ok = 0

@@ -76,7 +76,8 @@ jobs:
     # busy (run 46965550764: every Scala build failed there). The cache
     # (~/.ivy2/cache, ~/.sbt, ~/.cache/coursier, keyed on build.sbt and
     # project/build.properties) is saved after a run that passes and read by
-    # the next one.
+    # the next one. A cold run (a new sbt version, or a cache GitHub evicted
+    # after 7 days unread, which the weekly run can find) still downloads.
     - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
       with:
         distribution: temurin

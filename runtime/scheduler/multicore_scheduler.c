@@ -517,11 +517,34 @@ static inline void aether_park_deadline(struct timespec* ts, int ms) {
 #define AETHER_FUTEX_WAIT_PRIVATE 128
 #define AETHER_FUTEX_WAKE_PRIVATE 129
 
+// FUTEX_WAIT's timeout is relative, and in the layout of the call, which is
+// not always the C library's struct timespec. On a 32-bit target whose
+// time_t is 64 bits (musl 1.2 and later, glibc with -D_TIME_BITS=64)
+// struct timespec is 16 bytes while SYS_futex is the old call and reads two
+// 32-bit longs: given the struct, it read a park of 1 to 32 ms as 0 s and
+// 0 ns, so every park returned at once and every idle core spun. There the
+// 64-bit call, SYS_futex_time64 (Linux 5.1), takes two 64-bit values, and
+// an older kernel that does not have it answers ENOSYS and gets the old
+// call with two longs. So does a seccomp filter that refuses the call it
+// does not know with EPERM (Docker before 20.10, libseccomp before 2.4.2):
+// FUTEX_WAIT itself never fails with EPERM, and taken for a finished wait
+// it would return every park at once. A 64-bit target's call reads two
+// 64-bit values; so does x32's, whose long is 32 bits.
+#if defined(__x86_64__) && defined(__ILP32__)
+typedef long long aether_futex_time;   // x32: the 64-bit call
+#else
+typedef long aether_futex_time;        // the kernel's long: the call's own layout
+#endif
+
 static void word_wait(atomic_int* word, int seen, int ms) {
-    struct timespec rel;   // FUTEX_WAIT's timeout is relative
-    rel.tv_sec = ms / 1000;
-    rel.tv_nsec = (long)(ms % 1000) * 1000000L;
-    syscall(SYS_futex, (int*)word, AETHER_FUTEX_WAIT_PRIVATE, seen, &rel, NULL, 0);
+#if defined(SYS_futex_time64) && !defined(__LP64__) && !(defined(__x86_64__) && defined(__ILP32__))
+    long long rel64[2] = { ms / 1000, (long long)(ms % 1000) * 1000000LL };
+    if (syscall(SYS_futex_time64, (int*)word, AETHER_FUTEX_WAIT_PRIVATE, seen, rel64, NULL, 0) == 0 ||
+        (errno != ENOSYS && errno != EPERM))
+        return;
+#endif
+    aether_futex_time rel[2] = { ms / 1000, (aether_futex_time)(ms % 1000) * 1000000L };
+    syscall(SYS_futex, (int*)word, AETHER_FUTEX_WAIT_PRIVATE, seen, rel, NULL, 0);
 }
 
 static void word_wake(atomic_int* word, int all) {
@@ -588,30 +611,50 @@ static void word_wake(atomic_int* word, int all) {
 static void word_wait_init(void) {}
 
 #else
-// One lock and one condition for every word: a wake wakes every sleeper,
-// and each looks at its own word again. The word is read under the lock,
-// and a waker that changed it takes the lock before it broadcasts, so a
-// sleeper either reads the new value or is in its wait when the broadcast
-// comes.
-static pthread_mutex_t g_word_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_word_cond = PTHREAD_COND_INITIALIZER;
+// A lock and a condition per slot, the slot picked by the word's address,
+// as libc++'s atomic wait does: a wake reaches the sleepers of its own word
+// and of any other word that hashes to the same slot, not every parked
+// core (with one condition for every word, each wake of one core woke them
+// all for a pass). A sleeper looks at its own word again when woken. The
+// word is read under the slot's lock, and a waker that changed it takes
+// that lock before it broadcasts, so a sleeper either reads the new value
+// or is in its wait when the broadcast comes.
+typedef struct {
+    pthread_mutex_t mutex;
+    pthread_cond_t cond;
+} AetherWordSlot;
+#define AETHER_WORD_SLOT { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER }
+#define AETHER_WORD_SLOTS4 AETHER_WORD_SLOT, AETHER_WORD_SLOT, AETHER_WORD_SLOT, AETHER_WORD_SLOT
+#define AETHER_WORD_SLOT_BITS 5
+static AetherWordSlot g_word_slots[1 << AETHER_WORD_SLOT_BITS] = {
+    AETHER_WORD_SLOTS4, AETHER_WORD_SLOTS4, AETHER_WORD_SLOTS4, AETHER_WORD_SLOTS4,
+    AETHER_WORD_SLOTS4, AETHER_WORD_SLOTS4, AETHER_WORD_SLOTS4, AETHER_WORD_SLOTS4,
+};
+
+static AetherWordSlot* word_slot(atomic_int* word) {
+    // Fibonacci hashing of the address: the cores' words lie a Scheduler
+    // apart, a stride a plain modulo could fold onto a few slots.
+    uint32_t h = (uint32_t)((uintptr_t)word >> 2) * 2654435769u;
+    return &g_word_slots[h >> (32 - AETHER_WORD_SLOT_BITS)];
+}
 
 static void word_wait(atomic_int* word, int seen, int ms) {
-    pthread_mutex_lock(&g_word_mutex);
+    AetherWordSlot* slot = word_slot(word);
+    pthread_mutex_lock(&slot->mutex);
     if (atomic_load_explicit(word, memory_order_relaxed) == seen) {
         struct timespec deadline;
         aether_park_deadline(&deadline, ms);
-        pthread_cond_timedwait(&g_word_cond, &g_word_mutex, &deadline);
+        pthread_cond_timedwait(&slot->cond, &slot->mutex, &deadline);
     }
-    pthread_mutex_unlock(&g_word_mutex);
+    pthread_mutex_unlock(&slot->mutex);
 }
 
 static void word_wake(atomic_int* word, int all) {
-    (void)word;
-    (void)all;
-    pthread_mutex_lock(&g_word_mutex);
-    pthread_cond_broadcast(&g_word_cond);
-    pthread_mutex_unlock(&g_word_mutex);
+    (void)all;   // a slot may hold sleepers of other words: wake them all
+    AetherWordSlot* slot = word_slot(word);
+    pthread_mutex_lock(&slot->mutex);
+    pthread_cond_broadcast(&slot->cond);
+    pthread_mutex_unlock(&slot->mutex);
 }
 
 static void word_wait_init(void) {}
@@ -638,9 +681,11 @@ static void word_wait_init(void) {}
 // handled. Woken, it counts again: it sleeps again while anything is
 // pending, and otherwise confirms quiescence as it always did.
 //
-// Nobody pays for the wake while nobody waits: a core pays a fence and one
-// relaxed load once per idle stretch, after its last message, and no send
-// pays anything. While the wait sleeps, the first poke takes g_quiet_armed
+// Little is paid for the wake while nobody waits: a core pays a fence and
+// one relaxed load once per idle stretch, after its last message, and a
+// send between actors pays nothing. A thread that is no core's pays them
+// each time it counts a message: one it handled, or a send it dropped (to
+// a dead actor, or for want of memory), which are rare. While the wait sleeps, the first poke takes g_quiet_armed
 // back to 0 and wakes it; every later one reads 0. One wake per sleep.
 //
 // Ordering. The wait reads g_quiet_seq, stores g_quiet_armed = 1, fences

@@ -1,0 +1,14 @@
+// A module whose actor replies with the module's own struct, written bare.
+struct Item { name: string, n: int }
+message GetItem {}
+exports(Shop, GetItem, Item)
+
+actor Shop {
+    state n = 0
+    receive {
+        GetItem() -> {
+            n = n + 1
+            reply Item { name: "item-${n}", n: n }
+        }
+    }
+}

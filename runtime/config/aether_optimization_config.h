@@ -338,21 +338,21 @@ static inline bool aether_has_cpu_pinning(void) { return g_hw_caps.cpu_pinning_a
 static inline int  aether_simd_width(void) { return g_hw_caps.simd_width; }
 
 // ============================================================================
-// TIER 3: OPT-IN OPTIMIZATIONS (user-controlled via flags)
-// May have trade-offs, user decides based on workload
+// TIER 3: OPT-IN FLAGS (user-controlled)
+// Recorded and printed; no scheduler, compiler or std path reads them
 // ============================================================================
 
 // User-controllable optimization flags
 typedef enum {
     AETHER_OPT_NONE             = 0,
     
-    // Tier 3 opt-in flags (have trade-offs)
-    AETHER_OPT_LOCKFREE_MAILBOX = (1 << 0),  // Slower single-threaded; faster under multi-producer contention. Measure your workload before enabling.
-    AETHER_OPT_MESSAGE_DEDUP    = (1 << 1),  // Filters duplicate messages (semantic change + overhead)
+    // Tier 3 opt-in flags (recorded only)
+    AETHER_OPT_LOCKFREE_MAILBOX = (1 << 0),  // Recorded only: no runtime path reads it (docs/runtime-config.md)
+    AETHER_OPT_MESSAGE_DEDUP    = (1 << 1),  // Recorded only: no runtime path filters messages by it
     AETHER_OPT_VERBOSE          = (1 << 3),  // Print optimization info at startup
     
     // Convenience combos
-    AETHER_OPT_HIGH_CONTENTION  = AETHER_OPT_LOCKFREE_MAILBOX,  // For heavy multi-threaded workloads
+    AETHER_OPT_HIGH_CONTENTION  = AETHER_OPT_LOCKFREE_MAILBOX,  // Recorded only, as the flag it names
     // Every flag bit set. An enumerator is an int before C23, so a flag is
     // at most (1 << 30) and INT_MAX holds every one of them, those added
     // later too; 0xFFFFFFFF did not fit, which -std=c11 -pedantic refuses

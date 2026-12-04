@@ -975,7 +975,9 @@ void emit_string_take(CodeGenerator* gen, ASTNode* e, const char* target) {
         const char* ov = seq_let(gen, &s, "ae_opt_string", "_ae_oc");
         generate_expression(gen, e->children[0]);
         seq_next(gen, &s);
-        if (e->children[0]->type == AST_FUNCTION_CALL)
+        /* A call's or an ask's string is handed over (#3963: an ask's
+         * was retained once more and leaked). */
+        if (struct_value_handed_over(e->children[0]))
             fprintf(gen->output, "%s.has ? %s.val : ", ov, ov);
         else
             fprintf(gen->output, "%s.has ? aether_uniform_heap_str(%s.val, 0) : ", ov, ov);
@@ -1799,10 +1801,13 @@ static int extern_returns_heap_string(ASTNode* ext) {
 /* Is `e` a string sequence its taker owns, moved rather than retained
  * (R3): a sequence literal, or a call of an Aether function or a closure
  * returning `*StringSeq` (a return hands one reference over), or of an
- * extern whose result says `@heap` (R4: `string.seq_tail` lends). */
+ * extern whose result says `@heap` (R4: `string.seq_tail` lends), or an
+ * ask (#3963: the replier took the sequence for the asker, as it takes a
+ * closure, closure_value_is_fresh). Taken as lent, the ask's sequence was
+ * retained once more and its own reference never given back. */
 int seq_value_is_fresh(CodeGenerator* gen, ASTNode* e) {
     if (!e || !e->node_type || !is_string_seq_ptr_type(e->node_type)) return 0;
-    if (e->type == AST_ARRAY_LITERAL) return 1;
+    if (e->type == AST_ARRAY_LITERAL || e->type == AST_SEND_ASK) return 1;
     if (e->type != AST_FUNCTION_CALL || !e->value) return 0;
     ASTNode* ext = gen->program ? find_extern_declaration_in_scope(
                                       gen, codegen_normalise_callee(e->value))
@@ -4616,6 +4621,10 @@ static int is_opt_string_type(Type* t) {
 static ASTNode* callee_def(CodeGenerator* gen, const char* func_name);
 
 int is_owned_opt_string_call(CodeGenerator* gen, ASTNode* e) {
+    /* #3963: an ask's `string?` is the asker's, as every reply is (the
+     * replier took it for the asker): a temporary of the expression that
+     * uses it, under `!`, `??`, a comparison or thrown away. */
+    if (e && e->type == AST_SEND_ASK) return is_opt_string_type(e->node_type);
     if (!gen || !e || e->type != AST_FUNCTION_CALL || !e->value ||
         !is_opt_string_type(e->node_type) || strcmp(e->value, "call") == 0 ||
         typed_fnptr_call(gen, e)) return 0;
@@ -8136,7 +8145,28 @@ typedef struct {
     int closure_owned;
 } TuplePosOwn;
 
-static TuplePosOwn tuple_pos_own(CodeGenerator* gen, ASTNode* rhs, ASTNode* callee_def, int j) {
+/* `v, err = actor ? Msg {}` (#3151): two names after an ask are the reply
+ * and the reason none came, the status pair, as the checker reads them
+ * (typecheck_statement), whatever the reply's type. Any other destructure
+ * of an ask destructures the reply, a tuple. */
+static int destructure_is_ask_pair(ASTNode* stmt) {
+    return stmt && stmt->type == AST_TUPLE_DESTRUCTURE && stmt->child_count == 3 &&
+           stmt->children[2] && stmt->children[2]->type == AST_SEND_ASK;
+}
+
+/* Does the tuple `rhs` gives a destructure hand over its part at position
+ * `j` (R3)? A call's tuple does, every part. So does an ask's (#3963): the
+ * replier took the value for the asker, every part of it; in the status
+ * pair (`ask_pair`) that value is position 0, and the reason at 1 is a
+ * literal the pair lends. */
+static int tuple_part_handed_over(ASTNode* rhs, int ask_pair, int j) {
+    if (!rhs) return 0;
+    if (rhs->type == AST_FUNCTION_CALL) return 1;
+    return rhs->type == AST_SEND_ASK && (!ask_pair || j == 0);
+}
+
+static TuplePosOwn tuple_pos_own(CodeGenerator* gen, ASTNode* rhs, ASTNode* callee_def, int j,
+                                 int ask_pair) {
     Type* rhs_type = rhs ? rhs->node_type : NULL;
     Type* pt = rhs_type && rhs_type->kind == TYPE_TUPLE && j < rhs_type->tuple_count
                ? rhs_type->tuple_types[j] : NULL;
@@ -8167,12 +8197,15 @@ static TuplePosOwn tuple_pos_own(CodeGenerator* gen, ASTNode* rhs, ASTNode* call
     po.is_closure = pt && pt->kind == TYPE_FUNCTION && !pt->is_fnptr;
     po.closure_owned = po.is_closure && rhs && rhs->type == AST_FUNCTION_CALL &&
                        !call_is_extern(gen, rhs);
-    /* `v, err = actor ? Msg {}` (#3151): the reply was copied for the
-     * asker, who owns it as a single ask's binding does; the reason is a
-     * literal the pair lends. */
+    /* An ask's value is the asker's (tuple_part_handed_over): every part
+     * of a tuple reply, and in the status pair the reply, not the reason.
+     * The pair's rule held for every ask, so a 3-tuple reply's parts after
+     * the first were taken as lent and leaked. */
     if (rhs && rhs->type == AST_SEND_ASK) {
-        po.is_heap = po.is_string && j == 0;
-        po.closure_owned = po.is_closure && j == 0;
+        int owned = tuple_part_handed_over(rhs, ask_pair, j);
+        po.is_heap = po.is_string && owned;
+        po.opt_owned = pt && is_opt_string_type(pt) && owned;
+        po.closure_owned = po.is_closure && owned;
     }
     return po;
 }
@@ -8189,7 +8222,7 @@ static int tuple_call_discard_owns(CodeGenerator* gen, ASTNode* call) {
         call->node_type->kind != TYPE_TUPLE) return 0;
     ASTNode* def = tuple_call_def(gen, call);
     for (int j = 0; j < call->node_type->tuple_count; j++) {
-        TuplePosOwn po = tuple_pos_own(gen, call, def, j);
+        TuplePosOwn po = tuple_pos_own(gen, call, def, j, 0);
         if (po.is_heap || po.opt_owned || po.closure_owned) return 1;
     }
     return 0;
@@ -8207,7 +8240,7 @@ static void emit_tuple_call_discard(CodeGenerator* gen, ASTNode* call) {
     generate_expression(gen, call);
     fprintf(gen->output, ";");
     for (int j = 0; j < call->node_type->tuple_count; j++) {
-        TuplePosOwn po = tuple_pos_own(gen, call, def, j);
+        TuplePosOwn po = tuple_pos_own(gen, call, def, j, 0);
         if (po.is_heap)
             fprintf(gen->output, " if (%s._%d) aether_heap_str_free(%s._%d);", td, j, td, j);
         else if (po.opt_owned)
@@ -8217,6 +8250,45 @@ static void emit_tuple_call_discard(CodeGenerator* gen, ASTNode* call) {
             fprintf(gen->output, " _aether_closure_env_release(%s._%d.env);", td, j);
     }
     fprintf(gen->output, " }");
+}
+
+/* A value thrown away, `e` as a statement or `_ = e`, is given back by the
+ * statement: what it owns is the statement's, a temporary place's that
+ * leaves at once (R3). One rule for both forms, per kind of value.
+ *
+ * A string the statement owns: a heap-returning call, an interpolation, an
+ * ask answered with a string, an owned `string?` unwrapped. Freed. */
+static int discarded_string_owned(CodeGenerator* gen, ASTNode* e) {
+    return e && (e->type == AST_FUNCTION_CALL || e->type == AST_STRING_INTERP ||
+                 e->type == AST_SEND_ASK || is_owned_string_unwrap(gen, e)) &&
+           is_heap_string_expr(gen, e);
+}
+
+/* Any other value of an owning type that its producer hands over (a call's
+ * result, R3, or an ask's, which the replier took for the asker, #3963)
+ * or a struct literal: a closure, a struct, a tuple, an optional, a sum, a
+ * string sequence. The temporary takes it as a place does (emit_value_take:
+ * what is handed over moved in, a part a C function only lends retained)
+ * and drops it as a place of its type leaves (own_emit_part), so the
+ * statement gives back exactly what it was given, whatever the kind. Only
+ * a call's result was given back as a statement, and only some kinds, so
+ * an ask's tuple, optional, sum or closure leaked there; a string
+ * sequence stopped the compiler (no drop function of its own). */
+static int discarded_value_owns(CodeGenerator* gen, ASTNode* e) {
+    Type* t = e ? e->node_type : NULL;
+    return t && (e->type == AST_STRUCT_LITERAL || struct_value_handed_over(e)) &&
+           t->kind != TYPE_STRING && t->kind != TYPE_ARRAY && !type_is_slice(t) &&
+           own_type_owns(gen, t);
+}
+
+static void emit_discarded_value(CodeGenerator* gen, ASTNode* e) {
+    Type* t = e->node_type;
+    fprintf(gen->output, "{ %s _ae_dv = ", get_c_type(t));
+    emit_value_take(gen, e, t);
+    fprintf(gen->output, ";\n");
+    own_emit_part(gen, t, "_ae_dv", OWN_DROP);
+    print_indent(gen);
+    fprintf(gen->output, "}");
 }
 
 static int emit_composite_passthrough_return(CodeGenerator* gen, ASTNode* v) {
@@ -9946,7 +10018,8 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
             const char* tuple_type_name = rhs_type ? get_c_type(rhs_type) : "_tuple_unknown";
             static int tuple_tmp_counter = 0;
             int tmp_id = tuple_tmp_counter++;
-            if (rhs->type == AST_SEND_ASK && rhs_type && rhs_type->kind == TYPE_TUPLE &&
+            int ask_pair = destructure_is_ask_pair(stmt);
+            if (ask_pair && rhs_type && rhs_type->kind == TYPE_TUPLE &&
                 rhs_type->tuple_count == 2) {
                 /* `v, err = actor ? Msg {}` (#3151): the ask writes why no
                  * reply came, and the pair is its value and the reason, ""
@@ -10017,7 +10090,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
             for (int j = 0; j < var_count; j++) {
                 ASTNode* var = stmt->children[j];
 
-                TuplePosOwn po = tuple_pos_own(gen, rhs, callee_def, j);
+                TuplePosOwn po = tuple_pos_own(gen, rhs, callee_def, j, ask_pair);
                 int pos_is_string = po.is_string;
                 int pos_is_heap = po.is_heap;
                 int pos_opt_owned = po.opt_owned;
@@ -10036,7 +10109,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                  * tuple another place holds keeps its own, and the local
                  * retains each. Thrown away, a call's are dropped. */
                 if (pos_t && is_sized_array_param(pos_t) && var->value) {
-                    int moved = rhs && rhs->type == AST_FUNCTION_CALL;
+                    int moved = tuple_part_handed_over(rhs, ask_pair, j);
                     const char* src = cg_internf("_tup%d._%d", tmp_id, j);
                     const char* et = get_c_type(pos_t->element_type);
                     if (strcmp(var->value, "_") == 0) {
@@ -10079,8 +10152,8 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     !is_promoted_capture(gen, var->value) &&
                     !is_module_global_var(gen, var->value) &&
                     !is_actor_state_var(gen, var->value)) {
-                    int moved = rhs && (rhs->type == AST_FUNCTION_CALL ||
-                                        rhs->type == AST_TUPLE_LITERAL);
+                    int moved = tuple_part_handed_over(rhs, ask_pair, j) ||
+                                (rhs && rhs->type == AST_TUPLE_LITERAL);
                     const char* src = cg_internf("_tup%d._%d", tmp_id, j);
                     if (strcmp(var->value, "_") == 0) {
                         if (moved) {
@@ -10109,16 +10182,16 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 /* #2921: a struct, tuple or optional position that owns,
                  * as an array position is: a call's tuple hands the part
                  * over, a tuple another place holds keeps it and the local
-                 * takes a reference of its own. So does an ask's pair its
-                 * value, which the asker took out of the reply (#3958). */
+                 * takes a reference of its own. So does an ask's tuple
+                 * every part, and its status pair the reply, which the
+                 * asker took out of the reply (#3958, tuple_part_handed_over). */
                 if (pos_t && var->value && own_type_owns(gen, pos_t) &&
                     (pos_t->kind == TYPE_STRUCT || pos_t->kind == TYPE_TUPLE ||
                      pos_t->kind == TYPE_OPTIONAL || pos_t->kind == TYPE_FUNCTION) &&
                     !is_promoted_capture(gen, var->value) &&
                     !is_module_global_var(gen, var->value) &&
                     !is_actor_state_var(gen, var->value)) {
-                    int moved = rhs && (rhs->type == AST_FUNCTION_CALL ||
-                                        (rhs->type == AST_SEND_ASK && j == 0));
+                    int moved = tuple_part_handed_over(rhs, ask_pair, j);
                     const char* src = cg_internf("_tup%d._%d", tmp_id, j);
                     const char* ct = get_c_type(pos_t);
                     if (strcmp(var->value, "_") == 0) {
@@ -10548,11 +10621,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 stmt->child_count > 0 && stmt->children[0] &&
                 stmt->children[0]->type != AST_MATCH_STATEMENT) {
                 ASTNode* drhs = stmt->children[0];
-                int fresh_heap =
-                    (drhs->type == AST_FUNCTION_CALL ||
-                     drhs->type == AST_STRING_INTERP ||
-                     is_owned_string_unwrap(gen, drhs)) &&
-                    is_heap_string_expr(gen, drhs);
+                int fresh_heap = discarded_string_owned(gen, drhs);
                 /* A call with a trailing block, `_ = f() { ... }`, runs the
                  * block with the call's value as its context, as a named
                  * binding of it does, and the value is thrown away after.
@@ -10615,20 +10684,11 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         fprintf(gen->output, "; %s(_od); }\n", own_fn(gen, dt, "drop"));
                     else
                         fprintf(gen->output, "; (void)_od; }\n");
-                } else if ((drhs->type == AST_STRUCT_LITERAL || struct_value_handed_over(drhs)) &&
-                           drhs->node_type && drhs->node_type->kind != TYPE_STRING &&
-                           drhs->node_type->kind != TYPE_FUNCTION &&
-                           drhs->node_type->kind != TYPE_ARRAY &&
-                           own_type_owns(gen, drhs->node_type)) {
+                } else if (discarded_value_owns(gen, drhs)) {
                     /* #2921: a struct or composite handed over and thrown
                      * away is dropped. */
-                    Type* dt = drhs->node_type;
-                    const char* ds = struct_owning_strings(gen, dt);
-                    fprintf(gen->output, "{ %s _od = ", get_c_type(dt));
-                    if (ds) generate_expression(gen, drhs);
-                    else emit_composite_take(gen, drhs, dt);
-                    fprintf(gen->output, "; %s(&_od); }\n",
-                            ds ? cg_internf("_aether_drop_%s", ds) : own_fn(gen, dt, "drop"));
+                    emit_discarded_value(gen, drhs);
+                    fprintf(gen->output, "\n");
                 } else {
                     fprintf(gen->output, "(void)(");
                     generate_expression(gen, drhs);
@@ -14216,37 +14276,31 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         if (tuple_call_discard_owns(gen, inner)) {
                             gen->discard_call_node = NULL;
                             emit_tuple_call_discard(gen, inner);
-                        } else if (inner && inner->type == AST_FUNCTION_CALL &&
-                                   !call_is_extern(gen, inner) && inner->node_type &&
-                                   (inner->node_type->kind == TYPE_SUM ||
-                                    (inner->node_type->kind == TYPE_OPTIONAL &&
-                                     !is_opt_string_type(inner->node_type))) &&
-                                   own_type_owns(gen, inner->node_type)) {
-                            /* An optional or a sum that owns, handed over by
-                             * the call (R3) and thrown away: dropped, as a
-                             * local holding it would be. Discarded bare, its
-                             * strings leaked. */
-                            gen->discard_call_node = NULL;
-                            fprintf(gen->output, "{ %s _ae_dc = ", get_c_type(inner->node_type));
-                            generate_expression(gen, inner);
-                            fprintf(gen->output, "; %s(&_ae_dc); }",
-                                    own_fn(gen, inner->node_type, "drop"));
                         } else if (is_owned_opt_string_call(gen, inner)) {
                             gen->discard_call_node = NULL;
                             fprintf(gen->output, "{ %s _od = ", get_c_type(inner->node_type));
                             generate_expression(gen, inner);
                             fprintf(gen->output, "; if (_od.has) aether_heap_str_free((void*)_od.val); }");
-                        } else if (inner && (inner->type == AST_FUNCTION_CALL ||
-                                             inner->type == AST_STRING_INTERP ||
-                                             inner->type == AST_SEND_ASK ||
-                                             is_owned_string_unwrap(gen, inner)) &&
-                                   is_heap_string_expr(gen, inner)) {
+                        } else if (discarded_string_owned(gen, inner)) {
                             /* The value is used (freed), not discarded: an
                              * argument drain keeps the result. */
                             gen->discard_call_node = NULL;
                             fprintf(gen->output, "aether_heap_str_free((void*)(");
                             generate_expression(gen, inner);
                             fprintf(gen->output, "));");
+                        } else if (discarded_value_owns(gen, inner) &&
+                                   !stmt_struct_temp_of(inner) &&
+                                   !(inner->type == AST_FUNCTION_CALL &&
+                                     (inner->node_type->kind == TYPE_TUPLE ||
+                                      is_opt_string_type(inner->node_type)))) {
+                            /* Any other value that owns, handed over and
+                             * thrown away: dropped, as `_ = e` drops it. A
+                             * struct the statement holds in a temporary is
+                             * destroyed with it (below); a call's tuple and
+                             * `string?` give back what they hand over by the
+                             * rules above. */
+                            gen->discard_call_node = NULL;
+                            emit_discarded_value(gen, inner);
                         } else {
                             int discards_value = inner && (
                                 inner->type == AST_IDENTIFIER ||

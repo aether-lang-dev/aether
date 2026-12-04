@@ -19,9 +19,6 @@
   --green: #3fb950;
   --orange: #d29922;
   --red: #f85149;
-  --gold: #e3b341;
-  --silver: #8b949e;
-  --bronze: #da8a4d;
 }
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -96,14 +93,9 @@ th.sorted { color: var(--accent); }
 td { padding: 10px 12px; border-bottom: 1px solid #21262d; font-variant-numeric: tabular-nums; }
 tbody tr:hover { background: #1c2128; }
 
-.rank { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 4px; font-weight: 700; font-size: 0.8rem; }
-.rank-1 { background: var(--gold); color: #000; }
-.rank-2 { background: var(--silver); color: #000; }
-.rank-3 { background: var(--bronze); color: #000; }
-.rank-n { background: var(--bg-tertiary); color: var(--text-muted); }
+.rank { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 4px; font-weight: 600; font-size: 0.8rem; background: var(--bg-tertiary); color: var(--text-secondary); }
 
 .lang { font-weight: 600; }
-.lang.winner { color: var(--accent); }
 .runtime { font-size: 0.75rem; color: var(--text-muted); background: var(--bg-tertiary); padding: 2px 6px; border-radius: 3px; }
 .mono { font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace; font-size: 0.85rem; }
 
@@ -158,9 +150,9 @@ tbody tr:hover { background: #1c2128; }
     <div class="methodology" id="legend" style="border-left-color:var(--accent);">
       <strong>How to read this table</strong><br>
       <strong>Throughput</strong>: Messages processed per second of wall-clock time (higher is better). Median of the runs.<br>
-      <strong>Per CPU-s</strong>: Messages processed per second of CPU time (user + system, every thread), the median of the runs. The CPU time is the timed run's less what a run of 1,000 messages costs (the process's start, a JVM's or a BEAM's boot, its exit), so it covers the messages, as the throughput's clock does. A runtime that spins while it waits keeps its cores busy: its wall-clock throughput can look high while each message costs more CPU. This column shows that cost. n/a where the platform's <code>time</code> cannot see the program (Windows) or where the messages took under a millisecond of CPU.<br>
+      <strong>Per CPU-s</strong>: Messages processed per second of CPU time (user + system, every thread), the median of the runs. The CPU time is the timed run's less what a run of 1,000 messages costs (the process's start, a JVM's or a BEAM's boot, its exit), so it covers the messages, as the throughput's clock does. A runtime that spins while it waits keeps its cores busy: its wall-clock throughput can look high while each message costs more CPU. This column shows that cost. n/a where the platform's <code>time</code> cannot see the program (Windows) where the messages took under a millisecond of CPU, or when a run sends 1,000 messages or fewer (then it is all start-up).<br>
       <strong>CPU s</strong>: Median CPU seconds (user + system) per run, start-up included, read in milliseconds.<br>
-      <strong>Latency</strong>: Nanoseconds per message (lower is better). Inverse of throughput.<br>
+      <strong>ns/msg</strong>: Wall-clock nanoseconds per unit of work, the inverse of throughput. It is a latency only where one message is in flight at a time (ping-pong, the thread ring); where messages overlap (counting, fork-join) it is not.<br>
       <strong>Memory</strong>: Peak resident set size in megabytes, the median of the runs. Includes runtime overhead (JVM ≈ 50 to 100 MB, BEAM ≈ 60 MB, native ≈ 1 to 5 MB). n/a where it cannot be measured.<br>
       <strong>Tier</strong> and <strong>#</strong>: languages are ranked within their tier (FAIRNESS.md, "Two tiers"). <em>Runtime</em>: the language schedules its own units and owns their mailboxes (unbounded, any sender, failure isolation): Aether, Go, Erlang, Elixir, Pony. <em>Threads + queue</em>: OS threads joined by a queue from the standard library, or the suite's single-producer single-consumer ring where the standard library has none (C, C++, Rust, Zig, Java, Scala). That tier is the floor a runtime is read against, not its competition: on counting, for instance, it measures a hand-written two-thread ring against actor systems.<br>
       <strong>Relative</strong>: Percentage of the fastest throughput in the row's own tier. 100% = fastest of its tier, 50% = half as fast. The bar visualizes this.<br>
@@ -183,11 +175,11 @@ tbody tr:hover { background: #1c2128; }
 <script>
 const PATTERNS = ['ping_pong','counting','thread_ring','fork_join','skynet'];
 const PAT = {
-  ping_pong:   { label:'Ping-Pong',   what:'Two actors exchange messages back and forth.', why:'Measures pure message-passing latency with zero computation.' },
-  counting:    { label:'Counting',     what:'Single actor counts incoming messages.',       why:'Tests unidirectional throughput and single-actor scheduler optimizations.' },
-  thread_ring: { label:'Thread Ring',  what:'Token passed through a ring of 100 actors.',   why:'Measures scheduling overhead with sequential actor dependencies.' },
-  fork_join:   { label:'Fork-Join',    what:'Round-robin fan-out to 8 worker actors.',      why:'Tests parallel dispatch throughput and batch send optimization.' },
-  skynet:      { label:'Skynet',       what:'Recursive 10-ary tree summing 1M leaves.',     why:'Tests actor creation rate, message aggregation, and tree coordination. Every language goes sequential below a subtree of 1000, so all create the same 1,111 concurrency units and divide by that count.' }
+  ping_pong:   { label:'Ping-Pong',   what:'One message goes back and forth between two units; the rate counts round trips.', why:'One message is in flight at a time, so this measures the cost of a hand-off.' },
+  counting:    { label:'Counting',     what:'The main thread sends every message to one unit, which counts them.',             why:'The sender runs ahead of the receiver: throughput into one mailbox.' },
+  thread_ring: { label:'Thread Ring',  what:'One token travels around a ring of 100 units; the rate counts hops.',             why:'One message is in flight at a time, passed among many units.' },
+  fork_join:   { label:'Fork-Join',    what:'The main thread sends messages round-robin to 8 units, each summing what it receives.', why:'Fan-out throughput from one sender to several receivers.' },
+  skynet:      { label:'Skynet',       what:'A 10-ary tree sums 1M leaves; the rate counts units created and collected.',      why:'Measures creating units and gathering their results. Every language goes sequential below a subtree of 1000, so all create the same 1,111 concurrency units and divide by that count.' }
 };
 
 // A measurement the runner could not take is null in the JSON.
@@ -248,7 +240,7 @@ async function init() {
 
   if (!Object.keys(data).length) {
     document.getElementById('loading').innerHTML = location.protocol === 'file:'
-      ? '<strong>Cannot load from file://</strong><br><br>Run: <code style="background:#161b22;padding:6px 10px;border-radius:4px;">cd visualize && python3 -m http.server 8080</code>'
+      ? '<strong>Cannot load from file://</strong><br><br>Open it through the suite\'s server: <code style="background:#161b22;padding:6px 10px;border-radius:4px;">make benchmark</code> from the repository root, or <code style="background:#161b22;padding:6px 10px;border-radius:4px;">./server</code> in this directory once it is built.'
       : 'No results. Run <code>make benchmark</code>';
     return;
   }
@@ -286,6 +278,10 @@ function render() {
   const mps = v => ((v?.msg_per_sec||0)/1e6);
   const aeMps = mps(ae);
   const topMps = mps(topRt);
+  // The runtimes whose runs overlap Aether's: this run does not order them.
+  const lo = b => (b?.min_mps || b?.msg_per_sec || 0), hi = b => (b?.max_mps || b?.msg_per_sec || 0);
+  const overlap = ae ? runtimes.filter(l => l !== 'Aether' &&
+    lo(d.benchmarks[l]) <= hi(ae) && lo(ae) <= hi(d.benchmarks[l])) : [];
 
   // Header meta
   document.getElementById('header-meta').textContent =
@@ -294,19 +290,19 @@ function render() {
   // Summary strip
   document.getElementById('summary').innerHTML = `
     <div class="summary-item">
-      <div class="summary-label">Aether Rank</div>
-      <div class="summary-value" style="color:${aeRank===1?'var(--accent)':'var(--text-primary)'}">#${aeRank}</div>
-      <div class="summary-detail">of ${runtimes.length} runtimes · #${aeOverall} of ${langs.length} overall</div>
+      <div class="summary-label">Aether, by median</div>
+      <div class="summary-value">${ae?`#${aeRank}`:'n/a'}</div>
+      <div class="summary-detail">${ae?`of ${runtimes.length} runtimes · #${aeOverall} of ${langs.length} overall · ${overlap.length?`range overlaps ${overlap.join(', ')}`:'no other runtime\'s range overlaps'}`:'no Aether result in this run'}</div>
     </div>
     <div class="summary-item">
       <div class="summary-label">Throughput</div>
       <div class="summary-value">${aeMps.toFixed(1)}<span style="font-size:0.9rem;color:var(--text-secondary)"> M/s</span></div>
-      <div class="summary-detail">${ae?.ns_per_msg||0} ns/msg latency</div>
+      <div class="summary-detail">${ae?.ns_per_msg||0} ns per unit of work (Aether)</div>
     </div>
     <div class="summary-item">
-      <div class="summary-label">vs Fastest Runtime</div>
-      <div class="summary-value">${aeRank===1?'1st':((aeMps/topMps*100).toFixed(0)+'%')}</div>
-      <div class="summary-detail">${aeRank===1?'Aether is the fastest runtime':`${runtimes[0]} at ${topMps.toFixed(1)}M/s`}${topTh?` · threads floor: ${threads[0]} ${mps(topTh).toFixed(1)}M/s`:''}</div>
+      <div class="summary-label">Highest runtime median</div>
+      <div class="summary-value">${runtimes[0]||'n/a'}</div>
+      <div class="summary-detail">${topMps.toFixed(1)} M/s${aeRank>1?` · Aether ${(aeMps/topMps*100).toFixed(0)}% of it`:''}${topTh?` · threads floor: ${threads[0]} ${mps(topTh).toFixed(1)} M/s`:''}</div>
     </div>
     <div class="summary-item">
       <div class="summary-label">Per CPU-second</div>
@@ -347,7 +343,7 @@ function render() {
     `Sorted by ${COLS[sortCol]} · Click headers to re-sort`;
 }
 
-const COLS = ['#','Language','Tier','Runtime','Throughput','Per CPU-s','Latency','CPU s','Memory','Relative','CV%','Range','Efficiency','Toolchain'];
+const COLS = ['#','Language','Tier','Runtime','Throughput','Per CPU-s','ns/msg','CPU s','Memory','Relative','CV%','Range','Efficiency','Toolchain'];
 
 function getSorted(d) {
   const langs = Object.keys(d.benchmarks);
@@ -380,7 +376,7 @@ function renderCharts(langs, benchs) {
       label: ctx => {
         const b = benchs[ctx.dataIndex];
         let s = ctx.parsed.y.toFixed(2) + ' M/s';
-        if (b.min_mps && b.max_mps) s += ` (${(b.min_mps/1e6).toFixed(1)}–${(b.max_mps/1e6).toFixed(1)})`;
+        if (b.min_mps && b.max_mps) s += ` (${(b.min_mps/1e6).toFixed(1)} to ${(b.max_mps/1e6).toFixed(1)})`;
         return s;
       }
     }}}}
@@ -449,18 +445,16 @@ function renderTable(langs, benchs, d) {
   const tbody = document.getElementById('tbody');
   tbody.innerHTML = rows.map(r => {
     const rank = rankMap[r.lang];
-    const rc = rank<=3 ? `rank-${rank}` : 'rank-n';
-    const isW = rank === 1;
     const cvCls = r.cv < 5 ? 'cv-good' : r.cv < 15 ? 'cv-ok' : 'cv-bad';
     const barColor = r.lang==='Aether' ? 'var(--accent)' : '#30363d';
-    const range = r.minM !== r.maxM ? `${r.minM.toFixed(1)}–${r.maxM.toFixed(1)}` : '—';
+    const range = r.minM !== r.maxM ? `${r.minM.toFixed(1)} to ${r.maxM.toFixed(1)}` : '-';
 
     return `<tr>
-      <td><span class="rank ${rc}">${rank}</span></td>
-      <td><span class="lang ${isW?'winner':''}">${r.lang}</span></td>
+      <td><span class="rank">${rank}</span></td>
+      <td><span class="lang">${r.lang}</span></td>
       <td><span class="runtime">${TIER_LABEL[r.tier]}</span></td>
-      <td><span class="runtime">${r.b.runtime||'—'}</span></td>
-      <td class="mono ${isW?'winner':''}">${r.mpsVal.toFixed(2)} M/s</td>
+      <td><span class="runtime">${r.b.runtime||'-'}</span></td>
+      <td class="mono">${r.mpsVal.toFixed(2)} M/s</td>
       <td class="mono">${r.perCpu>0?r.perCpu.toFixed(2)+' M':'n/a'}</td>
       <td class="mono">${typeof r.lat==='number'?r.lat.toFixed(0):r.lat} ns</td>
       <td class="mono">${r.cpuS>0?r.cpuS.toFixed(2)+' s':'n/a'}</td>
