@@ -14,6 +14,58 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.965.0]
+
+### Added
+
+- **The pure TLS 1.3 client and server speak the ML-KEM-1024 groups CNSA 2.0
+  asks for: SecP384r1MLKEM1024 (0x11ED) and MLKEM1024 (0x0202).** The NSA's
+  post-quantum advisory (PP-26-4956) wants ML-KEM-1024 for key establishment;
+  the pure stack offered only X25519MLKEM768. The server now takes a share of
+  either, and of secp384r1, preferring SecP384r1MLKEM1024, MLKEM1024,
+  X25519MLKEM768, X25519, secp384r1, secp256r1 in that order, and asks for one
+  in a HelloRetryRequest when a client names it without a share. The client
+  names both, and secp384r1, without a share (an ML-KEM-1024 share is 1568
+  bytes or more, too much to send every server) and follows a
+  HelloRetryRequest for any of them; `tls13_client.conn_group` reports which
+  was agreed. Both directions interoperate with OpenSSL 3.5. Choosing them up
+  front, and leaving the weaker groups out, is the policy setting still to
+  come.
+
+- **A key exchange policy for the pure TLS 1.3 client and server:
+  `set_key_exchange_policy(tls13_hs.KX_PQ)` or `KX_PQ1024`.** Under `KX_PQ`
+  every handshake uses a group with ML-KEM in it (X25519MLKEM768,
+  SecP384r1MLKEM1024 or MLKEM1024), so no session is classical alone,
+  whatever becomes of 256-bit elliptic curves; under `KX_PQ1024` only CNSA
+  2.0's ML-KEM-1024 groups, the client sending a SecP384r1MLKEM1024 share up
+  front. A server under a policy asks for an allowed group the client names,
+  and refuses with handshake_failure otherwise; resumption and external-PSK
+  handshakes, which offer x25519 or secp256r1 only, are refused under one.
+  The default, `KX_ANY`, is unchanged. Checked against OpenSSL 3.5 both ways.
+
+### Changed
+
+- **MD2, MD4, MD5, SHA-1, the RIPEMDs, Tiger, Whirlpool and 3DES left
+  `std.cryptography` for the
+  [aether-extra-cryptography](https://github.com/aether-lang-dev/aether-extra-cryptography)
+  package (`ae add github.com/aether-lang-dev/aether-extra-cryptography`,
+  `import extra.cryptography.legacy.sha1`).** After the NSA's post-quantum
+  advisory (PP-26-4956), `std` ships no collision-broken hash, and a program
+  that uses one says so in its import line. Breaking:
+  - the `std.cryptography.md2` … `des3` modules are gone;
+  - `cryptography.sha1_hex`, `md4_hex`, `md5_hex` and their `_bytes` forms are
+    gone: `extra.cryptography.legacy.digest` has them in the same shapes;
+  - `hash_hex`, `hash_bytes`, `digest_new` and `hash_supported` refuse the
+    legacy names in any case (`cryptography.legacy_algorithm` says which),
+    with an error naming the package, instead of computing them through
+    OpenSSL;
+  - `rsa.encrypt_oaep_hash` / `decrypt_oaep_hash` and the PSS functions no
+    longer take `"sha1"`: OAEP with SHA-1 (MySQL's `caching_sha2_password`) is
+    `extra.cryptography.legacy.rsa_oaep_sha1`, on the new `rsa.modulus(k)`;
+  - `contrib.templating.liquid`'s `md5` and `sha1` filters fail with an error
+    saying how to bind the digest from the program instead (its README).
+  The never-reachable `"sha1"` branches of `pbkdf2` and `hkdf` are gone too.
+
 ## [0.964.0]
 
 ### Fixed
