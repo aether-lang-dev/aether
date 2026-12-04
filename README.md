@@ -90,7 +90,7 @@ Where Aether is behind, or the run does not settle the order:
 - Counting: C++'s two threads on a single-producer ring deliver 79.00, 1.6 times Aether's rate.
 - Skynet: Aether, Go and Pony fall within one another's ranges.
 
-Measured on 2 December 2026 at commit 40fb137c3 (Aether 0.962.0 and the changes of #3971), on GitHub's ubuntu-24.04 runner with an Intel Xeon 6975P-C (4 vCPUs, two threads a core): 1,000,000 messages, the median of 5 timed runs after one warm-up, 25 for skynet, whose fastest runs take under a millisecond ([run 46995496305](https://github.com/aether-lang-dev/aether/actions/runs/46995496305); its artifact has all eleven languages with CPU time, memory and every run's value). The runner's CPU model changes between runs, so figures compare only within one run.
+Measured on 2 December 2026 with Aether 0.962.0 and the changes of #3971 (released in 0.965.0), on GitHub's ubuntu-24.04 runner with an Intel Xeon 6975P-C (4 vCPUs, two threads a core): 1,000,000 messages, the median of 5 timed runs after one warm-up, 25 for skynet, whose fastest runs take under a millisecond ([run 46995496305](https://github.com/aether-lang-dev/aether/actions/runs/46995496305); its artifact has all eleven languages with CPU time, memory and every run's value). The runner's CPU model changes between runs, so figures compare only within one run.
 
 Fork-join was ninth of eleven at 1.69 million a second in 0.958.0. On the same CPU model (Xeon 8370C) it ran at 16.20 once the scheduler changes of [#3931](https://github.com/aether-lang-dev/aether/issues/3931) were in; [Performance benchmarks](docs/performance-benchmarks.md#fork-join-why-aether-was-ninth-and-what-changed) gives the cause and each change's measurements.
 

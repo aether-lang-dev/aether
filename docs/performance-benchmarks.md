@@ -4,7 +4,7 @@ This page holds the latest results of the cross-language message-passing suite i
 
 ## Results
 
-Measured on 2 December 2026 at commit 40fb137c3 (Aether 0.962.0 and the changes of #3971), by the `Benchmarks` workflow on GitHub's ubuntu-24.04 runner: an Intel Xeon 6975P-C with 4 vCPUs, two threads a core. 1,000,000 messages; one warm-up run, then 5 timed runs of every language and pattern, 25 for skynet ([run 46995496305](https://github.com/aether-lang-dev/aether/actions/runs/46995496305); its artifact holds the results JSON with every run's value, the toolchain versions and the build flags).
+Measured on 2 December 2026 with Aether 0.962.0 and the changes of #3971 (released in 0.965.0), by the `Benchmarks` workflow on GitHub's ubuntu-24.04 runner: an Intel Xeon 6975P-C with 4 vCPUs, two threads a core. 1,000,000 messages; one warm-up run, then 5 timed runs of every language and pattern, 25 for skynet ([run 46995496305](https://github.com/aether-lang-dev/aether/actions/runs/46995496305); its artifact holds the results JSON with every run's value, the toolchain versions and the build flags).
 
 Each table covers one pattern. Rows are grouped by tier and ordered by throughput within it. Throughput is the median of the timed runs, in millions a second, with the range of the runs and their coefficient of variation (CV). Per CPU-s is millions per second of CPU time, user and system across every thread, after the cost of starting and exiting is taken off (see [Measurement](#measurement)). Memory is the peak resident set of the process.
 
@@ -118,7 +118,7 @@ In the run on 1 December 2026 ([run 46693274891](https://github.com/aether-lang-
 
 The cause ([#3931](https://github.com/aether-lang-dev/aether/issues/3931)): a program has one scheduler thread per CPU and its main thread besides, so on 4 CPUs there are five runnable threads whenever every core has had work. A core with nothing to do spun for up to 2 ms before parking, holding its CPU. In fork-join the main thread sends batches to all four cores; a core that could not get a CPU fell behind, its channel filled, and the main thread waited on the full channel while that core waited behind another core's spin. On 4 CPUs, 700 to 850 ms of a 0.9 s run were the main thread waiting on full channels, about 2 ms each, the length of the spin.
 
-Four changes, each measured against the commit before it with the suite's programs as the suite builds them, 1,000,000 messages, interleaved runs, the median (the commit messages carry the full tables). Fork-join in millions of messages a second, and millions per CPU-second:
+Four changes, each measured against the commit before it with the suite's programs as the suite builds them, 1,000,000 messages, interleaved runs, the median (the full tables are in the commit messages of [#3971](https://github.com/aether-lang-dev/aether/pull/3971/commits)). Fork-join in millions of messages a second, and millions per CPU-second:
 
 | Change | Measured on | Before | After |
 |---|---|---|---|
@@ -127,9 +127,9 @@ Four changes, each measured against the commit before it with the suite's progra
 | The main thread yields every 16 looks at a full channel, not every 1,000 | the same | 27.76, 8.85 | 32.25, 9.77 |
 | A core starts parked, and spins only after it has had work | the same | 30.84, 8.60 | 30.23, 14.69 |
 
-No other pattern got slower beyond its range at any step; the thread ring and skynet got faster at some. Run by the `Benchmarks` workflow with these changes in, on the same CPU model as the 1.69 (Xeon 8370C, [run 46933984291](https://github.com/aether-lang-dev/aether/actions/runs/46933984291), commit 478ad2060), fork-join ran at 16.20 million messages a second with 0.24 s of CPU.
+No other pattern got slower beyond its range at any step; the thread ring and skynet got faster at some. Run by the `Benchmarks` workflow with these changes in, on the same CPU model as the 1.69 (Xeon 8370C, [run 46933984291](https://github.com/aether-lang-dev/aether/actions/runs/46933984291), the branch of #3971 with the four changes and before the three below), fork-join ran at 16.20 million messages a second with 0.24 s of CPU.
 
-Three later changes cut the CPU that waiting costs: a parked core sleeps on a word of its own and a burst of sends wakes it once ([#3968](https://github.com/aether-lang-dev/aether/issues/3968)), `scheduler_start` sleeps while the cores start ([#3969](https://github.com/aether-lang-dev/aether/issues/3969)), and `wait_for_idle` sleeps while the actors work instead of polling ([#3966](https://github.com/aether-lang-dev/aether/issues/3966)). Their effect on fork-join's throughput was not measured apart from the rest: the run above at 40fb137c3 is on a CPU model no earlier run used.
+Three later changes cut the CPU that waiting costs: a parked core sleeps on a word of its own and a burst of sends wakes it once ([#3968](https://github.com/aether-lang-dev/aether/issues/3968)), `scheduler_start` sleeps while the cores start ([#3969](https://github.com/aether-lang-dev/aether/issues/3969)), and `wait_for_idle` sleeps while the actors work instead of polling ([#3966](https://github.com/aether-lang-dev/aether/issues/3966)). Their effect on fork-join's throughput was not measured apart from the rest: the full run above is on a CPU model no earlier run used.
 
 What remains is the CPU per message, where Go and Pony spend less.
 
