@@ -8,7 +8,7 @@
 # list from `aetherc --emit=short-names`, so it changes only what the
 # compiler says is one declaration: an extern reached by its short name
 # (`string.string_length`), an Aether function written in the prefixed form
-# (`md5.md5_hex`, reachable as `md5.hex` since #2976), a call inside an
+# (`sm3.sm3_hex`, reachable as `sm3.hex` since #2976), a call inside an
 # interpolation, two on one line. It leaves a name whose short form would
 # start with a digit (`sha3.sha3_256_hex`), and the layout. (A long name
 # whose short twin is another function no longer exists: a module may not
@@ -34,7 +34,7 @@ fail=0
 cat > "$tmp/prog.ae" <<'AE'
 import std.json
 import std.string
-import std.cryptography.md5
+import std.cryptography.sm3
 import std.cryptography.sha3
 
 main() {
@@ -43,7 +43,7 @@ main() {
     n = json.json_array_size(v)
     println("n=${n} ${string.string_length("abc")}")
     json.json_free(v)
-    h = md5.md5_hex(string.bytes("a"))
+    h = sm3.sm3_hex(string.bytes("a"))
     k = string.string_length(h) + string.string_length("x")
     seq = string.seq_cons("a", string.seq_cons("b", string.seq_empty()))
     j = string.join(seq, "-")
@@ -56,7 +56,7 @@ AE
 cat > "$tmp/want.ae" <<'AE'
 import std.json
 import std.string
-import std.cryptography.md5
+import std.cryptography.sm3
 import std.cryptography.sha3
 
 main() {
@@ -65,7 +65,7 @@ main() {
     n = json.array_size(v)
     println("n=${n} ${string.length("abc")}")
     json.free(v)
-    h = md5.hex(string.bytes("a"))
+    h = sm3.hex(string.bytes("a"))
     k = string.length(h) + string.length("x")
     seq = string.seq_cons("a", string.seq_cons("b", string.seq_empty()))
     j = string.join(seq, "-")

@@ -594,14 +594,19 @@ main() {
         // Known-answer values, not self-consistency: a hash that agreed with
         // itself but not with the rest of the world would still pass a
         // round-trip check.
-        spec.it(fw, "computes md5, sha1 and sha256 known answers") callback {
-            spec.assert_str_eq(render_s("{{ s | md5 }}", "hello"),
-                "5d41402abc4b2a76b9719d911017c592", "10 md5 hello")
-            spec.assert_str_eq(render_s("{{ s | sha1 }}", "hello"),
-                "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d", "11 sha1 hello")
+        spec.it(fw, "computes the sha256 known answer") callback {
             spec.assert_str_eq(render_s("{{ s | sha256 }}", "hello"),
                 "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
                 "12 sha256 hello")
+        }
+
+        // md5 and sha1 are refused, naming where the hashes went (README.md,
+        // "md5 and sha1"), not passed through unhashed as an unknown filter.
+        spec.it(fw, "refuses md5 and sha1, which left std for a package") callback {
+            spec.assert_contains(render_s_err("{{ s | md5 }}", "hello"),
+                "extra.cryptography.legacy.md5", "10 md5 refused")
+            spec.assert_contains(render_s_err("{{ s | sha1 }}", "hello"),
+                "extra.cryptography.legacy.sha1", "11 sha1 refused")
         }
 
         // Proves the chain feeds the FILTERED value to the hash: this is

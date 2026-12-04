@@ -47,7 +47,7 @@ main() {
     }
 
     // 4. unwrap composes inside a call argument
-    m = cryptography.md5_hex(string.bytes("abc"))!
+    m = cryptography.hash_hex("sha384", string.bytes("abc"))!
     println(m)
 
     println("PASS: tuple unwrap success path")

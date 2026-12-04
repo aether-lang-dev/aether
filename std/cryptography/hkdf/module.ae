@@ -51,9 +51,6 @@ hash_len(algo: string) -> int {
     if algo == "sha512-256" {
         return 32
     }
-    if algo == "sha1" {
-        return 20
-    }
     return 0
 }
 

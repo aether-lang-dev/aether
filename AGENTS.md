@@ -342,6 +342,14 @@ plays that role), no interfaces.
   `os_run` (no capture, just exit code), `os_system` (legacy
   `system(3)` shell-out, prefer `run_capture`), `os_execv` (replace
   current process). Don't propose a new `std.process`.
+- **Legacy hashes and ciphers live in a package, not `std`.** MD2, MD4, MD5,
+  SHA-1, the RIPEMDs, Tiger, Whirlpool, 3DES and OAEP-with-SHA-1 moved to
+  [aether-extra-cryptography](https://github.com/aether-lang-dev/aether-extra-cryptography)
+  after the NSA's post-quantum advisory: `ae add` it, then
+  `import extra.cryptography.legacy.sha1` (or `.digest` for the old
+  `cryptography.sha1_hex`-shaped one-shots). `std.cryptography.hash_hex("sha1")`
+  is refused on purpose. A port that needs SHA-1 for a wire format (git, svn,
+  zsync, MySQL auth) imports it from there; don't re-add it to `std`.
 - **XML parsing lives in `contrib`, not `std`.** `contrib.parsers.xml_expat`
   is a SAX-style libexpat wrapper, start/end/text callbacks,
   attribute access, entity decoding, multi-chunk streaming. Add

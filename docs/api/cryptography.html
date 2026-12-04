@@ -27,20 +27,15 @@
     <li><a href="#digest_final_hex_raw">digest_final_hex_raw</a></li>
     <li><a href="#digest_final_bytes_raw">digest_final_bytes_raw</a></li>
     <li><a href="#digest_free_raw">digest_free_raw</a></li>
-    <li><a href="#sha1_hex">sha1_hex</a></li>
     <li><a href="#sha256_hex">sha256_hex</a></li>
     <li><a href="#sha256_file">sha256_file</a></li>
     <li><a href="#hash_hex">hash_hex</a></li>
     <li><a href="#hash_supported">hash_supported</a></li>
-    <li><a href="#md4_hex">md4_hex</a></li>
-    <li><a href="#md5_hex">md5_hex</a></li>
     <li><a href="#hmac_sha256_hex">hmac_sha256_hex</a></li>
     <li><a href="#hmac_sha256_bytes">hmac_sha256_bytes</a></li>
-    <li><a href="#md4_bytes">md4_bytes</a></li>
-    <li><a href="#md5_bytes">md5_bytes</a></li>
-    <li><a href="#sha1_bytes">sha1_bytes</a></li>
     <li><a href="#sha256_bytes">sha256_bytes</a></li>
     <li><a href="#hash_bytes">hash_bytes</a></li>
+    <li><a href="#legacy_algorithm">legacy_algorithm</a></li>
     <li><a href="#random_bytes">random_bytes</a></li>
     <li><a href="#random_buffer">random_buffer</a></li>
     <li><a href="#random_hex">random_hex</a></li>
@@ -211,12 +206,6 @@
       <pre class="usage"><code>digest_free_raw(handle)</code></pre>
       <p class="signature"><span class="sig-params">handle: ptr</span></p>
     </div>
-    <div class="function" id="sha1_hex" data-name="sha1_hex">
-      <h3 class="function-name">sha1_hex <span class="kind">fn</span></h3>
-      <pre class="usage"><code>sha1_hex(data)</code></pre>
-      <p class="signature"><span class="sig-params">data: byte[]</span></p>
-      <p class="doc">Compute the SHA-1 hex digest of the first `length` bytes of `data`. Returns (digest, &quot;&quot;) on success, (&quot;&quot;, error) when OpenSSL is unavailable or the hash context could not be created. SHA-1 is included for interop with legacy formats (Git object IDs, Subversion rep-stores, HMAC-SHA1 fixtures). Prefer SHA-256 for new work.</p>
-    </div>
     <div class="function" id="sha256_hex" data-name="sha256_hex">
       <h3 class="function-name">sha256_hex <span class="kind">fn</span></h3>
       <pre class="usage"><code>sha256_hex(data)</code></pre>
@@ -240,18 +229,6 @@
       <p class="signature"><span class="sig-params">algo: string</span></p>
       <p class="doc">Probe whether this build can compute `algo`. Returns 1 (yes) or 0 (no). Always succeeds — never errors. Use this at config time to validate user-supplied algorithm names before they get written somewhere persistent.</p>
     </div>
-    <div class="function" id="md4_hex" data-name="md4_hex">
-      <h3 class="function-name">md4_hex <span class="kind">fn</span></h3>
-      <pre class="usage"><code>md4_hex(data)</code></pre>
-      <p class="signature"><span class="sig-params">data: byte[]</span></p>
-      <p class="doc">MD4 hex digest. Legacy — included for interop with formats that bake it into the wire shape (zsync's per-block strong checksum, some pre-2000 packet captures). NOT collision-resistant; do not use for security. Bound to EVP_md4() directly so it works on stock OpenSSL 3 (whose by-name dispatcher skips the legacy provider). Returns (&quot;&quot;, &quot;md4 unavailable&quot;) on builds whose OpenSSL was compiled without MD4 at all.</p>
-    </div>
-    <div class="function" id="md5_hex" data-name="md5_hex">
-      <h3 class="function-name">md5_hex <span class="kind">fn</span></h3>
-      <pre class="usage"><code>md5_hex(data)</code></pre>
-      <p class="signature"><span class="sig-params">data: byte[]</span></p>
-      <p class="doc">MD5 hex digest. Legacy — Content-MD5, ETag, and various pre-SHA1 fixtures. NOT collision-resistant; do not use for security.</p>
-    </div>
     <div class="function" id="hmac_sha256_hex" data-name="hmac_sha256_hex">
       <h3 class="function-name">hmac_sha256_hex <span class="kind">fn</span></h3>
       <pre class="usage"><code>hmac_sha256_hex(key, msg)</code></pre>
@@ -264,22 +241,6 @@
       <p class="signature"><span class="sig-params">key: byte[], msg: byte[]</span></p>
       <p class="doc">HMAC-SHA256 raw 32-byte digest. Returns (bytes, length, &quot;&quot;) on success — `bytes` is an owned AetherString preserving every digest byte including embedded NULs. Use this for chained key derivation (SigV4, HKDF-shaped flows) where each round's output keys the next.</p>
     </div>
-    <div class="function" id="md4_bytes" data-name="md4_bytes">
-      <h3 class="function-name">md4_bytes <span class="kind">fn</span></h3>
-      <pre class="usage"><code>md4_bytes(data)</code></pre>
-      <p class="signature"><span class="sig-params">data: byte[]</span></p>
-      <p class="doc">Raw-bytes digest accessors. Same tuple shape as base64_decode and the HMAC-bytes form above. Use when the wire format expects a fixed-width digest (zsync's truncated 3–16 byte MD4 per block, binary git object IDs, etc.) — hex would double the size and lose the embedded-NUL semantics.</p>
-    </div>
-    <div class="function" id="md5_bytes" data-name="md5_bytes">
-      <h3 class="function-name">md5_bytes <span class="kind">fn</span></h3>
-      <pre class="usage"><code>md5_bytes(data)</code></pre>
-      <p class="signature"><span class="sig-params">data: byte[]</span></p>
-    </div>
-    <div class="function" id="sha1_bytes" data-name="sha1_bytes">
-      <h3 class="function-name">sha1_bytes <span class="kind">fn</span></h3>
-      <pre class="usage"><code>sha1_bytes(data)</code></pre>
-      <p class="signature"><span class="sig-params">data: byte[]</span></p>
-    </div>
     <div class="function" id="sha256_bytes" data-name="sha256_bytes">
       <h3 class="function-name">sha256_bytes <span class="kind">fn</span></h3>
       <pre class="usage"><code>sha256_bytes(data)</code></pre>
@@ -290,6 +251,12 @@
       <pre class="usage"><code>hash_bytes(algo, data)</code></pre>
       <p class="signature"><span class="sig-params">algo: string, data: byte[]</span></p>
       <p class="doc">Algorithm-by-name binary digest. Same dispatcher rules as hash_hex — useful when the algorithm is config-driven. Returns (&quot;&quot;, 0, error) when: - OpenSSL isn't linked - the algorithm name is unknown (&quot;unknown algorithm&quot;) - the digest computation fails</p>
+    </div>
+    <div class="function" id="legacy_algorithm" data-name="legacy_algorithm">
+      <h3 class="function-name">legacy_algorithm <span class="kind">fn</span></h3>
+      <pre class="usage"><code>legacy_algorithm(algo) <span class="arrow">-&gt;</span> int</code></pre>
+      <p class="signature"><span class="sig-params">algo: string</span></p>
+      <p class="doc">1 when `algo` names a hash std.cryptography no longer computes because it is broken: MD2, MD4, MD5, SHA-1, RIPEMD, Whirlpool, MDC-2 and OpenSSL's md5-sha1 pair, in any case. hash_hex, hash_bytes, digest_new and hash_supported refuse these with LEGACY_HASH; the aether-extra-cryptography package has them (extra.cryptography.legacy.*, its `digest` module by name).</p>
     </div>
     <div class="function" id="random_bytes" data-name="random_bytes">
       <h3 class="function-name">random_bytes <span class="kind">fn</span></h3>
@@ -317,9 +284,9 @@
     </div>
     <div class="function" id="digest_new" data-name="digest_new">
       <h3 class="function-name">digest_new <span class="kind">fn</span></h3>
-      <pre class="usage"><code>digest_new(algo) <span class="arrow">-&gt;</span> (ptr, string)</code></pre>
+      <pre class="usage"><code>digest_new(algo) <span class="arrow">-&gt;</span> (ptr, _1)</code></pre>
       <p class="signature"><span class="sig-params">algo: string</span></p>
-      <p class="doc">Create a streaming digest context for `algo` (&quot;md5&quot;, &quot;sha256&quot;, &quot;sha1&quot;, &quot;md4&quot;, or any name OpenSSL's by-name lookup recognizes — same rules as hash_hex). Returns (ctx, &quot;&quot;) on success, (null, error) on unknown algorithm / OOM / no OpenSSL. The returned handle is opaque; thread it through digest_update / digest_final_*.</p>
+      <p class="doc">Create a streaming digest context for `algo` (&quot;sha256&quot;, &quot;sha384&quot;, or any name OpenSSL's by-name lookup recognizes but a legacy one — same rules as hash_hex). Returns (ctx, &quot;&quot;) on success, (null, error) on unknown or legacy algorithm / OOM / no OpenSSL. The returned handle is opaque; thread it through digest_update / digest_final_*.</p>
     </div>
     <div class="function" id="digest_update" data-name="digest_update">
       <h3 class="function-name">digest_update <span class="kind">fn</span></h3>
@@ -331,13 +298,13 @@
       <h3 class="function-name">digest_final_hex <span class="kind">fn</span></h3>
       <pre class="usage"><code>digest_final_hex(ctx) <span class="arrow">-&gt;</span> (string, string)</code></pre>
       <p class="signature"><span class="sig-params">ctx: ptr</span></p>
-      <p class="doc">Finalize the context and return the digest as lowercase hex (32 chars for md5/md4, 40 for sha1, 64 for sha256). The context is FREED by this call — do not reuse or free it again. Returns (hex, &quot;&quot;) on success, (&quot;&quot;, error) on failure.</p>
+      <p class="doc">Finalize the context and return the digest as lowercase hex (64 chars for sha256, 96 for sha384). The context is FREED by this call — do not reuse or free it again. Returns (hex, &quot;&quot;) on success, (&quot;&quot;, error) on failure.</p>
     </div>
     <div class="function" id="digest_final_bytes" data-name="digest_final_bytes">
       <h3 class="function-name">digest_final_bytes <span class="kind">fn</span></h3>
       <pre class="usage"><code>digest_final_bytes(ctx) <span class="arrow">-&gt;</span> (string, int, string)</code></pre>
       <p class="signature"><span class="sig-params">ctx: ptr</span></p>
-      <p class="doc">Finalize the context and return the raw digest bytes as an owned AetherString (16 bytes for md5/md4, 20 for sha1, 32 for sha256). The context is FREED by this call. Use this when the raw bytes key a subsequent step (SigV4 payload hashing). Returns (bytes, length, &quot;&quot;) on success, (&quot;&quot;, 0, error) on failure.</p>
+      <p class="doc">Finalize the context and return the raw digest bytes as an owned AetherString (32 bytes for sha256, 48 for sha384). The context is FREED by this call. Use this when the raw bytes key a subsequent step (SigV4 payload hashing). Returns (bytes, length, &quot;&quot;) on success, (&quot;&quot;, 0, error) on failure.</p>
     </div>
     <div class="function" id="digest_free" data-name="digest_free">
       <h3 class="function-name">digest_free <span class="kind">fn</span></h3>

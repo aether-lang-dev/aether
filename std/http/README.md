@@ -145,12 +145,14 @@ knowing before debugging a handshake:
   memory-reading attack must read a 16 KiB random pre-key without an error
   to get it; a key whose encrypted form changed in memory is not used
   (#3376)
-- key exchange is **X25519MLKEM768** (the post-quantum hybrid, preferred
-  when the client offers it), **X25519 or secp256r1** (P-256, which RFC 8446
-  9.1 requires, #3357); a client that names one of them in supported_groups
+- key exchange is **SecP384r1MLKEM1024** or **MLKEM1024** (the ML-KEM-1024
+  groups CNSA 2.0 asks for), **X25519MLKEM768** (the post-quantum hybrid
+  browsers send), **X25519**, **secp384r1** or **secp256r1** (P-256, which
+  RFC 8446 9.1 requires, #3357), the first of them in that order the client
+  sends a key share for; a client that names one of them in supported_groups
   but sends no key share for it gets a **HelloRetryRequest** asking for that
-  share (#3325), and a client offering none of them (a P-384-only client,
-  say) is refused with a `handshake_failure` alert
+  share (#3325), and a client offering none of them is refused with a
+  `handshake_failure` alert
 - a handshake message or a write over one TLS record (2^14 bytes), such as
   a certificate chain over 16 KiB or a large response, goes out in as many
   records as it takes (#3380), and the pure client reads one split across
@@ -169,9 +171,15 @@ import std.cryptography.tls13_client
 
 to the program and `https://` works in a cross-built binary that links no TLS
 library at all. The pure client offers X25519MLKEM768 by default, alongside
-X25519 and P-256 key shares (and names P-384 without one, for a server that
-asks for it in a HelloRetryRequest, #3369), so it gets post-quantum key
-exchange from any server that supports it (#2483). `set_insecure` and
+X25519 and P-256 key shares, and names SecP384r1MLKEM1024, MLKEM1024 and P-384
+without one, for a server that asks for one of them in a HelloRetryRequest
+(#3369), so it gets post-quantum key exchange from any server that supports
+it (#2483), ML-KEM-1024 from a server that prefers it. An ML-KEM-1024 share is
+1568 bytes or more, which is why it is not in every ClientHello. A program that
+must never fall back to a classical-only key exchange sets
+`tls13_client.set_key_exchange_policy(tls13_hs.KX_PQ)` (or `KX_PQ1024` for
+CNSA 2.0's ML-KEM-1024 groups alone) before connecting; the pure server has
+the same setting. `set_insecure` and
 `set_cafile` are honoured on the pure path too, and an https request through
 a forward proxy works because the CONNECT tunnel is established before the
 handshake either way.

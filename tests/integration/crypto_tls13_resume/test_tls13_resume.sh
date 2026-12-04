@@ -186,9 +186,10 @@ if command -v openssl >/dev/null 2>&1 && openssl s_server -help 2>&1 | grep -q -
         *) echo "    FAIL: openssl s_server -groups P-256: client said [$got]; server [$(tr '\n' '|' <"$TMP/s.log")]"; fails=$((fails + 1)) ;;
     esac
 
-    # And to the pure server (#3325): s_client sends a P-384 share only, the
-    # server asks for X25519, and the handshake completes on the second
-    # ClientHello.
+    # And to the pure server (#3325): s_client sends a P-521 share only, a
+    # group the server does not take, the server asks for X25519, and the
+    # handshake completes on the second ClientHello. (P-384 served here
+    # until the server took secp384r1 for CNSA, below.)
     rm -f "$TMP/port" "$TMP/server.out"
     PEER_PORT_OUT="$TMP/port" "$TMP/server" >"$TMP/server.out" 2>&1 &
     spid=$!
@@ -197,7 +198,7 @@ if command -v openssl >/dev/null 2>&1 && openssl s_server -help 2>&1 | grep -q -
     while [ "$i" -lt 100 ] && [ ! -s "$TMP/port" ]; do sleep 0.1; i=$((i + 1)); done
     [ -s "$TMP/port" ] || fail "the pure server never listened"
     openssl s_client -msg -connect "127.0.0.1:$(cat "$TMP/port")" -servername peer.example \
-        -groups P-384:X25519 </dev/null >"$TMP/c.log" 2>&1 || :
+        -groups P-521:X25519 </dev/null >"$TMP/c.log" 2>&1 || :
     n=0
     while server_alive "$spid" && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
     stop_server "$spid"
@@ -205,9 +206,9 @@ if command -v openssl >/dev/null 2>&1 && openssl s_server -help 2>&1 | grep -q -
     # 'Peer Temp Key' from OpenSSL 3.2 on, 'Server Temp Key' before (Ubuntu's
     # 3.0, macOS's LibreSSL).
     if [ "$hellos" = 2 ] && grep -Eq '(Peer|Server) Temp Key: X25519' "$TMP/c.log" && grep -q ACCEPTED "$TMP/server.out"; then
-        echo "    ok: openssl s_client -groups P-384:X25519: the pure server's HelloRetryRequest"
+        echo "    ok: openssl s_client -groups P-521:X25519: the pure server's HelloRetryRequest"
     else
-        echo "    FAIL: openssl s_client -groups P-384:X25519: $hellos ClientHellos, server said [$(tr '\n' '|' <"$TMP/server.out")]"
+        echo "    FAIL: openssl s_client -groups P-521:X25519: $hellos ClientHellos, server said [$(tr '\n' '|' <"$TMP/server.out")]"
         fails=$((fails + 1))
     fi
 
@@ -261,6 +262,9 @@ if command -v openssl >/dev/null 2>&1 && openssl s_server -help 2>&1 | grep -q -
     SCERT=""; SKEY=""
     s_client_case "openssl s_client -groups P-256" \
         "Temp Key: ECDH, (prime256v1|P-256)" "Temp Key: ECDH, (prime256v1|P-256)" -groups P-256
+    # secp384r1, the CNSA 1.0 group, which the pure server takes too.
+    s_client_case "openssl s_client -groups P-384" \
+        "Temp Key: ECDH, (secp384r1|P-384)" "Temp Key: ECDH, (secp384r1|P-384)" -groups P-384
 else
     echo "    skip: openssl s_server -early_data (no openssl, or no -early_data)"
 fi

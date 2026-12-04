@@ -9,7 +9,7 @@
 # artifacts land under <out-root> (normally $PREFIX/lib/aether/modules)
 # mirroring the module hierarchy:
 #
-#   std/cryptography/md2/module.ae  ->  <out-root>/std/cryptography/md2.aea
+#   std/cryptography/sm3/module.ae  ->  <out-root>/std/cryptography/sm3.aea
 #   std/jsonpath/parser.ae          ->  <out-root>/std/jsonpath/parser.aea
 #
 # Specs (test_*.ae) and examples (example*.ae) are not importable modules and

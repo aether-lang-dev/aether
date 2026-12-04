@@ -21,8 +21,9 @@
 //   split_flight=N  each protected handshake message in records of at
 //                   most N bytes
 //   hrr=MODE        a HelloRetryRequest first (see hrr_msg); after
-//                   "group:0018" the ServerHello is for secp384r1, with the
-//                   client's new share
+//                   "group:0018" the ServerHello is for secp384r1, after
+//                   "group:11ed" SecP384r1MLKEM1024 and after "group:0202"
+//                   MLKEM1024, each with the client's new share
 //   sh_group=x25519 the ServerHello names x25519 whatever was agreed
 //   sh_version=HEX  the ServerHello's legacy_version
 //   sh_sid=bad      a ServerHello session id echo one bit off
@@ -552,8 +553,11 @@ main() {
 
     // hrr=...: a HelloRetryRequest first (#3325), and the second
     // ClientHello in its place.
-    // The client's secp384r1 share, when a HelloRetryRequest asked for one.
+    // The client's secp384r1 share, when a HelloRetryRequest asked for one;
+    // its SecP384r1MLKEM1024 or MLKEM1024 one, and which.
     p384_share = null
+    kem_share = null
+    kem_group = 0
     hrrk = knob("hrr")
     if hrrk != "" {
         _ha, _hk, halgo, hhl = suite_params(chp.cipher_suite)
@@ -603,6 +607,9 @@ main() {
         }
         tls13_hs.free_ch(&chp)
         if string.contains(hrrk, "group:0018") == 1 { p384_share = find_share(ch2, 0x0018) }
+        if string.contains(hrrk, "group:11ed") == 1 { kem_group = 0x11ED }
+        if string.contains(hrrk, "group:0202") == 1 { kem_group = 0x0202 }
+        if kem_group != 0 { kem_share = find_share(ch2, kem_group) }
         perr2 = tls13_hs.parse_client_hello(bytes.view(ch2)[0..ch2l], &chp)
         if perr2 != "" {
             println("FAIL: second ClientHello: ${perr2}")
@@ -647,6 +654,24 @@ main() {
         bytes.copy_from_bytes(shared, 0, mss, 0, 32)
         bytes.copy_from_bytes(shared, 32, xss, 0, 32)
         bytes.free(ek); bytes.free(cx); bytes.free(ct); bytes.free(mss); bytes.free(xss)
+    } else if kem_share == null && (chp.group == 0x11ED || chp.group == 0x0202) {
+        // A SecP384r1MLKEM1024 or MLKEM1024 share in the first ClientHello
+        // (a client under KX_PQ1024 sends one up front).
+        shared, ks = kem1024_exchange(chp.group, chp.key_share)
+        if shared == null {
+            println("FAIL: the client's ${chp.group} share is not one")
+            exit(1)
+        }
+    } else if kem_share != null {
+        // SecP384r1MLKEM1024 or MLKEM1024, which the HelloRetryRequest
+        // asked for (CNSA 2.0).
+        shared, ks = kem1024_exchange(kem_group, kem_share)
+        bytes.free(kem_share)
+        if shared == null {
+            println("FAIL: the client's ${kem_group} share is not one")
+            exit(1)
+        }
+        chp.group = kem_group
     } else if p384_share != null {
         // secp384r1, which the HelloRetryRequest asked for (#3369).
         shared, ks = p384_exchange(p384_share)
@@ -1346,6 +1371,45 @@ fn p384_exchange(share: ptr) -> (ptr, ptr) {
     bytes.copy_from_bytes(pt, 49, py, 0, 48)
     bytes.free(px); bytes.free(py)
     return shared, pt
+}
+
+// SecP384r1MLKEM1024 (`group` 0x11ED) or MLKEM1024 (0x0202) with the
+// client's share, written here from the drafts rather than taken from
+// tls13_server: the hybrid's client share is a secp384r1 point (97) then
+// an ML-KEM-1024 encapsulation key (1568), ours the point then the
+// ciphertext, the secret the ECDH one then the ML-KEM one; MLKEM1024's
+// shares are the key and the ciphertext, its secret the ML-KEM one.
+// (secret, our share), or (null, null) for a share of the wrong size.
+fn kem1024_exchange(group: int, share: ptr) -> (ptr, ptr) {
+    ek_at = 0
+    if group == 0x11ED { ek_at = 97 }
+    if bytes.length(share) != ek_at + 1568 { return null, null }
+    ek = bytes.new(1568)
+    bytes.copy_from_bytes(ek, 0, share, ek_at, 1568)
+    ct, mss, merr = mlkem.mlkem1024_encaps(ek)
+    bytes.free(ek)
+    if merr != "" { return null, null }
+    if group == 0x0202 { return mss, ct }
+    pt = bytes.new(97)
+    bytes.copy_from_bytes(pt, 0, share, 0, 97)
+    ess, ours = p384_exchange(pt)
+    bytes.free(pt)
+    if ess == null {
+        bytes.free(ct)
+        bytes.free(mss)
+        return null, null
+    }
+    secret = bytes.new(80)
+    bytes.copy_from_bytes(secret, 0, ess, 0, 48)
+    bytes.copy_from_bytes(secret, 48, mss, 0, 32)
+    ks = bytes.new(97 + 1568)
+    bytes.copy_from_bytes(ks, 0, ours, 0, 97)
+    bytes.copy_from_bytes(ks, 97, ct, 0, 1568)
+    bytes.free(ess)
+    bytes.free(mss)
+    bytes.free(ours)
+    bytes.free(ct)
+    return secret, ks
 }
 
 // The Ed25519 key (key=ed25519): its 32-byte seed, and a self-signed

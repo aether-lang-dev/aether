@@ -179,11 +179,39 @@ replace_first  remove  remove_first  newline_to_br  strip_html
 strip_newlines  escape  escape_once  url_encode  url_decode  slice
 plus  minus  times  divided_by  modulo  at_least  at_most
 abs  ceil  floor  round
-md5  sha1  sha256  base64_encode  base64_decode
+sha256  base64_encode  base64_decode
 escape_xml  json_escape
 split  join  first  last  sort  sort_natural  uniq  map  where
 compact  concat
 date
+```
+
+#### md5 and sha1
+
+Liquid's `md5` and `sha1` filters are not computed here. MD5 and SHA-1 are
+broken hashes, and they left `std.cryptography` for the
+[aether-extra-cryptography](https://github.com/aether-lang-dev/aether-extra-cryptography)
+package after the NSA's post-quantum advisory (PP-26-4956); `contrib` cannot
+depend on a package. A template that uses either fails to render with an
+error saying so, rather than passing the value through unhashed as an
+unknown filter would.
+
+A program that needs one (a Gravatar URL is the usual case) computes the
+digest itself and binds it:
+
+```sh
+ae add github.com/aether-lang-dev/aether-extra-cryptography
+```
+
+```aether,fragment
+import contrib.templating.liquid
+import extra.cryptography.legacy.md5
+import std.string
+
+email = "alice@example.com"
+ctx = liquid.context_new()
+liquid.context_put_string(ctx, "email_md5", md5.hex(string.bytes(email)))
+// the template writes {{ email_md5 }} where it wrote {{ email | md5 }}
 ```
 
 The numeric filters read their input as Liquid does: text that is exactly

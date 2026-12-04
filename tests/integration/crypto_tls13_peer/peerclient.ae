@@ -20,7 +20,13 @@
 // post_session below). PEER_HRR has the server send a HelloRetryRequest
 // first (#3325; see the ClientHello it sends); PEER_GROUP=p256 offers
 // secp256r1 alone and PEER_EARLY=1 sends 0-RTT data the server must skip
-// (#3357).
+// (#3357). The ML-KEM-1024 groups of CNSA 2.0: PEER_GROUP=p384,
+// p384mlkem1024 or mlkem1024 offers a share of secp384r1,
+// SecP384r1MLKEM1024 or MLKEM1024 alone; PEER_GROUP=pref one of x25519
+// and one of SecP384r1MLKEM1024, of which the server must take the second;
+// PEER_HRR=kem names SecP384r1MLKEM1024 without a share, which the server
+// must ask for. Each prints "GROUP <n> " (decimal) before what the server
+// answered.
 
 import std.os
 import std.tcp
@@ -29,6 +35,8 @@ import std.string
 import std.cryptography
 import std.cryptography.x25519
 import std.cryptography.p256
+import std.cryptography.p384
+import std.cryptography.mlkem
 import std.cryptography.tls13_hs
 import std.cryptography.tls13_ks
 import std.cryptography.tls13_kdf
@@ -142,6 +150,88 @@ fn answer(r: *Reader, app: ptr, hs: ptr) -> string {
     return res
 }
 
+// Client key material for one of the ML-KEM-1024 groups or secp384r1.
+struct Kem {
+    group: int
+    p384_priv: ptr
+    dk: ptr
+}
+
+// A fresh secp384r1 point (97 bytes) for `k`, its scalar kept in k.
+fn p384_point(k: *Kem) -> ptr {
+    while k.p384_priv == null {
+        kb, _ke = cryptography.random_buffer(48)
+        if p384.private_key_valid(kb) == 1 { k.p384_priv = kb } else { bytes.free(kb) }
+    }
+    px, py = p384.scalar_mult_base(k.p384_priv)
+    pt = bytes.new(97)
+    bytes.set(pt, 96, 0)
+    bytes.set(pt, 0, 4)
+    bytes.copy_from_bytes(pt, 1, px, 0, 48)
+    bytes.copy_from_bytes(pt, 49, py, 0, 48)
+    bytes.free(px)
+    bytes.free(py)
+    return pt
+}
+
+// The client share of `k.group`, written here from the drafts rather than
+// taken from tls13_client: secp384r1 the point; SecP384r1MLKEM1024 the
+// point then the ML-KEM-1024 encapsulation key; MLKEM1024 the key alone.
+fn kem_share(k: *Kem) -> ptr {
+    if k.group == 0x0018 { return p384_point(k) }
+    ek, dk, _kerr = mlkem.mlkem1024_keygen()
+    k.dk = dk
+    if k.group == 0x0202 { return ek }
+    pt = p384_point(k)
+    out = bytes.new(97 + 1568)
+    bytes.set(out, 97 + 1567, 0)
+    bytes.copy_from_bytes(out, 0, pt, 0, 97)
+    bytes.copy_from_bytes(out, 97, ek, 0, 1568)
+    bytes.free(pt)
+    bytes.free(ek)
+    return out
+}
+
+fn p384_agree(k: *Kem, ks: ptr, at: int) -> ptr {
+    sx = bytes.new(48)
+    sy = bytes.new(48)
+    bytes.copy_from_bytes(sx, 0, ks, at + 1, 48)
+    bytes.copy_from_bytes(sy, 0, ks, at + 49, 48)
+    ss = p384.ecdh(k.p384_priv, sx, sy)
+    bytes.free(sx)
+    bytes.free(sy)
+    return ss
+}
+
+// The shared secret from the server's share `ks`: secp384r1's ECDH x
+// coordinate (48); SecP384r1MLKEM1024 the ECDH secret then the ML-KEM one
+// (80), the server share being its point then the ciphertext; MLKEM1024
+// the ML-KEM secret (32). (secret, length), or (null, 0) for a share of
+// the wrong size.
+fn kem_shared(k: *Kem, ks: ptr, ksl: int) -> (ptr, int) {
+    if k.group == 0x0018 {
+        if ksl != 97 { return null, 0 }
+        return p384_agree(k, ks, 0), 48
+    }
+    ct_at = 0
+    if k.group == 0x11ED { ct_at = 97 }
+    if ksl != ct_at + 1568 { return null, 0 }
+    ct = bytes.new(1568)
+    bytes.set(ct, 1567, 0)
+    bytes.copy_from_bytes(ct, 0, ks, ct_at, 1568)
+    mss, _merr = mlkem.mlkem1024_decaps(k.dk, ct)
+    bytes.free(ct)
+    if k.group == 0x0202 { return mss, 32 }
+    ess = p384_agree(k, ks, 0)
+    out = bytes.new(80)
+    bytes.set(out, 79, 0)
+    bytes.copy_from_bytes(out, 0, ess, 0, 48)
+    bytes.copy_from_bytes(out, 48, mss, 0, 32)
+    bytes.free(ess)
+    bytes.free(mss)
+    return out, 80
+}
+
 main() {
     port, _perr = string.to_int(os.getenv("PEER_PORT"))
     sock, derr = tcp.connect("127.0.0.1", port)
@@ -156,24 +246,48 @@ main() {
     pub = x25519.base_point(priv)
     empty = bytes.new(0)
     ch = tls13_hs.client_hello_full(rnd, bytes.view(sid)[0..32], tls13_hs.GROUP_X25519, bytes.view(pub)[0..32], 0, bytes.view(empty)[0..0], 0, bytes.view(empty)[0..0], "peer.example")
-    // PEER_HRR (#3325): a first ClientHello naming secp384r1 and x25519 in
-    // supported_groups with a share for secp384r1 only, which the pure
+    // PEER_HRR (#3325): a first ClientHello naming secp521r1 and x25519 in
+    // supported_groups with a share for secp521r1 only, which the pure
     // server does not take: it must ask for x25519 with a HelloRetryRequest.
+    // PEER_HRR=kem names SecP384r1MLKEM1024 in x25519's place, the group it
+    // must ask for then.
     hrr_mode = os.getenv("PEER_HRR")
-    p384pt = bytes.new(97)
-    bytes.set(p384pt, 0, 4)
-    k97 = 1
-    while k97 < 97 {
-        bytes.set(p384pt, k97, 0x11)
-        k97 = k97 + 1
+    kem = Kem { group: 0, p384_priv: null, dk: null }
+    want_hrr_group = tls13_hs.GROUP_X25519
+    if hrr_mode == "kem" {
+        want_hrr_group = tls13_hs.GROUP_SECP384R1MLKEM1024
+        kem.group = want_hrr_group
+    }
+    p521pt = bytes.new(133)
+    bytes.set(p521pt, 0, 4)
+    k133 = 1
+    while k133 < 133 {
+        bytes.set(p521pt, k133, 0x11)
+        k133 = k133 + 1
     }
     if hrr_mode != "" {
         bytes.free(ch)
-        both = tls13_hs.client_hello_full(rnd, bytes.view(sid)[0..32], 0x0018, bytes.view(p384pt)[0..97], tls13_hs.GROUP_X25519, bytes.view(pub)[0..32], 0, bytes.view(empty)[0..0], "peer.example")
+        both = tls13_hs.client_hello_full(rnd, bytes.view(sid)[0..32], 0x0019, bytes.view(p521pt)[0..133], want_hrr_group, bytes.view(pub)[0..32], 0, bytes.view(empty)[0..0], "peer.example")
         pch = tls13_hs.PskCh { buf: null, buf_len: 0, binder_off: 0, truncated_len: 0 }
-        tls13_hs.client_hello_retry(bytes.view(both)[0..bytes.length(both)], 0x0018, bytes.view(p384pt)[0..97], bytes.view(empty)[0..0], &pch)
+        tls13_hs.client_hello_retry(bytes.view(both)[0..bytes.length(both)], 0x0019, bytes.view(p521pt)[0..133], bytes.view(empty)[0..0], &pch)
         bytes.free(both)
         ch = pch.buf
+    }
+    // PEER_GROUP=p384, p384mlkem1024, mlkem1024: a share of that group
+    // alone; pref: one of x25519 and one of SecP384r1MLKEM1024.
+    gmode = os.getenv("PEER_GROUP")
+    if gmode == "p384" { kem.group = 0x0018 }
+    if gmode == "p384mlkem1024" || gmode == "pref" { kem.group = 0x11ED }
+    if gmode == "mlkem1024" { kem.group = 0x0202 }
+    if kem.group != 0 && hrr_mode == "" {
+        bytes.free(ch)
+        ksh = kem_share(&kem)
+        if gmode == "pref" {
+            ch = tls13_hs.client_hello_full(rnd, bytes.view(sid)[0..32], tls13_hs.GROUP_X25519, bytes.view(pub)[0..32], kem.group, bytes.view(ksh)[0..bytes.length(ksh)], 0, bytes.view(empty)[0..0], "peer.example")
+        } else {
+            ch = tls13_hs.client_hello_full(rnd, bytes.view(sid)[0..32], kem.group, bytes.view(ksh)[0..bytes.length(ksh)], 0, bytes.view(empty)[0..0], 0, bytes.view(empty)[0..0], "peer.example")
+        }
+        bytes.free(ksh)
     }
     // PEER_GROUP=p256 (#3357): a share for secp256r1 alone, which the pure
     // server must take (RFC 8446 9.1). PEER_EARLY=1: an early_data
@@ -196,7 +310,7 @@ main() {
     }
     bytes.free(rnd)
     bytes.free(sid)
-    bytes.free(p384pt)
+    bytes.free(p521pt)
     peer_early = os.getenv("PEER_EARLY") == "1"
     if peer_early {
         ch2 = with_early_data(ch)
@@ -229,7 +343,7 @@ main() {
         bytes.free(shrec)
         hp = tls13_hs.ShParsed { version: 0, cipher_suite: 0, group: 0, key_share: null, key_share_len: 0, is_hello_retry: 0, psk_accepted: 0, alert: 0 }
         herr = tls13_hs.parse_server_hello(bytes.view(hrr)[0..hl0], &hp)
-        if herr != "" || hp.is_hello_retry != 1 || hp.group != tls13_hs.GROUP_X25519 {
+        if herr != "" || hp.is_hello_retry != 1 || hp.group != want_hrr_group {
             println("NO HRR: ${herr} retry=${hp.is_hello_retry} group=${hp.group}")
             exit(0)
         }
@@ -259,7 +373,8 @@ main() {
         }
         bytes.free(ccsr)
         // The second ClientHello as PEER_HRR says: "ok" with the x25519
-        // share; "noshare" the first again; "sid" another session id;
+        // share; "kem" with the SecP384r1MLKEM1024 one; "noshare" the first
+        // again; "sid" another session id;
         // "suite" another cipher suite first; "ccs2" two change_cipher_spec
         // records before it.
         ch2 = null
@@ -268,7 +383,13 @@ main() {
             bytes.copy_from_bytes(ch2, 0, ch, 0, bytes.length(ch))
         } else {
             pch2 = tls13_hs.PskCh { buf: null, buf_len: 0, binder_off: 0, truncated_len: 0 }
-            tls13_hs.client_hello_retry(bytes.view(ch)[0..bytes.length(ch)], tls13_hs.GROUP_X25519, bytes.view(pub)[0..32], bytes.view(empty)[0..0], &pch2)
+            if hrr_mode == "kem" {
+                ksh2 = kem_share(&kem)
+                tls13_hs.client_hello_retry(bytes.view(ch)[0..bytes.length(ch)], kem.group, bytes.view(ksh2)[0..bytes.length(ksh2)], bytes.view(empty)[0..0], &pch2)
+                bytes.free(ksh2)
+            } else {
+                tls13_hs.client_hello_retry(bytes.view(ch)[0..bytes.length(ch)], tls13_hs.GROUP_X25519, bytes.view(pub)[0..32], bytes.view(empty)[0..0], &pch2)
+            }
             ch2 = pch2.buf
         }
         if hrr_mode == "sid" { bytes.set(ch2, 39, (bytes.get(ch2, 39) ^ 1) & 0xFF) }
@@ -284,7 +405,7 @@ main() {
         send_plain(sock, 22, ch2, 0, bytes.length(ch2))
         tls13_client.transcript_add(tr, bytes.view(ch2)[0..bytes.length(ch2)])
         bytes.free(ch2)
-        if hrr_mode != "ok" {
+        if hrr_mode != "ok" && hrr_mode != "kem" {
             println("HRR ${answer(&r, null, null)}")
             tcp.close(sock)
             exit(0)
@@ -307,6 +428,10 @@ main() {
     serr = tls13_hs.parse_server_hello(bytes.view(sh)[0..shl], &shp)
     want_ks = 32
     if p256_priv != null { want_ks = 65 }
+    if kem.group != 0 {
+        print("GROUP ${shp.group} ")
+        if shp.group == kem.group { want_ks = shp.key_share_len }
+    }
     if serr != "" || shp.key_share_len != want_ks {
         println("FAIL: ServerHello: ${serr}")
         exit(1)
@@ -315,7 +440,16 @@ main() {
     bytes.free(sh)
     aead, klen, algo, hl = suite_params(shp.cipher_suite)
     shared = null
-    if p256_priv != null {
+    shared_len = 32
+    if kem.group != 0 && shp.group == kem.group {
+        ksh3, ksl3 = kem_shared(&kem, shp.key_share, shp.key_share_len)
+        if ksh3 == null {
+            println("FAIL: the server's ${shp.group} share is ${shp.key_share_len} bytes")
+            exit(1)
+        }
+        shared = ksh3
+        shared_len = ksl3
+    } else if p256_priv != null {
         sx = bytes.new(32)
         sy = bytes.new(32)
         bytes.copy_from_bytes(sx, 0, shp.key_share, 1, 32)
@@ -329,10 +463,12 @@ main() {
     }
     bytes.wipe_free(priv)
     bytes.wipe_free(p256_priv)
+    if kem.p384_priv != null { bytes.wipe_free(kem.p384_priv) }
+    if kem.dk != null { bytes.wipe_free(kem.dk) }
     bytes.free(shp.key_share)
     th = tls13_client.transcript_hash_algo(tr, algo)
     early = tls13_ks.early_secret(algo)
-    hsec = tls13_ks.handshake_secret(algo, early, bytes.view(shared)[0..32])
+    hsec = tls13_ks.handshake_secret(algo, early, bytes.view(shared)[0..shared_len])
     tls13_ks.free_secret(early)
     bytes.wipe_free(shared)
     c_hs = tls13_ks.traffic_secret(algo, hsec, "c hs traffic", bytes.view(th)[0..hl])

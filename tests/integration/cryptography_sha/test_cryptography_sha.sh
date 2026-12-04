@@ -1,5 +1,5 @@
 #!/bin/sh
-# Regression: std.cryptography.sha1 / sha256 across known vectors + NUL-
+# Regression: std.cryptography's sha256, sha384, sha512 across known vectors + NUL-
 # embedded AetherString payloads. See probe.ae for the matrix.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

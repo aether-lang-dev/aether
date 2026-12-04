@@ -108,7 +108,7 @@ from_source() { (cd "$T/work" && env -u AETHER_HOME AETHER_NO_AEA=1 "$PFX/bin/ae
 
 cat > "$T/work/app.ae" <<'AE'
 import std.string
-import std.cryptography.md2
+import std.cryptography.sm3
 import std.cryptography.sha3
 import std.cryptography.blake2
 import std.cryptography.pbkdf2
@@ -116,7 +116,7 @@ import std.jsonpath
 import std.aeafixture
 
 main() {
-    println(md2.md2_hex(string.bytes("abc")))
+    println(sm3.sm3_hex(string.bytes("abc")))
     println(aeafixture.value())
 }
 AE
@@ -130,7 +130,7 @@ from_source app.ae "$T/src.c" 2>"$T/src_trace.txt" || {
 }
 if same "$T/aea.c" "$T/src.c"; then ok "generated C is identical with and without artifacts"
 else bad "generated C differs between artifact and source builds"; fi
-for m in cryptography/md2 cryptography/sha3 cryptography/blake2 cryptography/pbkdf2 jsonpath jsonpath/parser aeafixture bytes; do
+for m in cryptography/sm3 cryptography/sha3 cryptography/blake2 cryptography/pbkdf2 jsonpath jsonpath/parser aeafixture bytes; do
     if grep -q "aea: using .*/lib/aether/modules/std/$m.aea" "$T/trace.txt"; then :
     else bad "std/$m was not loaded from its artifact"; cat "$T/trace.txt"; fi
 done
@@ -139,7 +139,7 @@ else bad "an artifact was refused on a clean install"; cat "$T/trace.txt"; fi
 
 # 2. The build cache must see the artifact as an input.
 aec --emit-deps="$T/deps.txt" app.ae "$T/deps.c" 2>/dev/null
-if grep -q "^read .*/lib/aether/modules/std/cryptography/md2.aea$" "$T/deps.txt"; then
+if grep -q "^read .*/lib/aether/modules/std/cryptography/sm3.aea$" "$T/deps.txt"; then
     ok "--emit-deps records the artifact that was read"
 else bad "--emit-deps does not list the artifact"; fi
 
@@ -153,10 +153,10 @@ else bad "build symbol mismatch not handled"; cat "$T/def_trace.txt"; fi
 
 # 4. Diagnostics name the installed source, the same either way.
 cat > "$T/work/bad.ae" <<'AE'
-import std.cryptography.md2
+import std.cryptography.sm3
 
 main() {
-    x = md2.transform(0, 0)
+    x = sm3.transform(0, 0)
 }
 AE
 aec bad.ae "$T/bad1.c" >"$T/diag_aea.txt" 2>&1
@@ -180,9 +180,9 @@ if grep -q "share/aether/std/aeabroken/module.ae" "$T/mdiag_aea.txt" &&
 else bad "module-internal diagnostics differ"; show_both "$T/mdiag_aea.txt" "$T/mdiag_src.txt"; fi
 
 # 5. An edited installed source retires its artifact.
-printf '\n// local patch\n' >> "$SHARE/std/cryptography/md2/module.ae"
+printf '\n// local patch\n' >> "$SHARE/std/cryptography/sm3/module.ae"
 aec_trace app.ae "$T/edit.c" 2>"$T/edit_trace.txt"
-if grep -q "not using .*/md2.aea: source changed since the artifact was built" "$T/edit_trace.txt" &&
+if grep -q "not using .*/sm3.aea: source changed since the artifact was built" "$T/edit_trace.txt" &&
    grep -q "aea: using .*/sha3.aea" "$T/edit_trace.txt"; then
     ok "an edited source is parsed; its neighbours still use artifacts"
 else bad "edited source not detected"; cat "$T/edit_trace.txt"; fi
@@ -210,7 +210,7 @@ exports (twice)
 twice(x: int) -> int { return x * 2 }
 AE
 cat > "$T/dev/local.ae" <<'AE'
-import std.cryptography.md2
+import std.cryptography.sm3
 import util
 
 main() {

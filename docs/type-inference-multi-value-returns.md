@@ -176,7 +176,7 @@ local's type during return-type inference.
 **Symptom.** A function returning its own parameters, `return lo, hi`, was
 emitted as `_tuple_int_int` through the fallback, with `unresolved type in
 codegen, defaulting to int` reported at the function, at its `return`, and at
-every destructuring caller. `std.cryptography.des3`'s `des_func` has this
+every destructuring caller. `std.cryptography.des3`'s `des_func` (since moved to aether-extra-cryptography) had this
 shape, so every program importing it printed 16 warnings pointing into the
 standard library. The fallback is not harmless: a `string` or `long`
 parameter in that slot was typed `int`.
@@ -216,7 +216,7 @@ of the five pieces above is misbehaving.
 |---|---|
 | `tests/integration/tuple_destructure_cross_module/` | Bug 1: two modules with same-named locals don't collide. |
 | `tests/integration/multi_return_destructure_chain/` | Bugs 2-4 in combination: empty-string literal in tuple slot, nested return in if-body, destructured local across the boundary. |
-| `tests/integration/tuple_return_params/` | Bug 5: parameters of three types in later tuple slots, directly and through an import, plus a `std.cryptography.des3` program, all with no int fallback. |
+| `tests/integration/tuple_return_params/` | Bug 5: parameters of three types in later tuple slots, directly and through an import, all with no int fallback. |
 
 Run individually:
 

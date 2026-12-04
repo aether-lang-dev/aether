@@ -11,8 +11,10 @@
 // Subset encoded/negotiated:
 //   - legacy_version 0x0303, real version via supported_versions = 0x0304
 //   - cipher suites: ChaCha20-Poly1305, AES-128-GCM, AES-256-GCM-SHA384
-//   - supported_groups: x25519 (0x001d), secp256r1 (0x0017)
-//   - key_share: x25519 and/or secp256r1 KeyShareEntry(s); SNI + ALPN http/1.1
+//   - supported_groups: X25519MLKEM768 (0x11ec), x25519 (0x001d), secp256r1
+//     (0x0017), and named without a share for a HelloRetryRequest to ask for:
+//     secp384r1 (0x0018), SecP384r1MLKEM1024 (0x11ed), MLKEM1024 (0x0202)
+//   - key_share: a KeyShareEntry for each shared group; SNI + ALPN http/1.1
 //   - signature_algorithms: ecdsa_secp256r1_sha256 (0x0403),
 //     ecdsa_secp384r1_sha384 (0x0503), ecdsa_secp521r1_sha512 (0x0603),
 //     rsa_pss_rsae_sha256 (0x0804), ed25519 (0x0807)
@@ -47,6 +49,7 @@ exports(
     OFFER_SNI, OFFER_ALPN, OFFER_STATUS, OFFER_PSK, OFFER_EARLY,
     TLS_CHACHA20_POLY1305_SHA256, TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384,
     GROUP_X25519, GROUP_SECP256R1, GROUP_SECP384R1, GROUP_X25519MLKEM768,
+    GROUP_SECP384R1MLKEM1024, GROUP_MLKEM1024, KX_ANY, KX_PQ, KX_PQ1024, kx_allows,
     SIGBIT_ECDSA_P256, SIGBIT_ECDSA_P384, SIGBIT_ECDSA_P521, SIGBIT_RSA_PSS_SHA256, SIGBIT_ED25519,
     SIGBIT_RSA_PSS_SHA384, SIGBIT_RSA_PSS_SHA512,
     HS_ENCRYPTED_EXTENSIONS, HS_CERTIFICATE, HS_CERTIFICATE_VERIFY, HS_FINISHED,
@@ -54,7 +57,8 @@ exports(
     encrypted_extensions, certificate_msg, certificate_verify_msg, finished_msg,
     key_update_msg, key_update_request,
     NstParsed, parse_new_session_ticket,
-    hello_retry_request, client_hello_retry, GROUPBIT_X25519MLKEM768, GROUPBIT_X25519, GROUPBIT_SECP256R1
+    hello_retry_request, client_hello_retry, GROUPBIT_X25519MLKEM768, GROUPBIT_X25519, GROUPBIT_SECP256R1,
+    GROUPBIT_SECP384R1, GROUPBIT_SECP384R1MLKEM1024, GROUPBIT_MLKEM1024
 )
 
 // Cipher suites (RFC 8446 appendix B.4).
@@ -72,6 +76,33 @@ const GROUP_SECP384R1 = 0x0018
 // the group Chrome/Cloudflare default to). Client share = ML-KEM ek(1184) ||
 // X25519 pub(32); server share = ML-KEM ct(1088) || X25519 pub(32).
 const GROUP_X25519MLKEM768 = 0x11EC
+// The ML-KEM-1024 groups CNSA 2.0 asks for (NSA PP-26-4956). The hybrid
+// (draft-ietf-tls-ecdhe-mlkem): client share = secp384r1 point(97) ||
+// ML-KEM-1024 ek(1568); server share = point(97) || ct(1568); secret =
+// ECDH(48) || ML-KEM(32). The ECDH part comes FIRST here, the reverse of
+// X25519MLKEM768. Pure ML-KEM-1024 (draft-ietf-tls-mlkem): client share =
+// ek(1568), server share = ct(1568), secret = the 32-byte ML-KEM one.
+const GROUP_SECP384R1MLKEM1024 = 0x11ED
+const GROUP_MLKEM1024 = 0x0202
+
+// Key exchange policies (tls13_client.set_key_exchange_policy,
+// tls13_server.set_key_exchange_policy). KX_ANY takes every group above.
+// KX_PQ takes only a group with ML-KEM in it (X25519MLKEM768,
+// SecP384r1MLKEM1024, MLKEM1024): no session is classical alone, whatever
+// becomes of 256-bit elliptic curves. KX_PQ1024 takes only the ML-KEM-1024
+// groups CNSA 2.0 names (SecP384r1MLKEM1024, MLKEM1024).
+const KX_ANY = 0
+const KX_PQ = 1
+const KX_PQ1024 = 2
+
+// 1 when `policy` lets a key exchange use group `g`.
+kx_allows(policy: int, g: int) -> int {
+    if g == GROUP_SECP384R1MLKEM1024 || g == GROUP_MLKEM1024 { return 1 }
+    if policy == KX_PQ1024 { return 0 }
+    if g == GROUP_X25519MLKEM768 { return 1 }
+    if policy == KX_PQ { return 0 }
+    return 1
+}
 
 // Signature schemes (RFC 8446 §4.2.3).
 const SIG_ECDSA_P256_SHA256 = 0x0403
@@ -231,10 +262,11 @@ client_hello_full(random: ptr, session_id: byte[], group: int, pubkey: byte[], g
     return client_hello_offer(random, session_id, group, pubkey, group2, pubkey2, group3, pubkey3, host, 0)
 }
 
-// client_hello_full, and `named_only` (0 for none) listed last in
-// supported_groups with no key share: a group the client takes when a
-// HelloRetryRequest asks for it (RFC 8446 4.1.4, #3369).
-client_hello_offer(random: ptr, session_id: byte[], group: int, pubkey: byte[], group2: int, pubkey2: byte[], group3: int, pubkey3: byte[], host: string, named_only: int) -> ptr {
+// client_hello_full, and `named_only`, `named_only2` and `named_only3` (0
+// for none) listed last in supported_groups, in that order, with no key
+// share: groups the client takes when a HelloRetryRequest asks for one
+// (RFC 8446 4.1.4, #3369).
+client_hello_offer(random: ptr, session_id: byte[], group: int, pubkey: byte[], group2: int, pubkey2: byte[], group3: int, pubkey3: byte[], host: string, named_only: int, named_only2: int = 0, named_only3: int = 0) -> ptr {
     if session_id.len < 0 { panic("tls13_hs.client_hello_offer: the `session_id` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
     int sid_len = session_id.len
     pubkey_len = 0
@@ -252,9 +284,10 @@ client_hello_offer(random: ptr, session_id: byte[], group: int, pubkey: byte[], 
         if pubkey3.len < 0 { panic("tls13_hs.client_hello_offer: the `pubkey3` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
         pubkey3_len = pubkey3.len
     }
-    // Generous fixed buffer for up to 3 key shares + extensions.
-    buf = bytes.new(2048)
-    bytes.set(buf, 2047, 0) // force full zero-fill
+    // Room for up to 3 key shares + extensions: a SecP384r1MLKEM1024 share
+    // alone is 1665 bytes (the buffer grows past it if it must).
+    buf = bytes.new(4096)
+    bytes.set(buf, 4095, 0) // force full zero-fill
 
     // Reserve the 4-byte handshake header; fill length at the end.
     body = 4
@@ -310,6 +343,8 @@ client_hello_offer(random: ptr, session_id: byte[], group: int, pubkey: byte[], 
     if group2 != 0 { num_groups = num_groups + 1 }
     if group3 != 0 { num_groups = num_groups + 1 }
     if named_only != 0 { num_groups = num_groups + 1 }
+    if named_only2 != 0 { num_groups = num_groups + 1 }
+    if named_only3 != 0 { num_groups = num_groups + 1 }
 
     sg_body = 2 + num_groups * 2
     off = put16(buf, off, 10)
@@ -319,6 +354,8 @@ client_hello_offer(random: ptr, session_id: byte[], group: int, pubkey: byte[], 
     if group2 != 0 { off = put16(buf, off, group2) }
     if group3 != 0 { off = put16(buf, off, group3) }
     if named_only != 0 { off = put16(buf, off, named_only) }
+    if named_only2 != 0 { off = put16(buf, off, named_only2) }
+    if named_only3 != 0 { off = put16(buf, off, named_only3) }
 
     // signature_algorithms (13): every scheme the client verifies.
     off = put_sig_algs(buf, off)
@@ -724,6 +761,9 @@ struct ChParsed {
 const GROUPBIT_X25519MLKEM768 = 1
 const GROUPBIT_X25519 = 2
 const GROUPBIT_SECP256R1 = 4
+const GROUPBIT_SECP384R1 = 8
+const GROUPBIT_SECP384R1MLKEM1024 = 16
+const GROUPBIT_MLKEM1024 = 32
 
 // Free the buffers a ChParsed owns. Idempotent.
 free_ch(c: *ChParsed) {
@@ -900,11 +940,17 @@ parse_client_hello(msg: byte[], out: *ChParsed) -> string {
         // No share the server can use. A group supported_groups names that
         // it takes is asked for with a HelloRetryRequest (RFC 8446 4.2.8,
         // #3325): out.retry_group says which, the server's preference
-        // first. Without one, nothing can be agreed.
-        if (out.groups & GROUPBIT_X25519MLKEM768) != 0 {
+        // first (share_rank's order). Without one, nothing can be agreed.
+        if (out.groups & GROUPBIT_SECP384R1MLKEM1024) != 0 {
+            out.retry_group = GROUP_SECP384R1MLKEM1024
+        } else if (out.groups & GROUPBIT_MLKEM1024) != 0 {
+            out.retry_group = GROUP_MLKEM1024
+        } else if (out.groups & GROUPBIT_X25519MLKEM768) != 0 {
             out.retry_group = GROUP_X25519MLKEM768
         } else if (out.groups & GROUPBIT_X25519) != 0 {
             out.retry_group = GROUP_X25519
+        } else if (out.groups & GROUPBIT_SECP384R1) != 0 {
+            out.retry_group = GROUP_SECP384R1
         } else if (out.groups & GROUPBIT_SECP256R1) != 0 {
             out.retry_group = GROUP_SECP256R1
         } else {
@@ -914,6 +960,19 @@ parse_client_hello(msg: byte[], out: *ChParsed) -> string {
     }
     out.alert = 0
     return ""
+}
+
+// How much a server wants a key share of group `g`, 0 for a group it does
+// not take: the ML-KEM-1024 groups CNSA 2.0 names first, the hybrid before
+// the pure one, then X25519MLKEM768, X25519, secp384r1 and secp256r1.
+fn share_rank(g: int) -> int {
+    if g == GROUP_SECP384R1MLKEM1024 { return 6 }
+    if g == GROUP_MLKEM1024 { return 5 }
+    if g == GROUP_X25519MLKEM768 { return 4 }
+    if g == GROUP_X25519 { return 3 }
+    if g == GROUP_SECP384R1 { return 2 }
+    if g == GROUP_SECP256R1 { return 1 }
+    return 0
 }
 
 // 1 when the 2-byte list `l` holds `v`.
@@ -963,6 +1022,9 @@ fn ch_extension(msg: byte[], t: int, d: int, n: int, out: *ChParsed, share_group
             if sg == GROUP_X25519MLKEM768 { out.groups = out.groups | GROUPBIT_X25519MLKEM768 }
             if sg == GROUP_X25519 { out.groups = out.groups | GROUPBIT_X25519 }
             if sg == GROUP_SECP256R1 { out.groups = out.groups | GROUPBIT_SECP256R1 }
+            if sg == GROUP_SECP384R1 { out.groups = out.groups | GROUPBIT_SECP384R1 }
+            if sg == GROUP_SECP384R1MLKEM1024 { out.groups = out.groups | GROUPBIT_SECP384R1MLKEM1024 }
+            if sg == GROUP_MLKEM1024 { out.groups = out.groups | GROUPBIT_MLKEM1024 }
             q = q + 2
         }
         return ""
@@ -1006,8 +1068,9 @@ fn ch_extension(msg: byte[], t: int, d: int, n: int, out: *ChParsed, share_group
     if t == 0x0033 {
         // key_share: client_shares<0..2^16-1> of { group, key_exchange<1..2^16-1> },
         // filling the extension, each group once (4.2.8). The share of the
-        // group the server prefers, X25519MLKEM768, X25519, secp256r1, is
-        // taken; one of those of the wrong size is illegal_parameter.
+        // group the server prefers is taken (share_rank: SecP384r1MLKEM1024,
+        // MLKEM1024, X25519MLKEM768, X25519, secp384r1, secp256r1); one of
+        // those of the wrong size is illegal_parameter.
         if n < 2 || get16(msg, d) + 2 != n { return "client hello: malformed key_share" }
         q = d + 2
         best = 0
@@ -1022,21 +1085,33 @@ fn ch_extension(msg: byte[], t: int, d: int, n: int, out: *ChParsed, share_group
                 return "client hello: two key shares for group ${g}"
             }
             list16_add(share_groups, g)
-            rank = 0
-            if g == GROUP_X25519MLKEM768 {
-                rank = 3
+            rank = share_rank(g)
+            if g == GROUP_SECP384R1MLKEM1024 {
+                if klen != 1665 || get8(msg, kstart) != 4 {
+                    out.alert = ALERT_ILLEGAL_PARAMETER
+                    return "client hello: invalid SecP384r1MLKEM1024 key share length"
+                }
+            } else if g == GROUP_MLKEM1024 {
+                if klen != 1568 {
+                    out.alert = ALERT_ILLEGAL_PARAMETER
+                    return "client hello: invalid MLKEM1024 key share length"
+                }
+            } else if g == GROUP_SECP384R1 {
+                if klen != 97 || get8(msg, kstart) != 4 {
+                    out.alert = ALERT_ILLEGAL_PARAMETER
+                    return "client hello: a secp384r1 key share that is not an uncompressed point"
+                }
+            } else if g == GROUP_X25519MLKEM768 {
                 if klen != 1216 {
                     out.alert = ALERT_ILLEGAL_PARAMETER
                     return "client hello: invalid X25519MLKEM768 key share length"
                 }
             } else if g == GROUP_X25519 {
-                rank = 2
                 if klen != 32 {
                     out.alert = ALERT_ILLEGAL_PARAMETER
                     return "client hello: an X25519 key share that is not 32 bytes"
                 }
             } else if g == GROUP_SECP256R1 {
-                rank = 1
                 if klen != 65 || get8(msg, kstart) != 4 {
                     out.alert = ALERT_ILLEGAL_PARAMETER
                     return "client hello: a secp256r1 key share that is not an uncompressed point"

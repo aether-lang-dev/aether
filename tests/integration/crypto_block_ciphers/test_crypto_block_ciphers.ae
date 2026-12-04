@@ -1,7 +1,7 @@
-// Validate std.cryptography.sm4 (GB/T 32907) and des3 (3DES/TDEA)
-// single-block KATs plus encrypt->decrypt and CBC round-trips.
+// Validate std.cryptography.sm4 (GB/T 32907): a single-block KAT plus
+// encrypt->decrypt and CBC round-trips. (3DES moved to
+// aether-extra-cryptography.)
 import std.cryptography.sm4
-import std.cryptography.des3
 import std.bytes
 import std.string
 import std.io
@@ -24,18 +24,6 @@ main() {
     spt2 = sm4.process_block(sd, sct)
     if bh(spt2) == "0123456789abcdeffedcba9876543210" { println("ok   sm4 decrypt roundtrip") } else { println("FAIL sm4 decrypt"); fails = fails + 1 }
 
-    // --- 3DES (TDEA) 3-key KAT (BC DesEdeTest) ---
-    dk = hb("0123456789abcdef0123456789abcdef0123456789abcdef")
-    dpt = hb("4e6f77206973207468652074696d6520666f7220616c6c20")
-    de = des3.new_encryptor(bytes.view(dk)[0..24])
-    // single block (8 bytes)
-    b0 = bytes.new(8); i = 0; while i < 8 { bytes.set(b0, i, bytes.get(dpt, i)); i = i + 1 }
-    dct0 = des3.process_block(de, b0)
-    fails = fails + ck("des3 ecb block0", bh(dct0), "3fa40e8a984d4815")
-    dd = des3.new_decryptor(bytes.view(dk)[0..24])
-    rt = des3.process_block(dd, dct0)
-    if bh(rt) == bh(b0) { println("ok   des3 decrypt roundtrip") } else { println("FAIL des3 decrypt"); fails = fails + 1 }
-
     // --- CBC round-trip (SM4) ---
     iv = hb("00112233445566778899aabbccddeeff")
     msg = hb("0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210")
@@ -47,9 +35,7 @@ main() {
 
     // The contexts and every block above are this program's to free.
     sm4.free(se); sm4.free(sd); sm4.free(se2); sm4.free(sd2)
-    des3.free(de); des3.free(dd)
     bytes.free(sk); bytes.free(spt); bytes.free(sct); bytes.free(spt2)
-    bytes.free(dk); bytes.free(dpt); bytes.free(b0); bytes.free(dct0); bytes.free(rt)
     bytes.free(iv); bytes.free(msg); bytes.free(enc); bytes.free(dec)
 
     if fails == 0 { println("ALL PASS"); return }

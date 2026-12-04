@@ -96,10 +96,10 @@ TEST_CATEGORY(aea_hash_is_fnv1a_64, TEST_CATEGORY_COMPILER) {
 
 TEST_CATEGORY(aea_path_for_module_facade, TEST_CATEGORY_COMPILER) {
     char* rel = NULL;
-    char* p = aea_artifact_path_for("/opt/ae/share/aether/std/cryptography/md2/module.ae", &rel);
+    char* p = aea_artifact_path_for("/opt/ae/share/aether/std/cryptography/sm3/module.ae", &rel);
     ASSERT_NOT_NULL(p);
-    ASSERT_STREQ("/opt/ae/lib/aether/modules/std/cryptography/md2.aea", p);
-    ASSERT_STREQ("std/cryptography/md2/module.ae", rel);
+    ASSERT_STREQ("/opt/ae/lib/aether/modules/std/cryptography/sm3.aea", p);
+    ASSERT_STREQ("std/cryptography/sm3/module.ae", rel);
     free(p); free(rel);
 }
 
@@ -130,7 +130,7 @@ TEST_CATEGORY(aea_path_uses_innermost_install_root, TEST_CATEGORY_COMPILER) {
 
 TEST_CATEGORY(aea_path_none_outside_an_install, TEST_CATEGORY_COMPILER) {
     char* rel = (char*)"untouched";
-    ASSERT_NULL(aea_artifact_path_for("std/cryptography/md2/module.ae", &rel));
+    ASSERT_NULL(aea_artifact_path_for("std/cryptography/sm3/module.ae", &rel));
     ASSERT_NULL(rel);
     ASSERT_NULL(aea_artifact_path_for("/home/me/project/lib/util/module.ae", NULL));
     ASSERT_NULL(aea_artifact_path_for("/opt/ae/share/aether/std/x/module.c", NULL));
@@ -140,9 +140,9 @@ TEST_CATEGORY(aea_path_none_outside_an_install, TEST_CATEGORY_COMPILER) {
 }
 
 TEST_CATEGORY(aea_module_names_follow_the_import_path, TEST_CATEGORY_COMPILER) {
-    char* a = aea_module_name_for("std/cryptography/md2/module.ae");
+    char* a = aea_module_name_for("std/cryptography/sm3/module.ae");
     char* b = aea_module_name_for("std/jsonpath/parser.ae");
-    ASSERT_STREQ("std.cryptography.md2", a);
+    ASSERT_STREQ("std.cryptography.sm3", a);
     ASSERT_STREQ("std.jsonpath.parser", b);
     free(a); free(b);
 }

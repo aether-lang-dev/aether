@@ -1,0 +1,82 @@
+// std.cryptography's binary digests and HMAC (#631, #637), and the legacy
+// hashes it no longer computes. MD4, MD5 and SHA-1 moved to the
+// aether-extra-cryptography package after the NSA's post-quantum advisory
+// (PP-26-4956): by name they are refused, saying where they went, and not
+// quietly computed through OpenSSL.
+//
+// Test vectors:
+//   - SHA-256 of "abc" = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+//   - HMAC-SHA-256(key="key", msg="The quick brown fox jumps over the lazy dog") =
+//       f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8
+//     (canonical test vector reproduced in every HMAC-SHA-256 implementation)
+
+import std.cryptography
+import std.string
+
+main() {
+    print("=== std.cryptography HMAC + bytes, legacy hashes refused ===\n\n")
+
+    // SHA-256 binary digest of "abc" (32 bytes)
+    sha256b, len2, e4 = cryptography.sha256_bytes(string.bytes("abc"))
+    if e4 != "" || len2 != 32 {
+        print("FAIL: sha256_bytes len=${len2}\n")
+        exit(1)
+    }
+    print("PASS: sha256_bytes(\"abc\") -> 32 bytes\n")
+
+    // HMAC-SHA-256 hex — canonical test vector.
+    msg = "The quick brown fox jumps over the lazy dog"
+    msg_len = string.length(msg)
+    hmac, e5 = cryptography.hmac_sha256_hex(string.bytes("key"), string.bytes(msg)[0..msg_len])
+    if e5 != "" {
+        print("FAIL: hmac err=${e5}\n")
+        exit(1)
+    }
+    expected = "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
+    if string.equals(hmac, expected) != 1 {
+        print("FAIL: hmac=${hmac}\n")
+        print("      expect=${expected}\n")
+        exit(1)
+    }
+    print("PASS: hmac_sha256_hex(\"key\", fox)\n")
+
+    // HMAC-SHA-256 bytes returns 32 raw bytes.
+    hmacb, hlen, e6 = cryptography.hmac_sha256_bytes(string.bytes("key"), string.bytes(msg)[0..msg_len])
+    if e6 != "" || hlen != 32 {
+        print("FAIL: hmac_bytes hlen=${hlen}\n")
+        exit(1)
+    }
+    print("PASS: hmac_sha256_bytes -> 32 bytes\n")
+
+    // The legacy hashes, by name, in any case: refused, naming the package.
+    h1, l1 = cryptography.hash_hex("md5", string.bytes("abc"))
+    if h1 != "" || string.contains(l1, "aether-extra-cryptography") != 1 {
+        print("FAIL: hash_hex(\"md5\") gave [${h1}] [${l1}]\n")
+        exit(1)
+    }
+    print("PASS: hash_hex(\"md5\") refused\n")
+    h2, n2, l2 = cryptography.hash_bytes("SHA1", string.bytes("abc"))
+    if n2 != 0 || string.contains(l2, "aether-extra-cryptography") != 1 {
+        print("FAIL: hash_bytes(\"SHA1\") gave ${n2} bytes [${l2}]\n")
+        exit(1)
+    }
+    print("PASS: hash_bytes(\"SHA1\") refused\n")
+    if cryptography.hash_supported("sha1") != 0 || cryptography.hash_supported("md4") != 0 ||
+    cryptography.hash_supported("ripemd160") != 0 {
+        print("FAIL: hash_supported says yes to a legacy hash\n")
+        exit(1)
+    }
+    if cryptography.hash_supported("sha256") != 1 {
+        print("FAIL: hash_supported(\"sha256\") is not 1\n")
+        exit(1)
+    }
+    print("PASS: hash_supported: legacy 0, sha256 1\n")
+    ctx, l3 = cryptography.digest_new("md4")
+    if ctx != null || string.contains(l3, "aether-extra-cryptography") != 1 {
+        print("FAIL: digest_new(\"md4\") was not refused [${l3}]\n")
+        exit(1)
+    }
+    print("PASS: digest_new(\"md4\") refused\n")
+
+    print("\nAll PASS\n")
+}

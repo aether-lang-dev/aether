@@ -39,7 +39,7 @@ AE
 cat > "$tmp/prog.ae" <<'AE'
 import std.json
 import std.string
-import std.cryptography.md5
+import std.cryptography.sm3
 import std.cryptography.sha3
 import tally
 
@@ -47,7 +47,7 @@ main() {
     v, _ = json.parse("[1,2]")
     println("${json.json_array_size(v)} ${string.string_length("abc")}")
     json.json_free(v)
-    h = md5.md5_hex(string.bytes("a"))
+    h = sm3.sm3_hex(string.bytes("a"))
     d = sha3.sha3_256_hex(string.bytes("a"))
     println("${h} ${string.length(d)} ${tally.twice()} ${tally.tally_count()}")
 }
@@ -64,7 +64,7 @@ for want in \
     "warning[W1006]: \`json.json_array_size\` names its module twice: \`json.array_size\` is the same function" \
     "warning[W1006]: \`string.string_length\` names its module twice: \`string.length\` is the same function" \
     "warning[W1006]: \`json.json_free\` names its module twice: \`json.free\` is the same function" \
-    "warning[W1006]: \`md5.md5_hex\` names its module twice: \`md5.hex\` is the same function" \
+    "warning[W1006]: \`sm3.sm3_hex\` names its module twice: \`sm3.hex\` is the same function" \
     "warning[W1006]: \`tally.tally_count\` names its module twice: \`tally.count\` is the same function" \
     "run \`ae fmt --short-names prog.ae\`" \
     "OK: 5 warning(s)"; do

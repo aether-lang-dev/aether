@@ -4,7 +4,6 @@
 #endif
 #include "../string/aether_string.h"
 #include "../../runtime/aether_resource_caps.h"
-#include "../../runtime/utils/aether_once.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,10 +69,6 @@ static char* sha_hex(const EVP_MD* md, const char* data, int length) {
     return hex_encode(digest, (size_t)digest_len);
 }
 
-char* cryptography_sha1_hex_raw(const char* data, int length) {
-    return sha_hex(EVP_sha1(), data, length);
-}
-
 char* cryptography_sha256_hex_raw(const char* data, int length) {
     return sha_hex(EVP_sha256(), data, length);
 }
@@ -82,8 +77,9 @@ char* cryptography_sha256_hex_raw(const char* data, int length) {
  * unrecognized names; we let that NULL propagate through sha_hex's
  * NULL check. The set of names libcrypto recognizes is broader than
  * what this stdlib documents — sha384, sha512, sha3-256, etc. all
- * work — but the wrapper layer's docs only commit to sha1 + sha256
- * as supported names. Future stdlib additions (per-algo hex helpers)
+ * work — but the wrapper layer's docs only commit to the SHA-2 names.
+ * The legacy ones (md4, md5, sha1, ...) are refused before here, by the
+ * Aether wrapper's legacy_algorithm(). Future stdlib additions (per-algo hex helpers)
  * land here too. */
 char* cryptography_hash_hex_raw(const char* algo, const char* data, int length) {
     if (!algo) return NULL;
@@ -95,61 +91,6 @@ char* cryptography_hash_hex_raw(const char* algo, const char* data, int length) 
 int cryptography_hash_supported_raw(const char* algo) {
     if (!algo) return 0;
     return EVP_get_digestbyname(algo) != NULL ? 1 : 0;
-}
-
-/* MD4 (#637) and MD5 (#631). EVP_md4() / EVP_md5() bind the algorithm
- * directly — on OpenSSL 3 MD4 lives in the legacy provider, which
- * EVP_get_digestbyname("md4") doesn't consult, but EVP_md4() does.
- *
- * OpenSSL 3 quirk: EVP_md4() returns a non-NULL handle even when the
- * legacy provider isn't loaded, but EVP_DigestInit_ex then fails with
- * "unsupported algorithm" because no actual implementation is wired
- * up. We load the legacy provider on first MD4 use; the default
- * provider stays loaded too so SHA-1/256/MD5 keep working. Loading
- * is one-shot via an atomic flag — the load itself is internally
- * idempotent, but pthread_once-style gating avoids repeated calls
- * during a busy hash loop.
- *
- * Returns NULL when MD4 is genuinely unavailable (OpenSSL built
- * without the legacy provider at all — e.g. some hardened-build
- * options on RHEL/FIPS systems). */
-#if defined(AETHER_HAS_OPENSSL) && OPENSSL_VERSION_NUMBER >= 0x30000000L
-/* aether_once (#3680): a plain flag, set before the providers were loaded,
- * let a second thread hashing MD4 at the same time go on before the legacy
- * provider was there, and the two loads raced. */
-static aether_once_t md4_provider_once = AETHER_ONCE_INIT;
-/* The providers this module loads stay loaded for the program's life; the
- * module holds them, so they are reachable until exit. */
-static OSSL_PROVIDER* default_provider = NULL;
-static OSSL_PROVIDER* legacy_provider = NULL;
-static void ensure_legacy_provider(void) {
-    if (!aether_once_begin(&md4_provider_once)) return;
-    /* CRITICAL: loading just "legacy" implicitly unloads the default
-     * provider, which then takes MD5/SHA-1/SHA-256 with it. We must
-     * load BOTH so the modern algorithms keep working too. The
-     * default provider is loaded automatically at first crypto use
-     * elsewhere in this file, but once we explicitly touch the
-     * provider system that auto-load behavior changes — we have to
-     * be explicit. */
-    default_provider = OSSL_PROVIDER_load(NULL, "default");
-    legacy_provider = OSSL_PROVIDER_load(NULL, "legacy");
-    aether_once_done(&md4_provider_once);
-}
-#else
-static void ensure_legacy_provider(void) { /* nothing to do */ }
-#endif
-
-char* cryptography_md4_hex_raw(const char* data, int length) {
-    ensure_legacy_provider();
-    const EVP_MD* md = EVP_md4();
-    if (!md) return NULL;
-    return sha_hex(md, data, length);
-}
-
-char* cryptography_md5_hex_raw(const char* data, int length) {
-    const EVP_MD* md = EVP_md5();
-    if (!md) return NULL;
-    return sha_hex(md, data, length);
 }
 
 /* Binary (raw-bytes) digest TLS split-accessor (#637). Same shape as
@@ -221,16 +162,6 @@ static int digest_into_tls(const EVP_MD* md, const char* data, int length) {
     return 1;
 }
 
-int cryptography_md4_bytes_raw(const char* data, int length) {
-    ensure_legacy_provider();
-    return digest_into_tls(EVP_md4(), data, length);
-}
-int cryptography_md5_bytes_raw(const char* data, int length) {
-    return digest_into_tls(EVP_md5(), data, length);
-}
-int cryptography_sha1_bytes_raw(const char* data, int length) {
-    return digest_into_tls(EVP_sha1(), data, length);
-}
 int cryptography_sha256_bytes_raw(const char* data, int length) {
     return digest_into_tls(EVP_sha256(), data, length);
 }
@@ -290,7 +221,7 @@ int cryptography_hmac_sha256_bytes_raw(const char* key, int key_len,
  * A heap EVP_MD_CTX handle the caller threads through update()/final().
  * The architectural win for a blob store: hash each window AS it streams
  * to disk instead of reading the whole object back to compute its ETag.
- * S3 ETag = md5-of-the-object; multipart ETag = md5-of-md5s — both want
+ * (S3's MD5 ETag is a legacy hash, now extra.cryptography.legacy.md5's.) It wants
  * a context that survives across reads.
  *
  * The handle is the EVP_MD_CTX* itself, returned to Aether as an opaque
@@ -298,17 +229,10 @@ int cryptography_hmac_sha256_bytes_raw(const char* key, int key_len,
  * final_hex()/final_bytes() finalize AND free the context (so the common
  * path needs no explicit free); free() is the abandon-without-finalize
  * cleanup path (e.g. an aborted upload). Algorithm is chosen by name at
- * new() time — same dispatcher rules as hash_hex (md4/md5 bind directly
- * so they work on OpenSSL 3's legacy provider; everything else goes
- * through EVP_get_digestbyname). */
+ * new() time, through EVP_get_digestbyname, the same rules as hash_hex. */
 
 static const EVP_MD* resolve_md_by_name(const char* algo) {
     if (!algo) return NULL;
-    /* md4/md5 must bind directly: EVP_get_digestbyname doesn't consult
-     * the legacy provider where MD4 lives on OpenSSL 3, and we want the
-     * same provider behaviour the one-shot helpers already have. */
-    if (strcmp(algo, "md4") == 0) { ensure_legacy_provider(); return EVP_md4(); }
-    if (strcmp(algo, "md5") == 0) { return EVP_md5(); }
     return EVP_get_digestbyname(algo);
 }
 
@@ -376,9 +300,6 @@ void cryptography_digest_free_raw(void* handle) {
 
 #else /* !AETHER_HAS_OPENSSL */
 
-char* cryptography_sha1_hex_raw(const char* data, int length) {
-    (void)data; (void)length; return NULL;
-}
 char* cryptography_sha256_hex_raw(const char* data, int length) {
     (void)data; (void)length; return NULL;
 }
@@ -389,12 +310,6 @@ int cryptography_hash_supported_raw(const char* algo) {
     (void)algo; return 0;
 }
 
-char* cryptography_md4_hex_raw(const char* data, int length) {
-    (void)data; (void)length; return NULL;
-}
-char* cryptography_md5_hex_raw(const char* data, int length) {
-    (void)data; (void)length; return NULL;
-}
 char* cryptography_hmac_sha256_hex_raw(const char* key, int key_len,
                                       const char* msg, int msg_len) {
     (void)key; (void)key_len; (void)msg; (void)msg_len; return NULL;
@@ -402,15 +317,6 @@ char* cryptography_hmac_sha256_hex_raw(const char* key, int key_len,
 int cryptography_hmac_sha256_bytes_raw(const char* key, int key_len,
                                        const char* msg, int msg_len) {
     (void)key; (void)key_len; (void)msg; (void)msg_len; return 0;
-}
-int cryptography_md4_bytes_raw(const char* data, int length) {
-    (void)data; (void)length; return 0;
-}
-int cryptography_md5_bytes_raw(const char* data, int length) {
-    (void)data; (void)length; return 0;
-}
-int cryptography_sha1_bytes_raw(const char* data, int length) {
-    (void)data; (void)length; return 0;
 }
 int cryptography_sha256_bytes_raw(const char* data, int length) {
     (void)data; (void)length; return 0;

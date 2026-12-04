@@ -18,7 +18,11 @@
 //     internal_error instead. The key is kept shielded
 //     (std.cryptography.shield), in the clear only for each signature, and
 //     a key whose shielded form changed in memory is not used (#3376).
-//   - Key exchange: X25519MLKEM768 (post-quantum hybrid) and X25519.
+//   - Key exchange: SecP384r1MLKEM1024 and MLKEM1024 (the ML-KEM-1024 groups
+//     CNSA 2.0 asks for), X25519MLKEM768 (post-quantum hybrid), X25519,
+//     secp384r1 and secp256r1, preferred in that order among the shares a
+//     client sends, and asked for in that order by a HelloRetryRequest when
+//     it sends none the server takes.
 //   - Buffer arguments are std.bytes HANDLES, never bytes.data(b) -- see the
 //     header of tls13_client for why that distinction bites.
 
@@ -57,6 +61,7 @@ extern os_now_monotonic_ms_raw() -> long
 
 exports(
     accept, accept_due, conn_send, conn_recv, close_conn, conn_key_update,
+    set_key_exchange_policy, key_exchange_policy,
     ServerConn,
     parse_cert_chain_pem, parse_cert_chain_pem_checked, free_cert_chain, parse_ec_private_key_pem, load_private_key, free_private_key, ServerKey,
     pure_tls_server_check, pure_tls_server_accept, pure_tls_server_accept_due, pure_tls_server_set_read_budget, pure_tls_server_send, pure_tls_server_recv, pure_tls_server_pending, pure_tls_server_close
@@ -473,6 +478,93 @@ fn fresh_p256_scalar() -> ptr {
     }
 }
 
+// The key exchange policy every handshake from here on keeps
+// (tls13_hs.KX_ANY, KX_PQ or KX_PQ1024). Process-wide: set it once, before
+// the server accepts.
+var kx_policy: int = 0
+
+// Set the key exchange policy: tls13_hs.KX_ANY (every group, the default),
+// KX_PQ (only a group with ML-KEM in it) or KX_PQ1024 (only the ML-KEM-1024
+// groups of CNSA 2.0). Under a policy, a client whose shares are all of
+// other groups is asked for an allowed one it names in a HelloRetryRequest,
+// and refused with handshake_failure when it names none. "" or why not.
+set_key_exchange_policy(policy: int) -> string {
+    if policy < tls13_hs.KX_ANY || policy > tls13_hs.KX_PQ1024 { return "unknown key exchange policy ${policy}" }
+    kx_policy = policy
+    return ""
+}
+
+key_exchange_policy() -> int {
+    return kx_policy
+}
+
+fn fresh_p384_scalar() -> ptr {
+    while true {
+        k = rand_into(48)
+        if k == null { return null }
+        if p384.private_key_valid(k) == 1 { return k }
+        bytes.wipe_free(k)
+    }
+}
+
+// The server's side of secp384r1, SecP384r1MLKEM1024 and MLKEM1024
+// (tls13_hs.GROUP_SECP384R1MLKEM1024 says how the hybrid is laid out),
+// from the client's share `cs`, whose length and point form
+// parse_client_hello checked: (server share, its length, shared secret, its
+// length, "") or (null, 0, null, 0, why) for a point off the curve, an
+// ML-KEM key FIPS 203 refuses (both illegal_parameter), or no randomness.
+fn p384_mlkem_server(group: int, cs: ptr) -> (ptr, int, ptr, int, string) {
+    ec_ss = null
+    spoint = null
+    if group == tls13_hs.GROUP_SECP384R1 || group == tls13_hs.GROUP_SECP384R1MLKEM1024 {
+        pk = fresh_p384_scalar()
+        if pk == null { return null, 0, null, 0, "no randomness for a secp384r1 key" }
+        cx = bytes.new(48); bytes.set(cx, 47, 0)
+        cy = bytes.new(48); bytes.set(cy, 47, 0)
+        bytes.copy_from_bytes(cx, 0, cs, 1, 48)
+        bytes.copy_from_bytes(cy, 0, cs, 49, 48)
+        ec_ss = p384.ecdh(pk, cx, cy)
+        bytes.wipe_free(cx); bytes.wipe_free(cy)
+        if ec_ss == null {
+            wipe_free(pk)
+            return null, 0, null, 0, "secp384r1 key share refused (not on the curve)"
+        }
+        px, py = p384.scalar_mult_base(pk)
+        wipe_free(pk)
+        spoint = bytes.new(97); bytes.set(spoint, 96, 0)
+        bytes.set(spoint, 0, 4)
+        bytes.copy_from_bytes(spoint, 1, px, 0, 48)
+        bytes.copy_from_bytes(spoint, 49, py, 0, 48)
+        bytes.wipe_free(px); bytes.wipe_free(py)
+    }
+    if group == tls13_hs.GROUP_SECP384R1 { return spoint, 97, ec_ss, 48, "" }
+    ek_at = 0
+    if group == tls13_hs.GROUP_SECP384R1MLKEM1024 { ek_at = 97 }
+    ek = bytes.new(1568); bytes.set(ek, 1567, 0)
+    bytes.copy_from_bytes(ek, 0, cs, ek_at, 1568)
+    ct, mlk_ss, merr = mlkem.mlkem1024_encaps(ek)
+    bytes.wipe_free(ek)
+    if merr != "" || ct == null || mlk_ss == null {
+        if ct != null { bytes.wipe_free(ct) }
+        if mlk_ss != null { bytes.wipe_free(mlk_ss) }
+        if spoint != null { bytes.wipe_free(spoint) }
+        if ec_ss != null { bytes.wipe_free(ec_ss) }
+        if merr == "" { merr = "encapsulation failed" }
+        return null, 0, null, 0, "ML-KEM-1024 key share refused: ${merr}"
+    }
+    if group == tls13_hs.GROUP_MLKEM1024 { return ct, 1568, mlk_ss, 32, "" }
+    // SecP384r1MLKEM1024: the point, then the ciphertext; the ECDH secret,
+    // then the ML-KEM one.
+    ks = bytes.new(1665); bytes.set(ks, 1664, 0)
+    bytes.copy_from_bytes(ks, 0, spoint, 0, 97)
+    bytes.copy_from_bytes(ks, 97, ct, 0, 1568)
+    ss = bytes.new(80); bytes.set(ss, 79, 0)
+    bytes.copy_from_bytes(ss, 0, ec_ss, 0, 48)
+    bytes.copy_from_bytes(ss, 48, mlk_ss, 0, 32)
+    bytes.wipe_free(spoint); bytes.wipe_free(ct); bytes.wipe_free(ec_ss); bytes.wipe_free(mlk_ss)
+    return ks, 1665, ss, 80, ""
+}
+
 fn bytes_equal(a: ptr, b: byte[]) -> int {
     if b.len < 0 { panic("tls13_server.bytes_equal: the `b` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
     int n = b.len
@@ -670,6 +762,35 @@ accept_due(sock: @keep ptr, cert_chain: ptr, cert_lens: ptr, priv_key: ptr, x255
     tr = tls13_client.transcript_new()
     tls13_client.transcript_add(tr, bytes.view(ch_msg)[0..ch_msg_len])
 
+    // The key exchange policy. The groups it allows rank above every other
+    // (tls13_hs.share_rank), so a share it does not allow was taken only
+    // because the client sent none it does: drop it, and ask for an allowed
+    // group the client names, or refuse.
+    if kx_policy != tls13_hs.KX_ANY {
+        if ch_parsed.group != 0 && tls13_hs.kx_allows(kx_policy, ch_parsed.group) != 1 {
+            ch_parsed.group = 0
+            if ch_parsed.key_share != null { bytes.wipe_free(ch_parsed.key_share) }
+            ch_parsed.key_share = null
+            ch_parsed.key_share_len = 0
+        }
+        if ch_parsed.group == 0 {
+            rg = 0
+            if (ch_parsed.groups & tls13_hs.GROUPBIT_SECP384R1MLKEM1024) != 0 {
+                rg = tls13_hs.GROUP_SECP384R1MLKEM1024
+            } else if (ch_parsed.groups & tls13_hs.GROUPBIT_MLKEM1024) != 0 {
+                rg = tls13_hs.GROUP_MLKEM1024
+            } else if kx_policy == tls13_hs.KX_PQ && (ch_parsed.groups & tls13_hs.GROUPBIT_X25519MLKEM768) != 0 {
+                rg = tls13_hs.GROUP_X25519MLKEM768
+            }
+            if rg == 0 {
+                send_plaintext_alert(sock, 2, 40) // handshake_failure
+                tls13_hs.free_ch(&ch_parsed); bytes.wipe_free(ch_msg); tls13_client.transcript_free(tr); recio_free(rio)
+                return null, "client hello: no key exchange group the server's policy allows (post-quantum required)"
+            }
+            ch_parsed.retry_group = rg
+        }
+    }
+
     // No share for a group the server takes, but supported_groups names
     // one: a HelloRetryRequest asks for it (RFC 8446 4.2.8, #3325), and the
     // handshake goes on with the second ClientHello.
@@ -782,6 +903,17 @@ accept_due(sock: @keep ptr, cert_chain: ptr, cert_lens: ptr, priv_key: ptr, x255
         server_ks_len = 65
         shared = p_ss
         shared_len = 32
+    } else if ch_parsed.group == tls13_hs.GROUP_SECP384R1 || ch_parsed.group == tls13_hs.GROUP_SECP384R1MLKEM1024 || ch_parsed.group == tls13_hs.GROUP_MLKEM1024 {
+        ks2, ks2_len, ss2, ss2_len, kerr = p384_mlkem_server(ch_parsed.group, ch_parsed.key_share)
+        if kerr != "" {
+            send_plaintext_alert(sock, 2, 47) // illegal_parameter (RFC 8446 7.4.2)
+            tls13_hs.free_ch(&ch_parsed); bytes.wipe_free(ch_msg); tls13_client.transcript_free(tr); recio_free(rio)
+            return null, kerr
+        }
+        server_ks = ks2
+        server_ks_len = ks2_len
+        shared = ss2
+        shared_len = ss2_len
     } else {
         send_plaintext_alert(sock, 2, 40)
         tls13_hs.free_ch(&ch_parsed); bytes.wipe_free(ch_msg); tls13_client.transcript_free(tr); recio_free(rio)

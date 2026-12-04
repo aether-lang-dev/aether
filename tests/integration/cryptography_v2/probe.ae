@@ -146,8 +146,13 @@ main() {
         println("  FAIL: sha256 should be supported")
         exit(1)
     }
-    if cryptography.hash_supported("sha1") != 1 {
-        println("  FAIL: sha1 should be supported")
+    if cryptography.hash_supported("sha384") != 1 {
+        println("  FAIL: sha384 should be supported")
+        exit(1)
+    }
+    // SHA-1 is a legacy hash std no longer computes (aether-extra-cryptography).
+    if cryptography.hash_supported("sha1") != 0 {
+        println("  FAIL: sha1 should be refused as legacy")
         exit(1)
     }
     if cryptography.hash_supported("not_a_real_algo") != 0 {

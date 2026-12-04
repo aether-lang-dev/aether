@@ -229,7 +229,7 @@ ASTNode* module_parse_file(const char* file_path);
 
 /* #1746: parses the module at `source_path` and encodes it as a compiled
  * module artifact recording `source_rel` (its install-relative path, e.g.
- * std/cryptography/md2/module.ae). Returns the malloc'd artifact bytes, or
+ * std/cryptography/sm3/module.ae). Returns the malloc'd artifact bytes, or
  * NULL with *err set when the module does not parse cleanly. */
 char* module_build_artifact(const char* source_path, const char* source_rel,
                             size_t* out_len, const char** err);

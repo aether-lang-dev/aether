@@ -9,6 +9,8 @@
 # "unresolved type in codegen, defaulting to int" at the function, its
 # return and every destructuring caller -- 16 warnings in every program that
 # imported std.cryptography.des3, all pointing into the standard library.
+# (des3 has since moved to aether-extra-cryptography; the cases below are
+# self-contained.)
 # And "defaulting to int" is not only noise: a string or long parameter in
 # that slot was emitted as an int.
 #
@@ -107,9 +109,5 @@ AE
 ( cd "$WORK/modcase" && no_unresolved main.ae "parameters in tuple slots, in a module" )
 out="$(cd "$WORK/modcase" && "$AE" run main.ae 2>&1 | tail -1)"
 [ "$out" = "43" ] || fail "module case: expected 43, got '$out'"
-
-# And the standard-library function it was found in.
-no_unresolved "$ROOT/tests/integration/crypto_block_ciphers/test_crypto_block_ciphers.ae" \
-    "a program importing std.cryptography.des3"
 
 echo "  [PASS] tuple_return_params: parameters type their tuple slots, with no int fallback"
