@@ -82,7 +82,7 @@ actor B {
         GetFn() -> {
             calls = calls + 1
             tag = "fn-${calls}"
-            fv = |x: int| { return x + string.length(tag) }
+            fv = | x: int | { return x + string.length(tag) }
             reply fv
         }
         GetName() -> {
@@ -179,14 +179,14 @@ main() {
     check(string.equals(ps, "tuple-${pn}") == 1, "a tuple reply is the pair's first name: ${pn} ${ps}")
     x3, y3, z3 = b ? Get3 {}
     check(string.equals(y3, "a-${x3}") == 1 && string.equals(z3, "b-${x3}") == 1,
-          "a 3-tuple reply destructured: ${x3} ${y3} ${z3}")
+        "a 3-tuple reply destructured: ${x3} ${y3} ${z3}")
     _, _, z4 = b ? Get3 {}
     check(string.length(z4) > 2, "a 3-tuple reply with `_` slots: ${z4}")
     println("destructured replies: ${pn} ${ps} ${x3} ${y3} ${z3}")
 
     sq = b ? GetSeq {}
     check(string.seq_length(sq) == 3 && string.length(string.seq_head(sq)) > 2,
-          "a string sequence reply")
+        "a string sequence reply")
     println("sequence: ${string.seq_head(sq)} of ${string.seq_length(sq)}")
 
     // An ask's value used where nothing binds it: the statement or the
