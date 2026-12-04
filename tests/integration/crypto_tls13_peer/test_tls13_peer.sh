@@ -396,6 +396,15 @@ run_case "HRR: SecP384r1MLKEM1024, named without a share, followed" "hrr=group:1
 run_case "HRR: MLKEM1024, named without a share, followed" "hrr=group:0202" "OK group=514" "FINISHED"
 run_case "HRR: secp384r1 still followed beside them" "hrr=group:0018" "OK group=24" "FINISHED"
 run_case "HRR: SecP384r1MLKEM1024, then a ServerHello for x25519" "hrr=group:11ed;sh_group=x25519" "ERR" "ALERT 47"
+# The key exchange policy (tls13_client.set_key_exchange_policy): under
+# KX_PQ the client offers the X25519MLKEM768 share alone and refuses a
+# ServerHello for x25519; under KX_PQ1024 it sends a SecP384r1MLKEM1024
+# share up front and still follows a HelloRetryRequest for MLKEM1024.
+CENV="CLIENT_KX=1" run_case "KX_PQ client: X25519MLKEM768" "" "OK group=4588" "FINISHED"
+CENV="CLIENT_KX=1" run_case "KX_PQ client: a ServerHello for x25519 refused" "sh_group=x25519" "ERR" "ALERT 47"
+CENV="CLIENT_KX=2" run_case "KX_PQ1024 client: SecP384r1MLKEM1024 up front" "" "OK group=4589" "FINISHED"
+CENV="CLIENT_KX=2" run_case "KX_PQ1024 client: a HelloRetryRequest for MLKEM1024" "hrr=group:0202" "OK group=514" "FINISHED"
+CENV="CLIENT_KX=2" run_case "KX_PQ1024 client: a HelloRetryRequest for x25519 refused" "hrr=group:001d" "ERR" "ALERT 47"
 run_case "HRR: asking for no change" "hrr=none" "ERR" "ALERT 47"
 run_case "HRR: an empty cookie" "hrr=emptycookie" "ERR" "ALERT 50"
 run_case "HRR: a second one" "hrr=cookie,twice" "ERR" "ALERT 10"
@@ -409,6 +418,16 @@ GROUP=mlkem1024 run_cf_case "server: an MLKEM1024 share alone" "ok" "GROUP 514 C
 GROUP=p384 run_cf_case "server: a secp384r1 share alone" "ok" "GROUP 24 CLOSED" "ACCEPTED"
 GROUP=pref run_cf_case "server: x25519 and SecP384r1MLKEM1024 shares, the second taken" "ok" "GROUP 4589 CLOSED" "ACCEPTED"
 HRR=kem run_cf_case "server HRR: SecP384r1MLKEM1024 named alone, asked for, then the handshake" "ok" "GROUP 4589 CLOSED" "ACCEPTED"
+# The server's key exchange policy (tls13_server.set_key_exchange_policy):
+# under KX_PQ a client offering x25519 alone is refused (handshake_failure),
+# one naming SecP384r1MLKEM1024 beside an x25519 share is asked for it;
+# under KX_PQ1024 a secp384r1 share is refused, a SecP384r1MLKEM1024 one
+# taken.
+SENV="SERVER_KX=1" run_cf_case "KX_PQ server: an x25519-only client refused" "ok" "no ServerHello" "post-quantum required"
+SENV="SERVER_KX=1" HRR=kem run_cf_case "KX_PQ server: SecP384r1MLKEM1024 named, asked for" "ok" "GROUP 4589 CLOSED" "ACCEPTED"
+SENV="SERVER_KX=2" GROUP=p384 run_cf_case "KX_PQ1024 server: a secp384r1 share refused" "ok" "no ServerHello" "post-quantum required"
+SENV="SERVER_KX=2" GROUP=pref run_cf_case "KX_PQ1024 server: x25519 and SecP384r1MLKEM1024, the second taken" "ok" "GROUP 4589 CLOSED" "ACCEPTED"
+SENV="SERVER_KX=2" GROUP=mlkem1024 run_cf_case "KX_PQ1024 server: MLKEM1024 taken" "ok" "GROUP 514 CLOSED" "ACCEPTED"
 HRR=noshare run_cf_case "server HRR: the second ClientHello without the share" "ok" "HRR ALERT 47" "REFUSED"
 HRR=sid run_cf_case "server HRR: the second ClientHello with another session id" "ok" "HRR ALERT 47" "REFUSED"
 HRR=suite run_cf_case "server HRR: the second ClientHello with another suite" "ok" "HRR ALERT 47" "REFUSED"

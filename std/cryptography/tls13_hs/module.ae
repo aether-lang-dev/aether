@@ -49,7 +49,7 @@ exports(
     OFFER_SNI, OFFER_ALPN, OFFER_STATUS, OFFER_PSK, OFFER_EARLY,
     TLS_CHACHA20_POLY1305_SHA256, TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384,
     GROUP_X25519, GROUP_SECP256R1, GROUP_SECP384R1, GROUP_X25519MLKEM768,
-    GROUP_SECP384R1MLKEM1024, GROUP_MLKEM1024,
+    GROUP_SECP384R1MLKEM1024, GROUP_MLKEM1024, KX_ANY, KX_PQ, KX_PQ1024, kx_allows,
     SIGBIT_ECDSA_P256, SIGBIT_ECDSA_P384, SIGBIT_ECDSA_P521, SIGBIT_RSA_PSS_SHA256, SIGBIT_ED25519,
     SIGBIT_RSA_PSS_SHA384, SIGBIT_RSA_PSS_SHA512,
     HS_ENCRYPTED_EXTENSIONS, HS_CERTIFICATE, HS_CERTIFICATE_VERIFY, HS_FINISHED,
@@ -84,6 +84,25 @@ const GROUP_X25519MLKEM768 = 0x11EC
 // ek(1568), server share = ct(1568), secret = the 32-byte ML-KEM one.
 const GROUP_SECP384R1MLKEM1024 = 0x11ED
 const GROUP_MLKEM1024 = 0x0202
+
+// Key exchange policies (tls13_client.set_key_exchange_policy,
+// tls13_server.set_key_exchange_policy). KX_ANY takes every group above.
+// KX_PQ takes only a group with ML-KEM in it (X25519MLKEM768,
+// SecP384r1MLKEM1024, MLKEM1024): no session is classical alone, whatever
+// becomes of 256-bit elliptic curves. KX_PQ1024 takes only the ML-KEM-1024
+// groups CNSA 2.0 names (SecP384r1MLKEM1024, MLKEM1024).
+const KX_ANY = 0
+const KX_PQ = 1
+const KX_PQ1024 = 2
+
+// 1 when `policy` lets a key exchange use group `g`.
+kx_allows(policy: int, g: int) -> int {
+    if g == GROUP_SECP384R1MLKEM1024 || g == GROUP_MLKEM1024 { return 1 }
+    if policy == KX_PQ1024 { return 0 }
+    if g == GROUP_X25519MLKEM768 { return 1 }
+    if policy == KX_PQ { return 0 }
+    return 1
+}
 
 // Signature schemes (RFC 8446 §4.2.3).
 const SIG_ECDSA_P256_SHA256 = 0x0403

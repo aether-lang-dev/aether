@@ -61,6 +61,7 @@ extern os_now_monotonic_ms_raw() -> long
 
 exports(
     accept, accept_due, conn_send, conn_recv, close_conn, conn_key_update,
+    set_key_exchange_policy, key_exchange_policy,
     ServerConn,
     parse_cert_chain_pem, parse_cert_chain_pem_checked, free_cert_chain, parse_ec_private_key_pem, load_private_key, free_private_key, ServerKey,
     pure_tls_server_check, pure_tls_server_accept, pure_tls_server_accept_due, pure_tls_server_set_read_budget, pure_tls_server_send, pure_tls_server_recv, pure_tls_server_pending, pure_tls_server_close
@@ -477,6 +478,26 @@ fn fresh_p256_scalar() -> ptr {
     }
 }
 
+// The key exchange policy every handshake from here on keeps
+// (tls13_hs.KX_ANY, KX_PQ or KX_PQ1024). Process-wide: set it once, before
+// the server accepts.
+var kx_policy: int = 0
+
+// Set the key exchange policy: tls13_hs.KX_ANY (every group, the default),
+// KX_PQ (only a group with ML-KEM in it) or KX_PQ1024 (only the ML-KEM-1024
+// groups of CNSA 2.0). Under a policy, a client whose shares are all of
+// other groups is asked for an allowed one it names in a HelloRetryRequest,
+// and refused with handshake_failure when it names none. "" or why not.
+set_key_exchange_policy(policy: int) -> string {
+    if policy < tls13_hs.KX_ANY || policy > tls13_hs.KX_PQ1024 { return "unknown key exchange policy ${policy}" }
+    kx_policy = policy
+    return ""
+}
+
+key_exchange_policy() -> int {
+    return kx_policy
+}
+
 fn fresh_p384_scalar() -> ptr {
     while true {
         k = rand_into(48)
@@ -740,6 +761,35 @@ accept_due(sock: @keep ptr, cert_chain: ptr, cert_lens: ptr, priv_key: ptr, x255
 
     tr = tls13_client.transcript_new()
     tls13_client.transcript_add(tr, bytes.view(ch_msg)[0..ch_msg_len])
+
+    // The key exchange policy. The groups it allows rank above every other
+    // (tls13_hs.share_rank), so a share it does not allow was taken only
+    // because the client sent none it does: drop it, and ask for an allowed
+    // group the client names, or refuse.
+    if kx_policy != tls13_hs.KX_ANY {
+        if ch_parsed.group != 0 && tls13_hs.kx_allows(kx_policy, ch_parsed.group) != 1 {
+            ch_parsed.group = 0
+            if ch_parsed.key_share != null { bytes.wipe_free(ch_parsed.key_share) }
+            ch_parsed.key_share = null
+            ch_parsed.key_share_len = 0
+        }
+        if ch_parsed.group == 0 {
+            rg = 0
+            if (ch_parsed.groups & tls13_hs.GROUPBIT_SECP384R1MLKEM1024) != 0 {
+                rg = tls13_hs.GROUP_SECP384R1MLKEM1024
+            } else if (ch_parsed.groups & tls13_hs.GROUPBIT_MLKEM1024) != 0 {
+                rg = tls13_hs.GROUP_MLKEM1024
+            } else if kx_policy == tls13_hs.KX_PQ && (ch_parsed.groups & tls13_hs.GROUPBIT_X25519MLKEM768) != 0 {
+                rg = tls13_hs.GROUP_X25519MLKEM768
+            }
+            if rg == 0 {
+                send_plaintext_alert(sock, 2, 40) // handshake_failure
+                tls13_hs.free_ch(&ch_parsed); bytes.wipe_free(ch_msg); tls13_client.transcript_free(tr); recio_free(rio)
+                return null, "client hello: no key exchange group the server's policy allows (post-quantum required)"
+            }
+            ch_parsed.retry_group = rg
+        }
+    }
 
     // No share for a group the server takes, but supported_groups names
     // one: a HelloRetryRequest asks for it (RFC 8446 4.2.8, #3325), and the

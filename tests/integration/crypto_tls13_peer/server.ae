@@ -5,11 +5,14 @@
 // "RECV <n>" for each record, until "EOF" or "RECVERR: <why>". SERVER_CERT
 // and SERVER_KEY name PEM files to serve instead of the built-in pair;
 // SERVER_CORRUPT_KEY=1 flips a bit of the loaded key's shielded form.
+// SERVER_KX sets the key exchange policy first (tls13_hs.KX_*: 1 KX_PQ,
+// 2 KX_PQ1024).
 
 import std.os
 import std.fs
 import std.tcp
 import std.bytes
+import std.string
 import std.cryptography
 import std.cryptography.tls13_server
 import std.cryptography.shield
@@ -17,6 +20,14 @@ import std.cryptography.shield
 extern exit(code: int)
 
 main() {
+    if os.getenv("SERVER_KX") != "" {
+        kx, _kxe = string.to_int(os.getenv("SERVER_KX"))
+        kerr = tls13_server.set_key_exchange_policy(kx)
+        if kerr != "" {
+            println("FAIL: ${kerr}")
+            exit(1)
+        }
+    }
     srv, lerr = tcp.listen_on("127.0.0.1", 0)
     if lerr != "" {
         println("FAIL: ${lerr}")

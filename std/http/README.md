@@ -175,7 +175,11 @@ X25519 and P-256 key shares, and names SecP384r1MLKEM1024, MLKEM1024 and P-384
 without one, for a server that asks for one of them in a HelloRetryRequest
 (#3369), so it gets post-quantum key exchange from any server that supports
 it (#2483), ML-KEM-1024 from a server that prefers it. An ML-KEM-1024 share is
-1568 bytes or more, which is why it is not in every ClientHello. `set_insecure` and
+1568 bytes or more, which is why it is not in every ClientHello. A program that
+must never fall back to a classical-only key exchange sets
+`tls13_client.set_key_exchange_policy(tls13_hs.KX_PQ)` (or `KX_PQ1024` for
+CNSA 2.0's ML-KEM-1024 groups alone) before connecting; the pure server has
+the same setting. `set_insecure` and
 `set_cafile` are honoured on the pure path too, and an https request through
 a forward proxy works because the CONNECT tunnel is established before the
 handshake either way.

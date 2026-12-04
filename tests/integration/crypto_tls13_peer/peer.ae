@@ -654,6 +654,14 @@ main() {
         bytes.copy_from_bytes(shared, 0, mss, 0, 32)
         bytes.copy_from_bytes(shared, 32, xss, 0, 32)
         bytes.free(ek); bytes.free(cx); bytes.free(ct); bytes.free(mss); bytes.free(xss)
+    } else if kem_share == null && (chp.group == 0x11ED || chp.group == 0x0202) {
+        // A SecP384r1MLKEM1024 or MLKEM1024 share in the first ClientHello
+        // (a client under KX_PQ1024 sends one up front).
+        shared, ks = kem1024_exchange(chp.group, chp.key_share)
+        if shared == null {
+            println("FAIL: the client's ${chp.group} share is not one")
+            exit(1)
+        }
     } else if kem_share != null {
         // SecP384r1MLKEM1024 or MLKEM1024, which the HelloRetryRequest
         // asked for (CNSA 2.0).
