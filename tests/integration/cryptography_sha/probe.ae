@@ -1,4 +1,5 @@
-// Regression: std.cryptography.sha1 / sha256 produce the correct digest
+// Regression: std.cryptography's sha256 and hash_hex (sha384, sha512)
+// produce the correct digest
 // against known vectors, including binary payloads with embedded NULs.
 // The NUL-embedded case would fail if the extern impl didn't unwrap
 // AetherString pointers — it would end up hashing the struct header
@@ -14,7 +15,7 @@ import std.io
 extern cryptography_probe_write_binary(path: string) -> int
 
 main() {
-    print("=== std.cryptography SHA-1 / SHA-256 ===\n\n")
+    print("=== std.cryptography SHA-256 / SHA-384 / SHA-512 ===\n\n")
 
     // Probe: if the toolchain was built without OpenSSL (the Windows
     // CI matrix today — MSYS2 and mingw-w64 don't auto-detect it), the
@@ -55,14 +56,14 @@ main() {
     }
     print("  PASS\n")
 
-    // ---- Test 3: sha1("abc") matches the FIPS 180-1 example ----
-    print("\nTest 3: sha1(\"abc\")\n")
-    d3, err3 = cryptography.sha1_hex(string.bytes("abc"))
+    // ---- Test 3: hash_hex("sha384", "abc") matches the FIPS 180-2 example ----
+    print("\nTest 3: sha384(\"abc\")\n")
+    d3, err3 = cryptography.hash_hex("sha384", string.bytes("abc"))
     if err3 != "" {
-        println("  FAIL: sha1 errored: ${err3}")
+        println("  FAIL: sha384 errored: ${err3}")
         exit(1)
     }
-    if string.equals(d3, "a9993e364706816aba3e25717850c26c9cd0d89d") != 1 {
+    if string.equals(d3, "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7") != 1 {
         println("  FAIL: got ${d3}")
         exit(1)
     }
@@ -104,15 +105,15 @@ main() {
     }
     print("  PASS: NUL-preserving digest matches reference\n")
 
-    // ---- Test 5: sha1 on the same AetherString payload ----
-    print("\nTest 5: sha1 of the same 10-byte AetherString\n")
-    d5, err5 = cryptography.sha1_hex(string.bytes(data)[0..n])
+    // ---- Test 5: sha512, by name, on the same AetherString payload ----
+    print("\nTest 5: sha512 of the same 10-byte AetherString\n")
+    d5, err5 = cryptography.hash_hex("sha512", string.bytes(data)[0..n])
     if err5 != "" {
-        println("  FAIL: sha1 errored: ${err5}")
+        println("  FAIL: sha512 errored: ${err5}")
         exit(1)
     }
-    // Expected: same file | sha1sum
-    if string.equals(d5, "e1216be765a2fd09d09cbe3acd718e23dcfc7205") != 1 {
+    // Expected: same file | sha512sum
+    if string.equals(d5, "ced78825a6373a42e0818ff32fd31608c2fc7b851fb9633ba352e26d731bfac93ff17a634fc509c541fad0e201bdb9139944f979d7a5eb6233fef7a3dc1d137a") != 1 {
         println("  FAIL: got ${d5}")
         exit(1)
     }

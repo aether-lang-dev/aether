@@ -1,7 +1,7 @@
 /* Shim for test_cryptography_sha. Writes a 10-byte binary file with
  * NUL at offset 3 so the Aether probe can fs.read_binary it into a
  * length-aware AetherString and feed it to cryptography.sha256_hex /
- * cryptography.sha1_hex. This exercises the AetherString-unwrap path
+ * cryptography.sha256_hex / hash_hex. This exercises the AetherString-unwrap path
  * inside aether_cryptography.c (without the unwrap, the hash would
  * include the struct header, producing garbage). */
 

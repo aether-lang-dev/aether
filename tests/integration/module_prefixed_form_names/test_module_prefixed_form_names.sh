@@ -3,8 +3,8 @@
 # `m_x` (#2976). A qualified name was resolved by joining it into the C
 # name `m_x`, so it reached an extern of that name and a function `x`
 # (merged as `m_x`), but not a function named `m_x` (merged as `m_m_x`):
-# `rexxae.create(...)` against a module's `rexxae_create` and std.md5's
-# `md5.hex` were `E0301 Undefined function`, while the long forms built.
+# `rexxae.create(...)` against a module's `rexxae_create` and std.sm3's
+# `sm3.hex` were `E0301 Undefined function`, while the long forms built.
 # Now the module's declarations are looked up by name: `x`, then the
 # prefixed `m_x`, whatever kind of declaration it is. The long forms keep
 # working, and a selective import of the short name binds it.
@@ -37,17 +37,17 @@ AE
 
 cat > "$tmp/main.ae" <<'AE'
 import rexxae
-import std.cryptography.md5
+import std.cryptography.sm3
 import std.string
 
 main() {
-    a = md5.hex(string.bytes("abc"))
-    b = md5.md5_hex(string.bytes("abc"))
+    a = sm3.hex(string.bytes("abc"))
+    b = sm3.sm3_hex(string.bytes("abc"))
     println("${rexxae.create("x")} ${rexxae.rexxae_create("x")} ${rexxae.twice(2)} ${a} ${string.equals(a, b)}")
 }
 AE
 out="$(cd "$tmp" && AETHER_HOME="$ROOT" "$AE" run main.ae 2>&1 | tr -d '\r' | tail -1)"
-if [ "$out" != "7 7 14 900150983cd24fb0d6963f7d28e17f72 1" ]; then
+if [ "$out" != "7 7 14 66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0 1" ]; then
     echo "  [FAIL] module_prefixed_form_names: the short and long forms printed: $out"
     fail=1
 fi

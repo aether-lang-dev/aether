@@ -20,7 +20,7 @@
 //   PKCS#1 v1.5 encrypt (type 2) / decrypt, sign (type 1) / verify over a
 //   caller-supplied DigestInfo blob (any std.cryptography digest composes)
 //   OAEP (SHA-256, empty label) encrypt / decrypt, and with another hash
-//   (SHA-1, SHA-384, SHA-512; MGF1 with the same hash) through
+//   (SHA-384, SHA-512; MGF1 with the same hash) through
 //   encrypt_oaep_hash / decrypt_oaep_hash, PSS (SHA-256) sign / verify
 //
 // The private-key operation (raw_decrypt, and through it decrypt_pkcs1,
@@ -46,14 +46,13 @@ import std.bignum
 import std.bytes
 import std.mem
 import std.cryptography
-import std.cryptography.sha1
 import std.cryptography.sha2
 import std.cryptography.asn1
 import std.cryptography.ct
 
 exports(
     key_from_components, key_from_bytes, key_from_pkcs1_der, key_free,
-    modulus_bytes, modulus_bits,
+    modulus_bytes, modulus_bits, modulus,
     raw_encrypt, raw_decrypt,
     encrypt_pkcs1, decrypt_pkcs1,
     sign_pkcs1, verify_pkcs1,
@@ -221,6 +220,15 @@ modulus_bytes(k: ptr) -> int {
 modulus_bits(k: ptr) -> int {
     kk = k as *RsaKey
     return bignum.bit_length(kk.n)
+}
+
+// The modulus n, big-endian, modulus_bytes(k) long (fresh bytes; caller
+// frees). Public: what a padding scheme outside this module needs to check
+// an input is below n before raw_decrypt (aether-extra-cryptography's
+// OAEP with SHA-1).
+modulus(k: ptr) -> ptr {
+    kk = k as *RsaKey
+    return to_fixed(kk.n, modulus_bytes(k))
 }
 
 // ---- raw primitives ----
@@ -887,17 +895,19 @@ encrypt_oaep(k: ptr, msg: byte[], seed: ptr) -> ptr {
     return encrypt_oaep_hash(k, "sha256", msg, seed)
 }
 
-// The OAEP hashes: "sha1" (OpenSSL's RSA_PKCS1_OAEP_PADDING, what MySQL's
-// caching_sha2_password and sha256_password exchanges and most older
-// protocols use), "sha256", "sha384", "sha512". MGF1 uses the same hash.
+// The OAEP and PSS hashes: "sha256", "sha384", "sha512". MGF1 uses the
+// same hash.
+// SHA-1, OpenSSL's RSA_PKCS1_OAEP_PADDING and MySQL's caching_sha2_password
+// exchange, is a legacy hash: aether-extra-cryptography's
+// extra.cryptography.legacy.rsa_oaep_sha1 has it.
 fn oaep_hash_ok(algo: string) -> int {
-    if algo == "sha1" || algo == "sha256" || algo == "sha384" || algo == "sha512" { return 1 }
+    if algo == "sha256" || algo == "sha384" || algo == "sha512" { return 1 }
     return 0
 }
 
-// Encrypt `msg` with RSAES-OAEP over `algo` ("sha1", "sha256", "sha384" or
+// Encrypt `msg` with RSAES-OAEP over `algo` ("sha256", "sha384" or
 // "sha512"; MGF1 with the same hash), empty label. `seed` must be exactly
-// hLen random bytes (20 for SHA-1, 32, 48, 64), caller-supplied as for
+// hLen random bytes (32, 48, 64), caller-supplied as for
 // encrypt_oaep. Returns the k-byte ciphertext, or null for a message too
 // long (mlen > k - 2*hLen - 2), an unknown hash, or a seed shorter than hLen.
 encrypt_oaep_hash(k: ptr, algo: string, msg: byte[], seed: ptr) -> ptr {
@@ -957,15 +967,15 @@ decrypt_oaep(k: ptr, ct_bytes: ptr) -> (ptr, string) {
     return decrypt_oaep_hash(k, "sha256", ct_bytes)
 }
 
-// Decrypt OAEP ciphertext (k bytes) over `algo` ("sha1", "sha256",
-// "sha384" or "sha512"; MGF1 with the same hash), empty label. Returns
+// Decrypt OAEP ciphertext (k bytes) over `algo` ("sha256", "sha384" or
+// "sha512"; MGF1 with the same hash), empty label. Returns
 // (plaintext, "") or (null, error) on any padding/format failure. Every
 // check reads all of the block and folds into one mask (Manger's attack
 // needs only to tell the leading-byte check from the others); the verdict
 // and the message length go through ct.declassify.
 decrypt_oaep_hash(k: ptr, algo: string, ct_bytes: ptr) -> (ptr, string) {
     if oaep_hash_ok(algo) != 1 {
-        return null, "unsupported OAEP hash '${algo}' (sha1, sha256, sha384, sha512)"
+        return null, "unsupported OAEP hash '${algo}' (sha256, sha384, sha512; SHA-1 is in aether-extra-cryptography)"
     }
     klen = modulus_bytes(k)
     hlen = pss_hlen(algo)
@@ -1059,10 +1069,9 @@ verify_pss(k: ptr, mhash: ptr, sig: byte[], slen: int) -> int {
     return verify_pss_hash(k, "sha256", mhash, sig, slen)
 }
 
-// The digest length of `algo` ("sha1", "sha256", "sha384", "sha512"; 32
+// The digest length of `algo` ("sha256", "sha384", "sha512"; 32
 // otherwise).
 fn pss_hlen(algo: string) -> int {
-    if algo == "sha1" { return 20 }
     if algo == "sha384" { return 48 }
     if algo == "sha512" { return 64 }
     return 32
@@ -1070,7 +1079,6 @@ fn pss_hlen(algo: string) -> int {
 
 // The `algo` digest of `data` (fresh bytes), or null.
 fn hashb(algo: string, data: byte[]) -> ptr {
-    if algo == "sha1" { return sha1.bytes(data) }
     ctx, err = sha2.new(algo)
     if err != "" { return null }
     sha2.update(ctx, data)
@@ -1109,6 +1117,7 @@ fn mgf1_hash(algo: string, seed: byte[], mask_len: int) -> ptr {
 sign_pss_hash(k: ptr, algo: string, mhash: ptr, salt: byte[]) -> ptr {
     if salt.len < 0 { panic("rsa.sign_pss_hash: the `salt` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
     int slen = salt.len
+    if oaep_hash_ok(algo) != 1 { return null }
     klen = modulus_bytes(k)
     hlen = pss_hlen(algo)
     embits = modulus_bits(k) - 1
@@ -1168,6 +1177,7 @@ sign_pss_hash(k: ptr, algo: string, mhash: ptr, salt: byte[]) -> ptr {
 // expected salt length `slen`. Returns 1 if valid, 0 otherwise.
 verify_pss_hash(k: ptr, algo: string, mhash: ptr, sig: byte[], slen: int) -> int {
     if sig.len < 0 { panic("rsa.verify_pss_hash: the `sig` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
+    if oaep_hash_ok(algo) != 1 { return 0 }
     klen = modulus_bytes(k)
     hlen = pss_hlen(algo)
     embits = modulus_bits(k) - 1

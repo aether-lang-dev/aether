@@ -28,7 +28,7 @@ fi
 # case is expected to pass on every platform -- and a skip that is still
 # accepted is a green tick for a fallback nobody exercised.
 if grep -q "All streaming digest tests passed" "$TMPDIR/run.log"; then
-    echo "  [PASS] cryptography_digest_stream: 6 cases"
+    echo "  [PASS] cryptography_digest_stream: 7 cases"
 else
     echo "  [FAIL] cryptography_digest_stream: didn't reach the final PASS line"
     sed 's/^/    /' "$TMPDIR/run.log" | head -30

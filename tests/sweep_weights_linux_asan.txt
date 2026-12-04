@@ -358,7 +358,6 @@
 1130 tests/integration/crypto_isap/test_crypto_isap.ae
 2002 tests/integration/crypto_kdf/test_crypto_kdf.ae
 40362 tests/integration/crypto_key_wipe
-866 tests/integration/crypto_md2/test_crypto_md2.ae
 6370 tests/integration/crypto_mlkem/test_crypto_mlkem.ae
 5116 tests/integration/crypto_nist_curves/test_crypto_nist_curves.ae
 4260 tests/integration/crypto_p256/test_crypto_p256.ae
@@ -366,12 +365,7 @@
 4773 tests/integration/crypto_pwhash/test_crypto_pwhash.ae
 1016 tests/integration/crypto_random_buffer/test_random_buffer.ae
 39021 tests/integration/crypto_random_failure
-1603 tests/integration/crypto_ripemd128/test_crypto_ripemd128.ae
-2155 tests/integration/crypto_ripemd160/test_crypto_ripemd160.ae
-1640 tests/integration/crypto_ripemd256/test_crypto_ripemd256.ae
-2101 tests/integration/crypto_ripemd320/test_crypto_ripemd320.ae
 8251 tests/integration/crypto_rsa_oaep_pss/test_crypto_rsa_oaep_pss.ae
-11104 tests/integration/crypto_rsa_oaep_sha1_openssl
 1056 tests/integration/crypto_sha3/test_crypto_sha3.ae
 973 tests/integration/crypto_sm3/test_crypto_sm3.ae
 1946 tests/integration/crypto_sparkle/test_crypto_sparkle.ae
@@ -1316,7 +1310,7 @@
 364 tests/regression/test_contract_const_fold.ae
 340 tests/regression/test_contract_fold_callsite.ae
 4591 tests/regression/test_crypto_ctx_name_no_leak.ae
-2797 tests/regression/test_cryptography_hmac_md4_md5.ae
+2797 tests/regression/test_cryptography_hmac_legacy_refused.ae
 1158 tests/regression/test_cryptography_random_bytes.ae
 840 tests/regression/test_declared_local_starts_at_zero.ae
 563 tests/regression/test_deep_chain_iterative_free.ae

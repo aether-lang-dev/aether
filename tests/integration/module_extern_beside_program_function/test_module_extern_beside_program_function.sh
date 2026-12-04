@@ -9,7 +9,7 @@
 #
 #   pkg.cabs  declares `extern abs` and calls it; the program defines its
 #             own `abs`. The module ran the program's, silently.
-#   md5       std.cryptography's `extern free` beside a program's two-
+#   sm3       std.cryptography's `extern free` beside a program's two-
 #             argument `free`: every `free(ctx)` in std failed to check
 #             against the program's, and the error pointed into std.
 #
@@ -68,7 +68,7 @@ run_ok local_module_extern "module 5|program 99"
 
 # std's own extern free beside the program's two-argument free.
 cat > "$TMP/main.ae" <<'AE'
-import std.cryptography.md5
+import std.cryptography.sm3
 import std.string
 
 free(p: ptr, n: int) -> int {
@@ -76,17 +76,17 @@ free(p: ptr, n: int) -> int {
 }
 
 main() {
-    ctx, err = md5.new()
+    ctx, err = sm3.new()
     if err != "" {
         println("new failed: ${err}")
         return
     }
-    md5.update(ctx, string.bytes("abc"))
-    println(md5.final_hex(ctx))
+    sm3.update(ctx, string.bytes("abc"))
+    println(sm3.final_hex(ctx))
     println("program ${free(null, 7)}")
 }
 AE
-run_ok std_extern_free "900150983cd24fb0d6963f7d28e17f72|program 7"
+run_ok std_extern_free "66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0|program 7"
 
 if [ "$fails" -ne 0 ]; then
     exit 1

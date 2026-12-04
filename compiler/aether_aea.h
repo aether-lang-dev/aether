@@ -20,8 +20,8 @@
  *   AEA 3
  *   aether_version 0.741.0
  *   frontend <fingerprint of the lexer/parser/AST sources>
- *   module std.cryptography.md2
- *   source std/cryptography/md2/module.ae
+ *   module std.cryptography.sm3
+ *   source std/cryptography/sm3/module.ae
  *   source_hash <fnv-1a 64 of the source text, hex>
  *   define NAME 0|1                  (one per `defined(NAME)` the parse asked)
  *   payload_hash <fnv-1a 64 of the payload, hex>
@@ -91,8 +91,8 @@ ASTNode* aea_decode(const char* data, size_t len, const AeaConsumer* consumer,
 /* Maps an installed source path to its artifact path. Artifacts live under
  * the same prefix as the source they were built from:
  *
- *   <prefix>/share/aether/std/cryptography/md2/module.ae
- *   <prefix>/lib/aether/modules/std/cryptography/md2.aea
+ *   <prefix>/share/aether/std/cryptography/sm3/module.ae
+ *   <prefix>/lib/aether/modules/std/cryptography/sm3.aea
  *
  * and a package's own file keeps its name:
  *
@@ -102,10 +102,10 @@ ASTNode* aea_decode(const char* data, size_t len, const AeaConsumer* consumer,
  * Returns NULL for a path that is not under a `share/aether/` install root
  * (a project's own source, a development tree), which never uses artifacts.
  * On success sets *source_rel_out to a malloc'd install-relative source path
- * (`std/cryptography/md2/module.ae`), the value the artifact must record. */
+ * (`std/cryptography/sm3/module.ae`), the value the artifact must record. */
 char* aea_artifact_path_for(const char* source_path, char** source_rel_out);
 
-/* `std/cryptography/md2/module.ae` -> `std.cryptography.md2`, and
+/* `std/cryptography/sm3/module.ae` -> `std.cryptography.sm3`, and
  * `std/jsonpath/parser.ae` -> `std.jsonpath.parser`. malloc'd. */
 char* aea_module_name_for(const char* source_rel);
 

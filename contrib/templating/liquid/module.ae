@@ -1847,17 +1847,14 @@ apply_filter_args(val: string, name: string, arg_list: ptr) -> (string, string) 
         if derr != "" { return "", derr }
         return out, ""
     }
-    if string.equals(name, "md5") == 1 {
-        if argc != 0 { return "", "md5 takes no args" }
-        out, herr = cryptography.md5_hex(string.bytes(val))
-        if herr != "" { return "", herr }
-        return out, ""
-    }
-    if string.equals(name, "sha1") == 1 {
-        if argc != 0 { return "", "sha1 takes no args" }
-        out, herr = cryptography.sha1_hex(string.bytes(val))
-        if herr != "" { return "", herr }
-        return out, ""
+    // md5 and sha1 are Liquid filters this port no longer computes: MD5 and
+    // SHA-1 left std.cryptography for the aether-extra-cryptography package
+    // (NSA PP-26-4956), which contrib cannot depend on. They stay known
+    // names, so a template using one fails, saying why, instead of passing
+    // the value through as an unknown filter would. README.md, "md5 and
+    // sha1", shows a program computing the digest and binding it.
+    if string.equals(name, "md5") == 1 || string.equals(name, "sha1") == 1 {
+        return "", "the ${name} filter was removed (a legacy hash); compute it in the program with extra.cryptography.legacy.${name} and bind the result (see contrib/templating/liquid/README.md)"
     }
     if string.equals(name, "sha256") == 1 {
         if argc != 0 { return "", "sha256 takes no args" }

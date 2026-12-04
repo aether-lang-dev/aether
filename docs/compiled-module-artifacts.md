@@ -7,7 +7,7 @@ module, the compiler takes the module's AST from its artifact instead of
 lexing and parsing the text again. Nothing about the import changes:
 
 ```aether,fragment
-import std.cryptography.md2
+import std.cryptography.sm3
 ```
 
 means the same thing, resolves to the same module, and compiles to the same C
@@ -19,8 +19,8 @@ The artifact mirrors the module path, under the same prefix as the source it
 was built from:
 
 ```
-$PREFIX/share/aether/std/cryptography/md2/module.ae   # source (always installed)
-$PREFIX/lib/aether/modules/std/cryptography/md2.aea    # its artifact
+$PREFIX/share/aether/std/cryptography/sm3/module.ae   # source (always installed)
+$PREFIX/lib/aether/modules/std/cryptography/sm3.aea    # its artifact
 
 $PREFIX/share/aether/std/jsonpath/parser.ae            # a package's own file
 $PREFIX/lib/aether/modules/std/jsonpath/parser.aea
@@ -83,8 +83,8 @@ module's parsed AST. The header can be read with `head`:
 AEA 3
 aether_version 0.741.0
 frontend 1167604807-508798
-module std.cryptography.md2
-source std/cryptography/md2/module.ae
+module std.cryptography.sm3
+source std/cryptography/sm3/module.ae
 source_hash 67d50d75bd9e9a9f
 payload_hash d447882a6ec574a9
 payload 45485

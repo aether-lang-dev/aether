@@ -11,10 +11,16 @@
 // criterion.
 //
 // When the Aether toolchain was built without OpenSSL — the default for a
-// Windows source build — the ONE-SHOT digests (sha1/sha256/sha224/sha384/
-// sha512/md4/md5, hex and bytes, plus hash_hex/hash_bytes by name) fall back
-// to the pure-Aether implementations under std.cryptography.*, so they keep
-// working and hash_supported() answers for them either way.
+// Windows source build — the ONE-SHOT digests (sha256/sha224/sha384/sha512,
+// hex and bytes, plus hash_hex/hash_bytes by name) fall back to the
+// pure-Aether implementations under std.cryptography.*, so they keep working
+// and hash_supported() answers for them either way.
+//
+// No collision-broken hash is here: MD4, MD5 and SHA-1, by function and by
+// name, moved to the aether-extra-cryptography package
+// (extra.cryptography.legacy.*) after the NSA's post-quantum advisory
+// (PP-26-4956). hash_hex("sha1") and its kin refuse them, saying so, rather
+// than quietly reaching OpenSSL's.
 //
 // The STREAMING context API (digest_new / digest_update / digest_final_*)
 // falls back the same way, over the same algorithm set, so hashing a large
@@ -30,14 +36,11 @@ import std.mem
 import std.encoding
 import std.fs
 import std.cryptography.hmac
-// Pure-Aether SHA-1/SHA-2, used as the fallback when the toolchain was built
+// Pure-Aether SHA-2, used as the fallback when the toolchain was built
 // without OpenSSL — the default for a Windows source build, where this
 // otherwise left sha256() (and therefore std.cas, and every caller that hashes)
 // permanently unavailable. Costs nothing to link: std.cryptography.hmac already
-// pulls in sha2, so only sha1 is new here.
-import std.cryptography.md4
-import std.cryptography.md5
-import std.cryptography.sha1
+// pulls in sha2.
 import std.cryptography.sha2
 
 exports(
@@ -49,9 +52,9 @@ exports(
     cryptography_release_random_bytes,
     cryptography_digest_new_raw, cryptography_digest_final_hex_raw, cryptography_digest_final_bytes_raw,
     cryptography_digest_free_raw,
-    sha1_hex, sha256_hex, sha256_file, hash_hex, hash_supported,
-    md4_hex, md5_hex, hmac_sha256_hex, hmac_sha256_bytes,
-    md4_bytes, md5_bytes, sha1_bytes, sha256_bytes, hash_bytes,
+    sha256_hex, sha256_file, hash_hex, hash_supported,
+    hmac_sha256_hex, hmac_sha256_bytes,
+    sha256_bytes, hash_bytes, legacy_algorithm,
     random_bytes, random_buffer, random_hex, random_base64,
     digest_new, digest_update, digest_final_hex, digest_final_bytes,
     digest_free
@@ -61,7 +64,6 @@ exports(
 // and are not exported (#2301): the wrappers pass a byte[] slice's raw data
 // pointer. A `string` parameter routes through the AetherString unwrap; a
 // heap string passed to a `ptr` parameter would hash its header instead.
-extern cryptography_sha1_hex_raw(data: ptr, length: int) -> string @heap
 extern cryptography_sha256_hex_raw(data: ptr, length: int) -> string @heap
 extern cryptography_hash_hex_raw(algo: string, data: ptr, length: int) -> string @heap
 // Bound under a _raw name like its siblings. The module function below is
@@ -71,15 +73,10 @@ extern cryptography_hash_hex_raw(algo: string, data: ptr, length: int) -> string
 // the source read as though it worked. Invisible until the body did more than
 // forward to the extern, which is why it survived this long.
 extern cryptography_hash_supported_raw(algo: string) -> int
-extern cryptography_md4_hex_raw(data: ptr, length: int) -> string @heap
-extern cryptography_md5_hex_raw(data: ptr, length: int) -> string @heap
 extern cryptography_hmac_sha256_hex_raw(key: ptr, key_len: int,
     msg: ptr, msg_len: int) -> string @heap
 extern cryptography_hmac_sha256_bytes_raw(key: ptr, key_len: int,
     msg: ptr, msg_len: int) -> int
-extern cryptography_md4_bytes_raw(data: ptr, length: int) -> int
-extern cryptography_md5_bytes_raw(data: ptr, length: int) -> int
-extern cryptography_sha1_bytes_raw(data: ptr, length: int) -> int
 extern cryptography_sha256_bytes_raw(data: ptr, length: int) -> int
 extern cryptography_hash_bytes_raw(algo: string, data: ptr, length: int) -> int
 extern cryptography_get_binary_digest() -> ptr
@@ -100,30 +97,6 @@ extern free(p: ptr)
 
 extern string_new_with_length(data: ptr, length: size_t) -> string @heap
 
-// Compute the SHA-1 hex digest of the first `length` bytes of `data`.
-// Returns (digest, "") on success, ("", error) when OpenSSL is
-// unavailable or the hash context could not be created.
-// SHA-1 is included for interop with legacy formats (Git object IDs,
-// Subversion rep-stores, HMAC-SHA1 fixtures). Prefer SHA-256 for new
-// work.
-sha1_hex(data: byte[]) -> {
-    if data.len < 0 { panic("cryptography.sha1_hex: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
-    int length = data.len
-    out = cryptography_sha1_hex_raw(data, length)
-    if out == 0 {
-        // No OpenSSL in this build: compute it in Aether instead of failing.
-        // Binary-safe — sha1.update indexes through string_char_at_n(data,
-        // length, i), which is bounded by the explicit length and returns the
-        // raw byte, so embedded NULs hash correctly.
-        pure = sha1.hex(data)
-        if string.length(pure) == 0 {
-            return "", "sha1 unavailable"
-        }
-        return pure, ""
-    }
-    return out, ""
-}
-
 // Compute the SHA-256 hex digest of the first `length` bytes of `data`.
 // Returns (digest, "") on success, ("", error) on failure.
 sha256_hex(data: byte[]) -> {
@@ -131,8 +104,9 @@ sha256_hex(data: byte[]) -> {
     int length = data.len
     out = cryptography_sha256_hex_raw(data, length)
     if out == 0 {
-        // See sha1_hex above: pure fallback, binary-safe, so std.cas and
-        // every other sha256 caller keeps working without OpenSSL.
+        // No OpenSSL in this build: compute it in Aether instead of failing.
+        // Binary-safe, so std.cas and every other sha256 caller keeps
+        // working without OpenSSL.
         pure = sha2.sha256_hex(data)
         if string.length(pure) == 0 {
             return "", "sha256 unavailable"
@@ -153,38 +127,54 @@ sha256_file(path: string) -> {
     return sha256_hex(string.bytes(data)[0..len])
 }
 
-// Algorithm-by-name digest dispatch. `algo` is a string like "sha1"
-// or "sha256" — useful when the algorithm is config-driven rather
+// Algorithm-by-name digest dispatch. `algo` is a string like "sha256"
+// or "sha384" — useful when the algorithm is config-driven rather
 // than compile-time. Returns the same lowercase-hex shape as
-// sha1_hex / sha256_hex, or ("", error) when:
+// sha256_hex, or ("", error) when:
 //   - OpenSSL isn't linked
 //   - the algorithm name is unknown ("unknown algorithm")
+//   - the algorithm is a legacy one std no longer computes (see
+//     legacy_algorithm)
 //   - the digest computation itself fails
 //
 // Whatever names libcrypto recognizes work here ("sha384",
 // "sha512", "sha3-256", ...), but the supported set may vary by
 // OpenSSL build. Use hash_supported() to check before passing
 // user-supplied names.
-// Pure-Aether dispatch for the algorithms std.cryptography.sha1 / .sha2
-// implement. Returns "" for anything else, which the callers below read as
-// "no pure fallback for this name". Private: the public surface stays
-// hash_hex / hash_supported, which now answer the same way with or without
-// OpenSSL for these five.
+// Pure-Aether dispatch for the algorithms std.cryptography.sha2 implements.
+// Returns "" for anything else, which the callers below read as "no pure
+// fallback for this name". Private: the public surface stays hash_hex /
+// hash_supported, which answer the same way with or without OpenSSL for
+// these four.
 pure_hash_hex(algo: string, data: byte[]) -> string {
     if data.len < 0 { panic("cryptography.pure_hash_hex: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
-    if algo == "sha1" { return sha1.hex(data) }
     if algo == "sha256" { return sha2.sha256_hex(data) }
     if algo == "sha224" { return sha2.sha224_hex(data) }
     if algo == "sha384" { return sha2.sha384_hex(data) }
     if algo == "sha512" { return sha2.sha512_hex(data) }
-    if algo == "md4" { return md4.hex(data) }
-    if algo == "md5" { return md5.hex(data) }
     return ""
 }
+
+// 1 when `algo` names a hash std.cryptography no longer computes because it
+// is broken: MD2, MD4, MD5, SHA-1, RIPEMD, Whirlpool, MDC-2 and OpenSSL's
+// md5-sha1 pair, in any case. hash_hex, hash_bytes, digest_new and
+// hash_supported refuse these with LEGACY_HASH; the aether-extra-cryptography
+// package has them (extra.cryptography.legacy.*, its `digest` module by name).
+legacy_algorithm(algo: string) -> int {
+    a = string.to_lower(algo)
+    if a == "md2" || a == "md4" || a == "md5" || a == "md5-sha1" || a == "mdc2" { return 1 }
+    if a == "sha1" || a == "sha-1" || a == "ssl3-sha1" || a == "ssl3-md5" { return 1 }
+    if string.starts_with(a, "ripemd") == 1 || string.starts_with(a, "rmd") == 1 { return 1 }
+    if a == "whirlpool" { return 1 }
+    return 0
+}
+
+const LEGACY_HASH = "a legacy hash std.cryptography no longer computes; add the aether-extra-cryptography package and use extra.cryptography.legacy"
 
 hash_hex(algo: string, data: byte[]) -> {
     if data.len < 0 { panic("cryptography.hash_hex: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
     int length = data.len
+    if legacy_algorithm(algo) == 1 { return "", LEGACY_HASH }
     out = cryptography_hash_hex_raw(algo, data, length)
     if out == 0 {
         // Try the pure implementation BEFORE consulting
@@ -208,21 +198,19 @@ hash_hex(algo: string, data: byte[]) -> {
 // validate user-supplied algorithm names before they get written
 // somewhere persistent.
 hash_supported(algo: string) -> int {
+    if legacy_algorithm(algo) == 1 { return 0 }
     if cryptography_hash_supported_raw(algo) == 1 {
         return 1
     }
-    // The five with a pure implementation are supported whether or not
+    // The four with a pure implementation are supported whether or not
     // OpenSSL is linked, and this must agree with hash_hex — a probe that
     // says "no" for a name hash_hex then computes is worse than either
     // answer alone, and callers are told to use this to validate names
     // before persisting them.
-    if algo == "sha1" { return 1 }
     if algo == "sha256" { return 1 }
     if algo == "sha224" { return 1 }
     if algo == "sha384" { return 1 }
     if algo == "sha512" { return 1 }
-    if algo == "md4" { return 1 }
-    if algo == "md5" { return 1 }
     return 0
 }
 
@@ -230,45 +218,6 @@ hash_supported(algo: string) -> int {
 // not cryptography). Use `encoding.base64_encode` / `_padded` / `_decode`.
 // `random_base64` below still offers a crypto-random-bytes-to-base64
 // convenience, now built on encoding.base64_encode.
-
-// MD4 hex digest. Legacy — included for interop with formats that
-// bake it into the wire shape (zsync's per-block strong checksum,
-// some pre-2000 packet captures). NOT collision-resistant; do not
-// use for security. Bound to EVP_md4() directly so it works on
-// stock OpenSSL 3 (whose by-name dispatcher skips the legacy
-// provider). Returns ("", "md4 unavailable") on builds whose
-// OpenSSL was compiled without MD4 at all.
-md4_hex(data: byte[]) -> {
-    if data.len < 0 { panic("cryptography.md4_hex: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
-    int length = data.len
-    out = cryptography_md4_hex_raw(data, length)
-    if out == 0 {
-        // MD4 is absent from OpenSSL 3 default providers as well as from a
-        // no-OpenSSL build, so the pure path is the usual one here.
-        pure = md4.hex(data)
-        if string.length(pure) == 0 {
-            return "", "md4 unavailable"
-        }
-        return pure, ""
-    }
-    return out, ""
-}
-
-// MD5 hex digest. Legacy — Content-MD5, ETag, and various pre-SHA1
-// fixtures. NOT collision-resistant; do not use for security.
-md5_hex(data: byte[]) -> {
-    if data.len < 0 { panic("cryptography.md5_hex: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
-    int length = data.len
-    out = cryptography_md5_hex_raw(data, length)
-    if out == 0 {
-        pure = md5.hex(data)
-        if string.length(pure) == 0 {
-            return "", "md5 unavailable"
-        }
-        return pure, ""
-    }
-    return out, ""
-}
 
 // HMAC-SHA256 hex digest (RFC 2104 + FIPS 198-1, RFC 4231 test
 // vectors). The hex form is the natural shape for opaque token
@@ -313,65 +262,6 @@ hmac_sha256_bytes(key: byte[], msg: byte[]) -> {
     return owned, n, ""
 }
 
-// Raw-bytes digest accessors. Same tuple shape as base64_decode and
-// the HMAC-bytes form above. Use when the wire format expects a
-// fixed-width digest (zsync's truncated 3–16 byte MD4 per block,
-// binary git object IDs, etc.) — hex would double the size and
-// lose the embedded-NUL semantics.
-md4_bytes(data: byte[]) -> {
-    if data.len < 0 { panic("cryptography.md4_bytes: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
-    int length = data.len
-    ok = cryptography_md4_bytes_raw(data, length)
-    if ok == 0 {
-        p = md4.bytes(data)
-        if p == null {
-            return "", 0, "md4 unavailable"
-        }
-        return bytes.finish(p, 16), 16, ""
-    }
-    raw = cryptography_get_binary_digest()
-    n = cryptography_get_binary_digest_length()
-    owned = string_new_with_length(raw, n)
-    cryptography_release_binary_digest()
-    return owned, n, ""
-}
-
-md5_bytes(data: byte[]) -> {
-    if data.len < 0 { panic("cryptography.md5_bytes: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
-    int length = data.len
-    ok = cryptography_md5_bytes_raw(data, length)
-    if ok == 0 {
-        p = md5.bytes(data)
-        if p == null {
-            return "", 0, "md5 unavailable"
-        }
-        return bytes.finish(p, 16), 16, ""
-    }
-    raw = cryptography_get_binary_digest()
-    n = cryptography_get_binary_digest_length()
-    owned = string_new_with_length(raw, n)
-    cryptography_release_binary_digest()
-    return owned, n, ""
-}
-
-sha1_bytes(data: byte[]) -> {
-    if data.len < 0 { panic("cryptography.sha1_bytes: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
-    int length = data.len
-    ok = cryptography_sha1_bytes_raw(data, length)
-    if ok == 0 {
-        pure = sha1.bytes(data)
-        if pure == null {
-            return "", 0, "sha1 unavailable"
-        }
-        return bytes.finish(pure, 20), 20, ""
-    }
-    raw = cryptography_get_binary_digest()
-    n = cryptography_get_binary_digest_length()
-    owned = string_new_with_length(raw, n)
-    cryptography_release_binary_digest()
-    return owned, n, ""
-}
-
 sha256_bytes(data: byte[]) -> {
     if data.len < 0 { panic("cryptography.sha256_bytes: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
     int length = data.len
@@ -403,15 +293,12 @@ sha256_bytes(data: byte[]) -> {
 hash_bytes(algo: string, data: byte[]) -> {
     if data.len < 0 { panic("cryptography.hash_bytes: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
     int length = data.len
+    if legacy_algorithm(algo) == 1 { return "", 0, LEGACY_HASH }
     ok = cryptography_hash_bytes_raw(algo, data, length)
     if ok == 0 {
         // Pure fallback first, for the same reason as hash_hex: without
         // OpenSSL the hash_supported probe answers 0 for everything, so
         // checking it first mislabels a valid "sha256" as unknown.
-        if algo == "sha1" {
-            p1 = sha1.bytes(data)
-            if p1 != null { return bytes.finish(p1, 20), 20, "" }
-        }
         if algo == "sha256" {
             p2 = sha2.sha256_bytes(data)
             if p2 != null { return bytes.finish(p2, 32), 32, "" }
@@ -427,14 +314,6 @@ hash_bytes(algo: string, data: byte[]) -> {
         if algo == "sha512" {
             p5 = sha2.sha512_bytes(data)
             if p5 != null { return bytes.finish(p5, 64), 64, "" }
-        }
-        if algo == "md4" {
-            p6 = md4.bytes(data)
-            if p6 != null { return bytes.finish(p6, 16), 16, "" }
-        }
-        if algo == "md5" {
-            p7 = md5.bytes(data)
-            if p7 != null { return bytes.finish(p7, 16), 16, "" }
         }
         if cryptography_hash_supported_raw(algo) == 0 {
             return "", 0, "unknown algorithm"
@@ -563,14 +442,14 @@ random_base64(n: int) -> {
 // The motivating shape is a blob store streaming an upload to disk in
 // fixed windows: open a context, feed each window as it lands, then
 // finalize to get the ETag, instead of reading the stored object back
-// off disk purely to MD5 it. S3 ETag = md5-of-the-object; multipart
-// ETag = md5-of-md5s — both want a context that survives across reads.
+// off disk purely to hash it. (S3's ETag is an MD5, a legacy hash: its
+// stream is extra.cryptography.legacy.md5's new / update / final_hex.)
 //
-//   ctx, err = cryptography.digest_new("md5")
+//   ctx, err = cryptography.digest_new("sha256")
 //   // inside the window loop:
 //   ok, uerr = cryptography.digest_update(ctx, chunk, n)
 //   // after the loop:
-//   etag, ferr = cryptography.digest_final_hex(ctx)   // ctx now freed
+//   sum, ferr = cryptography.digest_final_hex(ctx)    // ctx now freed
 //
 // The two final() variants free the context, so the success path needs
 // no explicit free; call digest_free only when bailing out before
@@ -597,11 +476,6 @@ struct DigestCtx {
 // The set matches pure_hash_hex deliberately: an algorithm you can one-shot
 // without OpenSSL is one you can stream without OpenSSL.
 pure_digest_new(algo: string) -> {
-    if algo == "sha1" {
-        c, e = sha1.new()
-        if e != "" { return 0, null, 0, e }
-        return 1, c, 20, ""
-    }
     if algo == "sha256" {
         c, e = sha2.new(algo)
         if e != "" { return 0, null, 0, e }
@@ -621,16 +495,6 @@ pure_digest_new(algo: string) -> {
         c, e = sha2.new(algo)
         if e != "" { return 0, null, 0, e }
         return 2, c, 64, ""
-    }
-    if algo == "md5" {
-        c, e = md5.new()
-        if e != "" { return 0, null, 0, e }
-        return 3, c, 16, ""
-    }
-    if algo == "md4" {
-        c, e = md4.new()
-        if e != "" { return 0, null, 0, e }
-        return 4, c, 16, ""
     }
     return 0, null, 0, "unknown algorithm"
 }
@@ -654,18 +518,16 @@ pure_digest_free(kind: int, inner: ptr) {
     if inner == null {
         return
     }
-    if kind == 1 { sha1.free_ctx(inner) }
     if kind == 2 { sha2.free_ctx(inner) }
-    if kind == 3 { md5.free_ctx(inner) }
-    if kind == 4 { md4.free_ctx(inner) }
 }
 
-// Create a streaming digest context for `algo` ("md5", "sha256",
-// "sha1", "md4", or any name OpenSSL's by-name lookup recognizes —
-// same rules as hash_hex). Returns (ctx, "") on success, (null, error)
-// on unknown algorithm / OOM / no OpenSSL. The returned handle is
+// Create a streaming digest context for `algo` ("sha256", "sha384", or any
+// name OpenSSL's by-name lookup recognizes but a legacy one — same rules as
+// hash_hex). Returns (ctx, "") on success, (null, error) on unknown or
+// legacy algorithm / OOM / no OpenSSL. The returned handle is
 // opaque; thread it through digest_update / digest_final_*.
 digest_new(algo: string) -> {
+    if legacy_algorithm(algo) == 1 { return null, LEGACY_HASH }
     ctx = cryptography_digest_new_raw(algo)
     if ctx != null {
         w = digest_wrap(0, ctx, 0)
@@ -709,15 +571,12 @@ digest_update(ctx: ptr, data: byte[]) -> {
         }
         return 1, ""
     }
-    if w.kind == 1 { sha1.update(w.inner, data) }
     if w.kind == 2 { sha2.update(w.inner, data) }
-    if w.kind == 3 { md5.update(w.inner, data) }
-    if w.kind == 4 { md4.update(w.inner, data) }
     return 1, ""
 }
 
-// Finalize the context and return the digest as lowercase hex (32 chars
-// for md5/md4, 40 for sha1, 64 for sha256). The context is FREED by this
+// Finalize the context and return the digest as lowercase hex (64 chars
+// for sha256, 96 for sha384). The context is FREED by this
 // call — do not reuse or free it again. Returns (hex, "") on success,
 // ("", error) on failure.
 digest_final_hex(ctx: ptr) -> {
@@ -740,10 +599,7 @@ digest_final_hex(ctx: ptr) -> {
     // contract that a successful final_* consumes the handle; the wrapper is
     // this layer's to release.
     out = ""
-    if kind == 1 { out = sha1.final_hex(inner) }
     if kind == 2 { out = sha2.final_hex(inner) }
-    if kind == 3 { out = md5.final_hex(inner) }
-    if kind == 4 { out = md4.final_hex(inner) }
     mem.wipe(ctx, sizeof(DigestCtx))
     free(ctx)
     if string.length(out) == 0 {
@@ -753,7 +609,7 @@ digest_final_hex(ctx: ptr) -> {
 }
 
 // Finalize the context and return the raw digest bytes as an owned
-// AetherString (16 bytes for md5/md4, 20 for sha1, 32 for sha256).
+// AetherString (32 bytes for sha256, 48 for sha384).
 // The context is FREED by this call. Use this when the raw bytes key a
 // subsequent step (SigV4 payload hashing). Returns (bytes, length, "")
 // on success, ("", 0, error) on failure.
@@ -782,10 +638,7 @@ digest_final_bytes(ctx: ptr) -> {
     // frees the inner context; bytes.finish turns it into the owned string
     // this API returns.
     buf = null
-    if kind == 1 { buf = sha1.final_bytes(inner) }
     if kind == 2 { buf = sha2.final_bytes(inner) }
-    if kind == 3 { buf = md5.final_bytes(inner) }
-    if kind == 4 { buf = md4.final_bytes(inner) }
     mem.wipe(ctx, sizeof(DigestCtx))
     free(ctx)
     if buf == null {

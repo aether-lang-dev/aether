@@ -82,8 +82,8 @@ operations that are:
 
 A module's extern is spelt with the module's prefix (`json_free`) because
 that is its C name, but a caller reaches it by its short name: `json.free(v)`
-resolves to the extern `json_free`, as `md5.hex` resolves to std.md5's Aether
-function `md5_hex` (a module's names are looked up as written, then in the
+resolves to the extern `json_free`, as `sm3.hex` resolves to std.cryptography.sm3's Aether
+function `sm3_hex` (a module's names are looked up as written, then in the
 prefixed form, #2976). Write calls, examples and READMEs with the short name;
 `json.json_free(v)` names the module twice for the same function, `ae check`
 warns on it (W1006), and `ae fmt --short-names` rewrites such calls where the

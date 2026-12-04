@@ -1090,7 +1090,7 @@ void collect_expression_constraints(ASTNode* node, InferenceContext* ctx) {
             // `lo` and left `hi` UNKNOWN, and codegen reported it as
             // "unresolved type, defaulting to int" at the function, its return
             // and every destructuring caller (16 of them per program importing
-            // std.cryptography.des3).
+            // des3, since moved to aether-extra-cryptography).
             for (int i = 0; i < node->child_count; i++) {
                 collect_constraints(node->children[i], ctx);
             }

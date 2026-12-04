@@ -27,7 +27,7 @@ header comment is the authoritative description.
 | `std.clapae` | Command-line argument parser, modelled on clap. | 32 | [guide](../std/clapae/README.md) · [source](../std/clapae/module.ae) |
 | `std.collections` | Dynamic list, hash map and packed int array, with the raw externs the alias modules re-export. | 44 | [guide](../std/collections/README.md) · [source](../std/collections/module.ae) |
 | `std.config` | Process-global immutable string to string store. | 6 | [guide](../std/config/README.md) · [source](../std/config/module.ae) |
-| `std.cryptography` | Cryptographic hashes, HMAC, and the Base64 codec. | 35 | [full section](#cryptography-stdcryptography) |
+| `std.cryptography` | Cryptographic hashes, HMAC, and the Base64 codec. | 30 | [full section](#cryptography-stdcryptography) |
 | `std.decimal` | Arbitrary-precision decimal fixed-point arithmetic with explicit rounding modes, for money math. | 43 | [guide](../std/decimal/README.md) · [source](../std/decimal/module.ae) |
 | `std.deque` | Fixed-capacity double-ended queue over `long` values. | 16 | [guide](../std/deque/README.md) · [source](../std/deque/module.ae) |
 | `std.dir` | Directory operations, re-exported from `std.fs`. | 11 | [guide](../std/dir/README.md) · [source](../std/dir/module.ae) |
@@ -1950,15 +1950,13 @@ main() {
 ```
 
 **Hash functions:**
-- `cryptography.sha1_hex(string.bytes(data)[0..length])` → `(string, string)` - 40-char lowercase hex digest. Included for interop with legacy formats (Git, Subversion, HMAC-SHA1). Prefer SHA-256 for new work.
 - `cryptography.sha256_hex(string.bytes(data)[0..length])` → `(string, string)` - 64-char lowercase hex digest.
-- `cryptography.hash_hex(algo, string.bytes(data)[0..length])` → `(string, string)` - Algorithm-by-name dispatcher. `algo` is `"sha1"`, `"sha256"`, or any other name OpenSSL's `EVP_get_digestbyname()` recognizes (`"sha384"`, `"sha512"`, `"sha3-256"`, ...). Returns `("", "unknown algorithm")` for unrecognized names. Useful when the algorithm is config-driven rather than compile-time.
+- `cryptography.hash_hex(algo, string.bytes(data)[0..length])` → `(string, string)` - Algorithm-by-name dispatcher. `algo` is `"sha256"`, or any other name OpenSSL's `EVP_get_digestbyname()` recognizes (`"sha384"`, `"sha512"`, `"sha3-256"`, ...). Returns `("", "unknown algorithm")` for unrecognized names. Useful when the algorithm is config-driven rather than compile-time.
 - `cryptography.hash_supported(algo)` → `int` - `1` if this build can compute `algo`, `0` otherwise. Always succeeds; never errors. Use at config time to validate user-supplied algorithm names before they hit `hash_hex`.
-- `cryptography.md4_hex(string.bytes(data)[0..length])` / `md5_hex(data, length)` → `(string, string)` - 32-char lowercase hex digest. Legacy interop only (Content-MD5, ETag, zsync, pre-SHA1 fixtures), NOT collision-resistant, do not use for security. `("", error)` on failure.
+- **Legacy hashes are not here.** MD4, MD5 and SHA-1 (and MD2, the RIPEMDs, Tiger, Whirlpool, 3DES) moved to the [aether-extra-cryptography](https://github.com/aether-lang-dev/aether-extra-cryptography) package after the NSA's post-quantum advisory (PP-26-4956): `ae add github.com/aether-lang-dev/aether-extra-cryptography`, then `import extra.cryptography.legacy.sha1` (or `.md5`, `.md4`, ...), or `extra.cryptography.legacy.digest` for these one-shots with the same `(value, err)` shapes and a by-name `hash_hex`. By name here, `hash_hex`, `hash_bytes`, `digest_new` and `hash_supported` refuse them (`cryptography.legacy_algorithm(algo)` is 1), with an error naming the package, rather than reaching OpenSSL's.
 
 **Raw-bytes digests** (same `(bytes, length, error)` tuple as `base64_decode`; `bytes` is an owned AetherString preserving embedded NULs, use when the wire format wants a fixed-width binary digest rather than hex):
-- `cryptography.sha1_bytes(string.bytes(data)[0..length])` / `sha256_bytes(data, length)` → `(string, int, string)`.
-- `cryptography.md4_bytes(string.bytes(data)[0..length])` / `md5_bytes(data, length)` → `(string, int, string)`.
+- `cryptography.sha256_bytes(string.bytes(data)[0..length])` → `(string, int, string)`.
 - `cryptography.hash_bytes(algo, string.bytes(data)[0..length])` → `(string, int, string)` - Algorithm-by-name binary digest. `("", 0, "unknown algorithm")` for unrecognized names.
 
 **HMAC-SHA256** (RFC 2104 / FIPS 198-1; RFC 4231 test vectors):
@@ -1972,7 +1970,7 @@ main() {
 - `cryptography.random_base64(n)` → `(string, string)` - `n` random bytes as RFC 4648 §4 unpadded Base64 (~33% denser than hex).
 
 **Streaming (incremental) digest** - Hash data that arrives in pieces without ever holding it whole (streaming an upload to disk in fixed windows, S3-style multipart ETags). The two `final` variants free the context; call `digest_free` only when bailing out before finalizing.
-- `cryptography.digest_new(algo)` → `(ptr, string)` - Open a context for `algo` (`"md5"`, `"sha256"`, `"sha1"`, `"md4"`, or any name OpenSSL recognizes). `(null, "unknown algorithm")` / `(null, "openssl unavailable")` on failure.
+- `cryptography.digest_new(algo)` → `(ptr, string)` - Open a context for `algo` (`"sha256"`, `"sha384"`, or any name OpenSSL recognizes but a legacy one). `(null, "unknown algorithm")` / `(null, "openssl unavailable")` on failure.
 - `cryptography.digest_update(ctx, string.bytes(data)[0..length])` → `(int, string)` - Feed `length` bytes; `(1, "")` on success, `(0, error)` on failure. Binary-safe. Does NOT free the context.
 - `cryptography.digest_final_hex(ctx)` → `(string, string)` - Finalize to lowercase hex. FREES `ctx`.
 - `cryptography.digest_final_bytes(ctx)` → `(string, int, string)` - Finalize to raw digest bytes. FREES `ctx`.
@@ -1998,7 +1996,7 @@ Coming from Java's `java.security`, Python's `cryptography`, or Go's `crypto/*`,
 - **URL-safe Base64 (RFC 4648 §5).** Standard alphabet only; URL-safe (`-` / `_` instead of `+` / `/`) is a separate variant the wrappers don't expose.
 - **Constant-time comparison.** Equality checks via `string.equals` are not constant-time. Compare a MAC tag, a hash or any other secret-derived bytes with `std.cryptography.ct`: `ct.bytes_eq(a, b, n)` for two buffers, or `ct.bytes_eq_slice(a, b)` for two `byte[]` (1 when equal; slices of different lengths are unequal), which take the same time wherever the bytes differ (`examples/03-std/11-cryptography.ae` checks an HMAC tag this way).
 
-Raw externs: `cryptography_sha1_hex_raw`, `cryptography_sha256_hex_raw` return a fresh counted string the caller owns, or NULL on failure. The Go-style wrappers translate the NULL into `("", "openssl unavailable")`.
+Raw externs: `cryptography_sha256_hex_raw` and `cryptography_hash_hex_raw` return a fresh counted string the caller owns, or NULL on failure. The Go-style wrappers translate the NULL into `("", "openssl unavailable")`.
 
 Public-key crypto, symmetric ciphers, and key derivation live under `std.cryptography` as explicitly-imported sub-modules (e.g. `std.cryptography.rsa`, `std.cryptography.x25519`, `std.cryptography.aes`), pure-Aether ports, no OpenSSL. The top-level `std.cryptography` module stays focused on the hash/HMAC/Base64/CSPRNG primitives with a single obvious shape.
 
@@ -2050,7 +2048,7 @@ described in its header comment):
 - `tls13_client.transcript_retry(tr, ch1, hrr, algo)` → `ptr` - The transcript after a HelloRetryRequest: `tr` (freed) replaced by message_hash of `ch1` and then `hrr` (RFC 8446 4.4.1) (#3325).
 - `tls13_client.conn_early_accepted(conn)` → `int` - 1 when the server took the 0-RTT data `connect_resume_0rtt` sent; 0 when it was not delivered (no 0-RTT offered, refused, or a HelloRetryRequest) and the caller sends it again if it still wants it delivered (#3355).
 - `tls13_client.ticket_cipher_suite(ticket)` → `int` - The cipher suite of the connection a `SessionTicket` came on, which its 0-RTT data uses (RFC 8446 4.2.10); a ticket that names none sends no early data (#3339).
-- `rsa.encrypt_oaep_hash(k, algo, msg, seed)` → `ptr`, `rsa.decrypt_oaep_hash(k, algo, ct)` → `(ptr, string)` - RSAES-OAEP with `algo` `"sha1"`, `"sha256"`, `"sha384"` or `"sha512"` for the label hash and MGF1, empty label; `seed` is hLen random bytes (20 for SHA-1). `"sha1"` is OpenSSL's `RSA_PKCS1_OAEP_PADDING`, which MySQL's `caching_sha2_password` exchange uses; `encrypt_oaep` and `decrypt_oaep` are the `"sha256"` cases.
+- `rsa.encrypt_oaep_hash(k, algo, msg, seed)` → `ptr`, `rsa.decrypt_oaep_hash(k, algo, ct)` → `(ptr, string)` - RSAES-OAEP with `algo` `"sha256"`, `"sha384"` or `"sha512"` for the label hash and MGF1, empty label; `seed` is hLen random bytes. `encrypt_oaep` and `decrypt_oaep` are the `"sha256"` cases. OAEP with SHA-1 (OpenSSL's `RSA_PKCS1_OAEP_PADDING`, which MySQL's `caching_sha2_password` exchange uses) is aether-extra-cryptography's `extra.cryptography.legacy.rsa_oaep_sha1`. `rsa.modulus(k)` gives the modulus as big-endian bytes, for a padding scheme outside the module.
 - `rsa.sign_pss_hash(k, algo, mhash, salt)` → `ptr`, `rsa.verify_pss_hash(k, algo, mhash, sig, slen)` → `int` - RSASSA-PSS with `algo` `"sha256"`, `"sha384"` or `"sha512"` for the message hash and MGF1; `sign_pss` and `verify_pss` are the `"sha256"` cases (#3357).
 - `tls13_cert.sign_server_cert_verify_rsa_pss_scheme(key, scheme, transcript_hash)` → `ptr` - A server CertificateVerify signature as rsa_pss_rsae_sha256, `SCHEME_RSA_PSS_RSAE_SHA384` or `SCHEME_RSA_PSS_RSAE_SHA512`, with a salt of the hash's length; null for another scheme (#3357).
 - `tls13_cert.verify_cert_verify_rsa_pss_scheme(spki_key, scheme, transcript_hash, sig)` → `int` - 1 when `sig` is a valid rsa_pss_rsae_sha256, `_sha384` or `_sha512` CertificateVerify signature by the RSAPublicKey `spki_key`, as `sign_server_cert_verify_rsa_pss_scheme` signs; 0 otherwise, another scheme included (#3376).
@@ -2059,6 +2057,7 @@ described in its header comment):
 - `tls13_hs.ChParsed.alert` - The alert `parse_client_hello` says to send when it refuses a ClientHello (decode_error, illegal_parameter, missing_extension, unexpected_message, protocol_version, handshake_failure; #3357); `GROUPBIT_SECP256R1` and `SIGBIT_RSA_PSS_SHA384`, `SIGBIT_RSA_PSS_SHA512` join its `groups` and `sig_algs` bits.
 - `tls13_hs.client_hello_offer(random, session_id, group, pubkey, group2, pubkey2, group3, pubkey3, host, named_only, named_only2 = 0, named_only3 = 0)` → `ptr` - `client_hello_full`, with `named_only`, `named_only2` and `named_only3` (0 for none) last in supported_groups, in that order, and no key share for them; the pure client names `GROUP_SECP384R1MLKEM1024` (0x11ED), `GROUP_MLKEM1024` (0x0202) and `GROUP_SECP384R1` (0x0018) that way, and follows a HelloRetryRequest for any of them (#3369).
 - `tls13_hs.GROUP_SECP384R1MLKEM1024`, `GROUP_MLKEM1024` - The ML-KEM-1024 key exchange groups CNSA 2.0 asks for. SecP384r1MLKEM1024 (draft-ietf-tls-ecdhe-mlkem): the client share is a secp384r1 point (97 bytes) then an ML-KEM-1024 encapsulation key (1568), the server share the point then the ciphertext, and the secret the ECDH one (48) then the ML-KEM one (32), the ECDH part first, unlike X25519MLKEM768. MLKEM1024 (draft-ietf-tls-mlkem): the key and the ciphertext alone, the 32-byte ML-KEM secret. The pure server takes a share of either, and prefers SecP384r1MLKEM1024, MLKEM1024, X25519MLKEM768, X25519, secp384r1, secp256r1 in that order; `tls13_client.conn_group` reports 0x11ED or 0x0202 after one.
+- `tls13_client.set_key_exchange_policy(policy)`, `tls13_server.set_key_exchange_policy(policy)` → `string` - Which key exchange groups every handshake from then on may use, process-wide (set it once, before connecting or accepting): `tls13_hs.KX_ANY` (the default, every group), `KX_PQ` (only a group with ML-KEM in it, X25519MLKEM768, SecP384r1MLKEM1024 or MLKEM1024, so no session is classical alone) or `KX_PQ1024` (only the ML-KEM-1024 groups of CNSA 2.0). Under `KX_PQ` the client sends the X25519MLKEM768 share alone and names the ML-KEM-1024 groups; under `KX_PQ1024` it sends a SecP384r1MLKEM1024 share up front and names MLKEM1024. A server under a policy asks for an allowed group the client names in a HelloRetryRequest, and refuses with handshake_failure when it names none. Resumption and the external-PSK handshakes, which offer x25519 or secp256r1 only, are refused under a policy. `key_exchange_policy()` reads it back; `tls13_hs.kx_allows(policy, group)` is the test both use. `""` or why not (an unknown policy).
 
 ---
 
