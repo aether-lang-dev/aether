@@ -14,6 +14,54 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.966.0]
+
+### Fixed
+
+- **A replied value is released once in every shape that uses it.** In
+  0.965.0, `reply` of a value of any type (#3963) leaked in shapes its test
+  did not cover: three or more names destructured straight from an ask kept
+  every part but the first, a `*StringSeq` reply was retained twice, and an
+  ask whose value nothing bound (a bare `b ? Get {}` statement, `_ = b ? Get
+  {}`, a `string?` reply under `!`, `??`, a comparison or a `match`) was
+  never released. Each is now released once; two names after an ask stay
+  the reply and the reason no reply came, a tuple reply whole in the first.
+  `_ = f()` of a `*StringSeq` stopped the compiler ("no ownership functions
+  for StringSeq*") and now compiles, and a bare `f()` statement of one
+  releases it. `reply Item { ... }` written bare in a module's actor did not
+  compile, or built the program's own struct of that name; it now builds
+  the module's struct `Item`.
+
+- **The benchmark results are published with their spread and their limits.**
+  The README and `docs/performance-benchmarks.md` give the latest full run
+  of the cross-language suite, every language and pattern with its range,
+  CV, CPU per message and memory, grouped by tier, and say where Aether is
+  behind (CPU per message in fork-join) or where the run does not settle
+  the order. The performance page records why fork-join ran ninth and the
+  measurements of each scheduler change that fixed it (#3931). It no longer
+  lists Main Thread Actor Mode, removed in #3112, and it gives the inline
+  payload as #3534 has it (a message struct of up to 28 bytes on 64-bit).
+  The results page ranks each tier without medals, names the runtimes
+  whose ranges overlap Aether's, calls the inverse of throughput ns/msg
+  rather than latency, and its `file://` hint points at the suite's own
+  server.
+
+- **The runtime docs give the scheduler's batch cap and both step bounds.**
+  They said a pass takes up to 1024 messages; it takes at most 512. They
+  now also say where a core's bound of 64 steps of one actor holds (after
+  a delivery) and where it does not (while it delivers a run of that
+  actor's messages, up to 512). The CPU print no longer claims SIMD or
+  MWAIT effects no runtime path has, and `use_lockfree_mailbox` agrees with
+  `aether_runtime_has_feature()`.
+
+- **What the benchmark job's sbt cache covers, stated.** setup-java saves
+  sbt's downloads only after a run that passes, so a run that finds the
+  cache makes no request to Maven Central for them; a cold run (a new sbt
+  version, or a cache GitHub evicted after 7 days unread) still downloads
+  them and can still meet Central's HTTP 429. With CPU per message omitted
+  for a run of 1,000 messages or fewer, where a timed run is all start-up,
+  the runner no longer reports a figure that measures nothing.
+
 ## [0.965.0]
 
 ### Added
