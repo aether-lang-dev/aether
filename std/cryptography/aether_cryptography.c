@@ -346,6 +346,28 @@ void cryptography_digest_free_raw(void* handle) {
 
 #endif /* AETHER_HAS_OPENSSL */
 
+/* The TLS key exchange policy (tls13_hs.KX_ANY / KX_PQ / KX_PQ1024), one for
+ * the client side and one for the server side, process-wide. One setting
+ * covers both TLS backends: the pure-Aether tls13_client / tls13_server read
+ * it here, and std.net's OpenSSL connections apply it to each SSL they make
+ * (aether_tls_kx_apply in aether_http.c), so which backend a program runs on
+ * does not change which key exchanges it will agree to. Outside the
+ * AETHER_HAS_OPENSSL split: the pure stack needs it in every build. */
+#include <stdatomic.h>
+static _Atomic int g_aether_tls_kx_client = 0;
+static _Atomic int g_aether_tls_kx_server = 0;
+
+int aether_tls_kx_policy_client(void) { return atomic_load(&g_aether_tls_kx_client); }
+int aether_tls_kx_policy_server(void) { return atomic_load(&g_aether_tls_kx_server); }
+
+/* side: 1 client, 2 server, 3 both. 0, or -1 for a policy or side unknown. */
+int aether_tls_kx_policy_set(int side, int policy) {
+    if (policy < 0 || policy > 2 || side < 1 || side > 3) return -1;
+    if (side & 1) atomic_store(&g_aether_tls_kx_client, policy);
+    if (side & 2) atomic_store(&g_aether_tls_kx_server, policy);
+    return 0;
+}
+
 /* ---- Base64 (portable, not OpenSSL) ----
  *
  * Base64 is a transform, not a cipher: it needs no crypto library, and

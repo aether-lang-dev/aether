@@ -1,0 +1,34 @@
+// One HTTPS GET over OpenSSL under the key exchange policy in KX, pinned to
+// the test's CA. Prints "STATUS <n>" or "ERR <why>". See
+// test_http_tls_kx_policy.sh.
+
+import std.http
+import std.http.client
+import std.os
+
+extern exit(code: int)
+
+main() {
+    kx = match os_getenv("KX") {
+        "1" -> 1
+        "2" -> 2
+        _ -> 0
+    }
+    perr = http.set_tls_key_exchange_policy(kx)
+    if perr != "" { println("FAIL: policy: ${perr}"); exit(1) }
+    req = client.request("GET", "https://127.0.0.1:${os_getenv("AE_TEST_PORT")}/")
+    client.set_timeout(req, 10s)
+    berr = client.set_tls_backend(req, "openssl")
+    if berr != "" { println("SKIP: ${berr}"); exit(0) }
+    cerr = client.set_cafile(req, os_getenv("CA_PATH"))
+    if cerr != "" { println("FAIL: set_cafile: ${cerr}"); exit(1) }
+    resp, err = client.send_request(req)
+    client.request_free(req)
+    if err != "" {
+        println("ERR ${err}")
+        exit(0)
+    }
+    println("STATUS ${client.response_status(resp)}")
+    client.response_free(resp)
+    exit(0)
+}

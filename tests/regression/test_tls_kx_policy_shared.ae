@@ -1,0 +1,54 @@
+// Regression: one TLS key exchange policy setting, shared by both backends.
+//
+// http.set_tls_key_exchange_policy sets the client and server sides that
+// std.http's OpenSSL connections apply (http_tls_kx_policy checks those), and
+// the pure-Aether tls13_client / tls13_server read the same setting, so a
+// program that picks a policy gets it whichever backend a connection runs
+// on. tls13_client / tls13_server's own setters set their side alone.
+
+import std.http
+import std.cryptography.tls13_hs
+import std.cryptography.tls13_client
+import std.cryptography.tls13_server
+
+extern exit(code: int)
+
+expect(what: string, got: int, want: int) {
+    if got != want {
+        println("FAIL ${what}: ${got}, want ${want}")
+        exit(1)
+    }
+}
+
+main() {
+    // std.http's names are tls13_hs's values.
+    expect("TLS_KX_ANY", http.TLS_KX_ANY, tls13_hs.KX_ANY)
+    expect("TLS_KX_PQ", http.TLS_KX_PQ, tls13_hs.KX_PQ)
+    expect("TLS_KX_PQ1024", http.TLS_KX_PQ1024, tls13_hs.KX_PQ1024)
+
+    // The default is any.
+    expect("default client", tls13_client.key_exchange_policy(), tls13_hs.KX_ANY)
+    expect("default server", tls13_server.key_exchange_policy(), tls13_hs.KX_ANY)
+
+    // std.http sets both sides, and the pure stack sees it.
+    if http.set_tls_key_exchange_policy(http.TLS_KX_PQ) != "" { println("FAIL set PQ"); exit(1) }
+    expect("client after http PQ", tls13_client.key_exchange_policy(), tls13_hs.KX_PQ)
+    expect("server after http PQ", tls13_server.key_exchange_policy(), tls13_hs.KX_PQ)
+
+    // A side's own setter sets that side only.
+    if tls13_client.set_key_exchange_policy(tls13_hs.KX_PQ1024) != "" { println("FAIL client set"); exit(1) }
+    expect("client after its own PQ1024", tls13_client.key_exchange_policy(), tls13_hs.KX_PQ1024)
+    expect("server unchanged", tls13_server.key_exchange_policy(), tls13_hs.KX_PQ)
+    if tls13_server.set_key_exchange_policy(tls13_hs.KX_ANY) != "" { println("FAIL server set"); exit(1) }
+    expect("server after its own ANY", tls13_server.key_exchange_policy(), tls13_hs.KX_ANY)
+    expect("client unchanged", tls13_client.key_exchange_policy(), tls13_hs.KX_PQ1024)
+
+    // An unknown policy is refused and changes nothing.
+    if http.set_tls_key_exchange_policy(7) == "" { println("FAIL policy 7 accepted"); exit(1) }
+    if http.set_tls_key_exchange_policy(0 - 1) == "" { println("FAIL policy -1 accepted"); exit(1) }
+    expect("client after refusal", tls13_client.key_exchange_policy(), tls13_hs.KX_PQ1024)
+    expect("server after refusal", tls13_server.key_exchange_policy(), tls13_hs.KX_ANY)
+
+    println("PASS test_tls_kx_policy_shared")
+    return 0
+}
