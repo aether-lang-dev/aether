@@ -21,7 +21,10 @@ read_it(path: string) -> byte[] {
 main() {
     dir, derr = fs.make_temp_dir(os.temp_dir(), "ae-read-bytes-")
     if derr != "" { println("FAIL setup: make_temp_dir ${derr}"); exit(1) }
-    nul = "${dir}/nul.bin"
+    // Not "nul.bin": NUL is a Windows device name, extension or not, so a
+    // file of that name is the null device there (writes vanish, reads
+    // give nothing) -- which is how this test first failed under Wine.
+    nul = "${dir}/with-nuls.bin"
     empty = "${dir}/empty.bin"
 
     // "a\0b\0c": five bytes, two of them NUL.

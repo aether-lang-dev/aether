@@ -10,10 +10,12 @@
 #                with why; a server under PQ refuses an any client (and the
 #                client lives to report it: no SIGPIPE). A policy
 #                is never quietly dropped.
-#   ML-KEM:      PQ/PQ and PQ1024/PQ1024 connect, and so does a PQ1024
-#                client to an any server (which takes every group); a PQ1024
-#                server turns away an any client, whose default groups hold
-#                no ML-KEM-1024.
+#   ML-KEM:      PQ/PQ, PQ1024/PQ (the PQ server's groups include
+#                ML-KEM-1024) and PQ1024/PQ1024 connect; a PQ1024 server
+#                turns away an any client, whose default groups hold no
+#                ML-KEM-1024. (A PQ1024 client to an any server is not
+#                asserted: it connects only if OpenSSL's default groups name
+#                an ML-KEM-1024 one, which 3.5's do not.)
 #
 # Skips without openssl on PATH or without OpenSSL in the build.
 
@@ -105,9 +107,9 @@ esac
 
 if [ "$got_pq" = "STATUS 200" ]; then
     echo "  (the linked OpenSSL has ML-KEM)"
-    check "PQ1024 client, any server: connects over ML-KEM-1024" "$(client 2)" ok
     start_server 1
     check "PQ client, PQ server: connects" "$(client 1)" ok
+    check "PQ1024 client, PQ server: connects over ML-KEM-1024" "$(client 2)" ok
     start_server 2
     check "PQ1024 client, PQ1024 server: connects" "$(client 2)" ok
     check "any client, PQ1024 server: turned away" "$(client 0)" refused
