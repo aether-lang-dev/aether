@@ -1129,7 +1129,7 @@ fn connect_full_on(sock: @keep ptr, host: string, x25519_priv: ptr, client_cert:
         }
         bytes.wipe_free(hybrid) // copied into the CH
     }
-    bytes.free(empty)
+    bytes.wipe_free(empty)
     pub = x_pub // cleanup_hello frees this
     ch_len = bytes.length(ch)
     tr = transcript_new()
