@@ -14,6 +14,24 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.967.0]
+
+### Changed
+
+- **`fs.read_bytes(path) -> (byte[], err)`, and `std.cryptography` no longer imports `std.fs`.** A file's bytes as one read-only slice (binary-safe; the view holds the bytes, as `string.bytes`'s does), so a read composes with any `byte[]` consumer: `cryptography.sha256_hex(fs.read_bytes(path)!)!` is what `sha256sum` prints. `cryptography.sha256_file(path)` is removed: it was the only reason `std.cryptography` imported `std.fs`, so every `--emit=lib` build using any of `std.cryptography` (or `rsa`, `tls13_*` and the rest that import it) needed `--with=fs`. Now none does. Callers of `sha256_file` write `sha256_hex(fs.read_bytes(path)!)` instead.
+
+### Fixed
+
+- **A `(byte[], err)` result unwrapped with `!` no longer leaks its buffer.** `b = f()!` copied the slice the call handed over, taking a second reference nothing gave back, and `g(f()!)` released it nowhere: one leaked buffer per call (2,000 blocks for 500 iterations of four forms, under valgrind). `f()!` is now the call's own reference, as `f()` is: moved into a place without a copy, and released after a call it is given to.
+
+- **An HTTPS or wss:// client no longer dies of SIGPIPE when the server hangs up.** OpenSSL writes the socket with `write()`, so std.net's `MSG_NOSIGNAL` never reached it, and a server that closed the connection during the handshake (one that would not accept the client's key exchange, say) killed the client process with no message. SIGPIPE is now held off around the client's OpenSSL calls on Linux (and `SO_NOSIGPIPE` set on the socket on macOS and the BSDs), so the call fails with an error the caller sees.
+
+### Security
+
+- **The TLS key exchange policy covers the OpenSSL backend too: `http.set_tls_key_exchange_policy(policy)`.** `TLS_KX_PQ` keeps only groups with ML-KEM in them, so no session rests on an elliptic curve alone; `TLS_KX_PQ1024` only CNSA 2.0's ML-KEM-1024 groups. It applies to every TLS connection the process makes or accepts, client and server, OpenSSL and pure-Aether alike: the setting lives in the runtime, one per side, and `tls13_client` / `tls13_server` read the same one their `set_key_exchange_policy` writes. An OpenSSL connection under a policy gets its groups and TLS 1.3 per connection (so a context cached earlier cannot carry an older policy), and an OpenSSL without ML-KEM refuses the connection, with why, rather than make it without the policy. The default is unchanged. (After Bruce Schneier's note on 256-bit elliptic curves.)
+
+- **Releases can carry a second, post-quantum signature: `SHA256SUMS.mldsa87.sig`.** ML-DSA-87 (FIPS 204, CNSA 2.0's signature) over the same `SHA256SUMS` cosign signs, made in the `sign` job with OpenSSL 3.5 from the `release-signing` environment's `RELEASE_MLDSA87_KEY`, and checked there against the committed `release-keys/aether-release-mldsa87.pub.pem`. cosign's certificate is ECDSA P-256; this signature rests on no elliptic curve. Until the key is made (`scripts/release-mldsa-keygen.sh`, once) releases are signed with cosign alone, as now. `scripts/verify-release-asset.sh` checks the second signature when a release has one (`scripts/verify-mldsa-signature.sh`), says when the local openssl cannot, and refuses one that does not verify.
+
 ## [0.966.0]
 
 ### Fixed
