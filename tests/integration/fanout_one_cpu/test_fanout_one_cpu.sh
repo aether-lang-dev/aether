@@ -76,13 +76,24 @@ echo "  [PASS] $NAME: 200000 messages fanned out on one CPU in $ms ms"
 # ratio, so a slow runner moves both. On a Windows desktop 1000000 messages
 # took 119 ms on one CPU and 16 to 20 ms on its CPUs before, 20 ms on one
 # CPU after. The bound is 3 times, plus 20 ms for a run short enough that a
-# timer tick or a page fault is a large part of it.
+# timer tick or a page fault is a large part of it. Each side is the best of
+# three runs: on a shared CI runner one run can lose the CPU for tens of ms
+# to something else (Windows, 278 ms against 80, 2026-12-05), and the fault
+# this is for was every run, 6 times and more.
 build stream
-run stream 1000000
+best() {
+    b=""
+    for _ in 1 2 3; do
+        run stream 1000000
+        if [ -z "$b" ] || [ "$ms" -lt "$b" ]; then b=$ms; fi
+    done
+    ms=$b
+}
+best
 one=$ms
 STREAM_ANY_CPU=1
 export STREAM_ANY_CPU
-run stream 1000000
+best
 any=$ms
 unset STREAM_ANY_CPU
 if [ "$one" -gt $((any * 3 + 20)) ]; then
