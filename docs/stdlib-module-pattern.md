@@ -168,6 +168,22 @@ shape after the pilot has shaken out.
 |---|---|---|
 | Structured-error producer | `(value, KIND_OK, "")` | `(zero-value-or-partial, KIND_*, "reason")` |
 
+### A module that computes imports no capability
+
+A module whose job is to compute (hashing, encoding, parsing, maths)
+does not import `std.fs`, `std.net`, `std.os` or another capability
+module, not even for one convenience function. The `--emit=lib` gate
+follows imports a module at a time ([emit-lib.md](emit-lib.md#the-gate-follows-imports-a-module-at-a-time)),
+so that one import puts every user of the module behind the capability.
+Take bytes in and give bytes back, and let the caller compose:
+
+```aether,fragment
+h = cryptography.sha256_hex(fs.read_bytes(path)!)!   // not cryptography.sha256_file(path)
+```
+
+`std.cryptography` broke this rule until 0.967.0: `sha256_file`, its only
+reason to import `std.fs`, made every hashing library need `--with=fs`.
+
 ### std is silent
 
 A program built on std, or a library built with `--emit=lib` and loaded by a
