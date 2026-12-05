@@ -135,7 +135,7 @@ What remains is the CPU per message, where Go and Pony spend less.
 
 ## The patterns
 
-All five come from the Savina suite (Imam and Sarkar, 2014). N is `BENCHMARK_MESSAGES`, 1,000,000 by default.
+Ping-pong, counting, the thread ring and fork-join come from the Savina suite (Imam and Sarkar, 2014); skynet is Temerev's skynet benchmark. N is `BENCHMARK_MESSAGES`, 1,000,000 by default.
 
 | Pattern | Units | What happens | The rate counts | Aether source |
 |---|---|---|---|---|
@@ -248,3 +248,4 @@ make fork_join && BENCHMARK_MESSAGES=1000000 ./fork_join
 - [Runtime optimizations](runtime-optimizations.md): what the scheduler and the compiler do, and what was tried and rejected.
 - [Scheduler quick reference](scheduler-quick-reference.md).
 - [Savina: An Actor Benchmark Suite](https://dl.acm.org/doi/10.1145/2687357.2687368) (Imam and Sarkar, 2014).
+- [Skynet](https://github.com/atemerev/skynet) (Temerev).
