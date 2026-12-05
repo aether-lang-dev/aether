@@ -495,6 +495,49 @@ shouldn't silently leave a gate closed). The categories mirror the
 banned-import groupings above, three buckets, chosen coarsely enough
 that opting in is an auditable event in a project's build invocation.
 
+### The gate follows imports, a module at a time
+
+The gate looks at every module the build imports, not only the entry
+file's own import lines. If any module anywhere below the entry imports
+`std.fs`, the whole build needs `--with=fs`, even when no function the
+program calls touches a file. Until Aether 0.967.0, `std.cryptography`
+imported `std.fs` for one function, `sha256_file`, so every library that
+hashed anything needed `--with=fs`. 0.967.0 removed `sha256_file`; a
+caller now composes the two itself: `sha256_hex(fs.read_bytes(path)!)`.
+A std module keeps to this rule ([the stdlib module
+pattern](stdlib-module-pattern.md#a-module-that-computes-imports-no-capability)).
+
+**Why a module at a time.** The import line is the audit: a reader who
+sees `import std.fs`, in the program or in anything it imports, knows the
+build may touch files, and `--with=fs` says so in the build command.
+Other languages draw the line elsewhere:
+
+- **Java** resolves classes lazily, a class at a time: a jar can refer to
+  a library that is absent at run time, and nothing fails until a code
+  path uses it. Maven's `optional` and the module system's
+  `requires static` make that an explicit, opt-in dependency.
+- **Rust** gates code with Cargo features: `#[cfg(feature = "fs")]`
+  compiles the file-reading function only when a dependent asks for it.
+- **Go** imports a package at a time, as Aether does, and has no
+  optional imports. It keeps them narrow by composition instead:
+  `crypto/sha256` does no I/O, a hash is an `io.Writer`, and the caller
+  writes `io.Copy(h, f)`. Aether's std follows Go here.
+
+**Directions, not built.** Finer grants are possible:
+
+1. Optional imports or features: a module declares that one function
+   needs `fs` only when the program opts in. The opt-in stays visible,
+   in the source and in the build, so it keeps the audit.
+2. Grants by reachability: the compiler grants only what the functions
+   a program calls need. This is the most precise, but the import line
+   then no longer says what is granted, adding one call silently widens
+   the grant, and a library built separately (`--emit=lib`) cannot know
+   which of its functions its callers will call.
+
+Aether has neither. Narrow modules (the rule above) cover the cases met
+so far; 1 is the direction if a real case needs more, and 2 gives up the
+property that makes per-module grants worth having.
+
 `--with=first-party` and `--with=all` both expand to `fs,net,os,extern`.
 The two names are equivalent; pick whichever expresses intent better
 in your project. `first-party` reads as "this Aether code is
