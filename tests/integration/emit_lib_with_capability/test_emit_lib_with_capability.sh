@@ -158,6 +158,15 @@ ext_case "--with=extern accepts it"                       "$TMPDIR/ext"    plain
 ext_case "--with=extern accepts a local module's extern"  "$TMPDIR/extmod" main.ae     "--emit=lib --with=extern"   accept
 ext_case "--with=all includes extern"                     "$TMPDIR/ext"    plain.ae    "--emit=lib --with=all"      accept
 ext_case "--with=fs,net,os does not include extern"       "$TMPDIR/ext"    plain.ae    "--emit=lib --with=fs,net,os" reject
+
+# ---- 8. hashing needs no capability ----
+#
+# std.cryptography imported std.fs for sha256_file alone, so a library that
+# only hashed bytes needed --with=fs. A file's hash is now
+# sha256_hex(fs.read_bytes(path)!), the fs import on the caller's side.
+
+run_case "std.cryptography needs no capability"     std.cryptography     "--emit=lib" accept
+run_case "std.cryptography.rsa needs no capability" std.cryptography.rsa "--emit=lib" accept
 ext_case "std modules' own externs are not the program's" "$TMPDIR/ext"    stdonly.ae  "--emit=lib"                 accept
 ext_case "an exe build is unaffected"                     "$TMPDIR/ext"    plain.ae    ""                           accept
 

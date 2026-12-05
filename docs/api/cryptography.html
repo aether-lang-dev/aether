@@ -28,7 +28,6 @@
     <li><a href="#digest_final_bytes_raw">digest_final_bytes_raw</a></li>
     <li><a href="#digest_free_raw">digest_free_raw</a></li>
     <li><a href="#sha256_hex">sha256_hex</a></li>
-    <li><a href="#sha256_file">sha256_file</a></li>
     <li><a href="#hash_hex">hash_hex</a></li>
     <li><a href="#hash_supported">hash_supported</a></li>
     <li><a href="#hmac_sha256_hex">hmac_sha256_hex</a></li>
@@ -211,12 +210,6 @@
       <pre class="usage"><code>sha256_hex(data)</code></pre>
       <p class="signature"><span class="sig-params">data: byte[]</span></p>
       <p class="doc">Compute the SHA-256 hex digest of the first `length` bytes of `data`. Returns (digest, &quot;&quot;) on success, (&quot;&quot;, error) on failure.</p>
-    </div>
-    <div class="function" id="sha256_file" data-name="sha256_file">
-      <h3 class="function-name">sha256_file <span class="kind">fn</span></h3>
-      <pre class="usage"><code>sha256_file(path) <span class="arrow">-&gt;</span> (string, _1)</code></pre>
-      <p class="signature"><span class="sig-params">path: string</span></p>
-      <p class="doc">sha256_file(path) — the SHA-256 of a whole file, as lowercase hex. Reads the file's bytes (binary-safe, via std.fs) then digests them with sha256_hex, so it matches `sha256sum &lt;path&gt;`'s hash. Returns (hex, &quot;&quot;) on success, (&quot;&quot;, err) when the file can't be read or the digest is unavailable. The one-shot form callers reach for instead of shelling out to `sha256sum`.</p>
     </div>
     <div class="function" id="hash_hex" data-name="hash_hex">
       <h3 class="function-name">hash_hex <span class="kind">fn</span></h3>

@@ -481,7 +481,13 @@ fn fresh_p256_scalar() -> ptr {
 // The key exchange policy every handshake from here on keeps
 // (tls13_hs.KX_ANY, KX_PQ or KX_PQ1024). Process-wide: set it once, before
 // the server accepts.
-var kx_policy: int = 0
+// The setting lives in the runtime (aether_cryptography.c), one per side and
+// shared by both TLS backends: this module's handshakes and std.http's OpenSSL
+// connections read the same one. So set_key_exchange_policy here covers an
+// OpenSSL server connection too, as http.set_tls_key_exchange_policy (both
+// sides) covers this module.
+extern aether_tls_kx_policy_server() -> int
+extern aether_tls_kx_policy_set(side: int, policy: int) -> int
 
 // Set the key exchange policy: tls13_hs.KX_ANY (every group, the default),
 // KX_PQ (only a group with ML-KEM in it) or KX_PQ1024 (only the ML-KEM-1024
@@ -490,12 +496,12 @@ var kx_policy: int = 0
 // and refused with handshake_failure when it names none. "" or why not.
 set_key_exchange_policy(policy: int) -> string {
     if policy < tls13_hs.KX_ANY || policy > tls13_hs.KX_PQ1024 { return "unknown key exchange policy ${policy}" }
-    kx_policy = policy
+    aether_tls_kx_policy_set(2, policy)
     return ""
 }
 
 key_exchange_policy() -> int {
-    return kx_policy
+    return aether_tls_kx_policy_server()
 }
 
 fn fresh_p384_scalar() -> ptr {
@@ -766,6 +772,7 @@ accept_due(sock: @keep ptr, cert_chain: ptr, cert_lens: ptr, priv_key: ptr, x255
     // (tls13_hs.share_rank), so a share it does not allow was taken only
     // because the client sent none it does: drop it, and ask for an allowed
     // group the client names, or refuse.
+    kx_policy = key_exchange_policy()
     if kx_policy != tls13_hs.KX_ANY {
         if ch_parsed.group != 0 && tls13_hs.kx_allows(kx_policy, ch_parsed.group) != 1 {
             ch_parsed.group = 0

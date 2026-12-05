@@ -145,6 +145,39 @@ as many records as it takes, so a large chain serves as it does on OpenSSL
 The client has the same choice per request, `client.set_tls_backend(req,
 backend)` (see the client section of `std/http/README.md`).
 
+### Post-quantum key exchange and certificates
+
+Which key exchanges the process agrees to is one setting, for both backends
+and both directions:
+
+```aether,fragment
+err = http.set_tls_key_exchange_policy(http.TLS_KX_PQ)
+if err != "" { println("TLS policy: ${err}"); exit(1) }
+```
+
+`TLS_KX_ANY` (the default) takes any group both sides share, so a peer that
+offers only X25519 or P-256 still gets a classical session. `TLS_KX_PQ` takes
+only groups with ML-KEM in them (X25519MLKEM768 and the like), so no session
+rests on an elliptic curve alone: a hybrid holds as long as either half does.
+`TLS_KX_PQ1024` takes only the ML-KEM-1024 groups CNSA 2.0 names
+(SecP384r1MLKEM1024, MLKEM1024). Under either policy a client that cannot meet
+it is refused; on OpenSSL the policy needs 3.5 or later, and an older OpenSSL
+refuses every connection under it rather than make one without it (a
+client's error says why).
+
+The key exchange is what a recorded session's secrecy rests on, which is why
+it moves first. The certificate's signature only has to hold while the
+handshake runs, but it is still a curve or RSA. Where CNSA 2.0 matters, serve
+an ECDSA P-384 certificate rather than P-256 or Ed25519:
+
+```sh
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 \
+    -keyout key.pem -out cert.pem -days 365 -nodes -subj /CN=example.com
+```
+
+Both backends serve it. The pure-Aether backend does not serve an ML-DSA
+certificate yet.
+
 ---
 
 ## HTTP/2 (h2 + h2c)

@@ -543,6 +543,104 @@ int parse_url_alloc(const char* url, char* host, size_t host_size,
 
 static _Atomic(SSL_CTX*) g_ssl_ctx;
 
+/* The key exchange policy (aether_cryptography.c), applied to one OpenSSL
+ * connection, client or server: KX_PQ keeps only groups with ML-KEM in them,
+ * KX_PQ1024 only CNSA 2.0's ML-KEM-1024 ones, and either needs TLS 1.3 (1.2
+ * has no ML-KEM group). Per connection rather than per SSL_CTX, so a context
+ * made before the policy was set (the client's is cached for the process)
+ * cannot carry an older policy into a new connection. An OpenSSL without
+ * these groups (before 3.5, LibreSSL) refuses the list, and the connection
+ * is refused with it: a policy is never quietly dropped. 0, or -1 and why. */
+int aether_tls_kx_policy_client(void);
+int aether_tls_kx_policy_server(void);
+int aether_tls_kx_apply(SSL* ssl, int policy, const char** why) {
+    const char* groups = NULL;
+    if (policy == 1) groups = "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:MLKEM768:MLKEM1024";
+    else if (policy == 2) groups = "SecP384r1MLKEM1024:MLKEM1024";
+    else return 0;
+    if (SSL_set_min_proto_version(ssl, TLS1_3_VERSION) != 1) {
+        *why = "the key exchange policy needs TLS 1.3, which this OpenSSL cannot set";
+        return -1;
+    }
+    ERR_clear_error();
+    if (SSL_set1_groups_list(ssl, groups) != 1) {
+        ERR_clear_error();
+        *why = policy == 1
+            ? "the key exchange policy KX_PQ needs ML-KEM groups, which this OpenSSL does not have (OpenSSL 3.5 or later)"
+            : "the key exchange policy KX_PQ1024 needs the ML-KEM-1024 groups, which this OpenSSL does not have (OpenSSL 3.5 or later)";
+        return -1;
+    }
+    return 0;
+}
+
+/* An OpenSSL client write to a peer that has gone raises SIGPIPE, which ends
+ * a process that has not ignored it (the HTTP server does; a client need
+ * not). OpenSSL writes a socket with write(), so std.net's MSG_NOSIGNAL never
+ * reaches it, and a server that hung up during the handshake (one whose key
+ * exchange policy the client could not meet) killed the client with no word.
+ * macOS and the BSDs carry the refusal on the socket (SO_NOSIGPIPE, set on
+ * the fd before OpenSSL has it); elsewhere SIGPIPE is blocked in this thread
+ * around each OpenSSL call that may write, and one it raised is taken off
+ * the queue before the mask is restored, as curl does. The write then fails
+ * with EPIPE, an error the caller reports. */
+#if !defined(_WIN32)
+#include <signal.h>
+#endif
+void aether_tls_fd_no_sigpipe(int fd) {
+#if defined(SO_NOSIGPIPE)
+    int on = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+#else
+    (void)fd;
+#endif
+}
+#if !defined(_WIN32) && !defined(SO_NOSIGPIPE)
+#define AE_TLS_PIPE_GUARD 1
+typedef struct { sigset_t old; int was_pending; } AeTlsPipeGuard;
+static void aether_tls_pipe_block(AeTlsPipeGuard* g) {
+    sigset_t s, pend;
+    sigemptyset(&s);
+    sigaddset(&s, SIGPIPE);
+    sigemptyset(&pend);
+    sigpending(&pend);
+    g->was_pending = sigismember(&pend, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &s, &g->old);
+}
+static void aether_tls_pipe_restore(AeTlsPipeGuard* g) {
+    if (!g->was_pending) {
+        sigset_t s, pend;
+        sigemptyset(&s);
+        sigaddset(&s, SIGPIPE);
+        sigemptyset(&pend);
+        if (sigpending(&pend) == 0 && sigismember(&pend, SIGPIPE)) {
+            struct timespec zero = { 0, 0 };
+            while (sigtimedwait(&s, NULL, &zero) < 0 && errno == EINTR) {}
+        }
+    }
+    pthread_sigmask(SIG_SETMASK, &g->old, NULL);
+}
+#define AE_TLS_PIPE_BLOCK AeTlsPipeGuard ae_pipe_guard_; aether_tls_pipe_block(&ae_pipe_guard_)
+#define AE_TLS_PIPE_RESTORE aether_tls_pipe_restore(&ae_pipe_guard_)
+#else
+#define AE_TLS_PIPE_BLOCK do {} while (0)
+#define AE_TLS_PIPE_RESTORE do {} while (0)
+#endif
+
+/* SSL_connect and SSL_write with SIGPIPE held off, for the WebSocket client
+ * in aether_http_server.c (which shares this file's client CTX). */
+int aether_tls_connect_nopipe(SSL* ssl) {
+    AE_TLS_PIPE_BLOCK;
+    int r = SSL_connect(ssl);
+    AE_TLS_PIPE_RESTORE;
+    return r;
+}
+int aether_tls_write_nopipe(SSL* ssl, const void* buf, int len) {
+    AE_TLS_PIPE_BLOCK;
+    int r = SSL_write(ssl, buf, len);
+    AE_TLS_PIPE_RESTORE;
+    return r;
+}
+
 #ifdef _WIN32
 /* One certificate of the ROOT store into the context's X509_STORE. One that
  * OpenSSL cannot parse, or that is there already, is passed over. */
@@ -701,7 +799,10 @@ static int transport_send(Transport* t, const void* buf, int len) {
         /* An empty error queue, as transport_recv leaves it: a failed write
          * is classified by SSL_get_error too (http_io_failure_kind). */
         ERR_clear_error();
-        return SSL_write(t->ssl, buf, len);
+        AE_TLS_PIPE_BLOCK;
+        int n = SSL_write(t->ssl, buf, len);
+        AE_TLS_PIPE_RESTORE;
+        return n;
     }
 #endif
     if (t->pure_tls) return pt_client_send(t->pure_tls, buf, len);
@@ -738,7 +839,11 @@ static void transport_close(Transport* t) {
     }
 #ifdef AETHER_HAS_OPENSSL
     if (t->ssl) {
-        SSL_shutdown(t->ssl);
+        {
+            AE_TLS_PIPE_BLOCK;
+            SSL_shutdown(t->ssl);
+            AE_TLS_PIPE_RESTORE;
+        }
         SSL_free(t->ssl);
         t->ssl = NULL;
     }
@@ -3124,6 +3229,16 @@ static int http_dial(HttpClientRequest* req, AetherAddrList* addrs,
             free(msg);
             return -1;
         }
+        {
+            const char* why = NULL;
+            if (aether_tls_kx_apply(ssl, aether_tls_kx_policy_client(), &why) != 0) {
+                SSL_free(ssl);
+                if (out->owned_ctx) { SSL_CTX_free(out->owned_ctx); out->owned_ctx = NULL; }
+                close(sockfd);
+                ae_set_err(out_err, why);
+                return -1;
+            }
+        }
 
         // SNI: server-name indication so virtual-hosted TLS services
         // return the right cert.
@@ -3167,8 +3282,14 @@ static int http_dial(HttpClientRequest* req, AetherAddrList* addrs,
             }
         }
 
+        aether_tls_fd_no_sigpipe(sockfd);
         SSL_set_fd(ssl, sockfd);
-        int connect_result = SSL_connect(ssl);
+        int connect_result;
+        {
+            AE_TLS_PIPE_BLOCK;
+            connect_result = SSL_connect(ssl);
+            AE_TLS_PIPE_RESTORE;
+        }
         if (connect_result != 1) {
             int ssl_err = SSL_get_error(ssl, connect_result);
             (void)ssl_err;

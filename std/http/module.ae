@@ -34,6 +34,7 @@ exports(
     http_response_status, http_response_body, http_response_headers,
     http_response_error, http_response_ok,
     get, get_with_timeout, post, put, delete, status_text,
+    TLS_KX_ANY, TLS_KX_PQ, TLS_KX_PQ1024, set_tls_key_exchange_policy,
     http_server_create, http_server_bind_raw, http_server_error, http_server_port, http_server_start_raw,
     server_set_host,
     http_server_start_background_raw,
@@ -302,6 +303,33 @@ extern http_server_set_tls_backend_raw(server: ptr, name: string) -> string
 
 server_set_tls_backend(server: ptr, backend: string) -> string {
     return http_server_set_tls_backend_raw(server, backend)
+}
+
+// TLS key exchange policies (the values of std.cryptography.tls13_hs's KX_*).
+// TLS_KX_ANY, the default, takes any group the two sides share. TLS_KX_PQ
+// takes only a group with ML-KEM in it (X25519MLKEM768 and the like), so no
+// session rests on an elliptic curve alone, whatever becomes of 256-bit
+// curves. TLS_KX_PQ1024 takes only the ML-KEM-1024 groups CNSA 2.0 names
+// (SecP384r1MLKEM1024, MLKEM1024). Either of the last two needs TLS 1.3.
+const TLS_KX_ANY = 0
+const TLS_KX_PQ = 1
+const TLS_KX_PQ1024 = 2
+
+extern aether_tls_kx_policy_set(side: int, policy: int) -> int
+
+// Set the key exchange policy for every TLS connection this process makes or
+// accepts from here on, client and server, on either backend: OpenSSL (each
+// connection gets the policy's groups and TLS 1.3 as its floor) and the pure
+// Aether one (tls13_client / tls13_server, which read the same setting). A
+// peer that cannot agree to an allowed group fails the handshake; an OpenSSL
+// without ML-KEM (before 3.5, LibreSSL) refuses every connection under
+// TLS_KX_PQ or TLS_KX_PQ1024, rather than make one without the policy.
+// "" or why not.
+//
+//     err = http.set_tls_key_exchange_policy(http.TLS_KX_PQ)
+set_tls_key_exchange_policy(policy: int) -> string {
+    if aether_tls_kx_policy_set(3, policy) != 0 { return "unknown key exchange policy ${policy}" }
+    return ""
 }
 
 // HTTP/2 (#260 Tier 2). When enabled:

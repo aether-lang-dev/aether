@@ -55,6 +55,9 @@
 #ifdef AETHER_HAS_OPENSSL
 #include <openssl/ssl.h>
 #include <openssl/err.h>
+/* The key exchange policy, applied to one connection (aether_http.c). */
+int aether_tls_kx_apply(SSL* ssl, int policy, const char** why);
+int aether_tls_kx_policy_server(void);
 #endif
 
 #include <errno.h>
@@ -2262,6 +2265,12 @@ static void ev_take_submissions(EvDriver* d) {
             if (!ctx) { close(fd); free(c); continue; }
             c->ssl = SSL_new(ctx);
             SSL_CTX_free(ctx);
+            const char* kx_why = NULL;
+            if (c->ssl && aether_tls_kx_apply(c->ssl, aether_tls_kx_policy_server(), &kx_why) != 0) {
+                /* Refused rather than served without the policy. */
+                SSL_free(c->ssl);
+                c->ssl = NULL;
+            }
             if (!c->ssl || SSL_set_fd(c->ssl, fd) != 1) {
                 if (c->ssl) SSL_free(c->ssl);
                 close(fd);

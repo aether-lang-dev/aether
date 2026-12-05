@@ -1078,7 +1078,7 @@ fn connect_full_on(sock: @keep ptr, host: string, x25519_priv: ptr, client_cert:
     // server may take nothing else, so a HelloRetryRequest would only cost a
     // round trip), naming MLKEM1024. `shares` and `named` are the groups the
     // ClientHello has a share for and names, for check_hello_fields.
-    pol = kx_policy
+    pol = key_exchange_policy()
     p384_priv = null
     dk = null
     ek = null
@@ -1333,7 +1333,13 @@ const GB_NAMED = 56
 // The key exchange policy every handshake from here on keeps
 // (tls13_hs.KX_ANY, KX_PQ or KX_PQ1024). Process-wide: set it once, before
 // the first connection.
-var kx_policy: int = 0
+// The setting lives in the runtime (aether_cryptography.c), one per side and
+// shared by both TLS backends: this module's handshakes and std.http's OpenSSL
+// connections read the same one. So set_key_exchange_policy here covers an
+// OpenSSL client connection too, as http.set_tls_key_exchange_policy (both
+// sides) covers this module.
+extern aether_tls_kx_policy_client() -> int
+extern aether_tls_kx_policy_set(side: int, policy: int) -> int
 
 // Set the key exchange policy for the full handshake: tls13_hs.KX_ANY (the
 // default: X25519MLKEM768, x25519 and secp256r1 shares, the ML-KEM-1024
@@ -1345,12 +1351,12 @@ var kx_policy: int = 0
 // handshake_failure. "" or why not.
 set_key_exchange_policy(policy: int) -> string {
     if policy < tls13_hs.KX_ANY || policy > tls13_hs.KX_PQ1024 { return "unknown key exchange policy ${policy}" }
-    kx_policy = policy
+    aether_tls_kx_policy_set(1, policy)
     return ""
 }
 
 key_exchange_policy() -> int {
-    return kx_policy
+    return aether_tls_kx_policy_client()
 }
 
 fn group_bit(g: int) -> int {
@@ -2797,7 +2803,7 @@ fn connect_resume_ed(host: string, port: int, x25519_priv: ptr, ticket: ptr, ear
     if early_data.len < 0 { panic("tls13_client.connect_resume_ed: the `early_data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
     // A resumption here offers an x25519 share (secp256r1 after a
     // HelloRetryRequest): a classical key exchange a policy refuses.
-    if kx_policy != tls13_hs.KX_ANY { return null, "resume: the key exchange policy requires ML-KEM, and a resumption offers x25519 or secp256r1 only; use a full handshake" }
+    if key_exchange_policy() != tls13_hs.KX_ANY { return null, "resume: the key exchange policy requires ML-KEM, and a resumption offers x25519 or secp256r1 only; use a full handshake" }
     int early_len = early_data.len
     st = ticket as *SessionTicket
     // Hash context comes from the ticket (the suite that issued it).
@@ -2899,7 +2905,7 @@ connect_socket_psk(sock: @keep ptr, identity: byte[], key: byte[]) -> (ptr, stri
 
 // "" when `identity` and `key` are within this cut's bounds, else why not.
 fn external_psk_refusal(identity: byte[], key: byte[]) -> string {
-    if kx_policy != tls13_hs.KX_ANY {
+    if key_exchange_policy() != tls13_hs.KX_ANY {
         return "external PSK: the key exchange policy requires ML-KEM, and a PSK handshake offers x25519 or secp256r1 only"
     }
     if identity.len < 1 || identity.len > EXTERNAL_PSK_MAX_IDENTITY {

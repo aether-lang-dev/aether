@@ -70,7 +70,7 @@ exports(
     symlink, hard_link, readlink, unlink,
     list_dir, glob, glob_multi,
     walk, watch_open, watch_wait, watch_close,
-    write_binary, write_atomic, rename, file_stat, read_binary,
+    write_binary, write_atomic, rename, file_stat, read_binary, read_bytes,
     fs_copy_raw, fs_move_raw, fs_realpath_raw, fs_chmod_raw,
     copy, move, realpath, chmod,
     copy_tree, remove_tree,
@@ -426,6 +426,7 @@ extern fs_watch_close(watch: ptr)
 extern string_concat(a: string, b: string) -> string @heap
 @c_include("aether_string_inline.h")
 @extern("aether_string_length_inline") string_length(str: string) -> int @c_import
+extern aether_string_raw_ptr(s: ptr) -> ptr
 @extern("aether_string_char_at_inline") string_char_at(str: string, index: int) -> int @c_import
 extern string_substring(str: string, start: int, end: int) -> string @heap
 
@@ -1017,6 +1018,24 @@ read_binary(path: string) -> {
     // wrapper used to orchestrate is still in place for callers built
     // directly against it; new bindings reach for the unified shape.
     return fs_read_binary_tuple(path)
+}
+
+// read_bytes(path) -> (byte[], err): the file's bytes as one slice, for any
+// byte[] consumer, so a read composes with it in one expression:
+//
+//     h = cryptography.sha256_hex(fs.read_bytes(path)!)!
+//
+// Binary-safe (the slice's .len is the file's length, NULs included). The
+// slice is a read-only view that holds the bytes it reads, as
+// string.bytes(s)'s does: it stays valid wherever it is kept, and the bytes
+// go with the last view of them. Copy them into a buffer of your own to
+// change them. An empty file gives an empty slice and "". On failure,
+// (empty, err), with err as read_binary's (and BORROWED, as it says).
+read_bytes(path: string) -> (byte[], string) {
+    data, len, err = fs_read_binary_tuple(path)
+    if string_length(err) > 0 { return null, err }
+    if len <= 0 { return null, "" }
+    return __slice_readonly((aether_string_raw_ptr(data) as byte[])[0..len], data), ""
 }
 
 // Copy file contents from `src` to `dst`, preserving source mode bits

@@ -171,6 +171,7 @@ tests/integration/http_auth/
 tests/integration/http_client_bad_status/
 tests/integration/http_client_conn_owners/
 tests/integration/http_client_custom_ca/
+tests/integration/http_tls_kx_policy/
 tests/integration/http_client_connect_proxy/
 tests/integration/http_client_dechunk/
 tests/integration/http_client_forward_proxy/

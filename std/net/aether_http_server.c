@@ -447,6 +447,14 @@ const char* http_request_header_value(HttpRequest* r, int i) { (void)r; (void)i;
 /* The HTTP client's shared SSL_CTX (aether_http.c). wss:// reuses it so the
  * trust store and TLS floor are decided in exactly one place. Do not free. */
 SSL_CTX* aether_http_client_ssl_ctx(void);
+/* The key exchange policy, applied to one connection (aether_http.c). */
+int aether_tls_kx_apply(SSL* ssl, int policy, const char** why);
+int aether_tls_kx_policy_client(void);
+int aether_tls_kx_policy_server(void);
+/* OpenSSL client calls with SIGPIPE held off (aether_http.c). */
+void aether_tls_fd_no_sigpipe(int fd);
+int aether_tls_connect_nopipe(SSL* ssl);
+int aether_tls_write_nopipe(SSL* ssl, const void* buf, int len);
 #endif
 
 /* Pure TLS Server weak stubs (overridden when linking Aether std.cryptography.tls13_server) */
@@ -1787,6 +1795,13 @@ static int aether_alpn_select_cb(SSL* ssl,
 static int conn_tls_accept(HttpConn* conn, SSL_CTX* ctx, int64_t due_ms) {
     SSL* ssl = SSL_new(ctx);
     if (!ssl) return -1;
+    const char* kx_why = NULL;
+    if (aether_tls_kx_apply(ssl, aether_tls_kx_policy_server(), &kx_why) != 0) {
+        /* Refused rather than served without the policy: an OpenSSL with no
+         * ML-KEM cannot keep one, and the client sees the handshake fail. */
+        SSL_free(ssl);
+        return -1;
+    }
     if (SSL_set_fd(ssl, conn->fd) != 1) {
         SSL_free(ssl);
         return -1;
@@ -5865,7 +5880,7 @@ static void ws_sha1(const unsigned char* msg, size_t len, unsigned char out[20])
  * requires it, and says so. */
 static int ws_dial_send(void* ssl, int fd, const char* buf, int len) {
 #ifdef AETHER_HAS_OPENSSL
-    if (ssl) return SSL_write((SSL*)ssl, buf, len);
+    if (ssl) return aether_tls_write_nopipe((SSL*)ssl, buf, len);
 #else
     (void)ssl;
 #endif
@@ -5987,6 +6002,12 @@ HttpWsConn* http_ws_connect(const char* url) {
         if (!ctx) { close(fd); return NULL; }
         SSL* s = SSL_new(ctx);
         if (!s) { close(fd); return NULL; }
+        const char* kx_why = NULL;
+        if (aether_tls_kx_apply(s, aether_tls_kx_policy_client(), &kx_why) != 0) {
+            SSL_free(s);
+            close(fd);
+            return NULL;
+        }
 
         /* SNI, so a virtual-hosted endpoint returns the right certificate. */
         SSL_set_tlsext_host_name(s, host);
@@ -6005,8 +6026,9 @@ HttpWsConn* http_ws_connect(const char* url) {
             X509_VERIFY_PARAM_set1_host(vpm, host, 0);
         }
 
+        aether_tls_fd_no_sigpipe(fd);
         SSL_set_fd(s, fd);
-        if (SSL_connect(s) != 1) {
+        if (aether_tls_connect_nopipe(s) != 1) {
             SSL_free(s);
             close(fd);
             return NULL;

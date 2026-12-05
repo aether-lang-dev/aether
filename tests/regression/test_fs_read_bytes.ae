@@ -1,0 +1,82 @@
+// Regression: fs.read_bytes(path) -> (byte[], err).
+//
+// The file's bytes as one slice, binary-safe, composing with any byte[]
+// consumer: sha256_hex(fs.read_bytes(path)!)! is what replaced
+// cryptography.sha256_file. Self-asserting: FAIL + exit(1), PASS at the end.
+
+import std.fs
+import std.os
+import std.string
+import std.cryptography
+
+extern exit(code: int)
+
+// The slice outlives the call that read it (the view holds its bytes).
+read_it(path: string) -> byte[] {
+    b, err = fs.read_bytes(path)
+    if err != "" { println("FAIL read_it: ${err}"); exit(1) }
+    return b
+}
+
+main() {
+    dir, derr = fs.make_temp_dir(os.temp_dir(), "ae-read-bytes-")
+    if derr != "" { println("FAIL setup: make_temp_dir ${derr}"); exit(1) }
+    // Not "nul.bin": NUL is a Windows device name, extension or not, so a
+    // file of that name is the null device there (writes vanish, reads
+    // give nothing) -- which is how this test first failed under Wine.
+    nul = "${dir}/with-nuls.bin"
+    empty = "${dir}/empty.bin"
+
+    // "a\0b\0c": five bytes, two of them NUL.
+    raw = make([]byte, 5)
+    raw[0] = 97
+    raw[2] = 98
+    raw[4] = 99
+    werr = fs.write_binary(nul, raw)
+    if werr != "" { println("FAIL setup: write_binary ${werr}"); exit(1) }
+    werr2 = fs.write(empty, "")
+    if werr2 != "" { println("FAIL setup: write ${werr2}"); exit(1) }
+
+    // --- binary-safe: the whole file, NULs included ---------------------------
+    b, err = fs.read_bytes(nul)
+    if err != "" { println("FAIL read_bytes: ${err}"); exit(1) }
+    if b.len != 5 { println("FAIL read_bytes: len ${b.len}, want 5"); exit(1) }
+    if b[0] != 97 || b[1] != 0 || b[2] != 98 || b[3] != 0 || b[4] != 99 {
+        println("FAIL read_bytes: bytes ${b[0]} ${b[1]} ${b[2]} ${b[3]} ${b[4]}, want 97 0 98 0 99")
+        exit(1)
+    }
+
+    // --- composes: what `sha256sum nul.bin` prints ----------------------------
+    h = cryptography.sha256_hex(fs.read_bytes(nul)!)!
+    want = "8badde10c760e9b702defb4b5e225de79c515b1d2a5cfb000e140f3c6fbb5629"
+    if string.equals(h, want) == 0 { println("FAIL sha256: got ${h}, want ${want}"); exit(1) }
+
+    // --- an empty file: an empty slice and no error ---------------------------
+    e, eerr = fs.read_bytes(empty)
+    if eerr != "" { println("FAIL empty: ${eerr}"); exit(1) }
+    if e.len != 0 { println("FAIL empty: len ${e.len}"); exit(1) }
+    he = cryptography.sha256_hex(fs.read_bytes(empty)!)!
+    if string.equals(he, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") == 0 {
+        println("FAIL empty sha256: got ${he}"); exit(1)
+    }
+
+    // --- a missing file: an error naming it, and an empty slice --------------
+    m, merr = fs.read_bytes("${dir}/missing")
+    if string.length(merr) == 0 { println("FAIL missing: no error"); exit(1) }
+    if string.contains(merr, "missing") == 0 { println("FAIL missing: error does not name the path: ${merr}"); exit(1) }
+    if m.len != 0 { println("FAIL missing: len ${m.len}"); exit(1) }
+
+    // --- the slice outlives the function that read it, many times over ---------
+    i = 0
+    while i < 2000 {
+        k = read_it(nul)
+        if k.len != 5 || k[4] != 99 { println("FAIL kept view: len ${k.len}"); exit(1) }
+        i = i + 1
+    }
+
+    _d1 = fs.delete(nul)
+    _d2 = fs.delete(empty)
+    _d3 = fs.delete_dir(dir)
+    println("PASS test_fs_read_bytes")
+    return 0
+}
