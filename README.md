@@ -69,36 +69,17 @@ The load-bearing features:
 
 ## Benchmarks
 
-[benchmarks/cross-language](benchmarks/cross-language/) holds a message-passing suite: five patterns from the [Savina actor benchmarks](https://dl.acm.org/doi/10.1145/2687357.2687368) (Imam and Sarkar, 2014), each written in eleven languages with the language's own concurrency tools and standard library. Every implementation creates the same units and sends the same messages, every result is checked against a known value, and each row reports the median of several runs with its range and CPU time. [FAIRNESS.md](benchmarks/cross-language/FAIRNESS.md) has the rules and the audits behind them.
+Aether is fastest where actors hand messages to each other. [benchmarks/cross-language](benchmarks/cross-language/) runs five actor benchmarks, four from the [Savina suite](https://dl.acm.org/doi/10.1145/2687357.2687368) plus [skynet](https://github.com/atemerev/skynet), in eleven languages, each written with that language's own concurrency tools. In the latest full run (2 December 2026):
 
-The entries are compared within two groups:
-- Runtimes schedule their own units and give each an unbounded mailbox: Aether, Go, Pony, Erlang and Elixir.
-- Threads and a queue run an OS thread per unit, joined by a standard-library queue or, where the library has none, the suite's single-producer ring: C, C++, Rust, Zig, Java and Scala. They are the floor the runtimes are read against.
+- Ping-pong and thread ring, one message passed from actor to actor: Aether was the fastest of the eleven, twice C++ and Rust on ping-pong and 3 to 5 times Go on both.
+- Counting, a stream of messages into one actor: twice Go's rate, behind only C++.
+- Fork-join and skynet, spreading work over many actors and gathering it: level with Go and Pony; C and C++ are ahead on fork-join.
 
-The runtimes, in millions a second (higher is better), with the fastest thread-and-queue entry beside them:
-
-| Pattern | Aether | Go | Pony | Erlang | Elixir | Fastest thread + queue |
-|---|---:|---:|---:|---:|---:|---|
-| Ping-pong (round trips) | 16.44 | 3.47 | 1.00 | 1.66 | 1.69 | C++ 8.25 |
-| Counting | 49.52 | 24.01 | 13.47 | 10.16 | 8.38 | C++ 79.00 |
-| Thread ring (hops) | 23.58 | 6.99 | 1.91 | 3.28 | 3.28 | Java 0.96 |
-| Fork-join | 20.19 | 19.04 | 15.38 | 1.63 | 1.58 | C 23.92 |
-| Skynet (units) | 1.43 | 1.34 | 1.35 | 0.49 | 0.53 | Scala 0.09 |
-
-Where Aether is behind, or the run does not settle the order:
-- Fork-join: Aether and Go are 6% apart, with ranges of 19.19 to 21.24 and 18.72 to 19.31; Pony's runs spread from 14.96 to 25.18. Aether spends more CPU per message than both: 5.08 million messages per CPU-second against Go's 8.06 and Pony's 7.63.
-- Counting: C++'s two threads on a single-producer ring deliver 79.00, 1.6 times Aether's rate.
-- Skynet: Aether, Go and Pony fall within one another's ranges.
-
-Measured on 2 December 2026 with Aether 0.962.0 and the changes of #3971 (released in 0.965.0), on GitHub's ubuntu-24.04 runner with an Intel Xeon 6975P-C (4 vCPUs, two threads a core): 1,000,000 messages, the median of 5 timed runs after one warm-up, 25 for skynet, whose fastest runs take under a millisecond ([run 46995496305](https://github.com/aether-lang-dev/aether/actions/runs/46995496305); its artifact has all eleven languages with CPU time, memory and every run's value). The runner's CPU model changes between runs, so figures compare only within one run.
-
-Fork-join was ninth of eleven at 1.69 million a second in 0.958.0. On the same CPU model (Xeon 8370C) it ran at 16.20 once the scheduler changes of [#3931](https://github.com/aether-lang-dev/aether/issues/3931) were in; [Performance benchmarks](docs/performance-benchmarks.md#fork-join-why-aether-was-ninth-and-what-changed) gives the cause and each change's measurements.
+Every language's results, the method and the fairness rules are in [Performance benchmarks](docs/performance-benchmarks.md) and [FAIRNESS.md](benchmarks/cross-language/FAIRNESS.md).
 
 ```bash
-make benchmark    # builds every language, runs the 55 benchmarks, serves the results at http://localhost:8080
+make benchmark    # builds every language, runs the suite, serves the results at http://localhost:8080
 ```
-
-The runner and its results server are Aether programs ([benchmarks/cross-language/](benchmarks/cross-language/)).
 
 ## Quick Start
 
