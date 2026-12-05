@@ -1,0 +1,106 @@
+// Regression: sha3.xof_read, SHAKE128/256 output read as a stream.
+//
+// ML-DSA's ExpandA and SampleInBall read SHAKE output a few bytes at a
+// time until they have accepted enough values, so they need reads that
+// continue where the last stopped. Checked two ways: against FIPS 202
+// output computed outside Aether (Python's hashlib, as the SHA-256 of the
+// whole output), and against the one-shot shake*_bytes, with the reads
+// split across the 168- and 136-byte block boundaries. Self-asserting:
+// FAIL + exit(1), PASS at the end.
+
+import std.bytes
+import std.string
+import std.cryptography
+import std.cryptography.sha3
+
+extern exit(code: int)
+
+// Read `total` bytes of SHAKE(variant, msg) as reads of the sizes in
+// `steps` (cycled), into one buffer; caller frees it.
+read_split(variant: string, msg: string, total: int, steps: int[], nsteps: int) -> ptr {
+    ctx, err = sha3.new(variant)
+    if err != "" { println("FAIL new ${variant}: ${err}"); exit(1) }
+    sha3.update(ctx, string.bytes(msg))
+    all = bytes.new(total)
+    got = 0
+    k = 0
+    while got < total {
+        n = steps[k % nsteps]
+        if n > total - got { n = total - got }
+        piece = sha3.xof_read(ctx, n)
+        i = 0
+        while i < n {
+            bytes.set(all, got + i, bytes.get(piece, i))
+            i = i + 1
+        }
+        bytes.free(piece)
+        got = got + n
+        k = k + 1
+    }
+    sha3.free_ctx(ctx)
+    bytes.set_length(all, total)
+    return all
+}
+
+same(label: string, a: ptr, b: ptr, n: int) {
+    i = 0
+    while i < n {
+        if bytes.get(a, i) != bytes.get(b, i) {
+            println("FAIL ${label}: byte ${i} differs")
+            exit(1)
+        }
+        i = i + 1
+    }
+}
+
+kat(label: string, variant: string, msg: string, total: int, want: string) {
+    // One byte at a time, then 3 at a time (ExpandA's stride), then a
+    // mix that straddles every block boundary.
+    one = [1]
+    three = [3]
+    mixed = [1, 167, 2, 135, 169, 0, 336, 5]
+    a = read_split(variant, msg, total, one, 1)
+    b = read_split(variant, msg, total, three, 1)
+    c = read_split(variant, msg, total, mixed, 8)
+    h = cryptography.sha256_hex(bytes.view(a)[0..total])!
+    if string.equals(h, want) == 0 {
+        println("FAIL ${label}: sha256 of the output ${h}, want ${want}")
+        exit(1)
+    }
+    same("${label} 3-byte reads", a, b, total)
+    same("${label} mixed reads", a, c, total)
+    whole = sha3.shake128_bytes(string.bytes(msg), total)
+    if variant == "shake256" { bytes.free(whole); whole = sha3.shake256_bytes(string.bytes(msg), total) }
+    same("${label} against the one-shot", a, whole, total)
+    bytes.free(a)
+    bytes.free(b)
+    bytes.free(c)
+    bytes.free(whole)
+}
+
+main() {
+    kat("shake128 abc 1000", "shake128", "abc", 1000,
+        "034c90b5b3a1719e5f1a213f3b4d4cd88c3b7b2aa1b509936334cf9448053c3f")
+    kat("shake256 abc 1000", "shake256", "abc", 1000,
+        "065c275670d62eb58a224c748459c904ab102a3872a1240fe8e4fb238b863eb6")
+    kat("shake128 empty 337", "shake128", "", 337,
+        "b54b5c882ec2e46a5da199a9a4c0ae2aa3aee431065a4ba3f12c8c9305884925")
+    kat("shake256 Aether 4096", "shake256", "Aether", 4096,
+        "00d57a460e97827a473a0980d6eddbda53a4fb234621312ca8d4be7eca904ef9")
+
+    // A zero-length read is allowed and changes nothing.
+    ctx, _e = sha3.new("shake128")
+    sha3.update(ctx, string.bytes("abc"))
+    z = sha3.xof_read(ctx, 0)
+    bytes.free(z)
+    first = sha3.xof_read(ctx, 4)
+    if bytes.get(first, 0) != 0x58 || bytes.get(first, 1) != 0x81 || bytes.get(first, 2) != 0x09 || bytes.get(first, 3) != 0x2d {
+        println("FAIL zero-length read moved the stream")
+        exit(1)
+    }
+    bytes.free(first)
+    sha3.free_ctx(ctx)
+
+    println("PASS test_sha3_xof_read")
+    return 0
+}
