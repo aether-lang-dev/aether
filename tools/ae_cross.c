@@ -422,7 +422,12 @@ static bool cross_android_setup(const char* ztriple, const char* sr,
     fprintf(f, "include_dir=%s/usr/include\n", sr);
     fprintf(f, "sys_include_dir=%s/usr/include/%s-linux-android\n", sr, cpu);
     fprintf(f, "crt_dir=%s/%s\n", libdir, api);
-    fprintf(f, "msvc_lib_dir=\nkernel32_lib_dir=\ngcc_dir=\n");
+    /* bionic's crtbegin and crtend sit beside its crt objects. zig 0.17
+     * requires this field for every Linux target, Android included, and
+     * reads its old name gcc_dir as well, which 0.16 knows it by; 0.17 also
+     * requires every field present, darwin_sdk_dir among them. */
+    fprintf(f, "gcc_dir=%s/%s\n", libdir, api);
+    fprintf(f, "msvc_lib_dir=\nkernel32_lib_dir=\ndarwin_sdk_dir=\n");
     fclose(f);
 #ifdef _WIN32
     _putenv_s("ZIG_LIBC", libc_file);   /* MinGW has no setenv */

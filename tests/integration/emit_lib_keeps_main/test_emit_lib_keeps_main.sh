@@ -275,7 +275,7 @@ if command -v zig >/dev/null 2>&1; then
         bad "cross aarch64-linux"; tail -15 "$TMP/x.log"
     fi
     if [ -n "$AETHER_SYSROOT" ] && ls "$AETHER_SYSROOT"/usr/lib/aarch64-linux-android/*/libc.so >/dev/null 2>&1; then
-        if AETHER_HOME="" "$AE" build --target=aarch64-linux-android --emit=lib app.ae -o "$TMP/libapp_android.so" >"$TMP/xa.log" 2>&1 \
+        if AETHER_HOME="" "$AE" build --target=aarch64-linux-android --emit=lib --with=extern app.ae -o "$TMP/libapp_android.so" >"$TMP/xa.log" 2>&1 \
            && exports "$TMP/libapp_android.so" aether_main && exports "$TMP/libapp_android.so" aether_main_exit; then
             ok "cross aarch64-linux-android: the .so exports both"
         else
