@@ -1,0 +1,156 @@
+// Wycheproof adversarial vectors: ML-DSA (FIPS 204) verification,
+// ML-DSA-44/-65/-87, mldsa_N_verify_test.json at the pinned commit (see
+// tests/vectors/wycheproof/README.md).
+//
+// Each group gives a public key; each case a message, a signature and,
+// for some, a context string. "valid" must verify (1); "invalid" must not
+// (0). The invalid cases cover what a careless verifier lets through: a
+// public key or signature of the wrong length, a context over 255 bytes,
+// a z coefficient over the norm bound, malformed hint encodings (indices
+// out of order, a running end past omega, nonzero padding), modified
+// signatures and a hash taken with the wrong context. A family with no
+// invalid case exercised fails, so the reject branch is never vacuous.
+//
+// All ~630 cases run by default; WYCHEPROOF_STRIDE=N thins them.
+
+import std.cryptography.mldsa
+import std.os
+import std.fs
+import std.json
+import std.bytes
+import std.string
+import std.io
+
+extern exit(code: int)
+extern atoi(s: string) -> int
+extern string_char_at_n(str: string, known_length: int, index: int) -> int
+extern string_length(s: string) -> int
+
+fn hexval(h: int) -> int {
+    if h >= 48 && h <= 57 { return h - 48 }
+    if h >= 97 && h <= 102 { return h - 87 }
+    if h >= 65 && h <= 70 { return h - 55 }
+    return 0
+}
+
+// A hex string as a std.bytes buffer, one byte longer than the value so
+// an empty value is still a buffer; the length is returned beside it.
+fn from_hex(s: string) -> (ptr, int) {
+    slen = string_length(s)
+    n = slen / 2
+    b = bytes.new(n + 1)
+    i = 0
+    while i < n {
+        hi = hexval(string_char_at_n(s, slen, i * 2))
+        lo = hexval(string_char_at_n(s, slen, i * 2 + 1))
+        bytes.set(b, i, (hi << 4) | lo)
+        i = i + 1
+    }
+    return b, n
+}
+
+fn verify_level(level: int, pk: byte[], msg: byte[], ctx: byte[], has_ctx: int, sig: byte[]) -> int {
+    if level == 44 {
+        if has_ctx == 1 { return mldsa.mldsa44_verify_ctx(pk, msg, ctx, sig) }
+        return mldsa.mldsa44_verify(pk, msg, sig)
+    }
+    if level == 65 {
+        if has_ctx == 1 { return mldsa.mldsa65_verify_ctx(pk, msg, ctx, sig) }
+        return mldsa.mldsa65_verify(pk, msg, sig)
+    }
+    if has_ctx == 1 { return mldsa.mldsa87_verify_ctx(pk, msg, ctx, sig) }
+    return mldsa.mldsa87_verify(pk, msg, sig)
+}
+
+// Returns (valid verified, invalid rejected, failed).
+fn run_file(path: string, level: int, stride: int) -> (int, int, int) {
+    doc, ferr = fs.read(path)
+    if ferr != "" {
+        println("FAIL: cannot read ${path}: ${ferr}")
+        return 0, 0, 1
+    }
+    root, jerr = json.parse(doc)
+    if jerr != "" {
+        println("FAIL: JSON parse ${path}: ${jerr}")
+        return 0, 0, 1
+    }
+    groups = json.object_get_raw(root, "testGroups")
+    ngroups = json.array_size(groups)
+    passed = 0
+    rejected = 0
+    failed = 0
+    gi = 0
+    while gi < ngroups {
+        g = json.array_get_raw(groups, gi)
+        pk, pkn = from_hex(json.get_string_raw(json.object_get_raw(g, "publicKey")))
+        tests = json.object_get_raw(g, "tests")
+        nt = json.array_size(tests)
+        ti = 0
+        while ti < nt {
+            t = json.array_get_raw(tests, ti)
+            tc_id = json.get_int(json.object_get_raw(t, "tcId"))
+            if stride > 1 && (tc_id % stride) != 0 {
+                ti = ti + 1
+                continue
+            }
+            res = json.get_string_raw(json.object_get_raw(t, "result"))
+            msg, msgn = from_hex(json.get_string_raw(json.object_get_raw(t, "msg")))
+            sig, sign = from_hex(json.get_string_raw(json.object_get_raw(t, "sig")))
+            cnode = json.object_get_raw(t, "ctx")
+            has_ctx = 0
+            ctxs = bytes.new(1)
+            ctxn = 0
+            if cnode != null {
+                has_ctx = 1
+                bytes.free(ctxs)
+                ctxs, ctxn = from_hex(json.get_string_raw(cnode))
+            }
+            got = verify_level(level, bytes.view(pk)[0..pkn], bytes.view(msg)[0..msgn],
+                bytes.view(ctxs)[0..ctxn], has_ctx, bytes.view(sig)[0..sign])
+            if res == "valid" {
+                if got == 1 { passed = passed + 1 } else {
+                    println("FAIL ${path} tcId=${tc_id} (valid): did not verify")
+                    failed = failed + 1
+                }
+            } else {
+                if got == 0 { rejected = rejected + 1 } else {
+                    println("FAIL ${path} tcId=${tc_id} (invalid): verified")
+                    failed = failed + 1
+                }
+            }
+            bytes.free(msg)
+            bytes.free(sig)
+            bytes.free(ctxs)
+            ti = ti + 1
+        }
+        bytes.free(pk)
+        gi = gi + 1
+    }
+    json.free(root)
+    return passed, rejected, failed
+}
+
+fn run_set(dir: string, level: int, stride: int) -> int {
+    name = "mldsa_${level}_verify_test"
+    p, r, f = run_file("${dir}/${name}.json", level, stride)
+    println("wycheproof ${name}: ${p} valid verified, ${r} invalid rejected, ${f} failed (stride ${stride})")
+    if stride == 1 && (r == 0 || p == 0) {
+        println("FAIL ${name}: a valid or an invalid case was never exercised")
+        return f + 1
+    }
+    return f
+}
+
+main() {
+    stride = 1
+    sv = os.getenv("WYCHEPROOF_STRIDE")
+    if sv != "" { stride = atoi(sv) }
+    if stride < 1 { stride = 1 }
+    dir = "tests/vectors/wycheproof"
+    fails = 0
+    fails = fails + run_set(dir, 44, stride)
+    fails = fails + run_set(dir, 65, stride)
+    fails = fails + run_set(dir, 87, stride)
+    if fails > 0 { exit(1) }
+    println("ALL PASS")
+}

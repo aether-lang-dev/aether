@@ -840,6 +840,12 @@ get_noise(pv: int[], j: int, seed: ptr, seed_off: int, nonce: int, eta: int) {
 // ---- Matrix A generation via SHAKE128 rejection sampling ----
 
 // Fill poly a[i][j] (flat) by rejection sampling from SHAKE128(seed || x || y).
+// Three blocks first (FIPS 203's usual need: ~336 candidates for 256), then
+// a block at a time until all 256 coefficients are found. It used to squeeze
+// a fixed 1176 bytes and, had that ever run short, left the rest of the
+// polynomial zero without a word.
+const MATRIX_FIRST_READ: int = 504
+const MATRIX_NEXT_READ: int = 168
 gen_matrix_poly(dest: int[], dj: int, seed: ptr, x: int, y: int) {
     in_buf = bytes.new(SYM + 2)
     i = 0
@@ -850,21 +856,23 @@ gen_matrix_poly(dest: int[], dj: int, seed: ptr, x: int, y: int) {
     bytes.set(in_buf, SYM, x & 0xFF)
     bytes.set(in_buf, SYM + 1, y & 0xFF)
 
-    // Squeeze plenty: NumMatrixBlocks*168. NumMatrixBlocks for q=3329 is 3.
-    // 3 blocks = 504 bytes gives ~336 candidates; pull extra to be safe.
-    squeeze_len = 504 + 168 * 4
-    buf = sha3.shake128_bytes(bytes.view(in_buf)[0..SYM + 2], squeeze_len)
+    ctx, _err = sha3.new("shake128")
+    sha3.update(ctx, bytes.view(in_buf)[0..SYM + 2])
     bytes.wipe_free(in_buf)
+    // Both read sizes are multiples of 3, so a candidate never straddles
+    // two reads.
+    buflen = MATRIX_FIRST_READ
+    buf = sha3.xof_read(ctx, buflen)
 
     base = dj * N
     ctr = 0
     pos = 0
     while ctr < N {
-        if pos + 3 > squeeze_len {
-            // Astronomically unlikely with this much output (≈784 candidates
-            // for 256 needed). Stop; remaining coeffs stay zero.
+        if pos + 3 > buflen {
             bytes.wipe_free(buf)
-            return
+            buflen = MATRIX_NEXT_READ
+            buf = sha3.xof_read(ctx, buflen)
+            pos = 0
         }
         b0 = bytes.get(buf, pos + 0) & 0xFF
         b1 = bytes.get(buf, pos + 1) & 0xFF
@@ -887,6 +895,7 @@ gen_matrix_poly(dest: int[], dj: int, seed: ptr, x: int, y: int) {
         }
     }
     bytes.wipe_free(buf)
+    sha3.free_ctx(ctx)
 }
 
 // Generate the k*k matrix into `mat` (a flat int[] of N*k*k).
