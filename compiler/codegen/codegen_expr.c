@@ -4935,12 +4935,20 @@ static Type* capture_composite_type(CodeGenerator* gen, const char* name, const 
     return type_is_sized_array(t) && t->array_size > 0 ? t : NULL;
 }
 
-/* The retain of the environment's copy of `name`, of composite type `t`. A
- * slice is published too: the closure may run on another thread. */
+/* What the environment's copy of `name`, of type `t`, holds published: the
+ * closure may run on another thread, so the counts of what it reaches are
+ * taken atomically from here on, a slice's, a string's, those a struct or
+ * a tuple holds (own_publish_call). */
+static void capture_publish(CodeGenerator* gen, const char* name, Type* t) {
+    const char* pub = t ? own_publish_call(gen, t, cg_internf("_e->%s", name)) : NULL;
+    if (pub) fprintf(gen->output, " %s;", pub);
+}
+
+/* The retain of the environment's copy of `name`, of composite type `t`,
+ * and what it holds published. */
 static void capture_take(CodeGenerator* gen, const char* name, Type* t) {
     if (type_is_slice(t))
-        fprintf(gen->output, " aether_slice_retain(_e->%s); aether_slice_publish(_e->%s);", name,
-                name);
+        fprintf(gen->output, " aether_slice_retain(_e->%s);", name);
     else if (t->kind == TYPE_PTR)
         fprintf(gen->output, " _e->%s = string_seq_retain(_e->%s);", name, name);
     else if (t->kind == TYPE_ARRAY)
@@ -4948,6 +4956,7 @@ static void capture_take(CodeGenerator* gen, const char* name, Type* t) {
                 get_c_type(t->element_type), name);
     else
         fprintf(gen->output, " %s(&_e->%s);", own_fn(gen, t, "retain"), name);
+    capture_publish(gen, name, t);
 }
 
 // Resolve a closure's C return type from its body. Extracted so the
@@ -5781,9 +5790,12 @@ void emit_closure_definitions(CodeGenerator* gen) {
                     fprintf(gen->output, "    _e->%s = %s; _aether_closure_env_retain(%s.env);\n",
                             captures[i], captures[i], captures[i]);
                 } else if (capture_owning_struct(gen, captures[i], parent_func)) {
-                    /* env owns a copy of the struct's strings (#2504) */
-                    fprintf(gen->output, "    _e->%s = _aether_copy_%s(%s);\n", captures[i],
+                    /* env owns a copy of the struct's strings (#2504), and
+                     * what the copy holds is published */
+                    fprintf(gen->output, "    _e->%s = _aether_copy_%s(%s);", captures[i],
                             capture_owning_struct(gen, captures[i], parent_func), captures[i]);
+                    capture_publish(gen, captures[i], lookup_var_type(gen, captures[i], parent_func));
+                    fprintf(gen->output, "\n");
                 } else if (capture_is_promoted(gen, captures[i], parent_func)) {
                     /* env owns a reference to the shared cell (#2019) */
                     const char* cell = promoted_cell_pointer(lookup_var_c_type(gen, captures[i], parent_func),
@@ -14853,9 +14865,12 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                         fprintf(gen->output, "_e->%s = %s; _aether_closure_env_retain(%s.env); ",
                                 captures[i], src, src);
                     } else if (capture_owning_struct(gen, captures[i], cl_parent_func)) {
-                        /* env owns a copy of the struct's strings (#2504) */
-                        fprintf(gen->output, "_e->%s = _aether_copy_%s(%s); ", captures[i],
+                        /* env owns a copy of the struct's strings (#2504), and
+                         * what the copy holds is published */
+                        fprintf(gen->output, "_e->%s = _aether_copy_%s(%s);", captures[i],
                                 capture_owning_struct(gen, captures[i], cl_parent_func), src);
+                        capture_publish(gen, captures[i], lookup_var_type(gen, captures[i], cl_parent_func));
+                        fprintf(gen->output, " ");
                     } else if (capture_is_promoted(gen, captures[i], cl_parent_func)) {
                         /* env owns a reference to the shared cell (#2019) */
                         const char* cell = promoted_cell_pointer(lookup_var_c_type(gen, captures[i], cl_parent_func),
