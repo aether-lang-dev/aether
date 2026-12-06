@@ -60,7 +60,7 @@ Concurrency is actor-shaped: `actor`, `receive` and `!`, with automatic multi-co
 The load-bearing features:
 
 - **Actor concurrency**, scheduled across cores by the runtime: lock-free messaging, locality-aware spawning, work stealing. See [Actor Concurrency](docs/actor-concurrency.md).
-- **Config IS code**: library APIs double as typed, sandboxable configuration DSLs via trailing-block closures, so operators run real Aether instead of YAML. See [Config IS Code](docs/config-is-code.md).
+- **Config IS code**: a library's API doubles as its configuration language through trailing-block closures, so an operator's config is an ordinary Aether program. It is compiled to native code and type-checked like any other, and it is the whole Turing-complete language: functions, loops, conditionals and the standard library are simply there. It is not YAML parsed at startup with variables and allusions to conditionals bolted on, and nothing in it is interpreted. A misspelt setting or a value of the wrong type is a compile error, and the sandbox (`--with=`, `hide`, `seal except`) bounds what an untrusted one can reach. See [Config IS Code](docs/config-is-code.md).
 - **Polyglot host, both directions**: run Lua / Python / Perl / Ruby / Tcl / JS / Go / Java and more under the same grant list through [aether-guest-languages](https://github.com/aether-lang-dev/aether-guest-languages), or embed Aether into Python, Java, and Ruby through `--emit=lib` typed SDKs with per-guest memory and deadline caps. See [Embedding & emit=lib](docs/emit-lib.md).
 - **Networking in the stdlib**: an HTTP server with TLS, HTTP/2, WebSocket, SSE, and zero-copy `sendfile(2)`, plus a reverse proxy with load balancing, health checks, caching and a circuit breaker. See [HTTP Server](docs/http-server.md) and [Reverse Proxy](docs/http-reverse-proxy.md).
 - **Deterministic memory, no garbage collector**: strings, closures and the structs, tuples and optionals built from them are reference counted by the compiler and released at a point the source shows; containers and C resources are freed with `defer`. Each meaningful combination of value kind, place and transfer is a cell of the ownership grid, which CI runs on every pull request to catch leaks, double frees and use after free. See [Memory Management](docs/memory-management.md).
@@ -212,7 +212,7 @@ Inspired by Smalltalk blocks, Ruby's blocks/procs, Groovy closures, and Kotlin/S
 
 ## Config IS Code
 
-**Don't ship a YAML loader.** If your Aether library has a "start the thing" surface, HTTP server, daemon, agent, scheduler, test rig, expose it as a closure-DSL block and let the operator's "config" be a `.ae` file they run with `ae run`. The pattern collapses YAML → templating → second-language-DSL (HCL, Helm) → embedded-scripting all into one thing: real Aether, type-checked, sandboxable, with the full stdlib available when the operator needs it.
+**Don't ship a YAML loader.** If your Aether library has a "start the thing" surface, HTTP server, daemon, agent, scheduler, test rig, expose it as a closure-DSL block and let the operator's "config" be a `.ae` file they run with `ae run`. The pattern collapses YAML → templating → second-language-DSL (HCL, Helm) → embedded-scripting all into one thing: real Aether, compiled to native code and type-checked before it runs, sandboxable, with the full language and stdlib available when the operator needs them. Nothing is parsed or interpreted at startup.
 
 ```aether,fragment
 import avnserver
