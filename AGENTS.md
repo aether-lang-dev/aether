@@ -494,16 +494,24 @@ workaround, they cover cases a porter often hand-rolls.
   builds, building from source). If you're touching the install layout or
   the link contract, ping the aeb side all the same.
   See also google-monorepo-sim (../google-monorepo-sim) which showcases aeb.
-- **aeo** (`https://github.com/aether-lang-dev/aeo`) 
+- **aeo** (`https://github.com/aether-lang-dev/aeo`)
   the third major sibling:
   an infrastructure orchestrator that stands up / tears down a dependency-
-  ordered tree of VMs + containers (FreeBSD jail/bhyve, Linux
-  podman·docker/KVM) from one Aether composition (`aeo up|status|down|
-  dry-run compose.ae`). Not a build system and not an aeb SDK, it's
-  *built by* aeb and shells *to* aeb across a plain artifact+CLI seam. Its
-  compose surface is the `config IS code` closure-DSL applied to live
-  infra, the canonical proof the DSL pitch works beyond config files.
-  Has an `aeo-agent` and attempt to adhere to the principles of containment.
+  ordered tree of VMs, jails and containers (FreeBSD jail/bhyve; Linux
+  podman·docker, LXC and KVM; Docker Desktop on macOS) from one Aether
+  composition (`aeo up|status|down|dry-run compose.ae`). Bring-up is gated
+  on health and teardown runs in reverse, checking each node is gone. Each
+  node is confined (cgroups, cap-drop, deny-by-default network on Linux;
+  rctl and the jail boundary on FreeBSD), images are attested before boot,
+  and the audit log is hash-chained. Between `up` and `down` it reconciles
+  drift (`reconcile`, `watch`, a resident `aeo-supervisord`). Not a build
+  system and not an aeb SDK: it's *built by* aeb and can shell *to* aeb at
+  runtime across a plain artifact+CLI seam. Its compose surface is the
+  `config IS code` closure-DSL applied to live infra, the canonical proof
+  the DSL pitch works beyond config files. Its containment design follows
+  Paul's "Principles of Containment"; `aeo-agent` carries orchestration
+  down through the tree (a container inside a VM inside a host) over an
+  authenticated, encrypted channel.
 - **aeocha** (`https://github.com/aether-lang-dev/aeocha`)
   BDD-style test framework for Aether (`describe` / `it` / `before_each` /
   `after_each` via trailing blocks + closures, Cuppa-inspired). The
