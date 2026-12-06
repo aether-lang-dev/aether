@@ -1,0 +1,52 @@
+// Test: Unicode escapes in string literals.
+//
+// `\uXXXX` (exactly four hex digits) and `\u{X}` to `\u{XXXXXX}` (one to six)
+// are the code point's UTF-8 bytes, one to four of them, in a plain literal
+// and in the text of an interpolated one alike. Before they existed, `\u`
+// was the letter `u`, so "\u25a6" was the five characters u25a6. Each escape
+// is checked against the same bytes written with `\x`, so the test does not
+// lean on this file's own encoding. A malformed, surrogate or out-of-range
+// `\u` is a compile error: tests/integration/unicode_escapes.
+
+import std.string
+
+check(name: string, got: string, want: string) -> int {
+    if string.equals(got, want) == 1 {
+        return 0
+    }
+    println("FAIL: ${name}")
+    return 1
+}
+
+main() {
+    fails = 0
+
+    // One byte (ASCII), two, three and four.
+    fails = fails + check("ascii", "\u0041", "A")
+    fails = fails + check("two bytes", "\u00e9", "\xc3\xa9")
+    fails = fails + check("three bytes", "\u25a6", "\xe2\x96\xa6")
+    fails = fails + check("three bytes upper", "\u25A6", "\xe2\x96\xa6")
+    fails = fails + check("four bytes", "\u{1F600}", "\xf0\x9f\x98\x80")
+    fails = fails + check("largest", "\u{10FFFF}", "\xf4\x8f\xbf\xbf")
+    fails = fails + check("braced short", "\u{41}", "A")
+    fails = fails + check("braced three", "\u{25a6}", "\xe2\x96\xa6")
+    fails = fails + check("braced leading zeros", "\u{0000e9}", "\xc3\xa9")
+    fails = fails + check("lengths", "${string.length("\u25a6")}", "3")
+    fails = fails + check("four hex digits only", "\u00412", "A2")
+    fails = fails + check("in text", "a\u00e9b\u{1F600}c", "a\xc3\xa9b\xf0\x9f\x98\x80c")
+    fails = fails + check("beside other escapes", "\t\u25a6\n", "\t\xe2\x96\xa6\n")
+    fails = fails + check("escaped backslash", "\\u0041", "\x5cu0041")
+
+    // The text of an interpolated string decodes the same way.
+    n = 7
+    fails = fails + check("interp before", "\u25a6 ${n}", "\xe2\x96\xa6 7")
+    fails = fails + check("interp after", "${n}\u{1F600}", "7\xf0\x9f\x98\x80")
+    fails = fails + check("interp between", "\u00e9${n}\u{e9}", "\xc3\xa97\xc3\xa9")
+    fails = fails + check("interp nested", "${"\u25a6"}", "\xe2\x96\xa6")
+
+    if fails == 0 {
+        println("unicode escapes: ok")
+    } else {
+        exit(1)
+    }
+}

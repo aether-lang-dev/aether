@@ -1427,6 +1427,17 @@ static ASTNode* parse_interp_string_expr(const char* raw, int line, int column) 
                 t->line += line - 1;
             }
 
+            /* The sub-lexer stops at its first error (a malformed escape in
+             * a nested string literal, a misplaced `_`): report it as the
+             * file's lexer does, not as a stray token in the expression. */
+            Token* lex_err = sub_tokens[sub_count - 1];
+            if (lex_err->type == TOKEN_ERROR) {
+                aether_error_full(lex_err->value, lex_err->line, lex_err->column,
+                                  lexer_error_help(lex_err->value), NULL, AETHER_ERR_SYNTAX);
+                free_tokens(sub_tokens, sub_count);
+                continue;
+            }
+
             // Exclude trailing EOF from token count for sub-parser
             int n = sub_tokens[sub_count - 1]->type == TOKEN_EOF ? sub_count - 1 : sub_count;
             Parser* sub = create_parser(sub_tokens, n);
@@ -1454,15 +1465,16 @@ static ASTNode* parse_interp_string_expr(const char* raw, int line, int column) 
             // Escape sequence in literal segment: the lexer kept every escape
             // of an interpolated string as written, so this is its one
             // decoding, with the same decoder as a plain literal (#2512).
-            if (lit_len >= lit_cap - 2) {
+            if (lit_len >= lit_cap - 6) {
                 lit_cap *= 2;
                 char* nb = realloc(lit_buf, lit_cap);
                 if (!nb) { free(lit_buf); return interp; }
                 lit_buf = nb;
             }
-            char ch;
-            p += lexer_decode_escape(p, &ch);
-            lit_buf[lit_len++] = ch;
+            char ch[4];
+            int n;
+            p += lexer_decode_escape(p, ch, &n);
+            for (int b = 0; b < n; b++) lit_buf[lit_len++] = ch[b];
         } else {
             if (lit_len >= lit_cap - 2) {
                 lit_cap *= 2;
