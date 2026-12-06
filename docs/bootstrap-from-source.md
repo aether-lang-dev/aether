@@ -340,7 +340,7 @@ Rules of thumb:
 ## See also
 
 - [install-layout.md](install-layout.md), exactly what `make install` /
-  `install.sh` lay down, and the MANIFEST contract aeb relies on.
+  `install.sh` lay down, and the MANIFEST contract `ae` builds from.
 - [getting-started.md](getting-started.md), installing, a first program,
   a project and the tools; the language itself is taught by the path in
   [examples/README.md](../examples/README.md) and [tutorial.md](tutorial.md).

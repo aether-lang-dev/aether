@@ -261,11 +261,13 @@ own repos and release independently:
   on Windows) with an AetherUIDriver HTTP test server for headless
   integration testing. Previously shipped as `contrib/aether_ui/` in
   this repo; spun out so it can iterate on its own cadence.
-- **[aeb](https://github.com/aether-lang-dev/aeb)**, Build system for
-  multi-package Aether projects. Reads `share/aether/MANIFEST` (the
-  authoritative list of link-suitable runtime/stdlib `.c` files) and
-  dispatches per-package builds with cache reuse and incremental
-  relinking.
+- **[aeb](https://github.com/aether-lang-dev/aeb)**, a build system for
+  polyglot monorepos, written in Aether. Each module carries a small
+  dot-prefixed build file (`.build.ae`, `.tests.ae`) in Aether's closure
+  DSL. aeb reads a dependency graph from their `dep(...)` lines, builds
+  independent modules in parallel, and skips work whose inputs haven't
+  changed. It has SDKs for Aether and more than 30 other languages:
+  Java/Maven, Rust, Go, TypeScript, .NET and more.
 
 If you're adding to Aether and the change isn't a runtime / compiler /
 stdlib concern, the right home may be one of the siblings above. Both

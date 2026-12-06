@@ -96,10 +96,9 @@ statement.
 
 ### 3. If remote packages ever exist, fetch is a separate, audited, pinned step
 
-`aeb` (the external multi-package build system, github.com/aether-lang-dev/aeb)
-reads `share/aether/MANIFEST` to discover link-suitable runtime/stdlib `.c`
-files; [install-layout.md](install-layout.md) documents the MANIFEST contract it
-consumes. Today it operates entirely on the local install tree.
+`aeb` (the external polyglot build system, github.com/aether-lang-dev/aeb)
+links the installed `libaether.a` like any other Aether program. Today it
+operates entirely on the local install tree.
 
 Should `aeb` ever grow remote package fetch, the lcamtuf post is the
 cautionary tale for *how not to do it*. The non-negotiable constraints:
@@ -157,7 +156,7 @@ separable from the build.
   mirrors at the toolchain layer
 - [emit-lib.md](emit-lib.md), `--emit=lib` capability-emptiness, the same
   deny-by-default reflex
-- [install-layout.md](install-layout.md), the MANIFEST contract that `aeb`
-  consumes and that any remote-fetch design must respect
+- [install-layout.md](install-layout.md), the install tree and its MANIFEST
+  contract, which any remote-fetch design must respect
 - [module-system-design.md](module-system-design.md), import resolution; the
   three (and only three) kinds of import target
