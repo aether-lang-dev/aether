@@ -1,0 +1,147 @@
+// Validate std.cryptography.mldsa (ML-DSA, FIPS 204, verification only)
+// against signatures OpenSSL 3.5 made, the way Aether's release workflow
+// signs SHA256SUMS (`openssl pkeyutl -sign -rawin`): ML-DSA-44, -65 and
+// -87, with the empty context and with a context string. Wycheproof's
+// adversarial cases are tests/integration/wycheproof/wp_mldsa.ae; this is
+// the interoperability check, against a second implementation.
+//
+//  1. Each OpenSSL signature verifies, with its own context.
+//  2. Each fails with the other context, a changed message, a changed
+//     signature byte (in the commitment hash, in z, in the hints), a
+//     changed public key, or at another level.
+//  3. The size helpers give FIPS 204's sizes, and 0 for another level.
+
+import std.cryptography.mldsa
+import std.bytes
+import std.fs
+import std.string
+
+extern exit(code: int)
+extern string_char_at_n(str: string, known_length: int, index: int) -> int
+
+hv(c: int) -> int {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    return 0
+}
+
+// The hex of the record `name` in the vectors file, as a std.bytes buffer
+// one byte longer than the value; the length beside it.
+record(doc: string, name: string) -> (ptr, int) {
+    lines = string.split_to_seq(doc, "\n")
+    while string.seq_length(lines) > 0 {
+        line = string.seq_head(lines)
+        prefix = "${name} "
+        if string.starts_with(line, prefix) == 1 {
+            h = string.substring(line, string.length(prefix), string.length(line))
+            n = string.length(h) / 2
+            b = bytes.new(n + 1)
+            i = 0
+            while i < n {
+                bytes.set(b, i, hv(string_char_at_n(h, n * 2, i * 2)) * 16 + hv(string_char_at_n(h, n * 2, i * 2 + 1)))
+                i = i + 1
+            }
+            return b, n
+        }
+        lines = string.seq_tail(lines)
+    }
+    panic("no record ${name} in the vectors file")
+}
+
+verify(level: int, pk: ptr, pkn: int, msg: ptr, msgn: int, ctx: string, sig: ptr, sign: int) -> int {
+    p = bytes.view(pk)[0..pkn]
+    m = bytes.view(msg)[0..msgn]
+    s = bytes.view(sig)[0..sign]
+    if ctx == "" {
+        if level == 44 { return mldsa.mldsa44_verify(p, m, s) }
+        if level == 65 { return mldsa.mldsa65_verify(p, m, s) }
+        return mldsa.mldsa87_verify(p, m, s)
+    }
+    c = string.bytes(ctx)
+    if level == 44 { return mldsa.mldsa44_verify_ctx(p, m, c, s) }
+    if level == 65 { return mldsa.mldsa65_verify_ctx(p, m, c, s) }
+    return mldsa.mldsa87_verify_ctx(p, m, c, s)
+}
+
+expect(label: string, got: int, want: int) -> int {
+    if got == want { return 0 }
+    println("FAIL ${label}: got ${got}, want ${want}")
+    return 1
+}
+
+// Flip one bit of byte i of b, run the check, flip it back.
+flipped(level: int, pk: ptr, pkn: int, msg: ptr, msgn: int, ctx: string, sig: ptr, sign: int, which: int, i: int) -> int {
+    target = sig
+    if which == 1 { target = pk }
+    if which == 2 { target = msg }
+    bytes.set(target, i, bytes.get(target, i) ^ 1)
+    got = verify(level, pk, pkn, msg, msgn, ctx, sig, sign)
+    bytes.set(target, i, bytes.get(target, i) ^ 1)
+    return got
+}
+
+check_level(doc: string, level: int, other: int) -> int {
+    fails = 0
+    msg, msgn = record(doc, "msg")
+    pk, pkn = record(doc, "pk${level}")
+    sig, sign = record(doc, "sig${level}")
+    sigc, sigcn = record(doc, "sigctx${level}")
+    ctx = "aether-release"
+    l = "ML-DSA-${level}"
+
+    fails = fails + expect("${l} verifies", verify(level, pk, pkn, msg, msgn, "", sig, sign), 1)
+    fails = fails + expect("${l} verifies with its context", verify(level, pk, pkn, msg, msgn, ctx, sigc, sigcn), 1)
+    fails = fails + expect("${l} context signature, empty context", verify(level, pk, pkn, msg, msgn, "", sigc, sigcn), 0)
+    fails = fails + expect("${l} empty-context signature, a context", verify(level, pk, pkn, msg, msgn, ctx, sig, sign), 0)
+    fails = fails + expect("${l} another context", verify(level, pk, pkn, msg, msgn, "aether-releasf", sigc, sigcn), 0)
+
+    // The commitment hash, the first z coefficient, the last z byte, the
+    // hint area, the public key's rho and its t1, the message.
+    // The hints are the last omega + k bytes (at most 84), so 100 bytes
+    // from the end is late in z at every level.
+    zlast = sign - 100
+    fails = fails + expect("${l} c~ changed", flipped(level, pk, pkn, msg, msgn, "", sig, sign, 0, 0), 0)
+    fails = fails + expect("${l} z changed", flipped(level, pk, pkn, msg, msgn, "", sig, sign, 0, 70), 0)
+    fails = fails + expect("${l} late z changed", flipped(level, pk, pkn, msg, msgn, "", sig, sign, 0, zlast), 0)
+    fails = fails + expect("${l} hint count changed", flipped(level, pk, pkn, msg, msgn, "", sig, sign, 0, sign - 1), 0)
+    fails = fails + expect("${l} rho changed", flipped(level, pk, pkn, msg, msgn, "", sig, sign, 1, 3), 0)
+    fails = fails + expect("${l} t1 changed", flipped(level, pk, pkn, msg, msgn, "", sig, sign, 1, pkn - 1), 0)
+    fails = fails + expect("${l} message changed", flipped(level, pk, pkn, msg, msgn, "", sig, sign, 2, 5), 0)
+    fails = fails + expect("${l} message shortened", verify(level, pk, pkn, msg, msgn - 1, "", sig, sign), 0)
+    fails = fails + expect("${l} signature truncated", verify(level, pk, pkn, msg, msgn, "", sig, sign - 1), 0)
+    fails = fails + expect("${l} checked as ML-DSA-${other}", verify(other, pk, pkn, msg, msgn, "", sig, sign), 0)
+
+    bytes.free(msg)
+    bytes.free(pk)
+    bytes.free(sig)
+    bytes.free(sigc)
+    if fails == 0 { println("ok   ${l}: OpenSSL's signatures verify, and 14 altered ones do not") }
+    return fails
+}
+
+main() {
+    doc, err = fs.read("tests/integration/crypto_mldsa/openssl_vectors.txt")
+    if err != "" {
+        println("FAIL: cannot read the vectors: ${err}")
+        exit(1)
+    }
+    fails = 0
+    fails = fails + check_level(doc, 44, 65)
+    fails = fails + check_level(doc, 65, 87)
+    fails = fails + check_level(doc, 87, 44)
+
+    fails = fails + expect("pk bytes 44", mldsa.mldsa_pk_bytes(44), 1312)
+    fails = fails + expect("pk bytes 65", mldsa.mldsa_pk_bytes(65), 1952)
+    fails = fails + expect("pk bytes 87", mldsa.mldsa_pk_bytes(87), 2592)
+    fails = fails + expect("sig bytes 44", mldsa.mldsa_sig_bytes(44), 2420)
+    fails = fails + expect("sig bytes 65", mldsa.mldsa_sig_bytes(65), 3309)
+    fails = fails + expect("sig bytes 87", mldsa.mldsa_sig_bytes(87), 4627)
+    fails = fails + expect("pk bytes 128", mldsa.mldsa_pk_bytes(128), 0)
+    fails = fails + expect("sig bytes 0", mldsa.mldsa_sig_bytes(0), 0)
+
+    if fails > 0 {
+        println("FAILURES: ${fails}")
+        exit(1)
+    }
+    println("ALL PASS")
+}

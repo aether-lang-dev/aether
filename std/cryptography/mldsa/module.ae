@@ -1,0 +1,587 @@
+// MIT License (https://opensource.org/licenses/MIT)
+// Portions copyright (c) 2000-2026 The Legion of the Bouncy Castle Inc. (https://www.bouncycastle.org)
+// Portions copyright (c) 2026 Aether Developers.
+//
+// std.cryptography.mldsa — ML-DSA (FIPS 204, the standardized CRYSTALS-
+// Dilithium signature) VERIFICATION in pure Aether, after FIPS 204's
+// algorithms and Bouncy Castle's Org.BouncyCastle.Crypto.Signers.MLDsa
+// engine. NO externs to OpenSSL or any C crypto; SHAKE128/256 come from
+// std.cryptography.sha3. There is no key generation or signing here.
+//
+// ML-DSA works over R_q = Z_q[X]/(X^256 + 1), q = 8380417. Three sets:
+//   ML-DSA-44 : k=4, l=4, tau=39, gamma1=2^17, gamma2=(q-1)/88, omega=80
+//               public key 1312 bytes, signature 2420
+//   ML-DSA-65 : k=6, l=5, tau=49, gamma1=2^19, gamma2=(q-1)/32, omega=55
+//               public key 1952 bytes, signature 3309
+//   ML-DSA-87 : k=8, l=7, tau=60, gamma1=2^19, gamma2=(q-1)/32, omega=75
+//               public key 2592 bytes, signature 4627
+// ML-DSA-87 is the CNSA 2.0 signature.
+//
+// Import with:  import std.cryptography.mldsa
+//
+//   mldsa87_verify(pk, msg, sig)          -> int   // 1 valid, 0 not
+//   mldsa87_verify_ctx(pk, msg, ctx, sig) -> int   // with a context string
+//   (and the 44_* / 65_* equivalents)
+//   mldsa_pk_bytes(level), mldsa_sig_bytes(level)  // level 44, 65 or 87
+//
+// All arguments are byte[] slices with a bound. This is FIPS 204's "pure"
+// ML-DSA.Verify (Algorithm 3), as OpenSSL 3.5's `pkeyutl -verify -rawin`
+// checks it: the message is signed as 0x00 || len(ctx) || ctx || msg, and
+// mldsa*_verify is the empty context. HashML-DSA (the pre-hash variant,
+// 0x01 || ...) is not supported: such a signature does not verify here.
+// A context longer than 255 bytes, a public key or signature of the wrong
+// length, a malformed hint encoding (Algorithm 21) or a z over the norm
+// bound all give 0, never an error: there is nothing a caller should do
+// differently for a bad signature than for a wrong one.
+//
+// Verification handles only public data, so this code makes no constant-
+// time claims. Coefficients are kept in [0, q) as int; products go
+// through long (q < 2^23, so a product is under 2^46).
+
+import std.bytes
+import std.cryptography.sha3
+
+exports(
+    mldsa44_verify, mldsa44_verify_ctx,
+    mldsa65_verify, mldsa65_verify_ctx,
+    mldsa87_verify, mldsa87_verify_ctx,
+    mldsa_pk_bytes, mldsa_sig_bytes
+)
+
+// ---- Constants ----
+
+const Q: int = 8380417
+const N: int = 256
+const D: int = 13 // bits dropped from t
+const F_INV: int = 8347681 // 256^-1 mod q, the inverse NTT's scale
+
+// zetas[i] = 1753^brv8(i) mod q (FIPS 204 Appendix B), plain, not Montgomery.
+const ZETAS: int[256] = [
+    1, 4808194, 3765607, 3761513, 5178923, 5496691, 5234739, 5178987,
+    7778734, 3542485, 2682288, 2129892, 3764867, 7375178, 557458, 7159240,
+    5010068, 4317364, 2663378, 6705802, 4855975, 7946292, 676590, 7044481,
+    5152541, 1714295, 2453983, 1460718, 7737789, 4795319, 2815639, 2283733,
+    3602218, 3182878, 2740543, 4793971, 5269599, 2101410, 3704823, 1159875,
+    394148, 928749, 1095468, 4874037, 2071829, 4361428, 3241972, 2156050,
+    3415069, 1759347, 7562881, 4805951, 3756790, 6444618, 6663429, 4430364,
+    5483103, 3192354, 556856, 3870317, 2917338, 1853806, 3345963, 1858416,
+    3073009, 1277625, 5744944, 3852015, 4183372, 5157610, 5258977, 8106357,
+    2508980, 2028118, 1937570, 4564692, 2811291, 5396636, 7270901, 4158088,
+    1528066, 482649, 1148858, 5418153, 7814814, 169688, 2462444, 5046034,
+    4213992, 4892034, 1987814, 5183169, 1736313, 235407, 5130263, 3258457,
+    5801164, 1787943, 5989328, 6125690, 3482206, 4197502, 7080401, 6018354,
+    7062739, 2461387, 3035980, 621164, 3901472, 7153756, 2925816, 3374250,
+    1356448, 5604662, 2683270, 5601629, 4912752, 2312838, 7727142, 7921254,
+    348812, 8052569, 1011223, 6026202, 4561790, 6458164, 6143691, 1744507,
+    1753, 6444997, 5720892, 6924527, 2660408, 6600190, 8321269, 2772600,
+    1182243, 87208, 636927, 4415111, 4423672, 6084020, 5095502, 4663471,
+    8352605, 822541, 1009365, 5926272, 6400920, 1596822, 4423473, 4620952,
+    6695264, 4969849, 2678278, 4611469, 4829411, 635956, 8129971, 5925040,
+    4234153, 6607829, 2192938, 6653329, 2387513, 4768667, 8111961, 5199961,
+    3747250, 2296099, 1239911, 4541938, 3195676, 2642980, 1254190, 8368000,
+    2998219, 141835, 8291116, 2513018, 7025525, 613238, 7070156, 6161950,
+    7921677, 6458423, 4040196, 4908348, 2039144, 6500539, 7561656, 6201452,
+    6757063, 2105286, 6006015, 6346610, 586241, 7200804, 527981, 5637006,
+    6903432, 1994046, 2491325, 6987258, 507927, 7192532, 7655613, 6545891,
+    5346675, 8041997, 2647994, 3009748, 5767564, 4148469, 749577, 4357667,
+    3980599, 2569011, 6764887, 1723229, 1665318, 2028038, 1163598, 5011144,
+    3994671, 8368538, 7009900, 3020393, 3363542, 214880, 545376, 7609976,
+    3105558, 7277073, 508145, 7826699, 860144, 3430436, 140244, 6866265,
+    6195333, 3123762, 2358373, 6187330, 5365997, 6663603, 2926054, 7987710,
+    8077412, 3531229, 4405932, 4606686, 1900052, 7598542, 1054478, 7648983]
+
+// ---- Parameter set ----
+
+struct MldsaParams {
+    k: int
+    l: int
+    tau: int
+    beta: int // tau * eta
+    gamma1: int
+    gamma1_bits: int // bits per packed z coefficient
+    gamma2: int
+    w1_bits: int // bits per packed w1 coefficient
+    omega: int
+    ctilde: int // lambda / 4: the commitment hash in bytes
+    pk_bytes: int
+    sig_bytes: int
+}
+
+// The set for level 44, 65 or 87; k = 0 for any other level.
+params(level: int) -> MldsaParams {
+    p = MldsaParams {}
+    p.k = 0
+    if level == 44 {
+        p.k = 4
+        p.l = 4
+        p.tau = 39
+        p.beta = 78
+        p.gamma1 = 131072
+        p.gamma1_bits = 18
+        p.gamma2 = 95232
+        p.w1_bits = 6
+        p.omega = 80
+        p.ctilde = 32
+    }
+    if level == 65 {
+        p.k = 6
+        p.l = 5
+        p.tau = 49
+        p.beta = 196
+        p.gamma1 = 524288
+        p.gamma1_bits = 20
+        p.gamma2 = 261888
+        p.w1_bits = 4
+        p.omega = 55
+        p.ctilde = 48
+    }
+    if level == 87 {
+        p.k = 8
+        p.l = 7
+        p.tau = 60
+        p.beta = 120
+        p.gamma1 = 524288
+        p.gamma1_bits = 20
+        p.gamma2 = 261888
+        p.w1_bits = 4
+        p.omega = 75
+        p.ctilde = 64
+    }
+    p.pk_bytes = 32 + 320 * p.k
+    p.sig_bytes = p.ctilde + p.l * 32 * p.gamma1_bits + p.omega + p.k
+    return p
+}
+
+// Public key size in bytes for level 44, 65 or 87; 0 for any other.
+mldsa_pk_bytes(level: int) -> int {
+    p = params(level)
+    if p.k == 0 { return 0 }
+    return p.pk_bytes
+}
+
+// Signature size in bytes for level 44, 65 or 87; 0 for any other.
+mldsa_sig_bytes(level: int) -> int {
+    p = params(level)
+    if p.k == 0 { return 0 }
+    return p.sig_bytes
+}
+
+// ---- Arithmetic mod q ----
+
+mulq(a: int, b: int) -> int {
+    long x = a
+    long y = b
+    long r = (x * y) % 8380417
+    int v = r
+    return v
+}
+
+addq(a: int, b: int) -> int {
+    s = a + b
+    if s >= Q { s = s - Q }
+    return s
+}
+
+subq(a: int, b: int) -> int {
+    s = a - b
+    if s < 0 { s = s + Q }
+    return s
+}
+
+// ---- NTT (FIPS 204 Algorithms 41 and 42) on poly j of a flat int[] ----
+
+ntt(w: int[], j: int) {
+    base = j * N
+    m = 0
+    len = 128
+    while len >= 1 {
+        start = 0
+        while start < N {
+            m = m + 1
+            z = ZETAS[m]
+            i = start
+            while i < start + len {
+                t = mulq(z, w[base + i + len])
+                w[base + i + len] = subq(w[base + i], t)
+                w[base + i] = addq(w[base + i], t)
+                i = i + 1
+            }
+            start = start + 2 * len
+        }
+        len = len / 2
+    }
+}
+
+inv_ntt(w: int[], j: int) {
+    base = j * N
+    m = 256
+    len = 1
+    while len < N {
+        start = 0
+        while start < N {
+            m = m - 1
+            z = Q - ZETAS[m]
+            i = start
+            while i < start + len {
+                t = w[base + i]
+                u = w[base + i + len]
+                w[base + i] = addq(t, u)
+                w[base + i + len] = mulq(z, subq(t, u))
+                i = i + 1
+            }
+            start = start + 2 * len
+        }
+        len = len * 2
+    }
+    i = 0
+    while i < N {
+        w[base + i] = mulq(F_INV, w[base + i])
+        i = i + 1
+    }
+}
+
+// ---- Bit packing, little-endian (FIPS 204 Algorithms 16 to 19) ----
+
+// Coefficient idx of an nbits-per-coefficient packing at byte offset off.
+get_bits(b: byte[], off: int, idx: int, nbits: int) -> int {
+    v = 0
+    k = 0
+    while k < nbits {
+        bp = idx * nbits + k
+        byt = b[off + bp / 8] & 255
+        bit = (byt >> (bp % 8)) & 1
+        v = v | (bit << k)
+        k = k + 1
+    }
+    return v
+}
+
+// Write coefficient idx into a zeroed std.bytes buffer.
+put_bits(out: ptr, idx: int, nbits: int, v: int) {
+    k = 0
+    while k < nbits {
+        bp = idx * nbits + k
+        if ((v >> k) & 1) == 1 {
+            pos = bp / 8
+            bytes.set(out, pos, bytes.get(out, pos) | (1 << (bp % 8)))
+        }
+        k = k + 1
+    }
+}
+
+// ---- SHAKE sampling (FIPS 204 Algorithms 29 and 30) ----
+
+// A[r][s] in NTT form into poly slot j of a: SHAKE128(rho || s || r),
+// three bytes per candidate, the top bit of the third dropped, kept when
+// below q. Read 5 blocks, then a block at a time: it keeps reading until
+// all 256 coefficients are found.
+rej_ntt_poly(a: int[], j: int, pk: byte[], r: int, s: int) {
+    seed = bytes.new(34)
+    i = 0
+    while i < 32 {
+        bytes.set(seed, i, pk[i] & 255)
+        i = i + 1
+    }
+    bytes.set(seed, 32, s)
+    bytes.set(seed, 33, r)
+    ctx, _err = sha3.new("shake128")
+    sha3.update(ctx, bytes.view(seed)[0..34])
+    bytes.wipe_free(seed)
+    buf = sha3.xof_read(ctx, 840)
+    buflen = 840
+    pos = 0
+    base = j * N
+    n = 0
+    while n < N {
+        if pos + 3 > buflen {
+            bytes.wipe_free(buf)
+            buf = sha3.xof_read(ctx, 168)
+            buflen = 168
+            pos = 0
+        }
+        b0 = bytes.get(buf, pos) & 255
+        b1 = bytes.get(buf, pos + 1) & 255
+        b2 = bytes.get(buf, pos + 2) & 127
+        pos = pos + 3
+        v = b0 | (b1 << 8) | (b2 << 16)
+        if v < Q {
+            a[base + n] = v
+            n = n + 1
+        }
+    }
+    bytes.wipe_free(buf)
+    sha3.free_ctx(ctx)
+}
+
+// The challenge c from the commitment hash c~: tau coefficients of +-1,
+// the rest 0, kept mod q (-1 is q - 1) in poly slot 0 of c.
+sample_in_ball(c: int[], sig: byte[], ctilde: int, tau: int) {
+    i = 0
+    while i < N {
+        c[i] = 0
+        i = i + 1
+    }
+    ctx, _err = sha3.new("shake256")
+    sha3.update(ctx, sig[0..ctilde])
+    signs = sha3.xof_read(ctx, 8)
+    i = N - tau
+    while i < N {
+        jb = sha3.xof_read(ctx, 1)
+        j = bytes.get(jb, 0) & 255
+        bytes.wipe_free(jb)
+        while j > i {
+            jb2 = sha3.xof_read(ctx, 1)
+            j = bytes.get(jb2, 0) & 255
+            bytes.wipe_free(jb2)
+        }
+        bit_idx = i + tau - N
+        sbit = (bytes.get(signs, bit_idx / 8) >> (bit_idx % 8)) & 1
+        c[i] = c[j]
+        if sbit == 1 { c[j] = Q - 1 } else { c[j] = 1 }
+        i = i + 1
+    }
+    bytes.wipe_free(signs)
+    sha3.free_ctx(ctx)
+}
+
+// ---- Rounding (FIPS 204 Algorithms 36 and 40) ----
+
+// UseHint: the high bits of r, moved one step when the hint is set.
+use_hint(p: MldsaParams, h: int, r: int) -> int {
+    two_g2 = 2 * p.gamma2
+    r0 = r % two_g2
+    if r0 > p.gamma2 { r0 = r0 - two_g2 }
+    r1 = 0
+    if r - r0 == Q - 1 {
+        r1 = 0
+        r0 = r0 - 1
+    } else {
+        r1 = (r - r0) / two_g2
+    }
+    if h == 0 { return r1 }
+    m = (Q - 1) / two_g2
+    if r0 > 0 {
+        r1 = r1 + 1
+        if r1 == m { r1 = 0 }
+        return r1
+    }
+    r1 = r1 - 1
+    if r1 < 0 { r1 = m - 1 }
+    return r1
+}
+
+// ---- Hint decoding (FIPS 204 Algorithm 21) ----
+
+// h is k polys of 0/1 in a flat int[]. Returns 0 for a malformed encoding:
+// a running end below the last or past omega, indices not strictly
+// increasing within a poly, or a nonzero byte after the last index.
+hint_unpack(h: int[], sig: byte[], off: int, p: MldsaParams) -> int {
+    i = 0
+    while i < p.k * N {
+        h[i] = 0
+        i = i + 1
+    }
+    index = 0
+    i = 0
+    while i < p.k {
+        end = sig[off + p.omega + i] & 255
+        if end < index || end > p.omega { return 0 }
+        first = index
+        while index < end {
+            if index > first {
+                if (sig[off + index - 1] & 255) >= (sig[off + index] & 255) { return 0 }
+            }
+            h[i * N + (sig[off + index] & 255)] = 1
+            index = index + 1
+        }
+        i = i + 1
+    }
+    while index < p.omega {
+        if (sig[off + index] & 255) != 0 { return 0 }
+        index = index + 1
+    }
+    return 1
+}
+
+// ---- Verification (FIPS 204 Algorithms 3 and 8) ----
+
+verify_level(level: int, pk: byte[], msg: byte[], ctxs: byte[], sig: byte[]) -> int {
+    p = params(level)
+    if pk.len != p.pk_bytes || sig.len != p.sig_bytes { return 0 }
+    if ctxs.len > 255 { return 0 }
+    k = p.k
+    l = p.l
+
+    // z: l polys, gamma1 - packed value; the norm check on the centred value.
+    z = make([]int, N * l)
+    zoff = p.ctilde
+    bound = p.gamma1 - p.beta
+    s = 0
+    while s < l {
+        i = 0
+        while i < N {
+            zc = p.gamma1 - get_bits(sig, zoff + s * 32 * p.gamma1_bits, i, p.gamma1_bits)
+            if zc >= bound || zc <= 0 - bound {
+                return 0
+            }
+            if zc < 0 { zc = zc + Q }
+            z[s * N + i] = zc
+            i = i + 1
+        }
+        ntt(z, s)
+        s = s + 1
+    }
+
+    h = make([]int, N * k)
+    if hint_unpack(h, sig, zoff + l * 32 * p.gamma1_bits, p) == 0 {
+        return 0
+    }
+
+    // mu = SHAKE256(tr || 0x00 || len(ctx) || ctx || msg, 64), tr = SHAKE256(pk, 64).
+    tctx, _e1 = sha3.new("shake256")
+    sha3.update(tctx, pk)
+    tr = sha3.xof_read(tctx, 64)
+    sha3.free_ctx(tctx)
+    pre = bytes.new(2)
+    bytes.set(pre, 0, 0)
+    bytes.set(pre, 1, ctxs.len)
+    mctx, _e2 = sha3.new("shake256")
+    sha3.update(mctx, bytes.view(tr)[0..64])
+    sha3.update(mctx, bytes.view(pre)[0..2])
+    sha3.update(mctx, ctxs)
+    sha3.update(mctx, msg)
+    mu = sha3.xof_read(mctx, 64)
+    sha3.free_ctx(mctx)
+    bytes.wipe_free(tr)
+    bytes.wipe_free(pre)
+
+    c = make([]int, N)
+    sample_in_ball(c, sig, p.ctilde, p.tau)
+    ntt(c, 0)
+
+    // w' = NTT^-1(A z^ - c^ (t1 * 2^d)^), one row at a time; then UseHint
+    // and the w1 encoding.
+    w1_poly_bytes = 32 * p.w1_bits
+    w1enc = bytes.new(k * w1_poly_bytes)
+    i = 0
+    while i < k * w1_poly_bytes {
+        bytes.set(w1enc, i, 0)
+        i = i + 1
+    }
+    a = make([]int, N)
+    acc = make([]int, N)
+    t1 = make([]int, N)
+    r = 0
+    while r < k {
+        i = 0
+        while i < N {
+            acc[i] = 0
+            i = i + 1
+        }
+        s = 0
+        while s < l {
+            rej_ntt_poly(a, 0, pk, r, s)
+            i = 0
+            while i < N {
+                acc[i] = addq(acc[i], mulq(a[i], z[s * N + i]))
+                i = i + 1
+            }
+            s = s + 1
+        }
+        i = 0
+        while i < N {
+            t1[i] = get_bits(pk, 32 + r * 320, i, 10) << D
+            i = i + 1
+        }
+        ntt(t1, 0)
+        i = 0
+        while i < N {
+            acc[i] = subq(acc[i], mulq(c[i], t1[i]))
+            i = i + 1
+        }
+        inv_ntt(acc, 0)
+        i = 0
+        while i < N {
+            w1 = use_hint(p, h[r * N + i], acc[i])
+            put_bits(w1enc, r * N + i, p.w1_bits, w1)
+            i = i + 1
+        }
+        r = r + 1
+    }
+
+    // c~' = SHAKE256(mu || w1Encode(w1'), lambda/4), compared with c~.
+    cctx, _e3 = sha3.new("shake256")
+    sha3.update(cctx, bytes.view(mu)[0..64])
+    sha3.update(cctx, bytes.view(w1enc)[0..k * w1_poly_bytes])
+    ct2 = sha3.xof_read(cctx, p.ctilde)
+    sha3.free_ctx(cctx)
+    ok = 1
+    i = 0
+    while i < p.ctilde {
+        if (bytes.get(ct2, i) & 255) != (sig[i] & 255) { ok = 0 }
+        i = i + 1
+    }
+
+    bytes.wipe_free(ct2)
+    bytes.wipe_free(mu)
+    bytes.wipe_free(w1enc)
+    return ok
+}
+
+no_bound(fname: string, arg: string) {
+    panic("mldsa.${fname}: the `${arg}` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`")
+}
+
+check_bounds(fname: string, pk: byte[], msg: byte[], sig: byte[]) {
+    if pk.len < 0 { no_bound(fname, "pk") }
+    if msg.len < 0 { no_bound(fname, "msg") }
+    if sig.len < 0 { no_bound(fname, "sig") }
+}
+
+// 1 when sig is a valid ML-DSA-44 signature of msg (empty context) under pk.
+mldsa44_verify(pk: byte[], msg: byte[], sig: byte[]) -> int {
+    check_bounds("mldsa44_verify", pk, msg, sig)
+    empty = bytes.new(1)
+    ok = verify_level(44, pk, msg, bytes.view(empty)[0..0], sig)
+    bytes.wipe_free(empty)
+    return ok
+}
+
+// As mldsa44_verify, with the context string ctx (at most 255 bytes).
+mldsa44_verify_ctx(pk: byte[], msg: byte[], ctx: byte[], sig: byte[]) -> int {
+    check_bounds("mldsa44_verify_ctx", pk, msg, sig)
+    if ctx.len < 0 { no_bound("mldsa44_verify_ctx", "ctx") }
+    return verify_level(44, pk, msg, ctx, sig)
+}
+
+// 1 when sig is a valid ML-DSA-65 signature of msg (empty context) under pk.
+mldsa65_verify(pk: byte[], msg: byte[], sig: byte[]) -> int {
+    check_bounds("mldsa65_verify", pk, msg, sig)
+    empty = bytes.new(1)
+    ok = verify_level(65, pk, msg, bytes.view(empty)[0..0], sig)
+    bytes.wipe_free(empty)
+    return ok
+}
+
+// As mldsa65_verify, with the context string ctx (at most 255 bytes).
+mldsa65_verify_ctx(pk: byte[], msg: byte[], ctx: byte[], sig: byte[]) -> int {
+    check_bounds("mldsa65_verify_ctx", pk, msg, sig)
+    if ctx.len < 0 { no_bound("mldsa65_verify_ctx", "ctx") }
+    return verify_level(65, pk, msg, ctx, sig)
+}
+
+// 1 when sig is a valid ML-DSA-87 signature of msg (empty context) under pk.
+mldsa87_verify(pk: byte[], msg: byte[], sig: byte[]) -> int {
+    check_bounds("mldsa87_verify", pk, msg, sig)
+    empty = bytes.new(1)
+    ok = verify_level(87, pk, msg, bytes.view(empty)[0..0], sig)
+    bytes.wipe_free(empty)
+    return ok
+}
+
+// As mldsa87_verify, with the context string ctx (at most 255 bytes).
+mldsa87_verify_ctx(pk: byte[], msg: byte[], ctx: byte[], sig: byte[]) -> int {
+    check_bounds("mldsa87_verify_ctx", pk, msg, sig)
+    if ctx.len < 0 { no_bound("mldsa87_verify_ctx", "ctx") }
+    return verify_level(87, pk, msg, ctx, sig)
+}

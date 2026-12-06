@@ -11,7 +11,9 @@ ML-KEM encapsulation and semi-expanded decapsulation files
 added later from the same commit, for the FIPS 203 input checks (#2482), and
 so were the ECDH files (`ecdh_secp*_ecpoint_test.json`,
 `ecdh_secp256k1_webcrypto_test.json`), for the
-invalid-curve checks (#3291).
+invalid-curve checks (#3291), and the ML-DSA verification files
+(`mldsa_44_verify_test.json`, `mldsa_65_verify_test.json`,
+`mldsa_87_verify_test.json`), for `std.cryptography.mldsa`.
 
 Wycheproof is the adversarial complement to the RFC/NIST known-answer
 tests the crypto suites already carry: each file probes a primitive with
