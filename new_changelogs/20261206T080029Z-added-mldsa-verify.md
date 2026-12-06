@@ -1,4 +1,0 @@
-- **`std.cryptography.mldsa`: ML-DSA (FIPS 204) signature verification in pure Aether.** `mldsa44_verify`, `mldsa65_verify` and `mldsa87_verify` each take `(pk, msg, sig)` and return 1 for a valid signature, 0 for anything else. The `_ctx` forms add a context string. ML-DSA-87 is the CNSA 2.0 signature, so this is the start of `ae` checking Aether's post-quantum release signature itself, on machines without OpenSSL 3.5; that check isn't wired in yet. It verifies only: no key generation, no signing, no HashML-DSA.
-  - All 631 of Wycheproof's ML-DSA verification cases pass (vendored at the pinned commit, new `test_wycheproof_mldsa.sh`). Those cases include malformed hint encodings, norm-bound violations, bad contexts and wrong lengths.
-  - Signatures made by OpenSSL 3.5 verify at all three levels, and 14 altered versions of each are rejected (`tests/integration/crypto_mldsa`).
-  - Each of eight deliberate breaks in the verifier fails one of these tests.
