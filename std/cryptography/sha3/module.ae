@@ -21,6 +21,17 @@
 //                   final_hex(ctx, out_len)  // out_len required for shake
 //   ownership:  final_hex / final_bytes FREE the ctx; call free_ctx
 //               ONLY to abandon a ctx before finalizing (never after).
+//   streaming squeeze (SHAKE only), for a reader that does not know how
+//   much output it needs (ML-DSA's ExpandA and SampleInBall):
+//                   ctx,_ = new("shake128"); update(ctx, seed)
+//                   b1 = xof_read(ctx, 3)    // fresh bytes; caller frees
+//                   b2 = xof_read(ctx, 840)  // continues where b1 stopped
+//                   free_ctx(ctx)            // not final_*: the reads
+//                                            // already took the output
+//               The bytes read are the same however the reads are split:
+//               xof_read(ctx, a) then xof_read(ctx, b) gives the first
+//               a + b bytes of shake*_bytes(data, a + b). After the first
+//               xof_read the ctx takes no update and no final_*.
 //
 // Aether-specific care:
 //   * Lanes are full 64-bit; a `long` holds an entire uint64 lane.
@@ -40,7 +51,7 @@ extern free(p: ptr)
 extern string_char_at_n(str: string, known_length: int, index: int) -> int
 
 exports(
-    new, update, final_hex, final_bytes, free_ctx,
+    new, update, final_hex, final_bytes, free_ctx, xof_read,
     sha3_224_hex, sha3_224_bytes,
     sha3_256_hex, sha3_256_bytes,
     sha3_384_hex, sha3_384_bytes,
@@ -79,6 +90,8 @@ struct Sha3Ctx {
     out_len: int // fixed digest length in bytes (0 for shake)
     pad: int // domain/padding byte (0x06 fixed, 0x1f shake)
     is_shake: int
+    squeezing: int // 1 once xof_read has padded: absorbing is over
+    sq_off: int // bytes of the current output block already read
 }
 
 // ---- Keccak-f[1600] permutation ----
@@ -251,6 +264,8 @@ new(variant: string) -> {
     }
     ctx.buf = bytes.new(168)
     ctx.buf_len = 0
+    ctx.squeezing = 0
+    ctx.sq_off = 0
     ok = config_variant(ctx, variant)
     if ok == 0 {
         bytes.wipe_free(ctx.buf)
@@ -270,6 +285,7 @@ update(ctx: ptr, data: byte[]) {
     if data.len < 0 { panic("sha3.update: the `data` slice has no bound (.len -1); give it one, as `(p as byte[])[0..n]`") }
     int length = data.len
     c = ctx as *Sha3Ctx
+    if c.squeezing == 1 { panic("sha3.update: this context is being read with xof_read; absorbing is over") }
     if length <= 0 {
         return
     }
@@ -365,6 +381,7 @@ free_ctx(ctx: ptr) {
 // FREES the ctx; do NOT call free_ctx after a successful finalize.
 final_bytes(ctx: ptr, out_len: int) -> ptr {
     c = ctx as *Sha3Ctx
+    if c.squeezing == 1 { panic("sha3.final_bytes: this context is being read with xof_read; free it with free_ctx") }
     n = c.out_len
     if c.is_shake == 1 {
         n = out_len
@@ -384,6 +401,7 @@ final_bytes(ctx: ptr, out_len: int) -> ptr {
 // NOT call free_ctx after a successful finalize (double-free).
 final_hex(ctx: ptr, out_len: int) -> string {
     c = ctx as *Sha3Ctx
+    if c.squeezing == 1 { panic("sha3.final_hex: this context is being read with xof_read; free it with free_ctx") }
     n = c.out_len
     if c.is_shake == 1 {
         n = out_len
@@ -412,6 +430,39 @@ final_hex(ctx: ptr, out_len: int) -> string {
     s = bytes.finish(hexbuf, n * 2)
     wipe_ctx_free(ctx)
     return s
+}
+
+// ---- SHAKE streaming squeeze ----
+
+// The next `n` bytes of a SHAKE context's output, as a fresh std.bytes
+// buffer the caller frees. The first call pads what was absorbed; each
+// later call continues where the last stopped, so the reads concatenate
+// to the one-shot output of their total length. The ctx stays owned by
+// the caller: free_ctx when done.
+xof_read(ctx: ptr, n: int) -> ptr {
+    c = ctx as *Sha3Ctx
+    if c.is_shake != 1 { panic("sha3.xof_read: only a shake128 / shake256 context can be read as a stream") }
+    if n < 0 { panic("sha3.xof_read: a negative length") }
+    if c.squeezing == 0 {
+        do_pad(c)
+        c.squeezing = 1
+        c.sq_off = 0
+    }
+    out = bytes.new(n)
+    i = 0
+    while i < n {
+        if c.sq_off == c.rate {
+            keccak_f(c)
+            c.sq_off = 0
+        }
+        lane = c.s[c.sq_off / 8]
+        b = bits.lsr64(lane, 8 * (c.sq_off % 8)) & 255
+        bytes.set(out, i, b)
+        c.sq_off = c.sq_off + 1
+        i = i + 1
+    }
+    bytes.set_length(out, n)
+    return out
 }
 
 // ---- Fixed-length one-shots ----
