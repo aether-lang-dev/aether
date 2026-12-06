@@ -129,6 +129,14 @@ explicit object construction, no parameter threading, on top of
 arbitrary Aether. The library author absorbs the wiring; the operator
 writes what looks like a config file but isn't.
 
+And it is compiled, like every Aether program. `ae run` type-checks the
+file and compiles it, with the library it configures, to native code
+before anything starts. It is the whole language, Turing-complete, not
+a data format that grew variables, includes and allusions to
+conditionals, and nothing reads or interprets it at startup. A
+misspelt setter or a value of the wrong type is a compile error, not a
+surprise in production.
+
 This is the **one step beyond config-as-code** worth naming
 explicitly. Levels 1 and 2 give you readability without power. Level
 3 gives you power without readability. Level 4 gives you both.
