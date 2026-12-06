@@ -240,6 +240,7 @@ design note by what it is for.
 - [Getting Started](docs/getting-started.md) - Install, a first program, a project, the tools
 - [The path through the examples](examples/README.md) - One idea per file, from the first program to actors, std, C, the sandbox and whole programs; CI builds every one and checks the output of each that runs unattended
 - [The tutorial](docs/tutorial.md) - The path told in prose, a chapter per part, each with programs CI runs, common mistakes and exercises, and a syntax quick reference
+- [Rosetta Code tasks](examples/README.md#8-rosetta-code) - 25 classic tasks (FizzBuzz, N-queens, Roman numerals, Levenshtein distance, ...) as whole Aether programs CI runs, each linked to its Rosetta Code page and counted in lines beside Go and Python
 - [Build a service](docs/build-a-service.md) - One program from an empty directory to a tested, sandboxed release build
 - [Coming from Go, Rust or Erlang](docs/coming-from-go-rust-erlang.md) - What carries over, and what does not
 - [Glossary](docs/glossary.md) - The words the others use, defined
