@@ -36,7 +36,7 @@ Aether leads Rux on essentially every axis that matters (compile-to-C backend, R
 
 ## Aether already has a better version — do NOT copy
 
-- **Built-in package manager** (`rux install/list/update`). We deliberately put this in `aeb` reading `MANIFEST`. Rux baking it into the compiler is what their own gap analysis flags as immature (no lockfiles, no PubGrub). Our split is better.
+- **Built-in package manager** (`rux install/list/update`). We deliberately put this in `aeb`, outside the compiler. Rux baking it into the compiler is what their own gap analysis flags as immature (no lockfiles, no PubGrub). Our split is better.
 - **FFI / `--emit=lib`.** Our ABI-stable `aether_<name>` + auto-gen SDKs is far ahead.
 - **`match` / data-carrying enums / generics.** In Rux these are explicitly marked won't-compile-yet. We already pattern-match `[h|t]`.
 - **Custom native backend** (`.rcu`, hand-rolled asm/linker). This is Rux's biggest self-identified risk. Compile-to-C is the correct bet — emphatically don't copy.

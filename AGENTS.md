@@ -485,14 +485,14 @@ workaround, they cover cases a porter often hand-rolls.
   users do (install + `$(ae cflags)`). Useful reference for the
   embedded-DSL pattern: the toolkit's surface IS a closure-DSL (think QML or Flutter)
 - **aeb** (`https://github.com/aether-lang-dev/aeb`) 
-  multi-package and multi-language build system, the second major sibling.
-  Bazel-shaped in ambition but stops short of full reproducibility.
-  Reads `share/aether/MANIFEST` to discover
-  link-suitable runtime/stdlib `.c` files and orchestrates per-package
-  compile + cache + incremental relink. The MANIFEST contract
-  (`docs/install-layout.md`) was carved out specifically to support aeb
-  without forcing it to guess via `find -name '*.c'`. If you're touching
-  install-layout / shipped source / link contract, ping aeb side.
+  a build system for polyglot monorepos, written in Aether, the second
+  major sibling. Bazel-shaped in ambition but stops short of full
+  reproducibility. Each module carries a small dot-prefixed build file
+  (`.build.ae`, `.tests.ae`) in Aether's closure DSL. aeb links
+  `libaether.a` like any other Aether program and does not read
+  `share/aether/MANIFEST`; that file's consumer is `ae` itself (cross
+  builds, building from source). If you're touching the install layout or
+  the link contract, ping the aeb side all the same.
   See also google-monorepo-sim (../google-monorepo-sim) which showcases aeb.
 - **aeo** (`https://github.com/aether-lang-dev/aeo`) 
   the third major sibling:
