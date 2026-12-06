@@ -429,6 +429,25 @@ TEST(slices_codegen_publishes_elements) {
     free_ast_node(ast);
 }
 
+/* A closure may run on another thread (std.worker's pool), so what its
+ * environment holds is published, its counts taken atomically: a slice it
+ * captures, and as much the slices and strings of a struct it captures,
+ * which the environment's copy takes references to. Unpublished, threads
+ * running the closure took and gave back the struct's slice with plain
+ * counts, and a count could be lost. */
+TEST(slices_codegen_publishes_captured_struct) {
+    ASTNode* ast = parse_source(
+        "struct Canvas { pixels: long[], name: string }\n"
+        "main() { cv = Canvas { pixels: make([]long, 4), name: \"c\" }\n"
+        "  f = || { println(\"${cv.pixels[0]} ${cv.name}\") }\n  call(f) }");
+    ASSERT_NOT_NULL(ast);
+    ASSERT_EQ(1, typecheck_program(ast));
+    char* c = generate_c(ast);
+    ASSERT_NOT_NULL(strstr(c, "_e->cv = _aether_copy_Canvas(cv); Canvas_publish(&_e->cv);"));
+    free(c);
+    free_ast_node(ast);
+}
+
 /* #3568: publishing a buffer makes what its elements hold count atomically
  * too, the rows of a slice of slices here: another thread reaches them
  * through it. The bit was set on the outer header alone, so two threads
