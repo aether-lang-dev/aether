@@ -275,6 +275,17 @@ own repos and release independently:
   down in reverse. Think Docker Compose across containers, jails and
   VMs, with the composition as a program (as in Pulumi) rather than
   YAML.
+- **[sae](https://github.com/aether-lang-dev/sae-it-aint-so)**, a
+  browser whose pages are small TypeScript programs rather than HTML.
+  Each runs on QuickJS in its own runtime, with memory and time limits
+  and a grant list, and draws native aether-ui widgets or vector
+  graphics.
+- **[ae3d](https://github.com/aether-lang-dev/ae3d)**, a 3D game engine
+  for open worlds full of people, written in Aether: crowds, animated
+  characters, physics and a Vulkan renderer. Its shaders and compute
+  kernels are Aether `quote`s, and a kernel's same source also runs
+  natively on the CPU. Programs and agents can drive it over a control
+  channel and check the frames it draws.
 
 If you're adding to Aether and the change isn't a runtime / compiler /
 stdlib concern, the right home may be one of the siblings above. These
