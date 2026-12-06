@@ -268,9 +268,16 @@ own repos and release independently:
   independent modules in parallel, and skips work whose inputs haven't
   changed. It has SDKs for Aether and more than 30 other languages:
   Java/Maven, Rust, Go, TypeScript, .NET and more.
+- **[aeo](https://github.com/aether-lang-dev/aeo)**, an infrastructure
+  orchestrator, written in Aether. One composition in Aether's closure
+  DSL brings up a tree of containers, jails and VMs in dependency
+  order, waits for each to be healthy, confines them, and tears them
+  down in reverse. Think Docker Compose across containers, jails and
+  VMs, with the composition as a program (as in Pulumi) rather than
+  YAML.
 
 If you're adding to Aether and the change isn't a runtime / compiler /
-stdlib concern, the right home may be one of the siblings above. Both
+stdlib concern, the right home may be one of the siblings above. These
 repos consume Aether the same way external users do, `import` against
 the installed `share/aether/` tree plus `$(ae cflags)` for the link
 line, so they're useful references for downstream integration shapes.
