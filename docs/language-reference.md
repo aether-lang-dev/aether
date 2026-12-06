@@ -602,7 +602,7 @@ and inside an interpolation alike (#3905).
 
 ### String Literals
 
-A string literal is double-quoted. Its escapes are decoded once, in a plain literal and in the text of an interpolated one alike: `\n`, `\t`, `\r`, `\\`, `\"`, `\xN` / `\xNN` (one or two hex digits), `\N` to `\NNN` (octal), and any other `\c` is the character `c`.
+A string literal is double-quoted. Its escapes are decoded once, in a plain literal and in the text of an interpolated one alike: `\n`, `\t`, `\r`, `\\`, `\"`, `\xN` / `\xNN` (one or two hex digits), `\N` to `\NNN` (octal), `\uXXXX` (exactly four hex digits) and `\u{X}` to `\u{XXXXXX}` (one to six), each the code point's UTF-8 bytes (`"\u25a6"` is the three bytes of ▦, `"\u{1F600}"` four), and any other `\c` is the character `c`. A `\u` with another shape, a surrogate (U+D800 to U+DFFF) or a value past U+10FFFF is a compile error.
 
 Every literal is emitted as a static, pinned `AetherString` that carries its length: its count never changes, it is never freed, `string.free` on it is a no-op, and taking it (a store, an argument, a return) is the literal itself, with no count operation. A literal may hold a NUL byte (`"a\0b"`, `"a\x00b"`, `"a\0b ${n}"`), and it keeps every byte: `string.length("a\0b")` is 3, `==` compares all of its bytes, and it is a whole key in a map or set, a whole value for `std.json` and `std.fs`, and a whole operand of `string.concat`, in a `match` arm and in a function-clause pattern, as a string built at run time is.
 

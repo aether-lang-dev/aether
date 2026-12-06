@@ -123,14 +123,61 @@ int skip_comment(void) {
     return 0;
 }
 
-/* Decode the escape at `p` (p[0] is the backslash) into *out and return
- * how many source bytes it spans: \n \t \r \\ \" , \xN or \xNN (a lone
- * `\x` is `x`), \N to \NNN octal, and any other `\c` is `c`. The one
- * decoder for plain literals (read_string) and the text of interpolated
- * ones (parse_interp_string_expr), so a string means the same with or
- * without a `${}` in it (#2512). */
-int lexer_decode_escape(const char* p, char* out) {
+/* The messages for a malformed `\u` escape, each with its help line in
+ * lexer_error_help. */
+static const char* UNICODE_SHAPE_MESSAGE = "malformed `\\u` escape";
+static const char* UNICODE_RANGE_MESSAGE = "`\\u` escape out of range: the largest code point is U+10FFFF";
+static const char* UNICODE_SURROGATE_MESSAGE = "`\\u` escape names a surrogate (U+D800 to U+DFFF), which is not a character";
+
+static int hex_value(char h) {
+    return h >= 'a' ? h - 'a' + 10 : h >= 'A' ? h - 'A' + 10 : h - '0';
+}
+
+/* The `\u` escape at `p` (p[0] is the backslash, p[1] the `u`): `\uXXXX`,
+ * exactly four hex digits, or `\u{X}` to `\u{XXXXXX}`, one to six. Sets
+ * *cp to the code point and returns the source bytes the escape spans, or
+ * returns 0 and sets *why to the error's message: a wrong shape, a value
+ * past U+10FFFF, or a surrogate (U+D800 to U+DFFF), which has no UTF-8
+ * form of its own. Each is a compile error rather than a guess at what
+ * was meant. */
+int lexer_unicode_escape(const char* p, unsigned* cp, const char** why) {
+    unsigned val = 0;
+    int span;
+    if (p[2] == '{') {
+        int digits = 0;
+        while (isxdigit((unsigned char)p[3 + digits])) {
+            if (digits == 6) { *why = UNICODE_SHAPE_MESSAGE; return 0; }
+            val = val * 16 + (unsigned)hex_value(p[3 + digits]);
+            digits++;
+        }
+        if (digits == 0 || p[3 + digits] != '}') { *why = UNICODE_SHAPE_MESSAGE; return 0; }
+        span = 4 + digits;
+    } else {
+        for (int d = 0; d < 4; d++) {
+            if (!isxdigit((unsigned char)p[2 + d])) { *why = UNICODE_SHAPE_MESSAGE; return 0; }
+            val = val * 16 + (unsigned)hex_value(p[2 + d]);
+        }
+        span = 6;
+    }
+    if (val > 0x10FFFF) { *why = UNICODE_RANGE_MESSAGE; return 0; }
+    if (val >= 0xD800 && val <= 0xDFFF) { *why = UNICODE_SURROGATE_MESSAGE; return 0; }
+    *cp = val;
+    return span;
+}
+
+/* Decode the escape at `p` (p[0] is the backslash) into out[0..*len) and
+ * return how many source bytes it spans: \n \t \r \\ \" , \xN or \xNN (a
+ * lone `\x` is `x`), \N to \NNN octal, \uXXXX and \u{X...} as the code
+ * point's UTF-8 (one to four bytes), and any other `\c` is `c`. `out` has
+ * room for four bytes, and an escape never decodes to more bytes than it
+ * is spelled with, so a literal can be decoded in place. The one decoder
+ * for plain literals (read_string) and the text of interpolated ones
+ * (parse_interp_string_expr), so a string means the same with or without
+ * a `${}` in it (#2512). read_string has already refused a malformed `\u`;
+ * one reaching here is the letter `u`, as it was before `\u` existed. */
+int lexer_decode_escape(const char* p, char* out, int* len) {
     char c = p[1];
+    *len = 1;
     if (c == '\0') { *out = '\\'; return 1; }
     switch (c) {
         case 'n': *out = '\n'; return 2;
@@ -139,12 +186,36 @@ int lexer_decode_escape(const char* p, char* out) {
         case 'x': {
             int val = 0, digits = 0;
             while (digits < 2 && isxdigit((unsigned char)p[2 + digits])) {
-                char h = p[2 + digits];
-                val = val * 16 + (h >= 'a' ? h - 'a' + 10 : h >= 'A' ? h - 'A' + 10 : h - '0');
+                val = val * 16 + hex_value(p[2 + digits]);
                 digits++;
             }
             *out = digits ? (char)val : 'x';
             return 2 + digits;
+        }
+        case 'u': {
+            unsigned cp;
+            const char* why;
+            int span = lexer_unicode_escape(p, &cp, &why);
+            if (span == 0) { *out = 'u'; return 2; }
+            if (cp < 0x80) {
+                out[0] = (char)cp;
+            } else if (cp < 0x800) {
+                out[0] = (char)(0xC0 | (cp >> 6));
+                out[1] = (char)(0x80 | (cp & 0x3F));
+                *len = 2;
+            } else if (cp < 0x10000) {
+                out[0] = (char)(0xE0 | (cp >> 12));
+                out[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                out[2] = (char)(0x80 | (cp & 0x3F));
+                *len = 3;
+            } else {
+                out[0] = (char)(0xF0 | (cp >> 18));
+                out[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+                out[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                out[3] = (char)(0x80 | (cp & 0x3F));
+                *len = 4;
+            }
+            return span;
         }
         case '0': case '1': case '2': case '3':
         case '4': case '5': case '6': case '7': {
@@ -240,6 +311,26 @@ Token* read_string(void) {
              * backslash in it was lost ("a\\0b ${n}" held a NUL) (#2512). A
              * plain literal is decoded below; an interpolated one by
              * parse_interp_string_expr, segment by segment. */
+            /* A `\u` is checked here, where its line and column are known;
+             * past the lexer it can only be decoded. Inside a `${...}` it is
+             * not text (a nested string literal is re-lexed, and checked,
+             * on its own). */
+            if (interp_depth == 0 && current_pos + 1 < source_length &&
+                source[current_pos + 1] == 'u') {
+                unsigned cp;
+                const char* why = NULL;
+                int span = lexer_unicode_escape(source + current_pos, &cp, &why);
+                if (span == 0) {
+                    int line = current_line, col = current_column;
+                    free(buffer);
+                    return create_token(TOKEN_ERROR, why, line, col);
+                }
+                for (int d = 0; d < span; d++) {
+                    if (i >= capacity - 3) { capacity *= 2; char* nb = realloc(buffer, capacity); if (!nb) { free(buffer); return create_token(TOKEN_ERROR, "out of memory", token_start_line, token_start_column); } buffer = nb; }
+                    buffer[i++] = advance();
+                }
+                continue;
+            }
             buffer[i++] = advance(); // backslash
             if (current_pos < source_length) {
                 char esc = peek();
@@ -287,9 +378,10 @@ Token* read_string(void) {
         int o = 0;
         for (int k = 0; k < i; ) {
             if (buffer[k] == '\\') {
-                char ch;
-                k += lexer_decode_escape(buffer + k, &ch);
-                buffer[o++] = ch;
+                char ch[4];
+                int n;
+                k += lexer_decode_escape(buffer + k, ch, &n);
+                for (int b = 0; b < n; b++) buffer[o++] = ch[b];
             } else {
                 buffer[o++] = buffer[k++];
             }
@@ -339,6 +431,15 @@ static void take_separator(const char* buffer, int i, int (*digit)(int)) {
 const char* lexer_error_help(const char* message) {
     if (message && strcmp(message, SEPARATOR_MESSAGE) == 0) {
         return "an underscore goes between two digits, as in 1_000_000 or 0xFF_FF";
+    }
+    if (message && strcmp(message, UNICODE_SHAPE_MESSAGE) == 0) {
+        return "write \\uXXXX with exactly four hex digits, or \\u{X} to \\u{XXXXXX}, as in \\u00e9 or \\u{1F600}";
+    }
+    if (message && strcmp(message, UNICODE_SURROGATE_MESSAGE) == 0) {
+        return "write the character itself as one escape, as in \\u{1F600} rather than \\uD83D\\uDE00";
+    }
+    if (message && strcmp(message, UNICODE_RANGE_MESSAGE) == 0) {
+        return "a code point is at most \\u{10FFFF}";
     }
     return NULL;
 }

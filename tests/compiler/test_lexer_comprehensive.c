@@ -91,6 +91,28 @@ TEST(lexer_string_escape_newline) {
     free_token(tok);
 }
 
+/* \uXXXX and \u{X...} are the code point's UTF-8 bytes; a malformed,
+ * surrogate or out-of-range one is a lexer error naming the escape. */
+TEST(lexer_string_escape_unicode) {
+    lexer_init("\"a\\u25a6\\u{1F600}\\u{e9}z\"");
+    Token* tok = next_token();
+    ASSERT_EQ(TOKEN_STRING_LITERAL, tok->type);
+    ASSERT_STREQ("a\xe2\x96\xa6\xf0\x9f\x98\x80\xc3\xa9z", tok->value);
+    free_token(tok);
+}
+
+TEST(lexer_string_escape_unicode_errors) {
+    const char* bad[] = { "\"\\u12\"", "\"\\u{}\"", "\"\\u{1234567}\"", "\"\\u{41\"",
+                          "\"\\uD800\"", "\"\\u{110000}\"" };
+    for (size_t k = 0; k < sizeof(bad) / sizeof(bad[0]); k++) {
+        lexer_init(bad[k]);
+        Token* tok = next_token();
+        ASSERT_EQ(TOKEN_ERROR, tok->type);
+        ASSERT_NOT_NULL(strstr(tok->value, "`\\u` escape"));
+        free_token(tok);
+    }
+}
+
 TEST(lexer_plus) {
     lexer_init("+");
     Token* tok = next_token();
