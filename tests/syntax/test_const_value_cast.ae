@@ -2,7 +2,8 @@
 // `const NONE = 0 as Handle` gives a distinct type its zero, its "none",
 // where a typed `const NONE: Handle = 0` is refused (a raw int does not
 // initialise a distinct type) and a call is no const at all. Numeric casts
-// of constants are constants too.
+// of constants are constants too, and a module-level var takes one as its
+// initialiser.
 
 type Handle = distinct int
 enum Dir { North, East, South, West }
@@ -12,6 +13,9 @@ const FIRST = 7 as Handle
 const TRUNC = 2.75 as int
 const LAST_DIR = 3 as Dir
 const SCALED = (FIRST as int) * 2
+
+var current: Handle = 0 as Handle
+var spare = 5 as Handle
 
 struct Slot { h: Handle }
 
@@ -27,4 +31,8 @@ main() {
     println(TRUNC) // expect: 2
     println(LAST_DIR == Dir.West) // expect: true
     println(SCALED) // expect: 14
+    println(current == NO_HANDLE) // expect: true
+    current = FIRST
+    println(pick(current)) // expect: 7
+    println(pick(spare)) // expect: 5
 }
