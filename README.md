@@ -282,7 +282,10 @@ own repos and release independently:
   browser whose pages are small TypeScript programs rather than HTML.
   Each runs on QuickJS in its own runtime, with memory and time limits
   and a grant list, and draws native aether-ui widgets or vector
-  graphics.
+  graphics. [RexxSheet](https://github.com/RexxJS/example-app-spreadsheet)
+  is a spreadsheet built as a sae app, with Excel and REXX formulas;
+  every action in it is a command that a REXX script, or an AI client
+  over MCP, can drive.
 - **[ae3d](https://github.com/aether-lang-dev/ae3d)**, a 3D game engine
   for open worlds full of people, written in Aether: crowds, animated
   characters, physics and a Vulkan renderer. Its shaders and compute
