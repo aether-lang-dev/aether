@@ -282,7 +282,7 @@ own repos and release independently:
   browser whose pages are small TypeScript programs rather than HTML.
   Each runs on QuickJS in its own runtime, with memory and time limits
   and a grant list, and draws native aether-ui widgets or vector
-  graphics. [RexxSheet](https://github.com/RexxJS/example-app-spreadsheet)
+  graphics. [spraedsheet](https://github.com/aether-lang-dev/spraedsheet)
   is a spreadsheet built as a sae app, with Excel and REXX formulas;
   every action in it is a command that a REXX script, or an AI client
   over MCP, can drive.
