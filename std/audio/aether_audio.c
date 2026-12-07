@@ -267,6 +267,7 @@ static int engine_open_headless_locked(int sample_rate, int channels) {
     if (g_engine_ready) { g_audio_err = "audio: engine already open"; return 0; }
     if (sample_rate <= 0) { g_audio_err = "audio: sample_rate must be > 0"; return 0; }
     if (channels <= 0)    { g_audio_err = "audio: channels must be > 0"; return 0; }
+    if (channels > MA_MAX_CHANNELS) { g_audio_err = "audio: more channels than miniaudio supports (254)"; return 0; }
     g_audio_err = "";
 
     ma_engine_config cfg = ma_engine_config_init();
@@ -787,6 +788,7 @@ static void* audio_load_pcm_impl(const char* data, int length,
 static ma_uint32 pcm_frame_bytes(int sample_rate, int channels, int format) {
     if (sample_rate <= 0) { g_audio_err = "audio: sample_rate must be > 0"; return 0; }
     if (channels <= 0)    { g_audio_err = "audio: channels must be > 0"; return 0; }
+    if (channels > MA_MAX_CHANNELS) { g_audio_err = "audio: more channels than miniaudio supports (254)"; return 0; }
     ma_format fmt = (ma_format)format;
     if (fmt != ma_format_u8  && fmt != ma_format_s16 && fmt != ma_format_s24 &&
         fmt != ma_format_s32 && fmt != ma_format_f32) {
@@ -801,6 +803,14 @@ static void* audio_stream_open_impl(int sample_rate, int channels, int format,
                                int capacity_frames) {
     if (!pcm_frame_bytes(sample_rate, channels, format)) return NULL;
     if (capacity_frames <= 0) { g_audio_err = "audio: capacity must be > 0"; return NULL; }
+    /* ma_pcm_rb_init sizes its ring as frames * bytes-per-frame in 32 bits,
+     * and ma_rb caps a ring just under 2 GiB. Past that the product wraps
+     * and the ring is silently a fraction of what was asked (134217729
+     * frames of 8-channel f32 came out as one frame), so refuse it here. */
+    if ((ma_uint64)capacity_frames * pcm_frame_bytes(sample_rate, channels, format)
+            > (ma_uint64)(0x7FFFFFFF - (MA_SIMD_ALIGNMENT - 1))) {
+        g_audio_err = "audio: stream capacity over the ring's 2 GiB limit"; return NULL;
+    }
 
     AudioSound* s = sound_alloc();
     if (!s) return NULL;

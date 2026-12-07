@@ -1,0 +1,49 @@
+// std.audio: an MP3's frame count from its Xing/Info header, multiplied out
+// in 64 bits (miniaudio 0.11.26's dr_mp3 fix, the CodeQL
+// cpp/integer-multiplication-cast-to-long alert on the emitted-C mirror).
+//
+// The file is a 0.2 s, 32 kbit/s mono tone ffmpeg made (libmp3lame), with its
+// Info tag's frame count changed from 9 to 4194304. dr_mp3 takes the length
+// as that count times the 1152 PCM frames of an MPEG-1 Layer III frame:
+// 4831838208 frames, about 109568 s at 44.1 kHz. Multiplied in 32 bits, as
+// 0.11.25 did, it wrapped to 536870912 frames (about 12174 s). A crafted file
+// sets that count; this holds the length to the 64-bit product.
+
+import std.audio
+import std.bytes
+import std.string
+
+extern exit(code: int)
+extern string_char_at_n(str: string, known_length: int, index: int) -> int
+
+const MP3_HEX = "49443304000000000023545353450000000f0000034c61766635392e32372e3130300000000000000000000000fffb40c00000000000000000000000000000000000496e666f0000000f0040000000000462004141414141414141414141595959595959595959595970707070707070707070708888888888888888888888a0a0a0a0a0a0a0a0a0a0a0b8b8b8b8b8b8b8b8b8b8b8d0d0d0d0d0d0d0d0d0d0d0e8e8e8e8e8e8e8e8e8e8e8ffffffffffffffffffffff000000004c61766335392e33370000000000000000000000002403cc00000000000004623c3f821e0000000000fffb10c400000474135554908030a609af371a20020001ad39400001593a3d505008060901f07c1f07ca02008061107c1fd4083b1387f883700493f6c060381c0e000000000028892a99146408e9024816a3f78501f0131bf022942fa81a12fc240d2a0a00183000fffb12c40283c5581d201de000289b03e341af684ccc0900bc40048600e07867eef6a663039661c411260c007e6042060605204c605e03c59ab4958798208664f9c4b4617e28a6abd4a26a7e28a61840cc73de99f4a668f19b8e6242b894e09bbeaa30d0e30e1d31d3fffb10c40383c5041f180dfb2240ad846281bf6c48833e8330af1be350ce1c34eb1b4309e06d35cc02066ea8757e6b06c9a5a1cfd7f42441898899b1c1bbc698970ed1c15f5c1bfc0ee189a84f9c23219e231999f9993c18b0b3078c53e01ffabe8a30a1130f1c31fffb12c40303c5001f180dfb2240ab042281bf6c48a3b33d8630a61c934dbe6b34b81bf3097070349101046f2676f86b84cd67837fafe847f3140e3393537a8431351c73856e2138231c9313a09a3856533b473303e32f7d315175d12fa80e7ecfba30b1030c1f3193fffb10c40383c5001f180dfb2240a7042281af6c48c33889309f1d234a4eb434851c8308c0753354030a70a077726c02cda7439fa7e849032e34dd303fbfcc4e86c0e1ff608e1286d0c4fc254e1988ce920cbd04cb1f8c486175ca3304ff77aa30c2cc396320ccd5fffb12c40403c4d01f1a0d7b22408f83e381af684df6308019f33e1d2333c4195307106630910c08da24e7a80d33359e33fa7ec66e0e0865c79c07461661d26a30f3669f21d6616809071579973e638d18d8201070e5723530a28c31931ed0d37b30791a633aed5a33fffb10c40883c4a41f1a0d7b22609003e381af684d9519c306806b00a81c29ba31cd382a566d3a6bf5340070733030e0b730b60dc352d734350c0de30b9045388b0ca1e31a74c54202047fea062a3001cc09230caccdea305e175330bbe532f416d305105c0a2234fffb12c40d03c4981f1c0d7b226096842482ba000511ac09c2d043cdeda33faa034278081f3070503180d23ef3c93d757332ec7f315c1b301c2930941d308423427bf76f401500002a158b05a3512000000000016600e8351cac2a63805cdc01c040022c45b08c404afffb10c41180088c6d5bb92600100000348380000463323a01302620b5f3323b85078e4b4644a999946707825896cad5b6e0e3950684aa4c414d45332e313030aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+fn hv(c: int) -> int {
+    if c >= 48 && c <= 57 { return c - 48 }
+    return c - 87
+}
+
+main() {
+    if !audio.open_headless(44100, 1) { println("FAIL: open_headless ${audio.last_error()}"); exit(1) }
+    n = string.length(MP3_HEX) / 2
+    b = bytes.new(n)
+    i = 0
+    while i < n {
+        bytes.set(b, i, hv(string_char_at_n(MP3_HEX, n * 2, i * 2)) * 16 + hv(string_char_at_n(MP3_HEX, n * 2, i * 2 + 1)))
+        i = i + 1
+    }
+    mp3 = bytes.finish(b, n)
+    src, err = audio.load_wav(mp3, n)
+    if err != "" { println("FAIL: load: ${err}"); exit(1) }
+    ms = audio.duration_ms(src)
+    // 4831838208 frames / 44100 Hz = 109565.5 s; the wrapped 32-bit product
+    // gives about 12174 s. Allow for the encoder delay and padding dr_mp3
+    // takes off.
+    if ms < 109000000 || ms > 110000000 {
+        println("FAIL: duration ${ms} ms, want about 109565000 (the 32-bit product gives about 12174000)")
+        exit(1)
+    }
+    audio.unload(src)
+    audio.close()
+    println("PASS: test_audio_mp3_frame_count")
+}

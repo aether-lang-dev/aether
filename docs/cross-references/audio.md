@@ -125,6 +125,15 @@ downstream C consumers; `dtoa.c` the one exception", plus the lzf precedent):
   GhostBSD/capsicum story)**, plus a **null backend**, which is the CI test
   story (§7). Decoders (dr_wav / dr_mp3 / dr_flac, same author & licence) come
   bundled: `wav + mp3` for v1 is zero extra dependencies.
+- **The vendored copy is upstream v0.11.26** (2026-10-31), re-vendored
+  from 0.11.25 for its dr_mp3 fix: the total frame count from an MP3's
+  Xing/Info header was a 32-bit multiply, so a crafted file overflowed it.
+  ma_pcm_rb sizes its ring as frames times bytes per frame in 32 bits too;
+  `audio.stream_open` refuses a capacity whose ring would pass ma_rb's 2 GiB
+  limit, and every entry point refuses more than 254 channels, so that
+  product cannot wrap from Aether. The other 32-bit size products CodeQL
+  flags in the file (period, cache and intermediary buffer sizes) multiply
+  values miniaudio itself bounds far below 4 GiB.
 - **It carries one local patch, to re-apply when re-vendoring**:
   `ma_node_input_bus_attach` detaches a re-attached output bus from the bus
   it is attached to now, under that bus's lock (#3690); upstream, through
