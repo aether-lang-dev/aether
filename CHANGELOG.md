@@ -14,6 +14,41 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.974.0]
+
+### Fixed
+
+- **`std.audio`: miniaudio re-vendored at v0.11.26, and `stream_open` refuses a ring it can't build.**
+  - The vendored miniaudio moves from 0.11.25 to upstream 0.11.26 for its dr_mp3 fix. The total frame count read from an MP3's Xing/Info header was multiplied in 32 bits, so a crafted file could overflow it, and `audio.load_wav` accepts MP3 bytes. The local #3690 patch is re-applied. `std/audio/test_audio_mp3_frame_count.ae` loads an MP3 whose Info tag claims 4,194,304 frames. It needs about 109,565 s; on 0.11.25 it read 12,174 s.
+  - `audio.stream_open` sized its ring through miniaudio's 32-bit frames × bytes-per-frame product. A capacity past the 2 GiB ring limit wrapped: 134,217,729 frames of 8-channel f32 opened fine and held one frame, while `stream_capacity` reported the number asked for. Such a capacity is now an error.
+  - `stream_open`, `load_pcm` and `open_headless` refuse more than miniaudio's 254 channels.
+  - These were among CodeQL's `cpp/integer-multiplication-cast-to-long` alerts on the aether-emitted-c mirror. The other alerts in the file multiply sizes miniaudio bounds far below 4 GiB; `docs/cross-references/audio.md` records the triage.
+
+- **`ae cflags --libs` names the contrib archives' directory.** `make contrib`
+  and a release install put `libaether_sqlite.a`, `libsqlite3.a` and the other
+  contrib archives in `<libdir>/contrib`, and `ae build`'s own link line had a
+  `-L` for it, but `ae cflags --libs` did not: a build of `aetherc` output
+  that links a contrib module's `@link` libraries (`-laether_sqlite`) through
+  `$(ae cflags)` found nothing. It is named only when the directory exists, as
+  on `ae build`'s line (macOS ld warns on a missing `-L`).
+  `tests/integration/ae_cflags` checks it both ways.
+
+- **A value cast of a constant is a constant.** `const NONE = 0 as Handle`
+  was refused as if it were a function call, so a distinct type had no way to
+  name its zero (a typed `const NONE: Handle = 0` is refused too, as a raw
+  `int` does not initialise a distinct type). `0 as Handle`, `3 as Dir` and
+  `2.75 as int` are now `const` initializers, as `sizeof` is.
+  `tests/syntax/test_const_value_cast.ae`.
+
+- **A struct with a distinct-typed field crosses a binary library.** The
+  `--emit=lib` catalog left such a struct out ("a field's type has no source
+  spelling"), with every export that takes or returns it losing its source
+  signature, so a library exporting, say, a panel that holds `Widget`
+  handles could not hand it to an importer. The catalog now spells a
+  distinct type as its base type (`Handle`, distinct `int`, as `int`): the
+  same C layout, and the importer could not name the distinct type without
+  its definition. `tests/integration/binary_import_distinct`.
+
 ## [0.973.0]
 
 ### Added
