@@ -1,0 +1,5 @@
+- **`std.audio`: miniaudio re-vendored at v0.11.26, and `stream_open` refuses a ring it can't build.**
+  - The vendored miniaudio moves from 0.11.25 to upstream 0.11.26 for its dr_mp3 fix. The total frame count read from an MP3's Xing/Info header was multiplied in 32 bits, so a crafted file could overflow it, and `audio.load_wav` accepts MP3 bytes. The local #3690 patch is re-applied.
+  - `audio.stream_open` sized its ring through miniaudio's 32-bit frames × bytes-per-frame product. A capacity past the 2 GiB ring limit wrapped: 134,217,729 frames of 8-channel f32 opened fine and held one frame, while `stream_capacity` reported the number asked for. Such a capacity is now an error.
+  - `stream_open`, `load_pcm` and `open_headless` refuse more than miniaudio's 254 channels.
+  - These were among CodeQL's `cpp/integer-multiplication-cast-to-long` alerts on the aether-emitted-c mirror. The other alerts in the file multiply sizes miniaudio bounds far below 4 GiB; `docs/cross-references/audio.md` records the triage.
