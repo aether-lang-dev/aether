@@ -268,7 +268,9 @@ own repos and release independently:
   DSL. aeb reads a dependency graph from their `dep(...)` lines, builds
   independent modules in parallel, and skips work whose inputs haven't
   changed. It has SDKs for Aether and more than 30 other languages:
-  Java/Maven, Rust, Go, TypeScript, .NET and more.
+  Java/Maven, Rust, Go, TypeScript, .NET and more. A little like Bazel:
+  the graph lives in small per-module files you can grep, but aeb uses
+  the compilers already on your PATH rather than fetching pinned ones.
 - **[aeo](https://github.com/aether-lang-dev/aeo)**, an infrastructure
   orchestrator, written in Aether. One composition in Aether's closure
   DSL brings up a tree of containers, jails and VMs in dependency
