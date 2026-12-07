@@ -1,0 +1,10 @@
+import panel
+
+main() {
+    p = panel.panel_new(4)
+    if p.n == 4 && panel.panel_handle(p) == 40 && p.h == 40 {
+        println("OK")
+    } else {
+        println("FAIL n=${p.n} h=${p.h}")
+    }
+}

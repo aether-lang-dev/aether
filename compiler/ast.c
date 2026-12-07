@@ -217,9 +217,12 @@ static int type_src_put(char* buf, size_t cap, size_t* pos, const char* s) {
     return 1;
 }
 
-static int type_src_write(const Type* t, char* buf, size_t cap, size_t* pos) {
+/* `as_base`: a distinct type is written as its base type (the binary
+ * library catalog, whose importer re-declares a struct by its layout; the
+ * distinct name, whose definition it would also need, is not carried). */
+static int type_src_write(const Type* t, char* buf, size_t cap, size_t* pos, int as_base) {
     if (!t) return 0;
-    if (t->distinct_name) return 0;
+    if (t->distinct_name && !as_base) return 0;
     if (t->c_alias) {
         const char* a = t->c_alias;
         if (strcmp(a, "char*") == 0)       return type_src_put(buf, cap, pos, "cstring");
@@ -266,7 +269,7 @@ static int type_src_write(const Type* t, char* buf, size_t cap, size_t* pos) {
             return t->struct_name && type_src_put(buf, cap, pos, t->struct_name);
         case TYPE_ARRAY: {
             if (t->index_enum_name) return 0;
-            if (!type_src_write(t->element_type, buf, cap, pos)) return 0;
+            if (!type_src_write(t->element_type, buf, cap, pos, as_base)) return 0;
             if (t->array_size < 0) return type_src_put(buf, cap, pos, "[]");
             char n[32];
             snprintf(n, sizeof(n), "[%d]", t->array_size);
@@ -285,32 +288,32 @@ static int type_src_write(const Type* t, char* buf, size_t cap, size_t* pos) {
                 int mode = fn_type_param_mode(t, i);
                 if (mode == FN_MODE_KEEP && !type_src_put(buf, cap, pos, "@keep ")) return 0;
                 if (mode == FN_MODE_INTO && !type_src_put(buf, cap, pos, "@into ")) return 0;
-                if (!type_src_write(t->param_types ? t->param_types[i] : NULL, buf, cap, pos))
+                if (!type_src_write(t->param_types ? t->param_types[i] : NULL, buf, cap, pos, as_base))
                     return 0;
             }
             if (!type_src_put(buf, cap, pos, ")")) return 0;
             if (t->return_type && t->return_type->kind != TYPE_VOID) {
                 return type_src_put(buf, cap, pos, " -> ") &&
-                       type_src_write(t->return_type, buf, cap, pos);
+                       type_src_write(t->return_type, buf, cap, pos, as_base);
             }
             return 1;
         case TYPE_OPTIONAL:
-            return type_src_write(t->element_type, buf, cap, pos) &&
+            return type_src_write(t->element_type, buf, cap, pos, as_base) &&
                    type_src_put(buf, cap, pos, "?");
         case TYPE_TUPLE:
             if (t->is_result && t->tuple_count == 2) {
-                return type_src_write(t->tuple_types[0], buf, cap, pos) &&
+                return type_src_write(t->tuple_types[0], buf, cap, pos, as_base) &&
                        type_src_put(buf, cap, pos, "!");
             }
             if (!type_src_put(buf, cap, pos, "(")) return 0;
             for (int i = 0; i < t->tuple_count; i++) {
                 if (i > 0 && !type_src_put(buf, cap, pos, ", ")) return 0;
-                if (!type_src_write(t->tuple_types[i], buf, cap, pos)) return 0;
+                if (!type_src_write(t->tuple_types[i], buf, cap, pos, as_base)) return 0;
             }
             return type_src_put(buf, cap, pos, ")");
         case TYPE_ISOLATED:
             return type_src_put(buf, cap, pos, "Isolated[") &&
-                   type_src_write(t->element_type, buf, cap, pos) &&
+                   type_src_write(t->element_type, buf, cap, pos, as_base) &&
                    type_src_put(buf, cap, pos, "]");
         default:
             return 0;
@@ -321,7 +324,18 @@ int type_to_aether_source(const Type* type, char* buf, size_t cap) {
     if (!buf || cap == 0) return 0;
     buf[0] = '\0';
     size_t pos = 0;
-    if (!type_src_write(type, buf, cap, &pos)) { buf[0] = '\0'; return 0; }
+    if (!type_src_write(type, buf, cap, &pos, 0)) { buf[0] = '\0'; return 0; }
+    return 1;
+}
+
+/* As type_to_aether_source, a distinct type spelled as its base: `Widget`
+ * (distinct int) is `int`, `Widget[]` is `int[]`. The same C layout, so a
+ * struct holding one can be re-declared by a binary library's importer. */
+int type_to_aether_source_base(const Type* type, char* buf, size_t cap) {
+    if (!buf || cap == 0) return 0;
+    buf[0] = '\0';
+    size_t pos = 0;
+    if (!type_src_write(type, buf, cap, &pos, 1)) { buf[0] = '\0'; return 0; }
     return 1;
 }
 

@@ -1,0 +1,17 @@
+// A library whose exported struct holds a distinct-typed field.
+exports(Panel, panel_new, panel_handle)
+
+type Handle = distinct int
+
+struct Panel {
+    h: Handle
+    n: int
+}
+
+panel_new(n: int) -> Panel {
+    return Panel { h: (n * 10) as Handle, n: n }
+}
+
+panel_handle(p: Panel) -> int {
+    return p.h as int
+}
