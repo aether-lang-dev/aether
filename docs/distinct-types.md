@@ -21,7 +21,10 @@ main() {
 }
 ```
 
-- **Declaration:** `type Name = distinct Base` at top level. `type` and
+- **Declaration:** `type Name = distinct Base` at top level. A named value
+  of the type is a `const` of a cast: `const NO_FD = (0 - 1) as Fd`,
+  `const ZERO = 0 as USD` (a typed `const Z: USD = 0` is refused, as any raw
+  base value is). `type` and
   `distinct` are contextual identifiers (usable as names elsewhere).
 - **Zero cost:** a distinct type lowers to its base C type, no boxing, no
   vtable. `USD` is a C `double`, `Fd` a C `int`.

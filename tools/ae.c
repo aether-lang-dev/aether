@@ -15092,6 +15092,18 @@ static int cmd_cflags(int argc, char** argv) {
             if (slash) *slash = '\0';
             if (wrote_anything) fputc(' ', stdout);
             printf("-L%s", libdir);
+            /* The contrib archives `make contrib` and a release install put
+             * beside libaether (libaether_sqlite.a, libsqlite3.a and kin), as
+             * `ae build`'s own link line gives them: a build of aetherc
+             * output that links a contrib module's @link libraries
+             * (-laether_sqlite) found nothing without it. Only when the
+             * directory exists, for the reason `ae build` gives: macOS ld
+             * warns on a missing -L. */
+            {
+                char contrib[1100];
+                snprintf(contrib, sizeof(contrib), "%s/contrib", libdir);
+                if (dir_exists(contrib)) printf(" -L%s", contrib);
+            }
 #if defined(_WIN32)
             /* The C entry point of an --emit=obj object on Windows, where a
              * COFF weak main() is not reliably kept from libmingw32's WinMain

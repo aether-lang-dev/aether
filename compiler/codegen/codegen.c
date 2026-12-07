@@ -4246,7 +4246,9 @@ static size_t cg_type_source_bound(const Type* t) {
 static const char* cg_type_source(const Type* t) {
     size_t cap = cg_type_source_bound(t) + 1;
     char* buf = (char*)aether_xrealloc(NULL, cap);
-    const char* r = type_to_aether_source(t, buf, cap) ? cg_intern(buf) : NULL;
+    /* A distinct type as its base: the catalog carries a layout, and the
+     * importer would need the distinct type's definition to name it. */
+    const char* r = type_to_aether_source_base(t, buf, cap) ? cg_intern(buf) : NULL;
     free(buf);
     return r;
 }
@@ -4607,7 +4609,7 @@ static int lib_struct_recordable(ASTNode* sd, const char** why) {
             return 0;
         }
         if (!cg_type_source(fld->node_type)) {
-            *why = "a field's type has no source spelling (an enum, sum or distinct type)";
+            *why = "a field's type has no source spelling (an enum or sum type)";
             return 0;
         }
     }

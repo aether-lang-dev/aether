@@ -755,6 +755,7 @@ void ast_drop_scope_directives(ASTNode* n);
 /* #2297: `type` as Aether source that parse_type reads back to the same
  * type. Returns 0 (and an empty buf) when it has no faithful spelling. */
 int type_to_aether_source(const Type* type, char* buf, size_t cap);
+int type_to_aether_source_base(const Type* type, char* buf, size_t cap);
 int types_equal(Type* a, Type* b);
 /* The wider of two numeric types, as a fresh Type, or NULL when either is
  * not numeric: float kinds over integers, 64-bit over 32-bit, uint32 over

@@ -2792,6 +2792,14 @@ static int is_const_expression(ASTNode* expr, SymbolTable* table) {
             }
             return 1;
         }
+        case AST_VALUE_CAST:
+            /* A value cast of a constant is one: `0 as Widget` (a distinct
+             * type's zero, its "none"), `3 as Direction`, `2.5 as int`.
+             * It lowers to a C cast of the constant, which C takes in a
+             * #define and a static initializer alike; nothing is called or
+             * evaluated twice. */
+            return expr->child_count > 0 &&
+                   is_const_expression(expr->children[0], table);
         case AST_SIZEOF:
         case AST_OFFSETOF:
             /* #879: `sizeof(T)` / `offsetof(T, f)` lower to C compile-time

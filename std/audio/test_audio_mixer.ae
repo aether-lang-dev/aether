@@ -224,6 +224,13 @@ fn test_stream() -> int {
     fails = fails + ck(e0 != "", "stream_open rejects an unknown format")
     _, e1 = audio.stream_open(8000, 1, audio.FORMAT_S16, 0)
     fails = fails + ck(e1 != "", "stream_open rejects a zero capacity")
+    _, e2 = audio.stream_open(8000, 255, audio.FORMAT_S16, 4000)
+    fails = fails + ck(e2 != "", "stream_open rejects more channels than miniaudio supports")
+    // 134217729 frames of 8-channel f32 is 2^32 + 32 bytes: in 32 bits the
+    // ring would come out one frame long, so the open must be refused.
+    big, e3 = audio.stream_open(8000, 8, audio.FORMAT_F32, 134217729)
+    fails = fails + ck(e3 != "", "stream_open rejects a ring over 2 GiB")
+    if big != null { audio.unload(big) }
 
     st, err = audio.stream_open(8000, 1, audio.FORMAT_S16, 4000)
     fails = fails + ck(err == "", "stream_open")

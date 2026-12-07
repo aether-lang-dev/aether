@@ -33,6 +33,7 @@ tests/integration/bare_fn_in_closure/
 tests/integration/bin_name_lookup_and_walkup/
 tests/integration/bin_path_match/
 tests/integration/binary_import/
+tests/integration/binary_import_distinct/
 tests/integration/binary_import_actors/
 tests/integration/binary_import_lib_dir/
 tests/integration/argument_c_pass_reject/

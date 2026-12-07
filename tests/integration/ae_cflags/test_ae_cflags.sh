@@ -210,5 +210,24 @@ if [ "$actual" != "ae_cflags ok" ]; then
     exit 1
 fi
 
-echo "  [PASS] ae_cflags: full / --cflags / --libs subsets correct, -fwrapv present, transitive deps present, gcc \$(ae cflags) builds"
+# The contrib archives beside libaether (libaether_sqlite.a and kin) are on
+# --libs' search path when their directory is there, as on `ae build`'s link
+# line: a build of aetherc output that links -laether_sqlite found nothing
+# without it. Not named when it is not there (macOS ld warns on a missing -L).
+libs_only="$("$AE" cflags --libs 2>/dev/null | tr '\\' '/')"
+if [ -f "$ROOT/build/libaether.a" ]; then
+    if [ -d "$ROOT/build/contrib" ]; then
+        if ! printf %s "$libs_only" | grep -q -- "-L[^ ]*build/contrib"; then
+            echo "  [FAIL] ae_cflags --libs: build/contrib exists, but no -L names it"
+            echo "$libs_only"
+            exit 1
+        fi
+    elif printf %s "$libs_only" | grep -q -- "-L[^ ]*/contrib"; then
+        echo "  [FAIL] ae_cflags --libs: a -L for a contrib directory that does not exist"
+        echo "$libs_only"
+        exit 1
+    fi
+fi
+
+echo "  [PASS] ae_cflags: full / --cflags / --libs subsets correct, -fwrapv present, transitive deps present, contrib -L, gcc \$(ae cflags) builds"
 exit 0
