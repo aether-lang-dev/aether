@@ -1,0 +1,30 @@
+// Test: a value cast of a constant is a constant
+// `const NONE = 0 as Handle` gives a distinct type its zero, its "none",
+// where a typed `const NONE: Handle = 0` is refused (a raw int does not
+// initialise a distinct type) and a call is no const at all. Numeric casts
+// of constants are constants too.
+
+type Handle = distinct int
+enum Dir { North, East, South, West }
+
+const NO_HANDLE = 0 as Handle
+const FIRST = 7 as Handle
+const TRUNC = 2.75 as int
+const LAST_DIR = 3 as Dir
+const SCALED = (FIRST as int) * 2
+
+struct Slot { h: Handle }
+
+pick(h: Handle) -> int { return h as int }
+
+main() {
+    h = NO_HANDLE
+    println(h == NO_HANDLE) // expect: true
+    h = FIRST
+    println(pick(h)) // expect: 7
+    s = Slot { h: NO_HANDLE }
+    println(s.h == NO_HANDLE) // expect: true
+    println(TRUNC) // expect: 2
+    println(LAST_DIR == Dir.West) // expect: true
+    println(SCALED) // expect: 14
+}
