@@ -15,8 +15,8 @@ ae run examples/01-language/01-hello.ae
 
 With a toolchain built from this tree, that is `./build/ae run ...`.
 [The tutorial](../docs/tutorial.md) walks this path in prose, a chapter
-per part below (the first two with the mistakes newcomers make and
-exercises); the [glossary](../docs/glossary.md) defines its words. The [language
+per part below, each with exercises and the mistakes newcomers make; the
+[glossary](../docs/glossary.md) defines its words. The [language
 reference](../docs/language-reference.md) is the full story behind each
 step; every row below links the part it builds on. [Getting
 started](../docs/getting-started.md) installs the toolchain.

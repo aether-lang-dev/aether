@@ -670,6 +670,10 @@ void http_server_monitor_listening_raw(HttpServer* server, HttpMonitorClosure f)
 void http_server_monitor_stopped_raw(HttpServer* server, HttpMonitorClosure f);
 void http_server_monitor_null_raw(HttpServer* server);
 int  http_server_has_monitor(HttpServer* server);
+// Inside a monitor event: 1 when the server it reports on serves TLS (it has a
+// certificate and key from http_server_set_tls or _pem), else 0, and 0 outside
+// an event. console_monitor's banner names the scheme by it.
+int  http_server_monitor_tls(void);
 // Set the bind host before server_start. Default is "0.0.0.0" (all
 // interfaces). Pass "127.0.0.1" to bind loopback only — useful in
 // tests because macOS / Windows firewalls don't prompt on loopback

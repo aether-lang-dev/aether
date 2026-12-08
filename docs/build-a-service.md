@@ -24,7 +24,8 @@ ae run
 ```
 
 `ae init` makes `aether.toml` (the package: its name, version and
-dependencies), `src/main.ae` (the program), `tests/` and a `.gitignore`.
+dependencies), `src/main.ae` (the program), `tests/`, a `README.md` and a
+`.gitignore`.
 `ae run` in the directory builds `src/main.ae` and runs it:
 
 ```text
@@ -51,7 +52,6 @@ main() {
     defer http.server_free(server)
     http.server_set_host(server, "127.0.0.1") // this machine only
     http.server_get(server, "/health", health, null)
-    println("listening on http://127.0.0.1:8080")
     err = http.server_start(server)
     if err != "" {
         println("cannot serve: ${err}")
@@ -63,7 +63,13 @@ main() {
 ```bash
 ae run &
 curl http://127.0.0.1:8080/health     # ok
+kill %1                               # stops the server
 ```
+
+The server prints `Server running at http://127.0.0.1:8080` when it is
+ready. In PowerShell, run `ae run` in one window and `curl.exe` in
+another (PowerShell 5.1's `curl` is `Invoke-WebRequest`), and stop the
+server with Ctrl+C.
 
 `server_set_host` keeps the service on this machine. Leave it out, and the
 server listens on every interface, which a service exposed on purpose
@@ -145,7 +151,6 @@ main() {
     http.server_set_host(server, "127.0.0.1") // this machine only
     http.server_post(server, "/notes", add_note, app)
     http.server_get(server, "/notes", list_notes, app)
-    println("listening on http://127.0.0.1:8080")
     err = http.server_start(server)
     if err != "" {
         println("cannot serve: ${err}")
@@ -160,6 +165,7 @@ curl -X POST --data "buy milk" http://127.0.0.1:8080/notes       # note 1
 curl -X POST --data "call the bank" http://127.0.0.1:8080/notes  # note 2
 curl -i -X POST --data "  " http://127.0.0.1:8080/notes          # HTTP/1.1 400 Bad Request
 curl http://127.0.0.1:8080/notes                                 # ["buy milk","call the bank"]
+kill %1
 ```
 
 Three choices in it are worth keeping:
@@ -360,10 +366,15 @@ ae build                      # builds src/main.ae, optimised, into target/main
 ae checksec target/main       # the hardening the binary carries
 ```
 
-`ae build` compiles at `-O2`. `ae checksec` reports what the binary has:
-position independence, a non-executable stack, stack canaries,
-`_FORTIFY_SOURCE` and, on Linux, RELRO. The binary runs without Aether
-installed: the runtime and the standard library are linked into it.
+On Windows the binary is `target\main.exe`. `ae build` compiles at `-O2`,
+with `-fstack-protector-strong` and `-D_FORTIFY_SOURCE=2`. `ae checksec`
+reads what the binary has: position independence, a non-executable stack,
+stack canaries, fortified libc calls and, on Linux, RELRO. A canary or a
+fortified call appears only where a function has a buffer to protect, and
+the prebuilt runtime is compiled without either (`make HARDEN=1` adds them
+to a runtime built from source), so a small program can read "no" for
+both. The binary runs without Aether installed: the runtime and the
+standard library are linked into it.
 
 ## 7. Where next
 

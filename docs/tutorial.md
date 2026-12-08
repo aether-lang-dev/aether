@@ -47,8 +47,10 @@ and the one stateful thing with an inside and an outside is the actor
 [04-control-flow](../examples/01-language/04-control-flow.ae)
 
 A line ends a statement, and `${...}` puts any value into a string. A local
-takes its type from the first value it is given and keeps it. Conditions
-need no parentheses, every body takes braces, and `if` is also a value:
+takes its type from the first value it is given and keeps it; to name the
+type, write it before the name (`int n = 0`) or after it with `let`
+(`let xs: int[3] = [1, 2, 3]`). Conditions need no parentheses, every body
+takes braces, and `if` is also a value:
 
 ```aether,run
 main() {
@@ -212,7 +214,8 @@ main() {
 0
 ```
 
-A panic is neither: it is for a bug. It unwinds to the nearest `try`, and
+`match` takes an optional apart: `none -> ...` for the empty case and
+`some(n) -> ...` binds the value. A panic is neither: it is for a bug. It unwinds to the nearest `try`, and
 outside one it ends the program. A bad index, a broken contract and a
 `none` forced open with `!` are panics.
 
@@ -232,8 +235,12 @@ array without copying it. Every index is checked. For things that grow,
 [14-modules](../examples/01-language/14-modules/main.ae)
 
 `|x| -> x * 2` is a function value, and a closure sees the variables
-around it. A call followed by a block passes the block as its last
-argument: the trailing-block form that most of std's builders use.
+around it. A call followed by a block, on the same line, takes the block
+too. A bare block, `f() { ... }`, runs at once inside the call: std's
+builders fill a list this way (`sandbox.new("w") { grant_fs_read(p) }`).
+`f() callback { ... }` hands the block over as a closure that `f` runs
+when it chooses (`sandbox.enforce(grants) callback { ... }` runs it under
+the grants, and `spec.it(name) callback { ... }` when the test runs).
 A module is a directory under `lib/` with a `module.ae` whose
 `exports(...)` line names what other files may use.
 
@@ -445,6 +452,11 @@ returns once every actor has nothing left to do, receive timeouts that are
 counting down included, so main can go on knowing what they did. (The end
 of `main` waits for the messages already sent anyway.)
 
+A handler can also reply with a message, `reply Found { value: v }`, and
+the asker then gets that message's first field. A handler that returns
+without replying, or has not replied after 5 seconds, gives the asker the
+type's zero; `t, err = c ? Total {}` says which happened.
+
 ### Actors that talk to each other
 
 [04-actor-refs](../examples/02-actors/04-actor-refs.ae),
@@ -459,6 +471,11 @@ variables at once; a `ptr` in a message hands the handle over. With refs
 come the shapes of concurrent programs: a pipeline of stages, and a pool
 of workers whose results a collector gathers. Order holds between one
 sender and one receiver, never between two senders.
+
+An arm binds each field to a local of the field's name, `Num(n)`; when
+that name is taken, by a `state next` for instance, `Connect(next: n)`
+binds the field `next` to `n` instead. An arm for a message with no
+fields is `Total() ->` or `Total ->`, the same thing.
 
 ### Shapes of an actor's life
 
@@ -648,7 +665,7 @@ and call.
 
 A call that touches the file system returns its result and an error
 string, empty on success. `defer` puts the clean-up next to what it
-cleans:
+cleans, and `exit(1)` ends the program with that status:
 
 ```aether,run
 import std.fs
@@ -689,7 +706,10 @@ reading a missing file is an error: true
 
 `json.parse` gives a tree the program frees once, with `json.free` on the
 root. A value built with `json.str` or `json.from_int` belongs to the
-object it is set into, so only the root is freed:
+object it is set into, so only the root is freed. The text below is a
+heredoc: `<<JSON` starts a string that runs, as written, up to a line
+holding only `JSON`, so the quotes inside need no escaping and `${...}` is
+not read:
 
 ```aether,run
 import std.json
@@ -1024,7 +1044,9 @@ main() {
 ```
 
 The array goes to C as a pointer to its elements, so `qsort` sorts the
-program's own memory in place.
+program's own memory in place. `sizeof(int)` is the size of one element,
+in bytes, and `(a as int[])[0]` reads the `int` that `a` points at:
+`as int[]` views a `ptr` as an array of `int`.
 
 ### Common mistakes
 
@@ -1032,8 +1054,10 @@ program's own memory in place.
   extern, and no C compiler compares it with the real one, so a wrong width
   is a wrong call, not an error. A C `size_t`, `int64_t` or `long long` is a
   `long` (or `size_t`) here, never an `int`. C's own `long` is 32 bits on
-  Windows and 64 elsewhere: bind a function that uses it through
-  `int64_t` or `int` ([C interop, type mapping](c-interop.md#type-mapping)).
+  Windows and 64 elsewhere, so no Aether type matches it everywhere: give
+  C you write `int64_t` or `int` instead, and bind a library function
+  that takes a `long` with `@c_import`, so its header declares it
+  ([C interop, type mapping](c-interop.md#type-mapping)).
 - **A `malloc`'d string without `@heap`.** An extern's `-> string` is
   borrowed: the place that stores it copies the characters, and nothing
   frees C's buffer. A C function that returns a string it `malloc`'d must
@@ -1589,9 +1613,11 @@ release build.
 - **Reading a result before it exists.** A send does not wait. Ask (`?`)
   when you need the answer, or `wait_for_idle()` when you need every actor
   done.
-- **A long blocking call inside a handler.** An actor handles one message
-  at a time, so a handler that sleeps or waits on the network holds up
-  every message behind it. Give slow work its own actor.
+- **A long blocking call inside a handler.** A handler runs on a scheduler
+  thread until it returns, so one that sleeps or waits on the network holds
+  up its own messages and every actor sharing that thread. Hand blocking
+  work to [`std.worker`](../std/worker/README.md), a thread pool outside
+  the scheduler.
 - **One big `main`.** Split by what changes together: a module per concern
   under `lib/`, the program in `src/main.ae`, tests beside them
   ([03-project](../examples/06-tooling/03-project/src/main.ae)).

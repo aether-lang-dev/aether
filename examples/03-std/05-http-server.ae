@@ -83,7 +83,6 @@ main() {
     http.server_post(server, "/echo", handle_echo, null)
     http.server_get(server, "/whoami", handle_whoami, null)
 
-    println("listening on http://127.0.0.1:${PORT}/")
     err = http.server_start(server)
     if err != "" {
         println("server: ${err}")
