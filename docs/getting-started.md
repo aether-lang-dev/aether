@@ -68,6 +68,20 @@ against a SHA-256 built into `ae` before unpacking it. No MSYS2 is needed to
 run Aether; building Aether itself from source on Windows is
 [below](#building-from-source-on-windows).
 
+The release's prebuilt runtime is built for MSYS2's MINGW64 GCC (the msvcrt
+C runtime), and the GCC `ae` downloads targets UCRT. With that GCC, or any
+other UCRT one, `ae` compiles the runtime from source instead: up to a
+minute on the first build, cached afterwards. That runtime has no OpenSSL or
+zlib ([#4013](https://github.com/aether-lang-dev/aether/issues/4013)). TLS
+then runs on Aether's own TLS 1.3 client and server, which a program links
+by importing `std.cryptography.tls13_client` or
+`std.cryptography.tls13_server` (without the import, the request or
+`http.server_set_tls` returns an error naming it), and std.zlib returns
+"zlib unavailable". For OpenSSL and zlib, install [MSYS2](https://www.msys2.org/), run
+`pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-openssl mingw-w64-x86_64-zlib mingw-w64-x86_64-ca-certificates`
+in its "MSYS2 MINGW64" shell, and put `C:\msys64\mingw64\bin` on `PATH`
+ahead of other compilers. `ae build -v` says which runtime it links.
+
 ### A release archive by hand
 
 Every [release](https://github.com/aether-lang-dev/aether/releases/latest)
@@ -535,7 +549,7 @@ builds a few programs (hello-world, a stateful actor, an actor pipeline, ping-po
 
 **Windows:**
 - Pre-built binaries work in any terminal (PowerShell, CMD, Windows Terminal)
-- GCC is auto-downloaded on first `ae run` no MSYS2 or manual setup required
+- With no GCC on `PATH`, `ae` downloads one on the first build; see [Windows](#windows) for what that runtime leaves out
 - The runtime uses Win32 threads natively, no pthreads library required
 - Each scheduler thread gets an ideal processor (`SetThreadIdealProcessor`), a hint: Windows keeps it there and moves it when another program is using that CPU
 - **Building from source:** Use MSYS2 MinGW 64-bit shell with `make ae`

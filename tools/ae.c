@@ -4588,6 +4588,45 @@ static int cc_probe_takes(const char* cc, const char* base, const char* flags, c
     return answer;
 }
 
+/* The source fallback's optional library group `libs` (AETHER_OPENSSL_LIBS
+ * and the like) when compiler `cc` links an empty program against it here,
+ * else "". The fallback compiles the runtime without AETHER_HAS_OPENSSL and
+ * the rest, so the runtime needs none of these; a module's `@link("-lssl")`
+ * still asks for them, and std.http's does as well as a user module's that
+ * calls OpenSSL itself. The group was passed either way, with the -L paths
+ * of the box the toolchain was built on, and a std.http import failed with
+ * "cannot find -lssl" wherever the library is not installed: every Windows
+ * install driving the UCRT GCC ae downloads, which refuses the msvcrt
+ * release archive. Kept when it links, so the user module still gets it.
+ * Asked on each fallback build that needs the group, and not remembered in
+ * the cache: the answer changes when the library is installed, and the
+ * compiler's identity, which keys the cache, does not. `base` is the link's own flags that change what resolves
+ * (-static on Windows). */
+static const char* fallback_lib_if_links(const char* cc, const char* base, const char* libs,
+                                         const char* what) {
+    if (!libs || !libs[0]) return "";
+    char exe[1100], src[1100];
+    char exe_name[64], src_name[64];
+    snprintf(src_name, sizeof(src_name), "ae_link_%s.c", what);
+    snprintf(exe_name, sizeof(exe_name), "ae_link_%s" EXE_EXT, what);
+    FILE* f = ae_private_temp_path(src, sizeof(src), src_name) ? fopen(src, "w") : NULL;
+    if (!f) return libs;   /* cannot ask: the link says, as before */
+    fputs("int main(void) { return 0; }\n", f);
+    fclose(f);
+    int links = 0;
+    if (ae_private_temp_path(exe, sizeof(exe), exe_name)) {
+        char* cmd = ae_strdup_printf("%s %s \"%s\" -o \"%s\" %s", cc, base, src, exe, libs);
+        links = cmd && run_cmd_quiet(cmd) == 0;
+        free(cmd);
+        remove(exe);
+    }
+    remove(src);
+    if (!links && tc.verbose)
+        fprintf(stderr, "[toolchain] %s does not link here (%s); the runtime is compiled "
+                        "without it, so it is left off the link\n", what, libs);
+    return links ? libs : "";
+}
+
 /* #3574: " -fbracket-depth=N" when compiler `cc` takes it (Clang, Apple's
  * included), else "" (GCC refuses an option it does not know, and sets no
  * such limit). Blocks nest in the C as deep as in the source, and Clang
@@ -6755,12 +6794,21 @@ static char* ae_cached_runtime(const char* cc, const char* rt_cflags) {
  * <mach/mach_vm.h> stand-in that zig's macOS headers lack (after every system
  * directory). The -l flags are dropped by the callers: the symbols come from
  * the compiled sources, and a baked-in -lpcre2-8 or -lfyaml fails the link
- * outright on a box without the library. */
+ * outright on a box without the library.
+ *
+ * AETHER_HAS_SANDBOX is not a vendored engine but belongs here for the same
+ * reason: the Makefile passes it to every runtime source, and
+ * aether_sandbox.c compiles to nothing without it, so a fallback build of a
+ * program that grants or checks permissions failed to link
+ * (aether_sandbox_push undefined). The libraries that stay optional
+ * (OpenSSL, zlib, nghttp2, brotli, zstd) get no define: the fallback builds
+ * their stubs, and the callers drop their -l flags. */
 static const char* ae_vendored_src_defs(void) {
     static char defs[2 * sizeof(tc.root) + 256];
     if (defs[0]) return defs;
     const char* std_dir = tc.dev_mode ? "std" : "share/aether/std";
     snprintf(defs, sizeof(defs),
+             "-DAETHER_HAS_SANDBOX "
              "-DAETHER_HAS_PCRE2 -DAETHER_VENDOR_PCRE2 "
              "-DAETHER_HAS_YAML -DAETHER_VENDOR_YAML "
              "-I\"%s/%s/yaml/libfyaml/include\" "
@@ -7040,6 +7088,13 @@ void build_gcc_cmd(char* cmd, size_t size,
     if (!tc.has_lib) {
         vendored_src_defs = ae_vendored_src_defs();
         pcre2_libs = "";
+        /* The runtime is compiled without AETHER_HAS_OPENSSL and the
+         * rest; see fallback_lib_if_links. */
+        openssl_libs = fallback_lib_if_links(s_gcc_cmd, "-static", openssl_libs, "openssl");
+        zlib_libs = fallback_lib_if_links(s_gcc_cmd, "-static", zlib_libs, "zlib");
+        nghttp2_libs = fallback_lib_if_links(s_gcc_cmd, "-static", nghttp2_libs, "nghttp2");
+        brotli_libs = fallback_lib_if_links(s_gcc_cmd, "-static", brotli_libs, "brotli");
+        zstd_libs = fallback_lib_if_links(s_gcc_cmd, "-static", zstd_libs, "zstd");
     }
 #ifdef AETHER_AUDIO_LIBS
     /* std.audio's vendored miniaudio backend link flags (pthread/dl/m on
@@ -7366,6 +7421,13 @@ void build_gcc_cmd(char* cmd, size_t size,
     if (!tc.has_lib) {
         vendored_src_defs = ae_vendored_src_defs();
         pcre2_libs = "";
+        // The runtime is compiled without AETHER_HAS_OPENSSL and the rest;
+        // see fallback_lib_if_links.
+        openssl_libs = fallback_lib_if_links(cc, "", openssl_libs, "openssl");
+        zlib_libs = fallback_lib_if_links(cc, "", zlib_libs, "zlib");
+        nghttp2_libs = fallback_lib_if_links(cc, "", nghttp2_libs, "nghttp2");
+        brotli_libs = fallback_lib_if_links(cc, "", brotli_libs, "brotli");
+        zstd_libs = fallback_lib_if_links(cc, "", zstd_libs, "zstd");
     }
 
     // libcasper + cap_* services — std.casper delegates DNS / passwd /
