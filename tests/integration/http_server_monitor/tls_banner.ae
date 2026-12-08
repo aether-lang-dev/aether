@@ -9,7 +9,7 @@
 // speaks no TLS, so the test needs no trust in the certificate.
 
 import std.http
-import std.net
+import std.tcp
 import std.os
 import std.cryptography.tls13_server
 
@@ -28,9 +28,9 @@ actor Stopper {
         StopWhenUp(port, server) -> {
             tries = 0
             while done == 0 && tries < 250 {
-                sock = net.tcp_connect_raw("127.0.0.1", port)
-                if sock != null {
-                    net.tcp_close(sock)
+                sock, cerr = tcp.connect("127.0.0.1", port)
+                if cerr == "" {
+                    tcp.close(sock)
                     done = 1
                 } else {
                     sleep(20)
