@@ -14,6 +14,71 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.975.0]
+
+### Changed
+
+- **The README and Getting Started give one checked install per
+  platform.** Linux, macOS and FreeBSD use `get.sh`, which verifies the
+  release; Windows gets PowerShell steps that check the zip against the
+  release's `SHA256SUMS` before unpacking it (the README's
+  `ae init hello && cd hello && ae run` did not parse in Windows
+  PowerShell 5.1), and the manual archive steps unpack only after the
+  hash matches. The GCC that `ae` downloads on Windows is about 250 MB,
+  not 80. The README is shorter: the source map, the closure modes and the
+  config example now live only in CONTRIBUTING and the guides that already
+  held them, and it says how releases are cut (a merge goes into the next
+  release pull request), as CONTRIBUTING now does too.
+- **The C and other languages examples are numbered without a gap.**
+  `examples/04-interop/06-java-host` is now `05-java-host` and `07-limits`
+  is `06-limits`; `05` had moved to aether-guest-languages with the
+  language bridges.
+
+### Fixed
+
+- **An `ae` beside a whole toolchain runs that toolchain.** `install.sh`
+  sets `AETHER_HOME`, and `ae` looked there before looking beside itself,
+  so a release unpacked anywhere else and put first on `PATH` compiled
+  every program with the older install's `aetherc` and runtime, with only
+  a version-mismatch warning to show for it. An `ae` whose own prefix
+  holds `aetherc` and `lib/aether` or `share/aether` now uses them; the
+  `ae` inside `AETHER_HOME` still follows it, so `ae use` works as before.
+  On Windows, the "compiler not found" message gives the PowerShell form
+  of setting `AETHER_HOME` as well as cmd's.
+
+- **`ae init` refuses a name it cannot write safely.** The name went
+  unchecked into `aether.toml`'s strings and into the string the starter
+  program prints: a `"` broke both files, `${...}` put an interpolation
+  into the starter program, a `/` made nested directories, and an empty
+  name wrote `aether.toml` at the file system root. A name is now ASCII
+  letters, digits, `-` and `_`, starting with a letter, and not a device
+  name Windows reserves (`con`, `nul`, `com1`, ...), and nothing is made
+  for one that is not. The project no longer claims the MIT license for
+  its author (the `license` line is a comment to fill in), its
+  `.gitignore` drops `aether.lock`, which nothing writes, and `ae test`
+  with no tests says what a test file is named.
+
+- **A runtime compiled from source links std.sandbox and std.http
+  (#4012).** When `ae` compiles the runtime from source instead of linking
+  libaether.a (a `--trace` build, or on Windows the GCC `ae` downloads,
+  which refuses the release's msvcrt archive), `aether_sandbox.c` compiled
+  to nothing, because the Makefile's `-DAETHER_HAS_SANDBOX` was not passed.
+  A std.http import also added the toolchain's OpenSSL flags, which that
+  runtime does not use, and the link failed with "cannot find -lssl" on a
+  machine without OpenSSL. On a fresh Windows install, the three sandbox
+  examples and six std.http and cryptography examples failed this way. The define is now passed, and each
+  optional library (OpenSSL, zlib, nghttp2, brotli, zstd) stays on the link
+  only where it links, so a module that calls one itself still gets it.
+
+- **A TLS server's banner says https.** The console monitor's "Server
+  running at" line said `http://` for every server, so an HTTPS server
+  told its reader to open a URL it would not answer. The banner now reads
+  the scheme from the server it reports on when the server starts
+  listening (`http.server_set_tls` before or after `console_monitor`),
+  through `http_server_monitor_tls()`, which answers inside a monitor
+  event. The HTTP examples and the Build a Service guide no longer print
+  a "listening" line of their own beside the banner.
+
 ## [0.974.0]
 
 ### Fixed
