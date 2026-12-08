@@ -18,7 +18,7 @@
 // owned is freed. host.c is the program and run.sh builds and runs it;
 // `ae cflags` names the include path and the runtime to link.
 //
-// Run: sh examples/04-interop/07-limits/run.sh
+// Run: sh examples/04-interop/06-limits/run.sh
 // See: docs/emit-lib.md#per-call-resource-caps
 
 import std.string

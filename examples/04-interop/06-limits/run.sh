@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build examples/04-interop/07-limits: script.ae as an object file, host.c
+# Build examples/04-interop/06-limits: script.ae as an object file, host.c
 # linked against it and the Aether runtime, then run the program.
 # Run from the repository root. AE and CC name the tools (default: ae, cc).
 set -e

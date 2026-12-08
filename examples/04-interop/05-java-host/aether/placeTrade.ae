@@ -6,7 +6,7 @@
 // `[ae]` prefix on console output marks lines coming from this Aether
 // library (as opposed to lines from the Java TradingDemo host).
 //
-// Part of: examples/04-interop/06-java-host/aether/manifest.ae
+// Part of: examples/04-interop/05-java-host/aether/manifest.ae
 
 import std.host
 

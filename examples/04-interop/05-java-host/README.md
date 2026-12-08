@@ -3,7 +3,7 @@
 This example demonstrates the v2 embedded-namespaces flow end to end.
 
 ```
-06-java-host/
+05-java-host/
   aether/
     manifest.ae         declares the namespace, inputs, events, bindings
     placeTrade.ae       script: place_trade(order_id, amount, ticker_known)
@@ -19,7 +19,7 @@ This example demonstrates the v2 embedded-namespaces flow end to end.
 From the repository root:
 
 ```sh
-sh examples/04-interop/06-java-host/build.sh
+sh examples/04-interop/05-java-host/build.sh
 ```
 
 You'll need:

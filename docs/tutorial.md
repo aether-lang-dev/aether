@@ -938,8 +938,8 @@ a word is refused: true
 [02-own-c](../examples/04-interop/02-own-c/main.ae) ·
 [03-callbacks](../examples/04-interop/03-callbacks.ae) ·
 [04-embedding](../examples/04-interop/04-embedding/greeter.ae) ·
-[06-java-host](../examples/04-interop/06-java-host/aether/manifest.ae) ·
-[07-limits](../examples/04-interop/07-limits/script.ae)
+[05-java-host](../examples/04-interop/05-java-host/aether/manifest.ae) ·
+[06-limits](../examples/04-interop/06-limits/script.ae)
 
 Aether compiles to C, so C is one declaration away in both directions.
 `extern` declares a C function to call; `@source` ships a C file with a

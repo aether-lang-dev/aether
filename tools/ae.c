@@ -2410,6 +2410,8 @@ static bool ae_home_has(const char* home, const char* share, const char* lib) {
  * again on first use. */
 static int s_include_flags_built = 0;
 
+static bool same_source_file(const char* a, const char* b);
+
 void discover_toolchain(void) {
     s_include_flags_built = 0;
     char exe_dir[1024] = {0};
@@ -2466,7 +2468,29 @@ void discover_toolchain(void) {
             len--;
         home = ae_path_printf("%.*s", (int)len, home);
     }
-    if (home && home[0] && dir_exists(home)) {
+    /* An ae whose own prefix is an installed toolchain (aetherc beside it,
+     * lib/aether or share/aether above it: an extracted release, a PREFIX
+     * install) runs that toolchain, which Strategy 3 finds, and not the one
+     * an unrelated $AETHER_HOME names. install.sh sets AETHER_HOME, so a
+     * release unpacked elsewhere and put first on PATH compiled every
+     * program with the install's older aetherc and runtime. The ae inside
+     * $AETHER_HOME itself still follows it: that is the managed install,
+     * whose current/ `ae use` switches. */
+    bool own_prefix_wins = false;
+    if (found_exe_dir && home && home[0]) {
+        char* own_aetherc = ae_path_printf("%s/aetherc" EXE_EXT, exe_dir);
+        char* own_lib = ae_path_printf("%s/../lib/aether", exe_dir);
+        char* own_share = ae_path_printf("%s/../share/aether", exe_dir);
+        char* own_prefix = ae_path_printf("%s/..", exe_dir);
+        if (own_aetherc && own_lib && own_share && own_prefix &&
+            path_exists(own_aetherc) && (dir_exists(own_lib) || dir_exists(own_share)) &&
+            !same_source_file(own_prefix, home)) {
+            own_prefix_wins = true;
+            if (tc.verbose) fprintf(stderr, "[toolchain] %s is beside ae; AETHER_HOME=%s not used\n", own_aetherc, home);
+        }
+        free(own_aetherc); free(own_lib); free(own_share); free(own_prefix);
+    }
+    if (!own_prefix_wins && home && home[0] && dir_exists(home)) {
         // Prefer ~/.aether/current/ if a version symlink exists (ae version use)
         char* current_compiler = ae_path_printf("%s/current/bin/aetherc" EXE_EXT, home);
         if (path_exists(current_compiler)) {
@@ -2615,7 +2639,8 @@ void discover_toolchain(void) {
     fprintf(stderr, "  3. Restart your terminal\n");
     fprintf(stderr, "\n");
     fprintf(stderr, "Or set AETHER_HOME to the extraction folder:\n");
-    fprintf(stderr, "  set AETHER_HOME=C:\\aether\n");
+    fprintf(stderr, "  PowerShell: $env:AETHER_HOME = 'C:\\aether'\n");
+    fprintf(stderr, "  cmd:        set AETHER_HOME=C:\\aether\n");
     fprintf(stderr, "\n");
     fprintf(stderr, "Download: https://github.com/aether-lang-dev/aether/releases\n");
 #else
@@ -12953,6 +12978,37 @@ static int cmd_build(int argc, char** argv) {
     return 0;
 }
 
+/* A project name becomes a directory and is written into aether.toml's
+ * strings and into the string the starter program prints, so it is held to
+ * what is safe in all three: ASCII letters, digits, '-' and '_', starting
+ * with a letter, one path component long (255 bytes at most, NAME_MAX on
+ * the file systems Aether runs on). A `"` broke both files, a `${...}` put
+ * an interpolation into the starter program, a '/' made nested directories,
+ * and an empty name wrote aether.toml at the file system root. The device
+ * names Windows reserves (con, nul, com1, ...) are refused everywhere, so a
+ * project made on one system opens on the others. */
+static bool init_name_ok(const char* name) {
+    size_t n = strlen(name);
+    if (n == 0 || n > 255) return false;
+    char c0 = name[0];
+    if (!((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z'))) return false;
+    for (size_t i = 0; i < n; i++) {
+        char c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '_')) return false;
+    }
+    char low[5] = {0};
+    if (n <= 4) {
+        for (size_t i = 0; i < n; i++)
+            low[i] = (char)((name[i] >= 'A' && name[i] <= 'Z') ? name[i] - 'A' + 'a' : name[i]);
+        if (strcmp(low, "con") == 0 || strcmp(low, "prn") == 0 ||
+            strcmp(low, "aux") == 0 || strcmp(low, "nul") == 0) return false;
+        if (n == 4 && (strncmp(low, "com", 3) == 0 || strncmp(low, "lpt", 3) == 0) &&
+            low[3] >= '0' && low[3] <= '9') return false;
+    }
+    return true;
+}
+
 static int cmd_init(int argc, char** argv) {
     if (argc < 1 || argv[0][0] == '-') {
         fprintf(stderr, "Usage: ae init <name>\n");
@@ -12960,6 +13016,13 @@ static int cmd_init(int argc, char** argv) {
     }
 
     const char* name = argv[0];
+    if (!init_name_ok(name)) {
+        fprintf(stderr,
+                "Error: '%s' is not a project name. Use letters, digits, '-' and '_',\n"
+                "starting with a letter (and not a device name Windows reserves, such as\n"
+                "con or nul).\n", name);
+        return 1;
+    }
 
     if (dir_exists(name)) {
         fprintf(stderr, "Error: Directory '%s' already exists.\n", name);
@@ -12984,7 +13047,9 @@ static int cmd_init(int argc, char** argv) {
     fprintf(f, "name = \"%s\"\n", name);
     fprintf(f, "version = \"0.1.0\"\n");
     fprintf(f, "description = \"A new Aether project\"\n");
-    fprintf(f, "license = \"MIT\"\n");
+    /* A comment, not a value: the license is the author's to choose, and
+     * a scaffold that wrote one claimed it for every project made. */
+    fprintf(f, "# license = \"MIT\"  # The license you publish under, as an SPDX identifier\n");
     /* #1901: a scaffolded project is an application, so it exports nothing by
      * default. The commented key is the only place a would-be PUBLISHER finds
      * out the declaration exists -- without it, a package installs fine and
@@ -13035,7 +13100,7 @@ static int cmd_init(int argc, char** argv) {
     snprintf(path, sizeof(path), "%s/.gitignore", name);
     f = fopen(path, "wb");
     if (f) {
-        fprintf(f, "target/\nbuild/\n*.o\naether.lock\n");
+        fprintf(f, "target/\nbuild/\n*.o\n");
         fclose(f);
     }
 
@@ -13365,7 +13430,8 @@ static int cmd_test(int argc, char** argv) {
                 printf("TAP version 13\n1..0\n");
             }
         } else {
-            printf("No test files found.\n");
+            printf("No test files found. A test is a file named test_*.ae or *_test.ae\n"
+                   "(see docs/testing.md).\n");
         }
         return 0;
     }
