@@ -90,6 +90,7 @@
     <li><a href="#server_monitor_stopped_raw">server_monitor_stopped_raw</a></li>
     <li><a href="#server_monitor_null_raw">server_monitor_null_raw</a></li>
     <li><a href="#server_has_monitor">server_has_monitor</a></li>
+    <li><a href="#server_monitor_tls">server_monitor_tls</a></li>
     <li><a href="#monitor">monitor</a></li>
     <li><a href="#listening">listening</a></li>
     <li><a href="#stopped">stopped</a></li>
@@ -700,6 +701,11 @@
       <pre class="usage"><code>server_has_monitor(server) <span class="arrow">-&gt;</span> int</code></pre>
       <p class="signature"><span class="sig-params">server: ptr</span></p>
     </div>
+    <div class="function" id="server_monitor_tls" data-name="server_monitor_tls">
+      <h3 class="function-name">server_monitor_tls <span class="kind">extern</span></h3>
+      <pre class="usage"><code>server_monitor_tls() <span class="arrow">-&gt;</span> int</code></pre>
+      <p class="doc">Inside a monitor event: 1 when the server it reports on serves TLS (it has a certificate and key from server_set_tls), else 0.</p>
+    </div>
     <div class="function" id="monitor" data-name="monitor">
       <h3 class="function-name">monitor <span class="kind">fn</span></h3>
       <pre class="usage"><code>monitor(server) <span class="arrow">-&gt;</span> ptr</code></pre>
@@ -720,7 +726,7 @@
       <h3 class="function-name">console_monitor <span class="kind">fn</span></h3>
       <pre class="usage"><code>console_monitor(server)</code></pre>
       <p class="signature"><span class="sig-params">server: ptr</span></p>
-      <p class="doc">The banner a foreground server has always printed, from the monitor.</p>
+      <p class="doc">The banner a foreground server has always printed, from the monitor. The scheme is the server's when it starts listening, so a server_set_tls after console_monitor still makes it https.</p>
     </div>
     <div class="function" id="null_monitor" data-name="null_monitor">
       <h3 class="function-name">null_monitor <span class="kind">fn</span></h3>

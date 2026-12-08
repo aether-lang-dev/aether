@@ -1,0 +1,57 @@
+// A foreground server with TLS and no monitor chosen: the console monitor's
+// banner names https. It said http:// for every server, so an https example
+// told its reader to open a URL the server would not answer.
+//
+//   CERT_PATH, KEY_PATH   the certificate and key
+//
+// A client actor waits until the port takes a TCP connection, which says the
+// server is listening and so the banner is out, and stops the server; it
+// speaks no TLS, so the test needs no trust in the certificate.
+
+import std.http
+import std.tcp
+import std.os
+import std.cryptography.tls13_server
+
+extern http_server_port(server: ptr) -> int
+extern sleep(ms: int)
+extern exit(code: int)
+
+message StopWhenUp {
+    port: int
+    server: ptr
+}
+
+actor Stopper {
+    state done = 0
+    receive {
+        StopWhenUp(port, server) -> {
+            tries = 0
+            while done == 0 && tries < 250 {
+                sock, cerr = tcp.connect("127.0.0.1", port)
+                if cerr == "" {
+                    tcp.close(sock)
+                    done = 1
+                } else {
+                    sleep(20)
+                    tries = tries + 1
+                }
+            }
+            http.server_stop(server)
+        }
+    }
+}
+
+main() {
+    s = http.server_create(0)
+    http.server_set_host(s, "127.0.0.1")
+    tls = http.server_set_tls(s, os.getenv("CERT_PATH"), os.getenv("KEY_PATH"))
+    if tls != "" { println("FAIL tls: ${tls}"); exit(1) }
+    if http.server_bind(s, "127.0.0.1", 0) != "" { println("FAIL bind"); exit(1) }
+    stopper = spawn(Stopper())
+    stopper ! StopWhenUp { port: http_server_port(s), server: s }
+    err = http.server_start(s)
+    if err != "" { println("FAIL start: ${err}"); exit(1) }
+    http.server_free(s)
+    println("TLS-DONE")
+}

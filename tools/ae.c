@@ -2410,6 +2410,8 @@ static bool ae_home_has(const char* home, const char* share, const char* lib) {
  * again on first use. */
 static int s_include_flags_built = 0;
 
+static bool same_source_file(const char* a, const char* b);
+
 void discover_toolchain(void) {
     s_include_flags_built = 0;
     char exe_dir[1024] = {0};
@@ -2466,7 +2468,29 @@ void discover_toolchain(void) {
             len--;
         home = ae_path_printf("%.*s", (int)len, home);
     }
-    if (home && home[0] && dir_exists(home)) {
+    /* An ae whose own prefix is an installed toolchain (aetherc beside it,
+     * lib/aether or share/aether above it: an extracted release, a PREFIX
+     * install) runs that toolchain, which Strategy 3 finds, and not the one
+     * an unrelated $AETHER_HOME names. install.sh sets AETHER_HOME, so a
+     * release unpacked elsewhere and put first on PATH compiled every
+     * program with the install's older aetherc and runtime. The ae inside
+     * $AETHER_HOME itself still follows it: that is the managed install,
+     * whose current/ `ae use` switches. */
+    bool own_prefix_wins = false;
+    if (found_exe_dir && home && home[0]) {
+        char* own_aetherc = ae_path_printf("%s/aetherc" EXE_EXT, exe_dir);
+        char* own_lib = ae_path_printf("%s/../lib/aether", exe_dir);
+        char* own_share = ae_path_printf("%s/../share/aether", exe_dir);
+        char* own_prefix = ae_path_printf("%s/..", exe_dir);
+        if (own_aetherc && own_lib && own_share && own_prefix &&
+            path_exists(own_aetherc) && (dir_exists(own_lib) || dir_exists(own_share)) &&
+            !same_source_file(own_prefix, home)) {
+            own_prefix_wins = true;
+            if (tc.verbose) fprintf(stderr, "[toolchain] %s is beside ae; AETHER_HOME=%s not used\n", own_aetherc, home);
+        }
+        free(own_aetherc); free(own_lib); free(own_share); free(own_prefix);
+    }
+    if (!own_prefix_wins && home && home[0] && dir_exists(home)) {
         // Prefer ~/.aether/current/ if a version symlink exists (ae version use)
         char* current_compiler = ae_path_printf("%s/current/bin/aetherc" EXE_EXT, home);
         if (path_exists(current_compiler)) {
@@ -2615,7 +2639,8 @@ void discover_toolchain(void) {
     fprintf(stderr, "  3. Restart your terminal\n");
     fprintf(stderr, "\n");
     fprintf(stderr, "Or set AETHER_HOME to the extraction folder:\n");
-    fprintf(stderr, "  set AETHER_HOME=C:\\aether\n");
+    fprintf(stderr, "  PowerShell: $env:AETHER_HOME = 'C:\\aether'\n");
+    fprintf(stderr, "  cmd:        set AETHER_HOME=C:\\aether\n");
     fprintf(stderr, "\n");
     fprintf(stderr, "Download: https://github.com/aether-lang-dev/aether/releases\n");
 #else
@@ -4561,6 +4586,45 @@ static int cc_probe_takes(const char* cc, const char* base, const char* flags, c
     if (answer >= 0) cache_probe_memo_put(cc, question, answer);
     free(question);
     return answer;
+}
+
+/* The source fallback's optional library group `libs` (AETHER_OPENSSL_LIBS
+ * and the like) when compiler `cc` links an empty program against it here,
+ * else "". The fallback compiles the runtime without AETHER_HAS_OPENSSL and
+ * the rest, so the runtime needs none of these; a module's `@link("-lssl")`
+ * still asks for them, and std.http's does as well as a user module's that
+ * calls OpenSSL itself. The group was passed either way, with the -L paths
+ * of the box the toolchain was built on, and a std.http import failed with
+ * "cannot find -lssl" wherever the library is not installed: every Windows
+ * install driving the UCRT GCC ae downloads, which refuses the msvcrt
+ * release archive. Kept when it links, so the user module still gets it.
+ * Asked on each fallback build that needs the group, and not remembered in
+ * the cache: the answer changes when the library is installed, and the
+ * compiler's identity, which keys the cache, does not. `base` is the link's own flags that change what resolves
+ * (-static on Windows). */
+static const char* fallback_lib_if_links(const char* cc, const char* base, const char* libs,
+                                         const char* what) {
+    if (!libs || !libs[0]) return "";
+    char exe[1100], src[1100];
+    char exe_name[64], src_name[64];
+    snprintf(src_name, sizeof(src_name), "ae_link_%s.c", what);
+    snprintf(exe_name, sizeof(exe_name), "ae_link_%s" EXE_EXT, what);
+    FILE* f = ae_private_temp_path(src, sizeof(src), src_name) ? fopen(src, "w") : NULL;
+    if (!f) return libs;   /* cannot ask: the link says, as before */
+    fputs("int main(void) { return 0; }\n", f);
+    fclose(f);
+    int links = 0;
+    if (ae_private_temp_path(exe, sizeof(exe), exe_name)) {
+        char* cmd = ae_strdup_printf("%s %s \"%s\" -o \"%s\" %s", cc, base, src, exe, libs);
+        links = cmd && run_cmd_quiet(cmd) == 0;
+        free(cmd);
+        remove(exe);
+    }
+    remove(src);
+    if (!links && tc.verbose)
+        fprintf(stderr, "[toolchain] %s does not link here (%s); the runtime is compiled "
+                        "without it, so it is left off the link\n", what, libs);
+    return links ? libs : "";
 }
 
 /* #3574: " -fbracket-depth=N" when compiler `cc` takes it (Clang, Apple's
@@ -6730,12 +6794,21 @@ static char* ae_cached_runtime(const char* cc, const char* rt_cflags) {
  * <mach/mach_vm.h> stand-in that zig's macOS headers lack (after every system
  * directory). The -l flags are dropped by the callers: the symbols come from
  * the compiled sources, and a baked-in -lpcre2-8 or -lfyaml fails the link
- * outright on a box without the library. */
+ * outright on a box without the library.
+ *
+ * AETHER_HAS_SANDBOX is not a vendored engine but belongs here for the same
+ * reason: the Makefile passes it to every runtime source, and
+ * aether_sandbox.c compiles to nothing without it, so a fallback build of a
+ * program that grants or checks permissions failed to link
+ * (aether_sandbox_push undefined). The libraries that stay optional
+ * (OpenSSL, zlib, nghttp2, brotli, zstd) get no define: the fallback builds
+ * their stubs, and the callers drop their -l flags. */
 static const char* ae_vendored_src_defs(void) {
     static char defs[2 * sizeof(tc.root) + 256];
     if (defs[0]) return defs;
     const char* std_dir = tc.dev_mode ? "std" : "share/aether/std";
     snprintf(defs, sizeof(defs),
+             "-DAETHER_HAS_SANDBOX "
              "-DAETHER_HAS_PCRE2 -DAETHER_VENDOR_PCRE2 "
              "-DAETHER_HAS_YAML -DAETHER_VENDOR_YAML "
              "-I\"%s/%s/yaml/libfyaml/include\" "
@@ -7015,6 +7088,13 @@ void build_gcc_cmd(char* cmd, size_t size,
     if (!tc.has_lib) {
         vendored_src_defs = ae_vendored_src_defs();
         pcre2_libs = "";
+        /* The runtime is compiled without AETHER_HAS_OPENSSL and the
+         * rest; see fallback_lib_if_links. */
+        openssl_libs = fallback_lib_if_links(s_gcc_cmd, "-static", openssl_libs, "openssl");
+        zlib_libs = fallback_lib_if_links(s_gcc_cmd, "-static", zlib_libs, "zlib");
+        nghttp2_libs = fallback_lib_if_links(s_gcc_cmd, "-static", nghttp2_libs, "nghttp2");
+        brotli_libs = fallback_lib_if_links(s_gcc_cmd, "-static", brotli_libs, "brotli");
+        zstd_libs = fallback_lib_if_links(s_gcc_cmd, "-static", zstd_libs, "zstd");
     }
 #ifdef AETHER_AUDIO_LIBS
     /* std.audio's vendored miniaudio backend link flags (pthread/dl/m on
@@ -7341,6 +7421,13 @@ void build_gcc_cmd(char* cmd, size_t size,
     if (!tc.has_lib) {
         vendored_src_defs = ae_vendored_src_defs();
         pcre2_libs = "";
+        // The runtime is compiled without AETHER_HAS_OPENSSL and the rest;
+        // see fallback_lib_if_links.
+        openssl_libs = fallback_lib_if_links(cc, "", openssl_libs, "openssl");
+        zlib_libs = fallback_lib_if_links(cc, "", zlib_libs, "zlib");
+        nghttp2_libs = fallback_lib_if_links(cc, "", nghttp2_libs, "nghttp2");
+        brotli_libs = fallback_lib_if_links(cc, "", brotli_libs, "brotli");
+        zstd_libs = fallback_lib_if_links(cc, "", zstd_libs, "zstd");
     }
 
     // libcasper + cap_* services — std.casper delegates DNS / passwd /
@@ -12953,6 +13040,37 @@ static int cmd_build(int argc, char** argv) {
     return 0;
 }
 
+/* A project name becomes a directory and is written into aether.toml's
+ * strings and into the string the starter program prints, so it is held to
+ * what is safe in all three: ASCII letters, digits, '-' and '_', starting
+ * with a letter, one path component long (255 bytes at most, NAME_MAX on
+ * the file systems Aether runs on). A `"` broke both files, a `${...}` put
+ * an interpolation into the starter program, a '/' made nested directories,
+ * and an empty name wrote aether.toml at the file system root. The device
+ * names Windows reserves (con, nul, com1, ...) are refused everywhere, so a
+ * project made on one system opens on the others. */
+static bool init_name_ok(const char* name) {
+    size_t n = strlen(name);
+    if (n == 0 || n > 255) return false;
+    char c0 = name[0];
+    if (!((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z'))) return false;
+    for (size_t i = 0; i < n; i++) {
+        char c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '_')) return false;
+    }
+    char low[5] = {0};
+    if (n <= 4) {
+        for (size_t i = 0; i < n; i++)
+            low[i] = (char)((name[i] >= 'A' && name[i] <= 'Z') ? name[i] - 'A' + 'a' : name[i]);
+        if (strcmp(low, "con") == 0 || strcmp(low, "prn") == 0 ||
+            strcmp(low, "aux") == 0 || strcmp(low, "nul") == 0) return false;
+        if (n == 4 && (strncmp(low, "com", 3) == 0 || strncmp(low, "lpt", 3) == 0) &&
+            low[3] >= '0' && low[3] <= '9') return false;
+    }
+    return true;
+}
+
 static int cmd_init(int argc, char** argv) {
     if (argc < 1 || argv[0][0] == '-') {
         fprintf(stderr, "Usage: ae init <name>\n");
@@ -12960,6 +13078,13 @@ static int cmd_init(int argc, char** argv) {
     }
 
     const char* name = argv[0];
+    if (!init_name_ok(name)) {
+        fprintf(stderr,
+                "Error: '%s' is not a project name. Use letters, digits, '-' and '_',\n"
+                "starting with a letter (and not a device name Windows reserves, such as\n"
+                "con or nul).\n", name);
+        return 1;
+    }
 
     if (dir_exists(name)) {
         fprintf(stderr, "Error: Directory '%s' already exists.\n", name);
@@ -12984,7 +13109,9 @@ static int cmd_init(int argc, char** argv) {
     fprintf(f, "name = \"%s\"\n", name);
     fprintf(f, "version = \"0.1.0\"\n");
     fprintf(f, "description = \"A new Aether project\"\n");
-    fprintf(f, "license = \"MIT\"\n");
+    /* A comment, not a value: the license is the author's to choose, and
+     * a scaffold that wrote one claimed it for every project made. */
+    fprintf(f, "# license = \"MIT\"  # The license you publish under, as an SPDX identifier\n");
     /* #1901: a scaffolded project is an application, so it exports nothing by
      * default. The commented key is the only place a would-be PUBLISHER finds
      * out the declaration exists -- without it, a package installs fine and
@@ -13035,7 +13162,7 @@ static int cmd_init(int argc, char** argv) {
     snprintf(path, sizeof(path), "%s/.gitignore", name);
     f = fopen(path, "wb");
     if (f) {
-        fprintf(f, "target/\nbuild/\n*.o\naether.lock\n");
+        fprintf(f, "target/\nbuild/\n*.o\n");
         fclose(f);
     }
 
@@ -13365,7 +13492,8 @@ static int cmd_test(int argc, char** argv) {
                 printf("TAP version 13\n1..0\n");
             }
         } else {
-            printf("No test files found.\n");
+            printf("No test files found. A test is a file named test_*.ae or *_test.ae\n"
+                   "(see docs/testing.md).\n");
         }
         return 0;
     }

@@ -38,6 +38,25 @@ OWN stopped
 FG-DONE"
 [ "$OUT" = "$EXPECT" ] || { echo "$OUT"; fail "the program's monitor did not replace the banner, or its events came out of order"; }
 
+# A server with TLS: the banner names https (it said http:// for every
+# server). The certificate is made with the openssl CLI; the server is the
+# pure-Aether one, so this runs whether or not the build has OpenSSL.
+if command -v openssl >/dev/null 2>&1; then
+    . "$ROOT/tests/lib/test_openssl_conf.sh"
+    test_openssl_conf "$BUILD_DIR"
+    openssl ecparam -name prime256v1 -genkey -out "$BUILD_DIR/k.key" >/dev/null 2>&1 &&
+    MSYS2_ARG_CONV_EXCL='/CN=' openssl req -x509 -new -key "$BUILD_DIR/k.key" \
+        -out "$BUILD_DIR/k.pem" -days 2 -subj "/CN=localhost" >/dev/null 2>&1 \
+        || fail "openssl could not make a certificate"
+    CERT_PATH="$BUILD_DIR/k.pem"; KEY_PATH="$BUILD_DIR/k.key"; export CERT_PATH KEY_PATH
+    OUT="$(run - tls_banner.ae)" || { echo "$OUT"; fail "a foreground TLS server failed"; }
+    echo "$OUT" | grep -q "^Server running at https://127.0.0.1:[0-9]" \
+        || { echo "$OUT"; fail "a TLS server's banner does not say https"; }
+    echo "$OUT" | grep -q "^TLS-DONE$" || { echo "$OUT"; fail "the TLS server did not stop"; }
+else
+    echo "  [SKIP] http_server_monitor: no openssl CLI to make a certificate for the TLS banner"
+fi
+
 # Actor dispatch mode starts on a path of its own (POSIX-only); the monitor's
 # events fire there too.
 case "$(uname -s 2>/dev/null)" in

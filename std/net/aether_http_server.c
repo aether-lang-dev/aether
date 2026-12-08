@@ -169,6 +169,7 @@ const char* http_server_error(HttpServer* s) { (void)s; return "networking not b
 void http_server_monitor_listening_raw(HttpServer* s, HttpMonitorClosure f) { (void)s; (void)f; }
 void http_server_monitor_stopped_raw(HttpServer* s, HttpMonitorClosure f) { (void)s; (void)f; }
 void http_server_monitor_null_raw(HttpServer* s) { (void)s; }
+int http_server_monitor_tls(void) { return 0; }
 int  http_server_has_monitor(HttpServer* s) { (void)s; return 1; }
 void http_server_set_host(HttpServer* s, const char* h) { (void)s; (void)h; }
 int http_server_start_raw(HttpServer* s) { (void)s; return -1; }
@@ -2324,12 +2325,30 @@ void http_server_monitor_null_raw(HttpServer* server) {
     server->monitor_set = 1;
 }
 
+/* The server whose monitor event is running on this thread, for
+ * http_server_monitor_tls. An event runs on the thread that runs its server
+ * and returns before that thread does anything else, so an event fired from
+ * inside another (a server started from a monitor) restores the outer one. */
+#if defined(AETHER_NO_THREADING)
+static HttpServer* monitor_firing;
+#else
+static _Thread_local HttpServer* monitor_firing;
+#endif
+
+int http_server_monitor_tls(void) {
+    return monitor_firing && monitor_firing->tls_enabled ? 1 : 0;
+}
+
 int http_server_has_monitor(HttpServer* server) {
     return server ? server->monitor_set : 0;
 }
 
 static void monitor_call_host_port(HttpMonitorClosure c, HttpServer* server) {
-    if (c.fn) ((void (*)(void*, const char*, int))c.fn)(c.env, server->run_host, server->port);
+    if (!c.fn) return;
+    HttpServer* outer = monitor_firing;
+    monitor_firing = server;
+    ((void (*)(void*, const char*, int))c.fn)(c.env, server->run_host, server->port);
+    monitor_firing = outer;
 }
 
 /* The server is accepting connections.

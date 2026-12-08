@@ -7,78 +7,51 @@ the end says how they fit together.
 
 ## Installation
 
-### Quick Install (recommended)
+### Linux, macOS and FreeBSD
 
 ```bash
-git clone https://github.com/aether-lang-dev/aether.git
-cd aether
-./install.sh
+curl -sSL https://raw.githubusercontent.com/aether-lang-dev/aether/main/get.sh | sh
 ```
 
-This builds the compiler, CLI tool, and standard library, then installs everything to `~/.aether`. After restarting your terminal (or running `source ~/.bashrc`, `~/.zshrc`, or `~/.bash_profile`), the `ae` command is available globally.
+[get.sh](../get.sh) installs the latest release into `~/.local` without
+sudo. It checks the archive against the release's SHA256SUMS before
+unpacking it, and against its cosign signature too when cosign is installed
+([release signing](release-signing.md)), and tells you when `~/.local/bin`
+is not on your `PATH` or another `ae` comes first on it. Where no prebuilt
+binary exists for the platform it builds from source, which needs a C
+compiler and GNU make.
 
-To also build the native contrib modules (sqlite, avcodec, …)
-whose dev libraries your machine has:
+To read the script before it runs, or to change what it installs, download
+it first:
 
 ```bash
-./install.sh --contrib-too
+curl -fsSLO https://raw.githubusercontent.com/aether-lang-dev/aether/main/get.sh
+sh get.sh                             # the latest release
+sh get.sh v0.974.0                    # a given one, by its tag on the releases page
+AETHER_FROM_SOURCE=1 sh get.sh        # build from source even where a prebuilt exists
+sudo PREFIX=/usr/local sh get.sh      # system-wide; it writes nothing outside PREFIX
 ```
 
-To install to a custom location:
+### Windows
 
-```bash
-./install.sh /usr/local    # System-wide install (needs sudo)
+In PowerShell (the Windows PowerShell 5.1 every Windows has, or PowerShell 7):
+
+```powershell
+$ProgressPreference = 'SilentlyContinue'
+$rel = Invoke-RestMethod https://api.github.com/repos/aether-lang-dev/aether/releases/latest
+$zip = ($rel.assets | Where-Object name -like '*-windows-x86_64.zip').name
+$url = "https://github.com/aether-lang-dev/aether/releases/download/$($rel.tag_name)"
+Invoke-WebRequest -UseBasicParsing "$url/$zip" -OutFile $zip
+Invoke-WebRequest -UseBasicParsing "$url/SHA256SUMS" -OutFile SHA256SUMS
+$want = ((Get-Content SHA256SUMS) -match " \*?$([regex]::Escape($zip))$" -split '\s+')[0]
+if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $want) { throw "checksum mismatch for $zip" }
+Expand-Archive $zip -DestinationPath "$env:LOCALAPPDATA\Programs\aether"
+[Environment]::SetEnvironmentVariable('Path', "$env:LOCALAPPDATA\Programs\aether\bin;" + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')
 ```
 
-### Prerequisites
-
-The installer checks for these automatically and provides platform-specific install commands if something is missing. Here's what you need:
-
-**macOS:**
-```bash
-xcode-select --install
-# Or with Homebrew: brew install gcc make
-```
-
-**Linux (Debian/Ubuntu/Pop!_OS/Mint):**
-```bash
-sudo apt-get install build-essential
-```
-
-**Linux (Fedora):**
-```bash
-sudo dnf install gcc make
-```
-
-**Linux (RHEL/CentOS/Rocky/AlmaLinux):**
-```bash
-sudo yum install gcc make
-```
-
-**Linux (Arch/Manjaro):**
-```bash
-sudo pacman -S base-devel
-```
-
-**Linux (openSUSE):**
-```bash
-sudo zypper install gcc make
-```
-
-**Linux (Alpine):**
-```bash
-apk add build-base
-```
-
-**Windows:**
-
-The easiest way is to download the pre-built release binary, no MSYS2, no manual toolchain required:
-
-1. Download `aether-*-windows-x86_64.zip` from [GitHub Releases](https://github.com/aether-lang-dev/aether/releases)
-2. Extract to any folder, e.g. `C:\aether`
-3. Add `C:\aether\bin` to your PATH (System Settings → Environment Variables → Path)
-4. **Restart your terminal** (so PATH takes effect)
-5. Open any terminal (PowerShell or CMD):
+That downloads the latest release and its SHA256SUMS, refuses an archive
+whose hash does not match, unpacks it and puts its `bin` on your user
+`PATH`. Open a new terminal, then:
 
 ```powershell
 ae version
@@ -87,26 +60,96 @@ cd hello
 ae run
 ```
 
-**GCC is downloaded automatically on the first `ae run`** (~80 MB, one-time). No MSYS2, no separate installer needed.
+The first build needs a C compiler. `ae` uses the one `$AE_CC` or `$CC`
+names, else a `gcc` on `PATH`, else one it downloaded before to
+`%USERPROFILE%\.aether\tools`; failing all three it downloads the pinned
+[WinLibs](https://winlibs.com/) GCC 14.2 (about 250 MB, once) and checks it
+against a SHA-256 built into `ae` before unpacking it. No MSYS2 is needed to
+run Aether; building Aether itself from source on Windows is
+[below](#building-from-source-on-windows).
 
-> **Windows Defender tip:** The first build may trigger a scan. Adding `C:\aether` to Windows Security exclusions speeds things up.
+The release's prebuilt runtime is built for MSYS2's MINGW64 GCC (the msvcrt
+C runtime), and the GCC `ae` downloads targets UCRT. With that GCC, or any
+other UCRT one, `ae` compiles the runtime from source instead: up to a
+minute on the first build, cached afterwards. That runtime has no OpenSSL or
+zlib ([#4013](https://github.com/aether-lang-dev/aether/issues/4013)). TLS
+then runs on Aether's own TLS 1.3 client and server, which a program links
+by importing `std.cryptography.tls13_client` or
+`std.cryptography.tls13_server` (without the import, the request or
+`http.server_set_tls` returns an error naming it), and std.zlib returns
+"zlib unavailable". For OpenSSL and zlib, install [MSYS2](https://www.msys2.org/), run
+`pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-openssl mingw-w64-x86_64-zlib mingw-w64-x86_64-ca-certificates`
+in its "MSYS2 MINGW64" shell, and put `C:\msys64\mingw64\bin` on `PATH`
+ahead of other compilers. `ae build -v` says which runtime it links.
 
-> **Building from source / contributors:** Install [MSYS2](https://www.msys2.org/), open "MSYS2 MinGW 64-bit", then `pacman -S mingw-w64-x86_64-gcc make git` and `make ae`.
+### A release archive by hand
 
-### Development Build (without installing)
+Every [release](https://github.com/aether-lang-dev/aether/releases/latest)
+has an archive per platform, `aether-<version>-<platform>.tar.gz` with
+`<platform>` one of `linux-x86_64`, `macos-arm64`, `macos-x86_64`,
+`freebsd-x86_64` and `android-aarch64` (a `.zip` for `windows-x86_64`), and
+a `SHA256SUMS` beside them. Check the archive before unpacking it:
 
-If you prefer to build without installing to your system:
+```bash
+VER=$(curl -fsSI https://github.com/aether-lang-dev/aether/releases/latest | sed -n 's#^[Ll]ocation: .*/tag/v\([^[:space:]]*\).*#\1#p')
+PLATFORM=linux-x86_64        # or macos-arm64, macos-x86_64, freebsd-x86_64, android-aarch64
+curl -fsSLO "https://github.com/aether-lang-dev/aether/releases/download/v$VER/aether-$VER-$PLATFORM.tar.gz"
+curl -fsSLO "https://github.com/aether-lang-dev/aether/releases/download/v$VER/SHA256SUMS"
+grep " aether-$VER-$PLATFORM.tar.gz\$" SHA256SUMS | sha256sum -c - \
+  && mkdir -p ~/.local/aether && tar xzf "aether-$VER-$PLATFORM.tar.gz" -C ~/.local/aether
+export PATH="$HOME/.local/aether/bin:$PATH"   # and in ~/.bashrc or ~/.zshrc to keep it
+```
+
+The first line reads the latest version; set `VER` yourself to pin one. On
+macOS use `shasum -a 256 -c -` in place of `sha256sum -c -`. The
+archive is unpacked only when its hash matches.
+
+### From a clone, with `install.sh`
+
+```bash
+git clone https://github.com/aether-lang-dev/aether.git
+cd aether
+./install.sh
+```
+
+This builds the compiler, the `ae` tool and the standard library and
+installs them to `~/.aether`, together with the VS Code extension and
+[version management](#version-management). Open a new terminal (or `source`
+your `~/.bashrc`, `~/.zshrc` or `~/.bash_profile`) and `ae` is on your
+`PATH`. `./install.sh /usr/local` installs system-wide (needs sudo), and
+`./install.sh --contrib-too` also builds the native contrib modules (sqlite,
+avcodec, ...) whose development libraries the machine has.
+
+It needs a C compiler and GNU make, and says what to install when one is
+missing:
+
+| Platform | Command |
+|---|---|
+| macOS | `xcode-select --install` |
+| Debian, Ubuntu, Mint | `sudo apt-get install build-essential` |
+| Fedora | `sudo dnf install gcc make` |
+| RHEL, Rocky, AlmaLinux | `sudo yum install gcc make` |
+| Arch, Manjaro | `sudo pacman -S base-devel` |
+| openSUSE | `sudo zypper install gcc make` |
+| Alpine | `apk add build-base` |
+
+On NetBSD and OpenBSD, [Building on NetBSD / OpenBSD](bootstrap-from-source.md#building-on-netbsd--openbsd)
+has the packages and `gmake CC=cc`.
+
+### Building without installing
 
 ```bash
 make ae
 ./build/ae version
 ```
 
-This builds the `ae` CLI tool in the `build/` directory. You'll need to use `./build/ae` instead of just `ae`.
+This builds `ae` and the compiler in `build/`; use `./build/ae` in place of
+`ae`. [CONTRIBUTING](../CONTRIBUTING.md#your-first-contribution) goes on
+from here.
 
 ### Building from source on Windows
 
-The Aether build is GNU-make based. Use one of the two paths below, `nmake` from a Visual Studio Developer Prompt **will not work** (the Makefile uses GNU-only syntax that NMAKE can't parse).
+The Aether build is GNU-make based, and the supported way to run it on Windows is MSYS2, below; `nmake` from a Visual Studio Developer Prompt **will not work** (the Makefile uses GNU-only syntax that NMAKE can't parse).
 
 **Just running Aether? Skip this section** and use the [release binary](https://github.com/aether-lang-dev/aether/releases), no MSYS2 setup required.
 
@@ -205,9 +248,11 @@ ae run
 ae test
 ```
 
-`ae init` writes `aether.toml`, `src/main.ae` and `tests/`. `ae run` and
-`ae build` in the directory build the program `aether.toml` names, and
-`ae test` runs the tests under `tests/` ([Testing](testing.md)). The
+`ae init` writes `aether.toml`, `src/main.ae`, `tests/`, a `README.md` and a
+`.gitignore`; the name is letters, digits, `-` and `_`, starting with a
+letter. `ae run` and `ae build` in the directory build the program
+`aether.toml` names, and `ae test` runs the tests under `tests/`, files
+named `test_*.ae` or `*_test.ae` ([Testing](testing.md)). The
 configuration `ae init` writes:
 
 ```toml
@@ -215,7 +260,7 @@ configuration `ae init` writes:
 name = "myproject"
 version = "0.1.0"
 description = "A new Aether project"
-license = "MIT"
+# license = "MIT"  # The license you publish under, as an SPDX identifier
 # modules = "mylib, mylib/internal"  # Importable modules, if this is a library
 # modules = "."  # Export the package ROOT (for a core/*.ae package whose modules import each other as import core.*)
 
@@ -464,18 +509,16 @@ builds a few programs (hello-world, a stateful actor, an actor pipeline, ping-po
 ### Build Failures
 
 **"Aether compiler not found" (Windows)**
-- Make sure you **restarted your terminal** after adding `C:\aether\bin` to PATH
-- Verify: `where ae` should show `C:\aether\bin\ae.exe`
-- Verify: `where aetherc` should show `C:\aether\bin\aetherc.exe`
-- If both exist but it still fails, set `AETHER_HOME`: `set AETHER_HOME=C:\aether`
+- Open a new terminal after changing `PATH`: a terminal keeps the `PATH` it started with.
+- In PowerShell, `Get-Command ae, aetherc` should list both from the same `bin` folder (in cmd, `where ae aetherc`; in PowerShell `where` is `Where-Object`, not that program).
+- `ae version` names the `aetherc` it will run; a different folder from `ae`'s means another install comes first.
 
 **"gcc: command not found" (Windows)**
-- This should not happen with the pre-built binary, `ae` auto-downloads GCC (~80 MB) on first run
-- If you built from source via MSYS2, open the "MSYS2 MinGW 64-bit" shell, not plain PowerShell
-- Verify: `gcc --version` should show MinGW-w64 GCC
+- A release `ae` finds or downloads its C compiler itself (see [Windows](#windows) above), so this comes from a source build.
+- Building from source, work in the "MSYS2 MinGW 64-bit" shell, not plain PowerShell; `gcc --version` there should show MinGW-w64 GCC.
 
 **"pthread.h: No such file or directory"**
-- Linux: the C library's development headers are missing: `build-essential` brings them on Debian and Ubuntu (`libc6-dev`), and the other distributions' packages listed under Prerequisites do too
+- Linux: the C library's development headers are missing: `build-essential` brings them on Debian and Ubuntu (`libc6-dev`), and the other distributions' packages in the table under [From a clone](#from-a-clone-with-installsh) do too
 - Windows: The Aether runtime uses Win32 threads natively, no pthread library needed
 
 **A function from the standard library is undefined**
@@ -506,7 +549,7 @@ builds a few programs (hello-world, a stateful actor, an actor pipeline, ping-po
 
 **Windows:**
 - Pre-built binaries work in any terminal (PowerShell, CMD, Windows Terminal)
-- GCC is auto-downloaded on first `ae run` no MSYS2 or manual setup required
+- With no GCC on `PATH`, `ae` downloads one on the first build; see [Windows](#windows) for what that runtime leaves out
 - The runtime uses Win32 threads natively, no pthreads library required
 - Each scheduler thread gets an ideal processor (`SetThreadIdealProcessor`), a hint: Windows keeps it there and moves it when another program is using that CPU
 - **Building from source:** Use MSYS2 MinGW 64-bit shell with `make ae`

@@ -471,7 +471,7 @@ scaffolds:
 name = "mypackage"
 version = "0.1.0"
 description = "A new Aether project"
-license = "MIT"
+# license = "MIT"  # The license you publish under, as an SPDX identifier
 
 [[bin]]
 name = "mypackage"

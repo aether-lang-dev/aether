@@ -2,10 +2,13 @@
 //
 // `http.server_set_h2` turns HTTP/2 on beside HTTP/1.1 on the same port: a
 // client that starts with the h2 preface, or upgrades with h2c, gets
-// HTTP/2. `http.server_set_tls` takes a certificate and a key; with TLS,
-// ALPN offers h2 first and falls back to http/1.1. Both report "" or why
-// they are unavailable (a build without libnghttp2 or OpenSSL), and the
-// server goes on with what it has. The handlers do not change.
+// HTTP/2. It reports "" or why HTTP/2 is unavailable (a build without
+// libnghttp2), and the server goes on with HTTP/1.1. `http.server_set_tls`
+// takes a certificate and a key; with TLS, ALPN offers h2 first and falls
+// back to http/1.1. It reports why TLS cannot be used (a file it cannot
+// read; a build without OpenSSL, where `import std.cryptography.tls13_server`
+// adds Aether's own TLS server), and the program stops. The handlers do not
+// change, and the server's banner names the scheme it serves.
 //
 // Run: ae run examples/03-std/06-http2-tls.ae
 // Needs: a free port 8443, libnghttp2 for HTTP/2, and for TLS a
@@ -41,14 +44,12 @@ main() {
 
     cert = os.getenv("CERT_PATH")
     key = os.getenv("KEY_PATH")
-    scheme = "http"
     if cert != "" && key != "" {
         tls = http.server_set_tls(server, cert, key)
         if tls != "" {
             println("TLS unavailable: ${tls}")
             exit(1)
         }
-        scheme = "https"
     }
 
     h2 = http.server_set_h2(server, 0)
@@ -60,7 +61,6 @@ main() {
     http.server_get(server, "/", handle_root, null)
     http.server_post(server, "/echo", handle_echo, null)
 
-    println("listening on ${scheme}://127.0.0.1:${PORT}/")
     err = http.server_start(server)
     if err != "" {
         println("server: ${err}")

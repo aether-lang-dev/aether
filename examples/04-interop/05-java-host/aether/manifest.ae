@@ -7,7 +7,7 @@
 // typed Java class over it (the Panama FFI), and TradingDemo.java calls
 // the functions and handles the events. The README walks through it.
 //
-// Run: sh examples/04-interop/06-java-host/build.sh
+// Run: sh examples/04-interop/05-java-host/build.sh
 // Needs: a JDK 22 or later (javac and java on PATH); CI runs it end to end
 //   in tests/integration/embedded_java_trading_e2e.
 // See: docs/embedded-namespaces-and-host-bindings.md

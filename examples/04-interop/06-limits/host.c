@@ -1,4 +1,4 @@
-/* The C program of examples/04-interop/07-limits: it runs script.ae's
+/* The C program of examples/04-interop/06-limits: it runs script.ae's
  * exports under a deadline, a cancel from another thread and an execution
  * account, as run.sh links them. */
 #include <libaether.h>

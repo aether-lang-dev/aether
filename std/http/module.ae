@@ -58,7 +58,7 @@ exports(
     http_server_drain_connection,
     http_server_shutdown_graceful_raw, server_shutdown_graceful,
     http_server_monitor_listening_raw, http_server_monitor_stopped_raw,
-    http_server_monitor_null_raw, http_server_has_monitor,
+    http_server_monitor_null_raw, http_server_has_monitor, http_server_monitor_tls,
     monitor, listening, stopped, console_monitor, null_monitor,
     http_server_set_health_probes_raw, server_set_health_probes,
     http_server_set_access_log_raw, server_set_access_log,
@@ -585,6 +585,9 @@ extern http_server_monitor_listening_raw(server: ptr, f: @retain fn)
 extern http_server_monitor_stopped_raw(server: ptr, f: @retain fn)
 extern http_server_monitor_null_raw(server: ptr)
 extern http_server_has_monitor(server: ptr) -> int
+// Inside a monitor event: 1 when the server it reports on serves TLS (it has
+// a certificate and key from server_set_tls), else 0.
+extern http_server_monitor_tls() -> int
 extern string_contains(str: string, substring: string) -> int
 
 monitor(server: @into ptr) -> ptr {
@@ -605,10 +608,16 @@ stopped(_ctx: ptr, f: @keep fn) {
     }
 }
 
-// The banner a foreground server has always printed, from the monitor.
+// The banner a foreground server has always printed, from the monitor. The
+// scheme is the server's when it starts listening, so a server_set_tls after
+// console_monitor still makes it https.
 console_monitor(server: ptr) {
     http_server_monitor_listening_raw(server, | host: string, port: int | {
-            println("Server running at http://${url_authority(host, port)}")
+            scheme = "http"
+            if http_server_monitor_tls() == 1 {
+                scheme = "https"
+            }
+            println("Server running at ${scheme}://${url_authority(host, port)}")
             println("Press Ctrl+C to stop\n")
         })
 }

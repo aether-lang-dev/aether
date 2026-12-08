@@ -993,18 +993,15 @@ Aether uses [Semantic Versioning](https://semver.org/). Releases are fully autom
 
 1. **Source of truth**: Git tags (`v*.*.*`). The `VERSION` file is kept in sync for non-git contexts (release tarballs, binary installs).
 
-2. **Automatic release**: Every merge to `main` triggers `.github/workflows/release.yml`, which:
-   - Computes the next version from the highest existing `v*.*.*` tag
-   - Updates the `VERSION` file on `main` and commits `chore: release X.Y.Z`
-   - Tags the commit and pushes both to `main` and the tag
-   - Builds binaries for Linux, macOS (arm64 + x86_64), and Windows
-   - Creates a GitHub Release with all artifacts
+2. **A release pull request**: each push to `main` runs `.github/workflows/release.yml`. When the version in `VERSION` is already tagged, it computes the next one and opens a pull request `chore: release X.Y.Z` that sets `VERSION`; while that pull request is open, each later push to `main` rebuilds it from the new head, so the release carries every change merged before it.
 
-3. **Version bump rules**:
+3. **The release**: merging the release pull request tags its commit `vX.Y.Z`. The tag builds the archives for Linux, macOS (arm64 and x86_64), Windows, FreeBSD and Android; a signing job writes `SHA256SUMS`, signs it with cosign and records build provenance ([release signing](docs/release-signing.md)); and the publish job creates the GitHub release with all of them. Nothing is published unless every build and the signing succeed.
+
+4. **Version bump rules**:
    - Commit message starts with `major` → bumps MAJOR (e.g., 0.17.0 → 1.0.0)
    - Anything else → bumps MINOR (e.g., 0.17.0 → 0.18.0)
 
-4. **Race prevention**: The workflow uses a `concurrency` group, if two PRs merge in quick succession, the second release queues until the first completes.
+5. **Race prevention**: the workflow uses a `concurrency` group, so when two pull requests merge in quick succession the second run queues until the first completes.
 
 ### Where the version appears
 

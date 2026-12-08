@@ -22,7 +22,7 @@ rather than mislead. [The tutorial](tutorial.md) teaches the language; the
 
 What feels the same: one tool for building, running, testing and
 formatting; errors as values checked at each call; a standard library
-with an HTTP server worth using.
+with an HTTP server and client.
 
 ## From Rust
 
@@ -39,20 +39,21 @@ with an HTTP server worth using.
 
 What feels the same: no garbage collector and no pauses; errors and
 absence in the type; one tool. What does not: there is less to prove to
-the compiler, and the guarantees come from counting, CI's ownership grid
-and the sanitizers rather than from the type system alone.
+the compiler. Rust's types prove that memory is used safely; Aether counts
+references as the program runs, by rules the compiler applies for you, and
+Aether's own test suite checks that counting under the sanitizers.
 
 ## From Erlang and Elixir
 
 | In Erlang or Elixir | In Aether |
 |---|---|
 | Processes | Actors: `actor Name { state ...; receive { ... } }`, started with `spawn` |
-| `Pid ! Msg` | `ref ! Msg { field: value }`. Each message type is declared (`message Msg { field: T }`), so a misspelled message or field is a compile error |
+| `Pid ! Msg` | `ref ! Msg { field: value }`. Each message type is declared (`message Msg { field: T }`), so a misspelled message name is a compile error |
 | `receive` on tuples | `receive` arms match on the message type and bind its fields: `Msg(field) -> { ... }` |
 | `gen_server:call` | `ref ? Msg { ... }`, answered by `reply` in the handler |
 | Supervisors | `std.supervise`: `one_for_one` and the other strategies, restart limits, `transient` children |
 | `[H \| T]` | `*StringSeq` matches `[h \| t]` the same way ([sequences](sequences.md)) |
-| The BEAM's preemptive scheduler | Native threads with work stealing. A handler runs to completion, so a long computation belongs in its own actor (or turn on cooperative preemption, [actor concurrency](actor-concurrency.md)) |
+| The BEAM's preemptive scheduler | Native threads with work stealing, and no preemption: a handler runs to completion on its scheduler thread, and the actors that share that thread wait for it. Blocking or long work goes to [`std.worker`](../std/worker/README.md), a thread pool outside the scheduler ([actor concurrency](actor-concurrency.md)) |
 | Immutable data | Locals and actor `state` can change; an actor's state is private to it, so nothing else sees the change |
 | Distribution, hot code loading | Neither: actors live in one process. A service talks to another over HTTP or TCP |
 

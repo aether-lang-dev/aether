@@ -2335,7 +2335,7 @@ Active work listed in [`../contrib/host/TODO.md`](../contrib/host/TODO.md):
 
 ### Worked examples and tests
 
-- `examples/04-interop/06-java-host/` direction 1 (Aether as
+- `examples/04-interop/05-java-host/` direction 1 (Aether as
   guest, Java host).
 - `examples/05-containment/04-spawn-sandboxed.ae`, `examples/05-containment/01-sandbox.ae`,
   direction 2 (Aether as host).
