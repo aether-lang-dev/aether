@@ -48,7 +48,7 @@ Aether's own test suite checks that counting under the sanitizers.
 | In Erlang or Elixir | In Aether |
 |---|---|
 | Processes | Actors: `actor Name { state ...; receive { ... } }`, started with `spawn` |
-| `Pid ! Msg` | `ref ! Msg { field: value }`. Each message type is declared (`message Msg { field: T }`), so a misspelled message name is a compile error |
+| `Pid ! Msg` | `ref ! Msg { field: value }`. Each message type is declared (`message Msg { field: T }`), so a misspelled message name or field is a compile error |
 | `receive` on tuples | `receive` arms match on the message type and bind its fields: `Msg(field) -> { ... }` |
 | `gen_server:call` | `ref ? Msg { ... }`, answered by `reply` in the handler |
 | Supervisors | `std.supervise`: `one_for_one` and the other strategies, restart limits, `transient` children |

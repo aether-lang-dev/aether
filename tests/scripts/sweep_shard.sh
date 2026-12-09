@@ -7,13 +7,13 @@
 # line passes.
 #
 # Why (#2757): the long CI legs (Windows MSYS2 x2, macOS x86_64) spend most
-# of their 23 minutes in the sweep, on 4 cores. Each is split into two jobs
-# that run in parallel. On Windows one runs `make ci` with 7 of 20 shares
-# (AE_SWEEP_SHARD=1,2,...,7/20) and the other `make ci-sweep` (the toolchain
-# build and the sweep alone) with the other 13: the first also runs every
-# stage of `make ci` around the sweep, about 8.6 minutes more on those runners,
-# so it takes the smaller share and the two finish together (#3601; by
-# thirds, before the split by cost, they finished 4 to 9 minutes apart). On
+# of their 23 minutes in the sweep, on 4 cores. Each is split into jobs
+# that run in parallel. On Windows one runs `make ci` with 4 of 20 shares
+# (AE_SWEEP_SHARD=1,2,3,4/20) and two run `make ci-sweep` (the toolchain
+# build and the sweep alone) with 8 each: the first also runs every stage of
+# `make ci` around the sweep, about 13.5 minutes on those runners against a
+# ci-sweep job's 4 minute build, so it takes the smallest share and the three
+# finish together (#3601; ci.yml has the measurements). On
 # macOS x86_64 both run `make ci-sweep`, with 1/2 and 2/2, since the ARM64
 # leg runs the rest of `make ci` on macOS (#2772).
 
