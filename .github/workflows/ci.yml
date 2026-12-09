@@ -1164,21 +1164,29 @@ jobs:
     # Twice the slowest healthy job, so a hang outside every bound costs one
     # cap, not GitHub's 6 hour default (#2772).
     timeout-minutes: 35
-    # Two jobs (#2757): the leg took about 23 min, most of it the test sweep
-    # on 4 cores. [1/2] runs `make ci` with part of the sweep, [2/2] builds
-    # the same toolchain and runs the rest: `make ci`'s stages around the
-    # sweep cost [1/2] about 8.6 min more (#2772, #3601). By thirds, [2/2] ran
-    # 22 to 28 min against 18.5 for [1/2]; the sweep is split by cost now
-    # (tests/sweep_weights_windows.txt, #3601), [1/2] taking 7 of 20 shares.
+    # Three jobs (#2757): the test sweep is most of the leg, on 4 cores.
+    # [1/3] runs `make ci` with part of the sweep; [2/3] and [3/3] build the
+    # same toolchain and run the rest (`make ci-sweep`). The sweep is split by
+    # cost (tests/sweep_weights_windows.txt, #3601). Measured on run
+    # 47942116421 (2026-12-07): the sweep cost about 4.7 min of a job per
+    # 1000 s of test time, [1/3]'s other stages (the C unit tests, the doc and
+    # suite checks, the install and archive smoke tests) about 13.5 min, and a
+    # ci-sweep job's build about 4 min. With two jobs, [2/2] took 29.9 min
+    # against the Run step's 30 min cap and was killed on every run from
+    # 2026-12-08, while [1/2] took 16 to 26. Three jobs taking 4, 8 and 8 of
+    # 20 shares come to about 21, 19 and 19 min.
     strategy:
       fail-fast: false
       matrix:
         include:
-          - part: "1/2"
-            shard: "1,2,3,4,5,6,7/20"
+          - part: "1/3"
+            shard: "1,2,3,4/20"
             target: ci
-          - part: "2/2"
-            shard: "8,9,10,11,12,13,14,15,16,17,18,19,20/20"
+          - part: "2/3"
+            shard: "5,6,7,8,9,10,11,12/20"
+            target: ci-sweep
+          - part: "3/3"
+            shard: "13,14,15,16,17,18,19,20/20"
             target: ci-sweep
 
     defaults:
@@ -1240,18 +1248,12 @@ jobs:
         Write-Host "Windows Defender exclusions applied (best-effort)."
 
     - name: Run CI suite
-      # 70-min backstop — a true safety net, not a tuning knob. It must sit
-      # well ABOVE the natural runtime so it only fires on a real hang, never
-      # on a slow-but-progressing run, and the natural runtime keeps growing
-      # with the suite: the cap was 30 when the step took ~32 min and killed a
-      # healthy run, then 45 when the comment here recorded ~32-36 min. The
-      # step now takes 42 min on main, so 45 left three minutes of headroom on
-      # a shared runner and started killing healthy runs again (a PR adding one
-      # .ae test tipped it over, 39 seconds into the last of ten phases).
-      #
-      # A cap set just above the current measurement is a cap that expires. 70
-      # is chosen to still catch a hang, which runs unbounded, while surviving
-      # both a slow runner and the suite's ordinary growth.
+      # A backstop for a hang, not a tuning knob: it must sit well above the
+      # step's natural time, which grows with the suite. A cap just above the
+      # current measurement is a cap that expires: [2/2] of the two-job split
+      # reached 30 min and was killed on healthy runs. When a part nears the
+      # cap, split the sweep further (the matrix above) and regenerate the
+      # weights (tests/scripts/sweep_weights.sh) rather than raising it.
       #
       # NPROC is left at the runner default (nproc=4): oversubscribing to 8
       # made it WORSE, because 8 of the heavy static links (openssl/nghttp2/
