@@ -14,6 +14,39 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.977.0]
+
+### Added
+
+- **std.math has the error and gamma functions.** `math.erf`, `math.erfc`,
+  `math.tgamma` and `math.lgamma` (C99 7.12.8), libm's, with their poles,
+  overflow and infinities stated and tested to 1e-15 relative against
+  values computed to 800 digits. `erfc` keeps the far tail (`erfc(10)` is
+  2.09e-45). `tgamma` is +inf from 172 up on every platform: MinGW-w64's
+  libm returns NaN there. `lgamma` uses `lgamma_r` where the platform has
+  it, so it does not race on `signgam`. (#3984)
+
+### Fixed
+
+- **std.json's `set` and `push` declare that they take `value`.** They
+  always took it (kept by the container, or freed when the call is
+  refused), but their signatures said `value: ptr`, so a read of the value
+  after the call compiled and read freed memory. `set`, `push`,
+  `object_set`, `array_add` and the raw externs now declare
+  `value: @frees ptr`, and such a read is E0903. The C calls
+  `json_object_set_raw` and `json_array_add_raw` now free a refused value
+  themselves, so the value is taken on every path in one place. To read a
+  node once it is in place, fetch it back with `object_get` or
+  `array_get`. (#3981)
+
+- **std.worker keeps a detached thread's node referenced at exit.** The exit
+  handler detaches each `run_detached` thread still inside its job, then
+  cleared its list, so a thread that went on to finish left its node and
+  job referenced by nothing, and macOS `leaks` (and LeakSanitizer) reported
+  them as a root leak from `own_spawn`. The nodes now move to a second
+  list, as do the parent's nodes in a forked child, so they stay
+  referenced; `aether_worker_detached_threads()` reports how many. (#3989)
+
 ## [0.976.0]
 
 ### Added
