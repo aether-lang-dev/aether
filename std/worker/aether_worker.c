@@ -242,6 +242,14 @@ typedef struct OwnThread {
 static OwnThread* g_own = NULL;
 static int        g_own_atexit = 0;
 
+/* Threads detached at exit, or listed in a parent before a fork, keep their
+ * nodes here (#3989). A detached thread may still finish its job and write
+ * `done` into its node, so the node and the job it holds cannot be freed;
+ * kept on this list they stay referenced, where clearing them from g_own
+ * left them to a leak checker as a root leak from own_spawn's calloc. Under
+ * g_lock. */
+static OwnThread* g_own_detached = NULL;
+
 static void* worker_entry(void* arg) {
     OwnThread* t = (OwnThread*)arg;
     run_job(t->job);
@@ -278,14 +286,24 @@ static void own_reap(void) {
     }
 }
 
+/* Move every node still on g_own to g_own_detached. Under g_lock. */
+static void own_keep_listed(void) {
+    while (g_own) {
+        OwnThread* t = g_own;
+        g_own = t->next;
+        t->next = g_own_detached;
+        g_own_detached = t;
+    }
+}
+
 /* At exit: join what has finished, and detach what is still inside its
- * job, which ends with the process. Its OwnThread stays allocated: the
- * thread still writes `done` into it. */
+ * job, which ends with the process. Its OwnThread stays allocated, and
+ * held on g_own_detached: the thread still writes `done` into it. */
 static void own_reap_at_exit(void) {
     own_reap();
     pthread_mutex_lock(&g_lock);
     for (OwnThread* t = g_own; t; t = t->next) pthread_detach(t->th);
-    g_own = NULL;
+    own_keep_listed();
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -314,10 +332,21 @@ static void own_fork_prepare(void) {
 }
 static void own_fork_parent(void) { pthread_mutex_unlock(&g_lock); }
 static void own_fork_child(void) {
-    g_own = NULL;   /* the parent's threads, not here; their nodes stay the parent's */
+    /* The parent's threads, not here to join or detach; their nodes are
+     * this child's copies, held rather than freed (free is not for a
+     * forked child of a threaded process before it execs). */
+    own_keep_listed();
     pthread_mutex_unlock(&g_lock);
 }
 #endif
+
+int aether_worker_detached_threads(void) {
+    int n = 0;
+    pthread_mutex_lock(&g_lock);
+    for (OwnThread* t = g_own_detached; t; t = t->next) n++;
+    pthread_mutex_unlock(&g_lock);
+    return n;
+}
 
 /* Start `job` on a thread of its own. 0 on success, else the job is still
  * the caller's. */

@@ -357,7 +357,7 @@
       <h3 class="function-name">set <span class="kind">fn</span></h3>
       <pre class="usage"><code>set(obj, key, value) <span class="arrow">-&gt;</span> string</code></pre>
       <p class="signature"><span class="sig-params">obj: ptr, key: string, value: ptr</span></p>
-      <p class="doc">Set a key on an object / append to an array. Aliases for `object_set` / `array_add` (same ownership + error contract): &quot;&quot; on success, an error string if the target is the wrong kind (and the orphaned value is reclaimed so it can't leak).</p>
+      <p class="doc">Set a key on an object / append to an array. Aliases for `object_set` / `array_add`, with the same contract: &quot;&quot; on success, an error string if the target is the wrong kind, and `value` taken either way (a read of it after the call is a compile error, E0903).</p>
     </div>
     <div class="function" id="push" data-name="push">
       <h3 class="function-name">push <span class="kind">fn</span></h3>

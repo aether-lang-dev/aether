@@ -28,9 +28,19 @@ locale-appropriate decimal separator) is `std.number`'s job.
 
 `sqrt`, `pow`, `exp`, `log`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`,
 `atan`, `atan2`, `floor`, `ceil`, `round`, `lrint`, `deg_to_rad`, `rad_to_deg`;
+`erf`, `erfc`, `tgamma`, `lgamma` (C99 7.12.8: see below);
 `abs_int`, `abs_float`, `min_int`, `max_int`, `min_float`, `max_float`,
 `clamp_int`, `clamp_float`; `random_seed`, `random_int`, `random_float`; and
 the constants `pi`, `tau`, `e`.
+
+The error and gamma functions are libm's, with what each does at its edges
+stated in `module.ae`. `erfc(x)` is computed directly, so a normal tail keeps
+its digits: `0.5 * math.erfc(z / math.sqrt(2.0))` is P(Z > z) even where it
+is 1e-45. `tgamma` has poles at 0 and NaN at the negative integers, and is
++inf from 171.62 up on every platform (MinGW-w64's libm alone returns NaN
+there, from about 1000). `lgamma` is log |Gamma(x)| without the sign, and
+does not touch the C library's shared sign word where the platform has the
+reentrant lgamma_r, so several threads may call it at once.
 
 Single precision, for `f32` code (#2151): `sqrt_f32`, `abs_f32`, `min_f32`,
 `max_f32`, `clamp_f32`, `sin_f32`, `cos_f32`, `tan_f32`, `atan2_f32`,

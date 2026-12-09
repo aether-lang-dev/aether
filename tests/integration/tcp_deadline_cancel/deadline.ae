@@ -263,9 +263,10 @@ main() {
         _wn, we6 = tcp.write(s6, "late")
         check(&t, "a write after the deadline ends at once", we6 == tcp.DEADLINE_EXCEEDED && now() - a < 200, "[${we6}] in ${now() - a} ms")
         // Bound again: the socket is whole, and the new deadline is the one.
-        tcp.set_deadline(s6, now() + 300, null)
-        check(&t, "set_deadline clears the stop", tcp.stopped(s6) == "", "[${tcp.stopped(s6)}]")
+        // Timed from the instant the deadline is set from (#4025).
         a = now()
+        tcp.set_deadline(s6, a + 300, null)
+        check(&t, "set_deadline clears the stop", tcp.stopped(s6) == "", "[${tcp.stopped(s6)}]")
         rb6 = make([]byte, 16)
         _n7, r7 = tcp.read_into(s6, rb6)
         stopped_in_time(&t, "read_into under a new deadline", r7, tcp.DEADLINE_EXCEEDED, now() - a, 300)

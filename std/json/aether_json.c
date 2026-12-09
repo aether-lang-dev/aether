@@ -2014,7 +2014,7 @@ static JsonValue* take_child(Arena* into, JsonValue* value) {
     return copy;
 }
 
-int json_array_add_raw(JsonValue* arr, JsonValue* value) {
+static int array_add_take(JsonValue* arr, JsonValue* value) {
     if (!arr || arr->type != JSON_ARRAY || !value) return 0;
     if (!ensure_container_arena(arr)) return 0;
 
@@ -2027,7 +2027,7 @@ int json_array_add_raw(JsonValue* arr, JsonValue* value) {
     return 1;
 }
 
-int json_object_set_raw(JsonValue* obj, const char* key, JsonValue* value) {
+static int object_set_take(JsonValue* obj, const char* key, JsonValue* value) {
     if (!obj || obj->type != JSON_OBJECT || !key || !value) return 0;
     if (!ensure_container_arena(obj)) return 0;
 
@@ -2060,6 +2060,23 @@ int json_object_set_raw(JsonValue* obj, const char* key, JsonValue* value) {
     blk->values[idx] = kept;
     obj_index_added(obj, obj->arena);
     return 1;
+}
+
+/* set and push take `value` on every path (#3981): kept by the container,
+ * or, when the call is refused (the wrong kind of container, a null key, a
+ * document set into its own descendant, no memory), freed here, so the
+ * caller never holds it after the call. A borrowed node of another document
+ * is copied when kept, and json_free leaves it to its document when not. */
+int json_array_add_raw(JsonValue* arr, JsonValue* value) {
+    if (array_add_take(arr, value)) return 1;
+    json_free(value);
+    return 0;
+}
+
+int json_object_set_raw(JsonValue* obj, const char* key, JsonValue* value) {
+    if (object_set_take(obj, key, value)) return 1;
+    json_free(value);
+    return 0;
 }
 
 // ---------------------------------------------------------------------------

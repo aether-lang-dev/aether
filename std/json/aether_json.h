@@ -71,9 +71,10 @@ long long json_get_long(JsonValue* value);
 const char* json_get_string_raw(JsonValue* value);
 
 JsonValue* json_object_get_raw(JsonValue* obj, const char* key);
-// Returns 1 on success, 0 if `obj` is not a JSON_OBJECT, null key/
-// value, or allocation failure. Ownership of `value` transfers to
-// the container — do NOT json_free it separately.
+// Returns 1 on success, 0 if `obj` is not a JSON_OBJECT, a null key or
+// value, `value` is a document `obj` lies inside, or allocation failure.
+// `value` is taken on every path: kept by the object, or freed when the
+// call is refused. Do not use or json_free it after the call.
 int json_object_set_raw(JsonValue* obj, const char* key, JsonValue* value);
 int json_object_has(JsonValue* obj, const char* key);
 
@@ -118,8 +119,10 @@ int json_get_string_length(JsonValue* v);
 JsonValue* json_object_value_at(JsonValue* obj, int i);
 
 JsonValue* json_array_get_raw(JsonValue* arr, int index);
-// Returns 1 on success, 0 if `arr` is not a JSON_ARRAY, null value,
-// or allocation failure. Ownership of `value` transfers to the array.
+// Returns 1 on success, 0 if `arr` is not a JSON_ARRAY, a null value,
+// `value` is a document `arr` lies inside, or allocation failure.
+// `value` is taken on every path: kept by the array, or freed when the
+// call is refused. Do not use or json_free it after the call.
 int json_array_add_raw(JsonValue* arr, JsonValue* value);
 int json_array_size(JsonValue* arr);
 

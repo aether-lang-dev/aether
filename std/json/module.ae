@@ -90,7 +90,7 @@ extern json_get_string_length(value: ptr) -> int
 
 // ---- object operations (raw externs) ----
 extern json_object_get_raw(obj: ptr, key: @aether string) -> ptr
-extern json_object_set_raw(obj: ptr, key: @aether string, value: ptr) -> int
+extern json_object_set_raw(obj: ptr, key: @aether string, value: @frees ptr) -> int
 extern json_object_has(obj: ptr, key: @aether string) -> int
 extern json_object_size_raw(obj: ptr) -> int
 extern json_object_key_at(obj: ptr, i: int) -> string
@@ -100,7 +100,7 @@ extern json_object_value_at(obj: ptr, i: int) -> ptr
 
 // ---- array operations (raw externs) ----
 extern json_array_get_raw(arr: ptr, index: int) -> ptr
-extern json_array_add_raw(arr: ptr, value: ptr) -> int
+extern json_array_add_raw(arr: ptr, value: @frees ptr) -> int
 extern json_array_size(arr: ptr) -> int
 
 // ---- value creation (infallible — OOM treated as crash) ----
@@ -202,16 +202,11 @@ object_get(obj: ptr, key: string) -> {
 }
 
 // Insert or update a key-value pair on a JSON object. Returns "" on
-// success, error if `obj` is not a JSON_OBJECT. The object takes
-// ownership of `value` — don't json.free it separately.
-object_set(obj: ptr, key: string, value: ptr) -> {
-    ok = json_object_set_raw(obj, key, value)
-    if ok == 0 {
-        // `obj` was not a JSON_OBJECT, so the raw call did NOT take
-        // ownership of `value`. Reclaim it here — the caller built it
-        // inline (json.str, json.obj, ...) and has no other reference, so it would
-        // otherwise leak. On success the object owns it (don't free).
-        json_free(value)
+// success, an error if `obj` is not a JSON_OBJECT or cannot hold
+// `value`. `value` is taken either way: the object keeps it, or it is
+// freed with the refusal. Do not read or json.free it after the call.
+object_set(obj: ptr, key: string, value: @frees ptr) -> {
+    if json_object_set_raw(obj, key, value) == 0 {
         return "not an object"
     }
     return ""
@@ -268,15 +263,12 @@ array_get(arr: ptr, index: int) -> {
     return json_array_get_raw(arr, index), ""
 }
 
-// Append a value to a JSON array. Returns "" on success, error if `arr`
-// is not a JSON_ARRAY. The array takes ownership of `value`.
-array_add(arr: ptr, value: ptr) -> {
-    ok = json_array_add_raw(arr, value)
-    if ok == 0 {
-        // `arr` was not a JSON_ARRAY: the raw call did not take ownership
-        // of `value`, so reclaim it (caller built it inline, no other
-        // reference). On success the array owns it (don't free).
-        json_free(value)
+// Append a value to a JSON array. Returns "" on success, an error if
+// `arr` is not a JSON_ARRAY or cannot hold `value`. `value` is taken
+// either way: the array keeps it, or it is freed with the refusal. Do
+// not read or json.free it after the call.
+array_add(arr: ptr, value: @frees ptr) -> {
+    if json_array_add_raw(arr, value) == 0 {
         return "not an array"
     }
     return ""
@@ -342,13 +334,13 @@ boolean(value: int) -> ptr { return json_create_bool(value) }
 null_value() -> ptr { return json_create_null() }
 
 // Set a key on an object / append to an array. Aliases for `object_set`
-// / `array_add` (same ownership + error contract): "" on success, an
-// error string if the target is the wrong kind (and the orphaned value
-// is reclaimed so it can't leak).
-set(obj: ptr, key: string, value: ptr) -> string {
+// / `array_add`, with the same contract: "" on success, an error string
+// if the target is the wrong kind, and `value` taken either way (a read
+// of it after the call is a compile error, E0903).
+set(obj: ptr, key: string, value: @frees ptr) -> string {
     return object_set(obj, key, value)
 }
-push(arr: ptr, value: ptr) -> string {
+push(arr: ptr, value: @frees ptr) -> string {
     return array_add(arr, value)
 }
 

@@ -118,6 +118,63 @@ expect_error faults.ae "'v' views the storage of 'b', which may have moved at li
 expect_error faults.ae "'b' is used after it was freed at line 55" "a std.bytes buffer read after bytes.free was not refused"
 expect_count faults.ae E0903 7 "every fault was not reported once"
 
+# A value handed to std.json's set and push is the container's from then on
+# (copied in and freed, adopted, or freed with the refusal), so a read of it
+# after the call is a use after free (#3981).
+cat > "$tmp/json.ae" <<'AE'
+import std.json
+
+read_after_set() -> string {
+    doc = json.obj()
+    v = json.arr()
+    json.set(doc, "a", v)
+    x, _ = json.encode(v)
+    json.free(doc)
+    return x
+}
+
+read_after_push() -> string {
+    list = json.arr()
+    v = json.obj()
+    json.push(list, v)
+    x, _ = json.encode(v)
+    json.free(list)
+    return x
+}
+
+main() {
+    println(read_after_set())
+    println(read_after_push())
+}
+AE
+expect_error json.ae "error[E0903]: 'v' is used after it was freed at line 6" "a read after json.set was not refused"
+expect_error json.ae "'v' is used after it was freed at line 15" "a read after json.push was not refused"
+expect_count json.ae E0903 2 "every json fault was not reported once"
+
+cat > "$tmp/json_fine.ae" <<'AE'
+import std.json
+
+main() {
+    doc = json.obj()
+    inner = json.arr()
+    json.push(inner, json.num(0.5))
+    json.set(doc, "a", inner)
+    not_object = json.arr()
+    err = json.set(not_object, "b", json.from_int(7))
+    x, _ = json.encode(doc)
+    println("${x} ${err}")
+    json.free(not_object)
+    json.free(doc)
+}
+AE
+expect_count json_fine.ae E0903 0 "a value built and handed to json.set once was reported"
+expect_count json_fine.ae E0904 0 "std.json's set and push do not free on every path"
+got="$(cd "$tmp" && AETHER_HOME="$ROOT" "$AE" run json_fine.ae 2>&1 | tr -d '\r')"
+if [ "$got" != '{"a":[0.5]} not an object' ]; then
+    echo "  [FAIL] use_after_free: json.set and push did not run as written (got '$got')"
+    fail=1
+fi
+
 # The declarations: a function that says it frees must, on every path.
 cat > "$tmp/modes.ae" <<'AE'
 extern malloc(n: int) -> ptr

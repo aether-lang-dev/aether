@@ -39,6 +39,10 @@
     <li><a href="#log">log</a></li>
     <li><a href="#log10">log10</a></li>
     <li><a href="#exp">exp</a></li>
+    <li><a href="#erf">erf</a></li>
+    <li><a href="#erfc">erfc</a></li>
+    <li><a href="#tgamma">tgamma</a></li>
+    <li><a href="#lgamma">lgamma</a></li>
     <li><a href="#random_seed">random_seed</a></li>
     <li><a href="#random_int">random_int</a></li>
     <li><a href="#random_float">random_float</a></li>
@@ -287,6 +291,27 @@
     <div class="function" id="exp" data-name="exp">
       <h3 class="function-name">exp <span class="kind">extern</span></h3>
       <pre class="usage"><code>exp(x) <span class="arrow">-&gt;</span> float</code></pre>
+      <p class="signature"><span class="sig-params">x: float</span></p>
+    </div>
+    <div class="function" id="erf" data-name="erf">
+      <h3 class="function-name">erf <span class="kind">extern</span></h3>
+      <pre class="usage"><code>erf(x) <span class="arrow">-&gt;</span> float</code></pre>
+      <p class="signature"><span class="sig-params">x: float</span></p>
+      <p class="doc">Error and gamma functions (C99 7.12.8), libm's. erf(x): defined for every x, -1 at -inf, 1 at +inf. erfc(x) = 1 - erf(x), computed directly, so the tail keeps its digits: erfc(10) is 2.09e-45 where 1 - erf(10) is 0. 2 at -inf, 0 at +inf. tgamma(x): Gamma(x). Poles at 0 (+inf at +0, -inf at -0); NaN at the negative integers and at -inf; overflows to +inf past x = 171.62, on every platform (MinGW-w64's libm alone gives NaN from about x = 1000). lgamma(x): log |Gamma(x)|, which stays finite far past tgamma's overflow (lgamma(1000) = 5905.22). +inf at 0, the negative integers and +-inf. The sign of Gamma(x) is not returned: it is + for x &gt; 0, and for x &lt; 0 it is the sign of tgamma(x). Safe to call from several threads at once.</p>
+    </div>
+    <div class="function" id="erfc" data-name="erfc">
+      <h3 class="function-name">erfc <span class="kind">extern</span></h3>
+      <pre class="usage"><code>erfc(x) <span class="arrow">-&gt;</span> float</code></pre>
+      <p class="signature"><span class="sig-params">x: float</span></p>
+    </div>
+    <div class="function" id="tgamma" data-name="tgamma">
+      <h3 class="function-name">tgamma <span class="kind">extern</span></h3>
+      <pre class="usage"><code>tgamma(x) <span class="arrow">-&gt;</span> float</code></pre>
+      <p class="signature"><span class="sig-params">x: float</span></p>
+    </div>
+    <div class="function" id="lgamma" data-name="lgamma">
+      <h3 class="function-name">lgamma <span class="kind">extern</span></h3>
+      <pre class="usage"><code>lgamma(x) <span class="arrow">-&gt;</span> float</code></pre>
       <p class="signature"><span class="sig-params">x: float</span></p>
     </div>
     <div class="function" id="random_seed" data-name="random_seed">

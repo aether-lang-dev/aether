@@ -148,6 +148,45 @@ double math_exp(double x) {
     return exp(x);
 }
 
+/* Error and gamma functions, C99 7.12.8 (#3984). libm's, as the rest. */
+double math_erf(double x) {
+    return erf(x);
+}
+
+double math_erfc(double x) {
+    return erfc(x);
+}
+
+/* Gamma rises for x > 2 and Gamma(172) = 1.24e309 is past the largest
+ * double, so from 172 up the result is +inf (a range error) on every
+ * platform. Said here because MinGW-w64's libm returns NaN there instead,
+ * from somewhere between 500 and 1000 up. Below 172 (and for NaN, which
+ * fails the compare) it is libm's. */
+double math_tgamma(double x) {
+    if (x >= 172.0) return HUGE_VAL;
+    return tgamma(x);
+}
+
+/* lgamma stores the sign of Gamma(x) in the global `signgam` as well, so
+ * two threads calling it race on that word. lgamma_r returns the sign in
+ * the caller's int instead; glibc, musl, the BSDs and Apple's libm all have
+ * it (declared here, since their headers declare it only under
+ * _DEFAULT_SOURCE, _REENTRANT and the like). Elsewhere (MinGW, newlib) it is
+ * lgamma, whose result is the same; only the sign word, which this does
+ * not read, is shared. */
+#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || \
+    defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+double lgamma_r(double x, int* sign);
+double math_lgamma(double x) {
+    int sign;
+    return lgamma_r(x, &sign);
+}
+#else
+double math_lgamma(double x) {
+    return lgamma(x);
+}
+#endif
+
 // Random numbers
 
 /* splitmix64 (Steele, Lea, Flood 2014): a 64-bit state, one add and three

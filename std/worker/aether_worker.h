@@ -86,4 +86,10 @@ void aether_worker_pool_configure(int n);
  * Only call this when the pool's jobs are known to complete. */
 void aether_worker_pool_shutdown(void);
 
+/* How many run_detached threads were still inside their jobs at process
+ * exit (or, in a forked child, in the parent at the fork). Each keeps its
+ * node and job referenced, since the thread may still finish into them; a
+ * diagnostic for exit-time tests (#3989). */
+int aether_worker_detached_threads(void);
+
 #endif /* AETHER_WORKER_H */

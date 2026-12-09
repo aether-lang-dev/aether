@@ -319,6 +319,7 @@ tests/integration/wasi_panic_link/
 tests/integration/wasm_emit_lib_exports/
 tests/integration/when_in_imported_module/
 tests/integration/where_clause/
+tests/integration/worker_detached_at_exit/
 tests/integration/ws_client_loopback/
 tests/integration/ws_client_nonblocking/
 tests/integration/ws_idle_server/
