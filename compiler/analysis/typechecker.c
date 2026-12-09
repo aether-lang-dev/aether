@@ -9822,6 +9822,76 @@ static void report_missing_message_field(SymbolTable* table, ASTNode* pattern, A
     type_error_hint(msg, hint, field->line, field->column);
 }
 
+/* #4011: a struct or message literal names its fields, and a name its type
+ * does not declare was no Aether error. With two or more fields the C compiler
+ * refused it at the generated C ("'P' has no member named 'y'"); a message of
+ * one field is built positionally, so `Add { m: 1 }` for `message Add { n: int
+ * }` compiled and set `n`. `def` is the struct or message definition, whose
+ * fields are its AST_STRUCT_FIELD or AST_MESSAGE_FIELD children. Returns 1
+ * when `init` names one of them, else reports at `init` and returns 0. A field
+ * a struct gains through `using` is read and written through the struct, but
+ * a literal sets the embedded value itself, so the hint shows that form. */
+static int literal_field_declared(SymbolTable* table, ASTNode* def, const char* kind,
+                                  ASTNode* init) {
+    if (!def || !def->value || !init || !init->value) return 1;
+    char fields[256] = "";
+    size_t used = 0;
+    int full = 0;                 /* the list is cut; the search goes on */
+    ASTNode* via = NULL;          /* the `using` field whose struct has it */
+    const char** names = NULL;
+    int n = 0;
+    for (int i = 0; i < def->child_count; i++) {
+        ASTNode* f = def->children[i];
+        if (!f || !f->value || (f->type != AST_STRUCT_FIELD && f->type != AST_MESSAGE_FIELD))
+            continue;
+        if (strcmp(f->value, init->value) == 0) { free(names); return 1; }
+        names = aether_xrealloc(names, sizeof(char*) * (size_t)(n + 1));
+        names[n++] = f->value;
+        if (!via && f->annotation && strcmp(f->annotation, "using") == 0 && f->node_type &&
+            f->node_type->kind == TYPE_STRUCT && f->node_type->struct_name) {
+            Symbol* inner = lookup_type_symbol(table, f->node_type->struct_name);
+            for (int j = 0; inner && inner->node && j < inner->node->child_count; j++) {
+                ASTNode* g = inner->node->children[j];
+                if (g && g->type == AST_STRUCT_FIELD && g->value &&
+                    strcmp(g->value, init->value) == 0) { via = f; break; }
+            }
+        }
+        if (full) continue;
+        int w = snprintf(fields + used, sizeof(fields) - used, "%s%s",
+                         used ? ", " : "", f->value);
+        if (w < 0 || (size_t)w >= sizeof(fields) - used) {
+            fields[used] = '\0';
+            full = 1;
+            continue;
+        }
+        used += (size_t)w;
+    }
+    const char* msg = "";
+    const char* hint = "";
+    if (n)
+        msg = aether_internf("%s '%s' has no field '%s'; its fields are %s%s",
+                             kind, def->value, init->value, fields, full ? ", ..." : "");
+    else
+        msg = aether_internf("%s '%s' has no field '%s'; it has no fields",
+                             kind, def->value, init->value);
+    const char* near = find_similar_identifier(init->value, names, n);
+    if (via)
+        hint = aether_internf("'%s' comes from `using %s: %s`, and a literal sets that "
+                              "field: `%s { %s: %s { %s: ... } }`",
+                              init->value, via->value, via->node_type->struct_name,
+                              def->value, via->value, via->node_type->struct_name,
+                              init->value);
+    else if (near)
+        hint = aether_internf("did you mean '%s'?", near);
+    else if (n)
+        hint = aether_internf("a literal of '%s' sets only the fields it declares", def->value);
+    else
+        hint = aether_internf("build it with no fields: `%s {}`", def->value);
+    type_error_hint(msg, hint, init->line, init->column);
+    free(names);
+    return 0;
+}
+
 // Validate that message constructor field values match declared field types
 static void typecheck_message_constructor(ASTNode* constructor, SymbolTable* table) {
     if (!constructor || constructor->type != AST_MESSAGE_CONSTRUCTOR || !constructor->value) return;
@@ -9833,6 +9903,7 @@ static void typecheck_message_constructor(ASTNode* constructor, SymbolTable* tab
         ASTNode* field_init = constructor->children[i];
         if (!field_init || field_init->type != AST_FIELD_INIT || !field_init->value) continue;
         if (field_init->child_count == 0) continue;
+        if (!literal_field_declared(table, msg_sym->node, "message", field_init)) continue;
 
         Type* declared = lookup_message_field_type(table, msg_name, field_init->value);
         if (!declared) continue;
@@ -20461,6 +20532,15 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
             for (int i = 0; i < expr->child_count; i++) {
                 ASTNode* field_init = expr->children[i];
                 if (field_init && field_init->type == AST_ASSIGNMENT && field_init->child_count > 0) {
+                    /* #4011: a field the struct does not declare. An `extern
+                     * struct ... @c_import` may declare only the members it
+                     * uses, so the header, not this list, says what it has. */
+                    if (sdef && !(sdef->annotation &&
+                                  strncmp(sdef->annotation, "extern_c_import", 15) == 0) &&
+                        !literal_field_declared(table, sdef, "struct", field_init)) {
+                        fields_ok = 0;
+                        continue;
+                    }
                     /* #3071: an array literal into an array-of-sum field. */
                     for (int f = 0; sdef && field_init->value && f < sdef->child_count; f++) {
                         ASTNode* fd = sdef->children[f];

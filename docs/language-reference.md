@@ -3340,6 +3340,8 @@ struct Config {
 
 A struct literal's value for a typed field fits it by the rules a store into the field does (`c.timeout = v`): it converts where an assignment converts (an `int` into a `float` field), wraps into an optional or a sum field, and a `string` field takes `null`. Anything else is a compile error naming the field: `Config { timeout: "5" }` is *field 'timeout' of 'Config' is int: it cannot take a value of type string*, and a byte field refuses a literal out of 0..255.
 
+A literal names only fields its struct declares, and a message literal only fields its message declares. Any other name is a compile error at that field, which lists the declared ones and suggests a close spelling: `Config { timout: 5 }` is *struct 'Config' has no field 'timout'; its fields are name, timeout, threshold*, with *did you mean 'timeout'?* (#4011). An `extern struct ... @c_import` is the exception: it may declare only the members it uses, so its header decides.
+
 ### Field injection with `using` (composition, no vtables)
 
 A field declared `using embed: Sub` embeds a sub-struct and **promotes its
@@ -3364,6 +3366,10 @@ f.entity.x     // the explicit path still works
 compile time (both reads and writes). A name that no direct or `using` field
 provides is still a "no field" error. Zero runtime cost: the outer struct just
 contains the embedded struct as an ordinary field.
+
+A literal sets the embedded struct itself, not the promoted fields:
+`Frog { x: 10, hops: 3 }` is a compile error whose help gives the form above,
+`Frog { entity: Entity { x: ... } }`.
 
 Only the **field form** exists. Odin's `using` *statement* (dumping a struct's
 fields into local scope inside a function body) is deliberately not adopted, it
