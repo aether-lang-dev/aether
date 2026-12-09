@@ -48,9 +48,12 @@ having checked `json_type` first. Check the type when the input is
 untrusted.
 
 For **building**, the `obj`/`arr`/`str`/`num` constructors compose a tree,
-`set` and `push` put values in it, and `encode` serialises it. For
-validating an untyped map against a schema before you trust it, see
-`std/schema`.
+`set` and `push` put values in it, and `encode` serialises it. `set` and
+`push` take the value they are given (`value: @frees ptr`): the container
+keeps it, or frees it when the call is refused, so the compiler rejects a
+read of it after the call (E0903). Fetch a node back with `object_get` or
+`array_get` to read it once it is in place. For validating an untyped map
+against a schema before you trust it, see `std/schema`.
 
 `encode` writes a number so that parsing it gives back the same value. An
 integer built with `from_int`, or parsed as a bare integer, is written as that

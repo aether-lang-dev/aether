@@ -41,7 +41,10 @@ main() {
     dout, derr = json.encode(doc)
     check(derr == "" && dout == "{\"a\":{\"x\":1},\"b\":[2,3]}", "the document keeps its nodes (${dout})")
     // json.free on a borrowed node is a no-op, not a free of arena memory.
-    json.free(child)
+    // (`child` itself went to json.set, so it is fetched again: a value
+    // handed to set or push is not read after the call, #3981.)
+    again, _ = json.object_get(doc, "a")
+    json.free(again)
     dout2, _ = json.encode(doc)
     check(dout2 == dout, "json.free of a borrowed node leaves the document whole")
     json.free(dst)

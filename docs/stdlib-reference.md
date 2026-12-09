@@ -1580,7 +1580,7 @@ The `parse_strict` shape is the std.fs structured-error pilot extended to a seco
 
 **Object Operations:**
 - `json.object_get(obj, key)` → `(ptr, string)` - Get value by key; `(child, err)` tuple. Absent key returns `(null, "")`, distinct from the error case `(null, "not an object")`
-- `json.set(obj, key, value)` - Set key-value pair
+- `json.set(obj, key, value)` - Set key-value pair; `value` is taken (see below)
 - `json.object_has(obj, key)` - Check if key exists (returns 1/0)
 - `json.object_size(obj)` - Number of entries (`0` for empty, `-1` if not an object)
 - `json.object_entry(obj, i)` - `(key, value, err)` for the i-th entry; keys
@@ -1589,7 +1589,7 @@ The `parse_strict` shape is the std.fs structured-error pilot extended to a seco
 
 **Array Operations:**
 - `json.array_get(arr, index)` → `(ptr, string)` - Get value at index; `(value, err)` tuple. Out-of-range returns `(null, "index out of range")`, distinct from `(null, "not an array")`
-- `json.push(arr, value)` - Append value
+- `json.push(arr, value)` - Append value; `value` is taken (see below)
 - `json.array_size(arr)` - Get array length
 
 **Value Creation:**
@@ -1602,8 +1602,10 @@ strings (escaping is handled by the encoder):
 - `json.obj()` / `json.arr()` new empty object / array
 - `json.str(s)` / `json.num(f)` / `json.boolean(0|1)` / `json.null_value()` scalars
 - `json.set(obj, key, value)` / `json.push(arr, value)` `""` on success, error
-  string on wrong-kind target (the orphaned value is reclaimed); the parent
-  takes ownership of `value`
+  string on wrong-kind target. `value` is taken either way (`@frees`): the
+  parent keeps it, or it is freed with the refusal. A read of `value` after
+  the call is a compile error (E0903); to read a node once it is in place,
+  fetch it back with `json.object_get` / `json.array_get`
 - `json.encode(value)` → `(string, string)` `(json, "")` on success
 
 ```aether
