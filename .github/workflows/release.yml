@@ -1510,5 +1510,10 @@ jobs:
       contents: read
       attestations: read
     uses: ./.github/workflows/emitted-c-mirror.yml
+    # Without this the called job's environment gives it the variable
+    # MIRROR_APP_CLIENT_ID but not the secret MIRROR_APP_KEY, so 0.973.0
+    # to 0.976.0 were built and checked and never pushed. A hand run
+    # (workflow_dispatch) was never affected.
+    secrets: inherit
     with:
       tag: ${{ needs.tag.outputs.tag }}

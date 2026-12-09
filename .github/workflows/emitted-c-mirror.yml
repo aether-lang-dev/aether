@@ -128,9 +128,12 @@ jobs:
           echo "go=1" >> "$GITHUB_OUTPUT"
         else
           echo "go=0" >> "$GITHUB_OUTPUT"
-          echo "::notice::The emitted-c-mirror environment has no MIRROR_APP_CLIENT_ID and MIRROR_APP_KEY yet: $TAG's corpus was built and checked, and not pushed (#3890)."
+          missing=""
+          [ -n "$CLIENT_ID" ] || missing="variable MIRROR_APP_CLIENT_ID"
+          [ "$HAS_KEY" = true ] || missing="${missing:+$missing and }secret MIRROR_APP_KEY"
+          echo "::notice::This run cannot see the emitted-c-mirror environment's $missing: $TAG's corpus was built and checked, and not pushed (#3890)."
           echo "### $TAG's emitted C was built and checked, not published" >> "$GITHUB_STEP_SUMMARY"
-          echo "The emitted-c-mirror environment has no mirror credential yet (#3890)." >> "$GITHUB_STEP_SUMMARY"
+          echo "This run cannot see the emitted-c-mirror environment's $missing (#3890)." >> "$GITHUB_STEP_SUMMARY"
         fi
 
     - name: Mint a token for the mirror
