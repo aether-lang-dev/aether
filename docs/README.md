@@ -73,6 +73,8 @@ link here no longer leads to a file.
 - [The standard library reference](stdlib-reference.md), and the [standard library guide](stdlib-api.md)
 - [The API reference, per module](api/index.html): generated from the std sources by `make docs`
 - [The C aetherc emits](emitted-c.md)
+- [Undefined behaviour](undefined-behaviour.md): each operation C leaves undefined, and what Aether does instead
+- [Where Aether runs](targets.md): every target, and how far CI checks it
 - [ABI policy](abi-policy.md): what a shipped library promises
 
 ## Design
