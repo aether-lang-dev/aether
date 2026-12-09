@@ -1,0 +1,22 @@
+// #3989: a run_detached job still inside its job when the program exits.
+// shim.c holds it there until std.worker's exit reaper has detached its
+// thread, then reports what std.worker still references.
+import std.worker
+
+extern shim_install()
+extern shim_hold_until_exit()
+
+main() {
+    shim_install()
+    ok = worker.run_detached(
+        || {
+            shim_hold_until_exit()
+            return null
+        }
+    )
+    if !ok {
+        println("run_detached refused")
+        exit(1)
+    }
+    println("started")
+}
