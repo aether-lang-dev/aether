@@ -14,6 +14,41 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.976.0]
+
+### Added
+
+- **std.audio has a master limiter.** `audio.set_limiter(ceiling_db,
+  release_ms)` turns on a look-ahead peak limiter on the engine's final
+  mix, after every source and group, on a device engine and a headless one
+  alike; `audio.limiter_off()` turns it off, and it is off until called.
+  No sample leaves above the ceiling however far the sources sum past full
+  scale (three full-scale sources render at most 0.966 at -0.3 dBFS). The
+  gain holds for 50 ms after a peak, so a steady tone down to 20 Hz is not
+  pumped, then recovers over `release_ms`; a mix that stays under the
+  ceiling comes out bit-identical. The look-ahead makes the output 5 ms late
+  while it is on, `audio.limiter_latency_frames()` frames (#4020).
+
+### Fixed
+
+- **A struct or message literal that names a field its type lacks is an
+  Aether error.** `Add { m: 1 }` for `message Add { n: int }` compiled and
+  set `n`, since a one-field message is built positionally; any other such
+  literal failed in the C compiler, at the generated C ("'P' has no member
+  named 'y'"). It is now E0200 at the field, listing the declared fields
+  and suggesting a close spelling. For a field a struct gains through
+  `using`, the help shows how a literal sets it: `B { inner: In { x: ... } }`
+  (#4011).
+
+- **The Windows CI legs split the test sweep three ways.** `Windows / GCC
+  (MSYS2) [2/2]` reached its 30 minute cap and was killed on every main run
+  from 2026-12-08, while `[1/2]` took 16 to 26 minutes, and UCRT64's `[2/2]`
+  took 30 of its 35. Both legs now run three jobs, `[1/3]` (`make ci` with 4
+  of 20 shares of the sweep) and two `make ci-sweep` jobs with 8 each, at
+  about 21, 19 and 19 minutes. `tests/sweep_weights_windows.txt` is
+  regenerated from run 47942116421: the tests cost 8172 s there against
+  the old file's 4665 s, so the split by cost had drifted (#2757, #3601).
+
 ## [0.975.0]
 
 ### Changed
