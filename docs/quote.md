@@ -1,7 +1,9 @@
 # `quote`: a trailing block handed over as a tree
 
 A fourth trailing-block form, beside the immediate block, the closure and
-`callback` ([closures-and-builder-dsl.md](closures-and-builder-dsl.md)). The
+`callback`. [closures-and-builder-dsl.md](closures-and-builder-dsl.md) is the
+primer for all four and shows each at work across the Aether family; this page
+is `quote`'s reference. The
 compiler type-checks the block as ordinary Aether. Instead of compiling the
 body to C that runs, it compiles it to C that **builds a tree describing the
 body**, and passes that tree to the function as its last argument.
@@ -460,7 +462,12 @@ vec4` is a type error, so the tree's types are GLSL's.
   exists, and the test-failure use below wants it. Not built.
 - **Build time instead of start-up**: running the library at compile time,
   as a Lisp macro does, would mean running Aether inside `aetherc`. Not
-  proposed now; the tree format does not rule it out.
+  proposed now; the tree format does not rule it out. A program gets most of
+  the effect today with a generator run at its build: ae3d's `quotegen`
+  builds the trees, writes SPIR-V and native code into an Aether module the
+  program imports, and keys each entry on the tree's hash, so an edited quote
+  whose generator was not run again is refused by name
+  ([ae3d's compute.md](https://github.com/aether-lang-dev/ae3d/blob/main/docs/compute.md)).
 - **More kinds**: `match`, interpolation (as a `CALL` of concat), casts,
   arrays, as back ends need them, each a version bump.
 - **A local declared inside an `if` arm and read after it**, which Aether
@@ -476,8 +483,10 @@ vec4` is a type error, so the tree's types are GLSL's.
 - **Query builders.** `where() quote | p: Person | -> p.age > 30` becomes
   `WHERE age > 30`.
 - **Numeric functions**: a quote with arguments and no pixel, such as a
-  matrix product or a physics step, can go to a CPU evaluator, to C, or
-  later to GPU compute.
+  matrix product or a physics step. ae3d's compute kernels are this: a quote
+  of one index, run on the GPU through Vulkan compute, natively as generated
+  Aether, or by evaluating the tree, the last two agreeing to the bit
+  ([ae3d's compute.md](https://github.com/aether-lang-dev/ae3d/blob/main/docs/compute.md)).
 - **Symbolic maths and autodiff**, by walking and rewriting the tree.
 - **aether-ui's** reactive bindings could see which state a computed value
   reads, instead of being told.

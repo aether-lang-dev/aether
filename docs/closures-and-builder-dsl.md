@@ -1,8 +1,20 @@
 # Closures and Builder-Style DSL in Aether
 
 Aether supports closures, trailing blocks, and a builder-style DSL pattern inspired by
-Smalltalk's blocks, Ruby's blocks/procs, and Groovy's closures. This document covers the
-syntax, semantics, and the builder context mechanism that enables pseudo-declarative DSLs.
+Smalltalk's blocks, Ruby's blocks/procs, and Groovy's closures. This document is the
+primer for that pseudo-declarative style. It has two halves:
+
+- **What the language offers.** The four trailing-block forms (immediate, closure,
+  `callback` and `quote`), the two kinds of function that take them (regular and
+  `builder`), and the machinery behind them: the builder context stack, `_ctx`
+  injection, receiver scoping, ref cells and UFCS.
+- **Where it is used.** [The idioms across the Aether family](#the-idioms-across-the-aether-family)
+  shows each form at work in a real program: a test suite, a server's config, a
+  build file, an infrastructure composition, a UI, a 3D scene, GPU shaders and
+  compute kernels.
+
+`quote`, the form that hands a block over as a tree instead of running it, has a
+reference of its own, [quote.md](quote.md); this page introduces it and links there.
 
 The compact name for this whole language feature, closures + trailing blocks executing
 in the caller's context to give pseudo-declarative scripts, is **"DSL with scope"**,
@@ -38,12 +50,12 @@ Two **independent** axes describe every trailing-block usage:
 | **Regular** | plain `func(...)` (often `_ctx: ptr` for auto-injection) | Function first, then block | Decoration / children | The container/value to fill |
 | **Builder** | `builder func(...)` (optionally `with <factory>` for the config object) | **Block first**, then function | Configuration (a config object filled via setter calls) | The action that uses the filled config |
 
-**The axes multiply.** Any of the three forms on the call side can target either flavour on the
-definition side, giving six legal combinations. Builder is not a fourth trailing-block form.
-It's a function-side contract that any of the three trailing-block forms can attach to.
-The fourth form, `quote`, is outside both axes: its block never runs, and the
-function (whose last parameter is a `quote.Tree`) reads it as a tree instead
-([quote.md](quote.md)).
+**The axes multiply.** Any of the three forms that run (immediate, closure, callback) on
+the call side can target either flavour on the definition side, giving six legal
+combinations. Builder is not a trailing-block form. It's a function-side contract that
+any of those three forms can attach to. The fourth form, `quote`, is outside the second
+axis: its block never runs, and the function (whose last parameter is a `quote.Tree`)
+reads it as a tree instead ([Quote blocks](#quote-blocks-code-as-data), [quote.md](quote.md)).
 
 **Related supporting machinery (covered later):**
 
@@ -167,7 +179,9 @@ setup("config") {
 }
 ```
 
-There are two forms with different semantics:
+There are four forms with different semantics: the immediate block, which runs
+inline; the closure and the `callback`, which make a closure to run later; and the
+`quote`, which is never run but handed over as a tree.
 
 ### Immediate blocks (DSL structure)
 
@@ -266,7 +280,7 @@ This mirrors Groovy's `actionPerformed: { ... }` pattern.
 
 The `callback` keyword before a trailing block creates a real closure (hoisted,
 with variable capture) without requiring explicit parameters. This is the third
-trailing-block mode:
+trailing-block mode; the fourth, `quote`, is [below](#quote-blocks-code-as-data):
 
 | Mode | Syntax | Semantics |
 |------|--------|-----------|
@@ -294,6 +308,45 @@ store(action) callback | a: int, b: int | { return a + b }
 // Arrow body, shorthand for single-expression callbacks
 store(action) callback | x: int | -> x * 2
 ```
+
+### Quote blocks (code as data)
+
+The other three forms run the block, now or later. `quote` hands it over unrun. The
+compiler type-checks the block as ordinary Aether, then passes the function a
+**tree describing it**: each node with the type the checker gave it, each call
+recorded rather than made, and each outer variable the block reads as a capture whose
+cell is the variable itself. The receiving function's last parameter is a
+`quote.Tree`, and what it does with the tree is library code: write it out as GLSL,
+SQL or C, evaluate it, print it.
+
+```aether,run
+import std.quote
+
+where(table: string, t: quote.Tree) {
+    defer quote.free(t)
+    println("${table}: ${quote.to_source(t)}")
+    println("captures ${quote.capture_count(t)}, limit is ${quote.get_int(quote.capture_named(t, "limit"))}")
+}
+
+main() {
+    limit = 30
+    where("people") quote | age: int | -> age > limit
+}
+```
+```output
+people: | age: int | {
+    return age > limit
+}
+captures 1, limit is 30
+```
+
+A query builder would turn that tree into `WHERE age > ?` with `limit` bound as the
+parameter; a shader library turns its captures into uniforms, which it reads afresh
+each frame because the cell is the variable. `@quotable` marks a helper function
+whose body travels in the tree too, so a back end can write it out beside the
+quote. The subset a quote may contain, the node kinds, captures, helpers, the
+hash and the errors are in [quote.md](quote.md); its first real user, ae3d's
+shaders and compute kernels, is [below](#3d-scenes-shaders-and-kernels-ae3d).
 
 ## DSL Block Receiver Scoping
 
@@ -843,6 +896,220 @@ N register-width copies the C backend elides, fluent chains are cheap.
 module-level `var` (which persists across the import boundary) or
 `std.config` for that, see [Ref Cells](#ref-cells-shared-mutable-state-for-closures)
 for the closure-capture case.
+
+## The idioms across the Aether family
+
+Everything above is the language. This section is the style in use: each form, and
+each kind of function that takes one, at work in a real program, in this repository
+or in a sibling one. The snippets are taken from those programs, trimmed; each links
+to its source.
+
+| Where | What the block is | Forms used |
+|---|---|---|
+| [std.spec](#a-test-suite-stdspec) | a test suite | immediate (`describe`), `callback` (`it`) |
+| [avn's server](#a-servers-config-avn) | a server's config | `builder` |
+| [aeb](#a-build-file-aeb) | a module's build | immediate, with `_ctx` setters |
+| [aeo](#an-infrastructure-composition-aeo) | a tree of VMs and containers | immediate, nested |
+| [aether-ui](#a-user-interface-aether-ui) | a window | immediate, `callback` |
+| [ae3d](#3d-scenes-shaders-and-kernels-ae3d) | a 3D scene; GPU shaders and kernels | immediate, nested; `quote` with `@quotable` helpers |
+
+### A test suite: std.spec
+
+`std.spec`, Aether's BDD framework (grown from
+[aeocha](https://github.com/aether-lang-dev/aeocha)), is the smallest example and the
+one in this tree. `describe` takes an immediate block, so the cases register as it
+runs; each `it` takes a `callback`, so its body runs later, when the suite does
+([std/spec/README.md](../std/spec/README.md)):
+
+```aether,fragment
+fw = spec.init()
+
+spec.describe(fw, "arithmetic") {
+    spec.it("adds") callback {
+        spec.assert_eq(2 + 2, 4, "2+2")
+    }
+}
+
+return spec.run_summary(fw)
+```
+
+### A server's config: avn
+
+[avn](https://github.com/aether-lang-dev/avn), the Subversion port, starts its
+server with a `builder` function. The operator's config is the trailing block, an
+ordinary Aether program ([Config IS Code](config-is-code.md)):
+
+```aether,fragment
+avnserver.serve() {
+    host("127.0.0.1")
+    port(9990)
+    superuser_token(os.getenv("SUPER_TOKEN"))   // computed when the config runs
+    repo("alpha", "/srv/alpha")
+}
+```
+
+The definition is two lines: the block fills `_builder`, then the body hands it to
+the same function the explicit API uses
+([avnserver/module.ae](https://github.com/aether-lang-dev/avn/blob/main/avnserver/module.ae)):
+
+```aether,fragment
+builder serve(_ctx: ptr) -> int {
+    return serve_opts(_builder)
+}
+```
+
+### A build file: aeb
+
+[aeb](https://github.com/aether-lang-dev/aeb), the build system, reads each module's
+`.build.ae`. The file reads as declarations, and when a module needs more, the rest
+of the language is there: here, a variable, an environment lookup with a fallback,
+a shell-out and an early failure, between two declarations
+([tools/resolver/.build.ae](https://github.com/aether-lang-dev/aeb/blob/main/tools/resolver/.build.ae)):
+
+```aether,fragment
+aeb(cap, os) {
+    bldr.build() {
+        bld_commit = "fbdec72210e163994d003fb718c2c99c78686fed"
+        cache_root = os.getenv("XDG_CACHE_HOME")
+        if string.length(cache_root) == 0 {
+            cache_root = string.concat(os.getenv("HOME"), "/.cache")
+        }
+        bld_jar = "${cache_root}/aeb/bld-src/${bld_commit}/bld.jar"
+        rc = os.system("sh '${source_dir()}/bld-from-source.sh' '${bld_commit}' '${bld_jar}'")
+        if rc != 0 {
+            bldr.fail("could not build bld at ${bld_commit} from source (exit ${rc})")
+            return 1
+        }
+        java.jar_vendored(bld_jar)
+        java.javac() { no_module_info() }
+    }
+}
+```
+
+### An infrastructure composition: aeo
+
+[aeo](https://github.com/aether-lang-dev/aeo), the orchestrator, takes a tree of
+machines as nested immediate blocks: the nesting is the hierarchy, a container inside
+a VM inside the system, and each node's settings go inside its block
+([examples/agent_nested_min.ae](https://github.com/aether-lang-dev/aeo/blob/main/examples/agent_nested_min.ae)):
+
+```aether,fragment
+aeo_orchestration() {
+    system("agent_nested_min") {
+        vm = kvm_vm("vm") {
+            cpus(2)
+            memory("2G")
+            image(_disk())
+            ctr = container("ctr") {
+                image("docker.io/library/debian:stable-slim")
+            }
+        }
+    }
+}
+```
+
+### A user interface: aether-ui
+
+[aether-ui](https://github.com/aether-lang-dev/aether-ui) is the shape this page's
+`panel`/`button` examples sketch, on GTK4, AppKit and Win32. Layout is immediate
+blocks; each button's action is a `callback` declared beside the button
+([examples/counter/counter.ae](https://github.com/aether-lang-dev/aether-ui/blob/main/examples/counter/counter.ae)):
+
+```aether,fragment
+counter = ui.ui_state(0)
+
+ui.window("Perry Counter", 400, 200) {
+    ui.vstack(10) {
+        ui.text_bound(counter, "Count: ", "")
+        ui.hstack(5) {
+            ui.btn("+1") callback {
+                ui.ui_set(counter, ui.ui_get(counter) + 1)
+            }
+            ui.btn("Reset") callback {
+                ui.ui_set(counter, 0)
+            }
+        }
+    }
+}
+```
+
+### 3D scenes, shaders and kernels: ae3d
+
+[ae3d](https://github.com/aether-lang-dev/ae3d), the 3D engine, uses two of the
+forms for two different jobs.
+
+**A scene is immediate blocks.** `ae3d.scenedsl` writes a scene as the shape it is: a
+block's nesting is the hierarchy, and what a model carries goes inside its block
+([docs/scenes-in-code.md](https://github.com/aether-lang-dev/ae3d/blob/main/docs/scenes-in-code.md)):
+
+```aether,fragment
+s = scene() {
+    sun(0.4, 0.8, 0.5)
+    camera(0.0, 20.0, 90.0) { look_at(0.0, 0.0, 0.0) }
+    cube(1.0) {
+        scale(20.0)
+        polished_metal(0.85, 0.35, 0.2)
+        component("Spinner") { field("pitch", 18.0) field("yaw", 30.0) }
+    }
+}
+objects = scenedsl.place(e, s)
+```
+
+**A shader is a `quote`.** Every one of ae3d's render passes (bloom, FXAA, TAA,
+SSAO, the sky, the sea, the crowds) is written in Aether as a quote, and its small
+shared functions are `@quotable`. ae3d writes the tree out as GLSL (compiled to
+SPIR-V for Vulkan) and can also evaluate it on the CPU. The shader's inputs are the
+quote's captures, here `resolution` and `time`, so no list of uniforms is kept by
+hand ([examples/lib/screenpass/module.ae](https://github.com/aether-lang-dev/ae3d/blob/main/examples/lib/screenpass/module.ae)):
+
+```aether,fragment
+@quotable
+ring_colour(d: float, t: float) -> vec3 {
+    wave = sin(d * 0.08 - t * 3.0) * 0.5 + 0.5
+    fade = 1.0 / (1.0 + d * 0.004)
+    return clamp_v3(vec3(wave, wave * 0.6 + 0.2, 1.0 - wave) * fade, splat3(0.0), splat3(1.0))
+}
+
+rings(resolution: vec2, time: float) -> *GpuShader {
+    return fragment("screen_rings") quote | uv: vec2 | {
+        at = frag_coord()
+        frag = vec2(at.x, if screen_y_sign() > 0.0 { resolution.y - at.y } else { at.y })
+        centre = vec2(resolution.x * (0.5 + cos(time * 0.7) * 0.25), resolution.y * (0.5 + sin(time * 0.7) * 0.25))
+        return vec4(ring_colour(length_v2(frag - centre), time), 1.0)
+    }
+}
+```
+
+**A compute kernel is a `quote` too**, run once for each index of a range. One
+source runs three ways: on the GPU through Vulkan compute; natively, as the quote
+written out as an ordinary Aether function; and by evaluating its tree. Native and
+evaluated agree to the bit, and the GPU to within a few units in the last place of a
+single ([docs/compute.md](https://github.com/aether-lang-dev/ae3d/blob/main/docs/compute.md)):
+
+```aether,fragment
+// a = tanh(b + W x), an index for each output of each sample
+forward(x: Floats, w: Floats, b: Floats, a: Floats, ins: int, outs: int) -> *GpuShader {
+    return kernel("forward") quote | i: int | {
+        s = i / outs
+        j = i - s * outs
+        acc = floats_at_i(b, j)
+        k = 0
+        while k < 8192 {
+            if k >= ins { break }
+            acc = acc + floats_at_i(w, j * ins + k) * floats_at_i(x, s * ins + k)
+            k = k + 1
+        }
+        floats_set(a, i, tanh(acc))
+    }
+}
+```
+
+The SPIR-V and the native code are made when the program is built, not when it
+runs: a small generator beside the program (`ae3d.quotegen`) builds the trees and
+writes an Aether module the program imports. Each generated entry carries the hash
+of the tree it was made from, so a shader edited without the generator being run
+again is refused by name (a pass when it is made, a kernel when it is dispatched)
+instead of running stale code.
 
 ## Comparison with Other Languages
 
