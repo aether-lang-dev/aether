@@ -1,0 +1,254 @@
+// std.audio master limiter (#4020): a look-ahead peak limiter on the final
+// mix, held to numbers on a headless engine.
+//
+// What it must do (the acceptance of #4020):
+//   - sources summing to 3x full scale render no sample past the ceiling;
+//   - a mix under the ceiling renders bit-identical, late by the look-ahead;
+//   - a steady loud tone from 20 to 100 Hz is not pumped: the gain stays
+//     put between the tone's peaks;
+// and, once a loud passage has passed and the gain has recovered, a quiet
+// one is bit-identical again. Each mix is rendered twice, limiter off and
+// on, from a fresh engine, so "the mix" is whatever the engine makes of the
+// sources and the limiter's effect is the only difference.
+
+import std.audio
+import std.bytes
+import std.math
+import std.string
+
+extern exit(code: int)
+
+const SR = 48000
+const TWO_PI = 6.283185307179586
+
+fn ck(cond: bool, msg: string) -> int {
+    if !cond { println("FAIL: ${msg}"); return 1 }
+    return 0
+}
+
+// Interleaved stereo 16-bit PCM of `frames` frames: a sine of `freq` Hz at
+// `amp16` (32767 is full scale), the same in both channels. Returns
+// (bytes, length). `freq` 0 is silence.
+fn sine_pcm(frames: int, freq: float, amp16: float) -> (string, int) {
+    total = frames * 4
+    b = bytes.new(total)
+    i = 0
+    while i < frames {
+        v = (amp16 * math.sin(TWO_PI * freq * (i as float) / (SR as float))) as int
+        bytes.set_le16(b, i * 4, v & 65535)
+        bytes.set_le16(b, i * 4 + 2, v & 65535)
+        i = i + 1
+    }
+    return bytes.finish(b, total), total
+}
+
+// Load a sine as a source and start it; exits on a load failure.
+fn play_sine(frames: int, freq: float, amp16: float) -> ptr {
+    pcm, n = sine_pcm(frames, freq, amp16)
+    src, err = audio.load_pcm(pcm, n, SR, 2, audio.FORMAT_S16)
+    if err != "" { println("FAIL: load_pcm: ${err}"); exit(1) }
+    _ = audio.play(src)
+    return src
+}
+
+fn open_engine() {
+    if !audio.open_headless(SR, 2) { println("FAIL: open_headless: ${audio.last_error()}"); exit(1) }
+}
+
+// 10^(db/20).
+fn db_to_lin(db: float) -> float {
+    return math.pow(10.0, db / 20.0)
+}
+
+// `copies` same-phase sines of `freq` at `amp16`, plus, when `quiet16` is
+// not 0, a quieter one of 440 Hz, all `frames` long, rendered in one block
+// with the limiter off (`ceiling_db` > 0) or on. The sources are unloaded
+// and the engine closed after; the block stays readable until the next
+// render.
+fn render_mix(frames: int, copies: int, freq: float, amp16: float, burst_frames: int,
+    quiet16: float, ceiling_db: float, release_ms: float) -> int {
+    open_engine()
+    fails = 0
+    if ceiling_db <= 0.0 {
+        fails = fails + ck(audio.set_limiter(ceiling_db, release_ms), "set_limiter(${ceiling_db}, ${release_ms}): ${audio.last_error()}")
+    }
+    srcs = make([]ptr, copies + 1)
+    for c in 0..copies {
+        srcs[c] = play_sine(burst_frames, freq, amp16)
+    }
+    if quiet16 > 0.0 {
+        srcs[copies] = play_sine(frames, 440.0, quiet16)
+    }
+    got = audio.render(frames)
+    fails = fails + ck(got == frames, "render ${frames} frames (got ${got})")
+    for c in 0..copies + 1 {
+        if c < copies || quiet16 > 0.0 { audio.unload(srcs[c]) }
+    }
+    return fails
+}
+
+// Channel 0 of the last rendered block, `frames` long.
+fn keep_left(frames: int) -> float[] {
+    out = make([]float, frames)
+    for i in 0..frames {
+        out[i] = audio.rendered_sample(i, 0)
+    }
+    return out
+}
+
+fn test_three_times_full_scale() -> int {
+    fails = 0
+    n = SR
+    // Without the limiter the three sources reach 3x full scale: what the
+    // limiter is up against.
+    fails = fails + render_mix(n, 3, 1000.0, 32767.0, n, 0.0, 1.0, 50.0)
+    fails = fails + ck(audio.rendered_peak(0) > 2.9, "off: three full-scale sines peak near 3.0 (got ${audio.rendered_peak(0)})")
+    audio.close()
+
+    // On at -0.3 dBFS: no sample past the ceiling, on either channel. The
+    // C side holds the ceiling as a float; half a float step at 1.0 is
+    // 6e-8, the most that rounding the ceiling to a float can add.
+    ceiling = db_to_lin(-0.3)
+    fails = fails + render_mix(n, 3, 1000.0, 32767.0, n, 0.0, -0.3, 50.0)
+    lat = audio.limiter_latency_frames()
+    fails = fails + ck(lat == 240, "latency is 5 ms, 240 frames at 48 kHz (got ${lat})")
+    for ch in 0..2 {
+        p = audio.rendered_peak(ch)
+        fails = fails + ck(p <= ceiling + 0.00000006, "-0.3 dBFS: channel ${ch} peak ${p} stays under ${ceiling}")
+        // And it limits to the ceiling, not below it: a steady tone sits on it.
+        fails = fails + ck(p >= ceiling - 0.001, "-0.3 dBFS: channel ${ch} peak ${p} reaches the ceiling")
+    }
+    audio.close()
+
+    // At 0 dBFS the ceiling is exactly 1.0.
+    fails = fails + render_mix(n, 3, 1000.0, 32767.0, n, 0.0, 0.0, 50.0)
+    fails = fails + ck(audio.rendered_peak(0) <= 1.0, "0 dBFS: peak ${audio.rendered_peak(0)} is at most 1.0")
+    audio.close()
+    return fails
+}
+
+fn test_under_the_ceiling_is_bit_identical() -> int {
+    fails = 0
+    n = 8192
+    // Two sines of a quarter of full scale: the mix peaks near 0.5.
+    fails = fails + render_mix(n, 2, 440.0, 8192.0, n, 0.0, 1.0, 50.0)
+    x = keep_left(n)
+    audio.close()
+
+    lat = 240
+    fails = fails + render_mix(n + lat, 2, 440.0, 8192.0, n, 0.0, -0.3, 50.0)
+    first = 0 - 1
+    for i in 0..n {
+        if first < 0 && audio.rendered_sample(i + lat, 0) != x[i] { first = i }
+    }
+    fails = fails + ck(first < 0, "under the ceiling the mix is bit-identical, 240 frames late (first difference at frame ${first})")
+    silent = 1
+    for i in 0..lat {
+        if audio.rendered_sample(i, 0) != 0.0 { silent = 0 }
+    }
+    fails = fails + ck(silent == 1, "the first 240 frames are the look-ahead's silence")
+    audio.close()
+    return fails
+}
+
+// A steady tone at twice full scale: after the first 0.3 s, the gain the
+// limiter applies (output over input, where the input is not near a zero
+// crossing) may not move by more than 1e-4 of itself. A gain that rose
+// between the tone's peaks and fell at each would move by tens of percent.
+fn steady_gain_spread(freq: float) -> int {
+    fails = 0
+    n = SR * 2
+    fails = fails + render_mix(n, 2, freq, 32767.0, n, 0.0, 1.0, 50.0)
+    x = keep_left(n)
+    audio.close()
+
+    lat = 240
+    fails = fails + render_mix(n + lat, 2, freq, 32767.0, n, 0.0, -0.3, 50.0)
+    lo = 10.0
+    hi = 0.0
+    for i in (SR * 3 / 10)..n {
+        a = x[i]
+        if a > 0.2 || a < -0.2 {
+            g = audio.rendered_sample(i + lat, 0) / a
+            if g < lo { lo = g }
+            if g > hi { hi = g }
+        }
+    }
+    fails = fails + ck(hi > 0.0 && (hi - lo) <= 0.0001 * hi, "${freq} Hz at 2x full scale: the gain holds (from ${lo} to ${hi})")
+    audio.close()
+    return fails
+}
+
+fn test_low_tones_are_not_pumped() -> int {
+    fails = 0
+    fails = fails + steady_gain_spread(20.0)
+    fails = fails + steady_gain_spread(50.0)
+    fails = fails + steady_gain_spread(100.0)
+    return fails
+}
+
+// A 0.2 s burst at 3x full scale over a quiet 440 Hz sine: with a 10 ms
+// release the gain is back to exactly 1.0 well within 0.6 s, and from then
+// on the quiet sine is bit-identical to the limiter-off mix.
+fn test_recovers_to_bit_identical() -> int {
+    fails = 0
+    n = SR
+    burst = SR / 5
+    fails = fails + render_mix(n, 3, 1000.0, 32767.0, burst, 4096.0, 1.0, 10.0)
+    x = keep_left(n)
+    audio.close()
+
+    lat = 240
+    fails = fails + render_mix(n + lat, 3, 1000.0, 32767.0, burst, 4096.0, -0.3, 10.0)
+    limited = 0
+    for i in 0..burst {
+        if audio.rendered_sample(i + lat, 0) != x[i] { limited = 1 }
+    }
+    fails = fails + ck(limited == 1, "the burst is limited")
+    first = 0 - 1
+    for i in (SR * 4 / 5)..n {
+        if first < 0 && audio.rendered_sample(i + lat, 0) != x[i] { first = i }
+    }
+    fails = fails + ck(first < 0, "0.6 s after the burst the mix is bit-identical again (first difference at frame ${first})")
+    audio.close()
+    return fails
+}
+
+fn test_settings_and_errors() -> int {
+    fails = 0
+    fails = fails + ck(!audio.set_limiter(-0.3, 50.0), "set_limiter needs an open engine")
+    open_engine()
+    fails = fails + ck(audio.limiter_latency_frames() == 0, "off by default: no latency")
+    fails = fails + ck(!audio.set_limiter(0.5, 50.0), "a ceiling above 0 dBFS is refused")
+    fails = fails + ck(audio.last_error() == "audio: limiter ceiling must be in [-60, 0] dBFS", "the ceiling error says the range (got '${audio.last_error()}')")
+    fails = fails + ck(!audio.set_limiter(-61.0, 50.0), "a ceiling under -60 dBFS is refused")
+    fails = fails + ck(!audio.set_limiter(-0.3, 0.5), "a release under 1 ms is refused")
+    fails = fails + ck(audio.last_error() == "audio: limiter release must be in [1, 5000] ms", "the release error says the range (got '${audio.last_error()}')")
+    fails = fails + ck(!audio.set_limiter(-0.3, 5001.0), "a release over 5000 ms is refused")
+    fails = fails + ck(audio.limiter_latency_frames() == 0, "a refused setting leaves it off")
+    fails = fails + ck(audio.set_limiter(-1.0, 100.0), "on")
+    fails = fails + ck(audio.limiter_latency_frames() == 240, "on: 240 frames late")
+    fails = fails + ck(audio.limiter_off(), "off")
+    fails = fails + ck(audio.limiter_latency_frames() == 0, "off again: no latency")
+    audio.close()
+    // A new engine starts with it off.
+    open_engine()
+    fails = fails + ck(audio.limiter_latency_frames() == 0, "a reopened engine starts with the limiter off")
+    audio.close()
+    fails = fails + ck(!audio.limiter_off(), "limiter_off needs an open engine")
+    return fails
+}
+
+main() {
+    fails = 0
+    fails = fails + test_settings_and_errors()
+    fails = fails + test_three_times_full_scale()
+    fails = fails + test_under_the_ceiling_is_bit_identical()
+    fails = fails + test_low_tones_are_not_pumped()
+    fails = fails + test_recovers_to_bit_identical()
+    if fails > 0 {
+        println("${fails} limiter check(s) failed")
+        exit(1)
+    }
+    println("audio limiter: all checks passed")
+}

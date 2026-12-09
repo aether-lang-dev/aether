@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <stdatomic.h>
 
 /* WASI has no audio device, and miniaudio's device layer reaches for
  * pthread_attr_setschedparam / sched_get_priority_max to raise its audio
@@ -85,6 +86,9 @@ int aether_audio_is_headless(void) { return 0; }
 int aether_audio_render(int frames) { (void)frames; return 0; }
 double aether_audio_rendered_peak(int ch) { (void)ch; return 0.0; }
 double aether_audio_rendered_sample(int f, int ch) { (void)f; (void)ch; return 0.0; }
+int aether_audio_set_limiter(double c, double r) { (void)c; (void)r; return 0; }
+int aether_audio_limiter_off(void) { return 0; }
+int aether_audio_limiter_latency_frames(void) { return 0; }
 
 #else
 
@@ -218,15 +222,252 @@ static void engine_leave(void) {
     engine_unlock();
 }
 
+/* ---- master limiter (#4020) ---------------------------------------------
+ *
+ * A look-ahead peak limiter on the engine's final mix, off until
+ * set_limiter turns it on. It runs as the engine's onProcess hook, which
+ * miniaudio calls in place on every block ma_engine_read_pcm_frames
+ * produces: on the device's thread for a device engine, inside render() for
+ * a headless one. That is after the endpoint and its master volume, so
+ * nothing is mixed after it.
+ *
+ * Per frame, the gain the frame needs is ceiling / peak, the peak taken over
+ * every channel, so the stereo image holds. Then:
+ *   1. the minimum of that gain over the last H frames (a 50 ms hold: the
+ *      peaks of a 20 Hz tone are 25 ms apart, so a steady tone down to 20 Hz
+ *      always has one in the window and the gain does not move between them,
+ *      which is what pumping is);
+ *   2. a release: the gain falls at once and rises toward that minimum with
+ *      the time constant release_ms;
+ *   3. the mean of the last W = D + 1 of those, which turns each fall into
+ *      a straight ramp over D frames instead of a step;
+ *   4. applied to the mix delayed by D frames (5 ms, the look-ahead).
+ * A peak at frame p needs gain g. Every value of step 1 from p to p + H - 1
+ * is at most g, step 2 never raises a value above step 1's, and the mean
+ * that reaches the delayed frame p covers frames p to p + D, inside that
+ * span, so the frame is scaled by at most g: no sample leaves past the
+ * ceiling. The ceiling is held as a float and the gain math is in double,
+ * so rounding to the float output cannot carry a sample over it. A mix that
+ * never passes the ceiling keeps a gain of exactly 1.0, and comes out
+ * bit-identical, D frames late.
+ *
+ * The state is the audio thread's alone. It is made at open and freed at
+ * close, under g_engine_lock, while the limiter is off: a device engine's
+ * thread may be running blocks by then, but limiter_process returns before
+ * it touches any buffer unless `on` is set, and set_limiter sets it only
+ * after the buffers exist. Close frees them after ma_engine_uninit has
+ * stopped the device. set_limiter and limiter_off only write the atomics
+ * below. Turning it on asks the audio thread to start from
+ * a clean state, which shifts the output by the look-ahead at that moment;
+ * set it before playback, or accept that step. */
+#define LIMITER_LOOKAHEAD_MS 5.0
+#define LIMITER_HOLD_MS      50.0
+
+typedef struct {
+    /* Sized at open from the engine's rate and channels. */
+    ma_uint32  ch;
+    ma_uint32  D;          /* look-ahead, frames: the delay */
+    ma_uint32  W;          /* D + 1: the ramp's mean */
+    ma_uint32  H;          /* the hold, frames, >= W */
+    float*     delay;      /* D frames, interleaved ring */
+    double*    ramp;       /* W gains, ring */
+    double*    hold_val;   /* the hold's monotonic queue: values... */
+    ma_uint64* hold_at;    /* ...and the frame each entered at */
+    size_t     bytes;      /* the one allocation, for the caps free */
+    void*      mem;
+    /* The audio thread's running state. */
+    ma_uint64  t;          /* frames processed since the last reset */
+    ma_uint32  di, ri;     /* delay and ramp ring positions */
+    ma_uint32  qh, qn;     /* hold queue head and length */
+    double     ramp_sum;
+    double     rel;        /* step 2's output for the last frame */
+    /* Written by set_limiter / limiter_off, read by the audio thread. */
+    _Atomic int    on;
+    _Atomic int    reset;
+    _Atomic float  ceiling;     /* linear, (0, 1] */
+    _Atomic float  release_k;   /* 1 - exp(-1 / (release frames)) */
+} Limiter;
+
+static Limiter g_lim;   /* the buffers and sizes under g_engine_lock */
+
+static void limiter_reset(Limiter* lim) {
+    memset(lim->delay, 0, (size_t)lim->D * lim->ch * sizeof(float));
+    for (ma_uint32 i = 0; i < lim->W; i++) lim->ramp[i] = 1.0;
+    lim->ramp_sum = (double)lim->W;
+    lim->t = 0;
+    lim->di = lim->ri = 0;
+    lim->qh = lim->qn = 0;
+    lim->rel = 1.0;
+}
+
+static void limiter_process(void* user, float* buf, ma_uint64 frames) {
+    Limiter* lim = (Limiter*)user;
+    if (!atomic_load(&lim->on)) return;
+    if (atomic_exchange(&lim->reset, 0)) limiter_reset(lim);
+    const ma_uint32 ch = lim->ch;
+    const float ceil_f = atomic_load(&lim->ceiling);
+    const double ceil = (double)ceil_f;
+    const double k = (double)atomic_load(&lim->release_k);
+    for (ma_uint64 i = 0; i < frames; i++) {
+        float* f = buf + i * ch;
+        double peak = 0.0;
+        for (ma_uint32 c = 0; c < ch; c++) {
+            double a = fabs((double)f[c]);
+            if (a > peak) peak = a;
+        }
+        double need = peak > ceil ? ceil / peak : 1.0;
+
+        /* 1. The minimum over the last H frames: a queue of increasing
+         * values, each newer than the one before it. */
+        ma_uint64 t = lim->t++;
+        if (lim->qn > 0 && lim->hold_at[lim->qh] + lim->H <= t) {   /* left the window */
+            lim->qh = (lim->qh + 1) % lim->H;
+            lim->qn--;
+        }
+        while (lim->qn > 0) {
+            ma_uint32 tail = (lim->qh + lim->qn - 1) % lim->H;
+            if (lim->hold_val[tail] < need) break;
+            lim->qn--;
+        }
+        ma_uint32 at = (lim->qh + lim->qn) % lim->H;
+        lim->hold_val[at] = need;
+        lim->hold_at[at] = t;
+        lim->qn++;
+        double held = lim->hold_val[lim->qh];
+
+        /* 2. Down at once, up with the release. */
+        double rel = held < lim->rel ? held : lim->rel + k * (held - lim->rel);
+        lim->rel = rel;
+
+        /* 3. The mean of the last W. The running sum is recomputed once per
+         * lap of the ring, so rounding cannot build up over a long mix. */
+        lim->ramp_sum += rel - lim->ramp[lim->ri];
+        lim->ramp[lim->ri] = rel;
+        if (++lim->ri == lim->W) {
+            lim->ri = 0;
+            double s = 0.0;
+            for (ma_uint32 j = 0; j < lim->W; j++) s += lim->ramp[j];
+            lim->ramp_sum = s;
+        }
+        double g = lim->ramp_sum / (double)lim->W;
+        if (g > 1.0) g = 1.0;
+
+        /* 4. Applied to the frame D back. */
+        float* d = lim->delay + (size_t)lim->di * ch;
+        for (ma_uint32 c = 0; c < ch; c++) {
+            float in = f[c];
+            f[c] = g == 1.0 ? d[c] : (float)((double)d[c] * g);
+            d[c] = in;
+        }
+        if (++lim->di == lim->D) lim->di = 0;
+    }
+}
+
+/* Sizes and allocates the limiter for the open engine; the lock held and
+ * the limiter off, so a block in flight does not read what this writes. A
+ * failure leaves it unavailable (set_limiter says so) and the engine open. */
+static void limiter_make_locked(void) {
+    Limiter* lim = &g_lim;
+    ma_uint32 sr = ma_engine_get_sample_rate(&g_engine);
+    ma_uint32 ch = ma_engine_get_channels(&g_engine);
+    ma_uint32 D = (ma_uint32)(sr * LIMITER_LOOKAHEAD_MS / 1000.0 + 0.5);
+    if (D < 1) D = 1;
+    ma_uint32 H = (ma_uint32)(sr * LIMITER_HOLD_MS / 1000.0 + 0.5);
+    if (H < D + 1) H = D + 1;
+    size_t bytes = (size_t)D * ch * sizeof(float)
+                 + (size_t)(D + 1) * sizeof(double)
+                 + (size_t)H * (sizeof(double) + sizeof(ma_uint64));
+    /* Doubles and 64-bit counters first, so each array is aligned. */
+    void* mem = aether_caps_malloc(bytes);
+    if (!mem) return;
+    char* p = (char*)mem;
+    lim->hold_at  = (ma_uint64*)p; p += (size_t)H * sizeof(ma_uint64);
+    lim->hold_val = (double*)p;    p += (size_t)H * sizeof(double);
+    lim->ramp     = (double*)p;    p += (size_t)(D + 1) * sizeof(double);
+    lim->delay    = (float*)p;
+    lim->mem = mem;
+    lim->bytes = bytes;
+    lim->ch = ch;
+    lim->D = D;
+    lim->W = D + 1;
+    lim->H = H;
+    limiter_reset(lim);
+    atomic_store(&lim->reset, 0);
+    atomic_store(&lim->on, 0);
+}
+
+/* After ma_engine_uninit: the device has stopped, no block is in flight. */
+static void limiter_free_locked(void) {
+    Limiter* lim = &g_lim;
+    atomic_store(&lim->on, 0);
+    if (lim->mem) aether_caps_free(lim->mem, lim->bytes);
+    lim->mem = NULL;
+    lim->bytes = 0;
+}
+
+static ma_engine_config engine_config_with_limiter(void) {
+    ma_engine_config cfg = ma_engine_config_init();
+    cfg.onProcess = limiter_process;
+    cfg.pProcessUserData = &g_lim;
+    return cfg;
+}
+
+int aether_audio_set_limiter(double ceiling_db, double release_ms) {
+    if (!(ceiling_db >= -60.0 && ceiling_db <= 0.0)) {
+        g_audio_err = "audio: limiter ceiling must be in [-60, 0] dBFS";
+        return 0;
+    }
+    if (!(release_ms >= 1.0 && release_ms <= 5000.0)) {
+        g_audio_err = "audio: limiter release must be in [1, 5000] ms";
+        return 0;
+    }
+    if (!engine_enter()) return 0;
+    engine_lock();
+    int ok = g_lim.mem != NULL;
+    double sr = ok ? (double)ma_engine_get_sample_rate(&g_engine) : 0.0;
+    engine_unlock();
+    if (!ok) {
+        engine_leave();
+        g_audio_err = "audio: the limiter could not be allocated";
+        return 0;
+    }
+    atomic_store(&g_lim.ceiling, (float)pow(10.0, ceiling_db / 20.0));
+    atomic_store(&g_lim.release_k, (float)(1.0 - exp(-1000.0 / (release_ms * sr))));
+    if (!atomic_load(&g_lim.on)) {
+        atomic_store(&g_lim.reset, 1);
+        atomic_store(&g_lim.on, 1);
+    }
+    engine_leave();
+    g_audio_err = "";
+    return 1;
+}
+
+int aether_audio_limiter_off(void) {
+    if (!engine_enter()) return 0;
+    atomic_store(&g_lim.on, 0);
+    engine_leave();
+    g_audio_err = "";
+    return 1;
+}
+
+int aether_audio_limiter_latency_frames(void) {
+    if (!engine_enter()) return 0;
+    int v = atomic_load(&g_lim.on) ? (int)g_lim.D : 0;
+    engine_leave();
+    return v;
+}
+
 /* The engine as open() makes it; the lock held. */
 static int engine_open_locked(void) {
     if (g_engine_ready) return 1;
     g_audio_err = "";
 
     /* First attempt: default engine, real device auto-selected. */
-    if (ma_engine_init(NULL, &g_engine) == MA_SUCCESS) {
+    ma_engine_config dev_cfg = engine_config_with_limiter();
+    if (ma_engine_init(&dev_cfg, &g_engine) == MA_SUCCESS) {
         g_is_null = 0;
         g_engine_ready = 1;
+        limiter_make_locked();
         return 1;
     }
 
@@ -238,7 +479,7 @@ static int engine_open_locked(void) {
         g_audio_err = "audio: could not initialise any backend";
         return 0;
     }
-    ma_engine_config cfg = ma_engine_config_init();
+    ma_engine_config cfg = engine_config_with_limiter();
     cfg.pContext = &g_null_ctx;
     if (ma_engine_init(&cfg, &g_engine) != MA_SUCCESS) {
         ma_context_uninit(&g_null_ctx);
@@ -247,6 +488,7 @@ static int engine_open_locked(void) {
     }
     g_is_null = 1;
     g_engine_ready = 1;
+    limiter_make_locked();
     return 1;
 }
 
@@ -270,7 +512,7 @@ static int engine_open_headless_locked(int sample_rate, int channels) {
     if (channels > MA_MAX_CHANNELS) { g_audio_err = "audio: more channels than miniaudio supports (254)"; return 0; }
     g_audio_err = "";
 
-    ma_engine_config cfg = ma_engine_config_init();
+    ma_engine_config cfg = engine_config_with_limiter();
     cfg.noDevice   = MA_TRUE;
     cfg.channels   = (ma_uint32)channels;
     cfg.sampleRate = (ma_uint32)sample_rate;
@@ -281,6 +523,7 @@ static int engine_open_headless_locked(int sample_rate, int channels) {
     g_is_null = 1;
     g_headless = 1;
     g_engine_ready = 1;
+    limiter_make_locked();
     return 1;
 }
 
@@ -312,6 +555,7 @@ void aether_audio_close(void) {
         g_render_frames = 0;
     }
     ma_engine_uninit(&g_engine);
+    limiter_free_locked();   /* the device has stopped: no block in flight */
     if (g_is_null && !g_headless) ma_context_uninit(&g_null_ctx);
     g_engine_ready = 0;
     g_is_null = 0;

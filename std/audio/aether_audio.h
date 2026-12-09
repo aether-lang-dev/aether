@@ -114,4 +114,13 @@ int    aether_audio_render(int frames);
 double aether_audio_rendered_peak(int channel);
 double aether_audio_rendered_sample(int frame, int channel);
 
+/* Master limiter (#4020): a look-ahead peak limiter on the final mix, off
+ * until set_limiter. `ceiling_db` in [-60, 0] dBFS, `release_ms` in
+ * [1, 5000]. While on, the output is late by limiter_latency_frames()
+ * (5 ms of frames at the engine's rate). Each returns 1, or 0 with
+ * last_error set. */
+int aether_audio_set_limiter(double ceiling_db, double release_ms);
+int aether_audio_limiter_off(void);
+int aether_audio_limiter_latency_frames(void);
+
 #endif /* AETHER_AUDIO_H */
