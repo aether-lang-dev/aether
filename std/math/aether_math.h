@@ -31,6 +31,12 @@ int64_t math_lrint(double x);
 double math_log(double x);
 double math_log10(double x);
 double math_exp(double x);
+/* C99 7.12.8 (#3984). math_lgamma is log |Gamma(x)| and is safe to call from
+ * several threads at once (lgamma_r where the platform has it). */
+double math_erf(double x);
+double math_erfc(double x);
+double math_tgamma(double x);
+double math_lgamma(double x);
 
 // Single precision (#2151): libm's f functions, f32 in and out.
 float math_sqrt_f32(float x);

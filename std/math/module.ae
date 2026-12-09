@@ -10,6 +10,7 @@ exports(
     math_asin, math_acos, math_atan, math_atan2,
     math_floor, math_ceil, math_round, math_lrint,
     math_log, math_log10, math_exp,
+    math_erf, math_erfc, math_tgamma, math_lgamma,
     math_random_seed, math_random_int, math_random_float,
     math_pi, math_tau, math_e, math_deg_to_rad, math_rad_to_deg,
     math_sqrt_f32, math_abs_f32, math_min_f32, math_max_f32, math_clamp_f32,
@@ -54,6 +55,21 @@ extern math_lrint(x: float) -> long
 extern math_log(x: float) -> float
 extern math_log10(x: float) -> float
 extern math_exp(x: float) -> float
+// Error and gamma functions (C99 7.12.8), libm's.
+// erf(x): defined for every x, -1 at -inf, 1 at +inf.
+// erfc(x) = 1 - erf(x), computed directly, so the tail keeps its digits:
+// erfc(10) is 2.09e-45 where 1 - erf(10) is 0. 2 at -inf, 0 at +inf.
+// tgamma(x): Gamma(x). Poles at 0 (+inf at +0, -inf at -0); NaN at the
+// negative integers and at -inf; overflows to +inf past x = 171.62, on
+// every platform (MinGW-w64's libm alone gives NaN from about x = 1000).
+// lgamma(x): log |Gamma(x)|, which stays finite far past tgamma's overflow
+// (lgamma(1000) = 5905.22). +inf at 0, the negative integers and +-inf. The
+// sign of Gamma(x) is not returned: it is + for x > 0, and for x < 0 it is
+// the sign of tgamma(x). Safe to call from several threads at once.
+extern math_erf(x: float) -> float
+extern math_erfc(x: float) -> float
+extern math_tgamma(x: float) -> float
+extern math_lgamma(x: float) -> float
 
 // Single precision (#2151). Each is libm's `f` function (sqrtf, fabsf,
 // fminf, ...): an f32 argument stays a C float and the result is f32, so

@@ -1,0 +1,93 @@
+// std.math's error and gamma functions (#3984): erf, erfc, tgamma, lgamma,
+// C99 7.12.8. Each value is checked against its exact value rounded to a
+// double, to 1e-15 relative, on every platform std.math builds for; then
+// the poles, the overflow, the infinities and NaN.
+
+import std.math
+
+near(name: string, got: float, want: float) -> int {
+    diff = got - want
+    if diff < 0.0 { diff = 0.0 - diff }
+    scale = want
+    if scale < 0.0 { scale = 0.0 - scale }
+    // Written so a NaN fails: every comparison with one is false.
+    if !(diff <= scale * 0.000000000000001) {
+        println("  FAIL: ${name} = ${got}, want ${want}")
+        return 1
+    }
+    println("  PASS: ${name}")
+    return 0
+}
+
+check(name: string, ok: bool) -> int {
+    if ok {
+        println("  PASS: ${name}")
+        return 0
+    }
+    println("  FAIL: ${name}")
+    return 1
+}
+
+is_nan(x: float) -> bool { return x != x }
+is_pos_inf(x: float) -> bool { return x > 1.0e308 && x == x * 2.0 }
+is_neg_inf(x: float) -> bool { return x < -1.0e308 && x == x * 2.0 }
+
+main() {
+    nan = math.sqrt(-1.0)
+    inf = math.exp(1000.0)
+    fails = 0
+
+    // erf and erfc
+    fails = fails + near("erf(0.5)", math.erf(0.5), 0.5204998778130465)
+    fails = fails + near("erf(-0.5) = -erf(0.5)", math.erf(-0.5), -0.5204998778130465)
+    fails = fails + near("erf(2)", math.erf(2.0), 0.9953222650189527)
+    fails = fails + check("erf(0) = 0", math.erf(0.0) == 0.0)
+    fails = fails + near("erfc(1)", math.erfc(1.0), 0.15729920705028513)
+    fails = fails + near("erfc(-1)", math.erfc(-1.0), 1.8427007929497148)
+    // The tail is computed, not 1 - erf: erf(10) rounds to 1.
+    fails = fails + near("erfc(10), the far tail", math.erfc(10.0), 2.088487583762545e-45)
+    fails = fails + near("erfc(26), near the smallest normal", math.erfc(26.0), 5.663192408856143e-296)
+    fails = fails + check("erf(+inf) = 1", math.erf(inf) == 1.0)
+    fails = fails + check("erf(-inf) = -1", math.erf(0.0 - inf) == -1.0)
+    fails = fails + check("erfc(+inf) = 0", math.erfc(inf) == 0.0)
+    fails = fails + check("erfc(-inf) = 2", math.erfc(0.0 - inf) == 2.0)
+    fails = fails + check("erf(NaN) is NaN", is_nan(math.erf(nan)))
+    fails = fails + check("erfc(NaN) is NaN", is_nan(math.erfc(nan)))
+
+    // tgamma
+    fails = fails + near("tgamma(5) = 4!", math.tgamma(5.0), 24.0)
+    fails = fails + near("tgamma(1.5) = sqrt(pi)/2", math.tgamma(1.5), 0.886226925452758)
+    fails = fails + near("tgamma(0.5) = sqrt(pi)", math.tgamma(0.5), 1.772453850905516)
+    fails = fails + near("tgamma(-0.5) = -2 sqrt(pi)", math.tgamma(-0.5), -3.544907701811032)
+    fails = fails + near("tgamma(171), the largest finite", math.tgamma(171.0), 7.257415615307999e306)
+    fails = fails + check("tgamma(172) overflows to +inf", is_pos_inf(math.tgamma(172.0)))
+    // MinGW-w64's libm gives NaN here, not the overflow C99 asks for.
+    fails = fails + check("tgamma(1000) overflows to +inf", is_pos_inf(math.tgamma(1000.0)))
+    fails = fails + check("tgamma(1e6) overflows to +inf", is_pos_inf(math.tgamma(1000000.0)))
+    fails = fails + check("tgamma(+0) is +inf (a pole)", is_pos_inf(math.tgamma(0.0)))
+    fails = fails + check("tgamma(-0) is -inf (a pole)", is_neg_inf(math.tgamma(-0.0)))
+    fails = fails + check("tgamma(-1) is NaN", is_nan(math.tgamma(-1.0)))
+    fails = fails + check("tgamma(-2) is NaN", is_nan(math.tgamma(-2.0)))
+    fails = fails + check("tgamma(+inf) is +inf", is_pos_inf(math.tgamma(inf)))
+    fails = fails + check("tgamma(-inf) is NaN", is_nan(math.tgamma(0.0 - inf)))
+    fails = fails + check("tgamma(NaN) is NaN", is_nan(math.tgamma(nan)))
+
+    // lgamma: log |Gamma(x)|
+    fails = fails + near("lgamma(10) = log(9!)", math.lgamma(10.0), 12.801827480081469)
+    fails = fails + near("lgamma(0.5) = log(sqrt(pi))", math.lgamma(0.5), 0.5723649429247001)
+    fails = fails + near("lgamma(-0.5) = log(2 sqrt(pi))", math.lgamma(-0.5), 1.2655121234846454)
+    fails = fails + near("lgamma(1000)", math.lgamma(1000.0), 5905.220423209181)
+    fails = fails + check("lgamma(1) = 0", math.lgamma(1.0) == 0.0)
+    fails = fails + check("lgamma(2) = 0", math.lgamma(2.0) == 0.0)
+    fails = fails + check("lgamma(0) is +inf (a pole)", is_pos_inf(math.lgamma(0.0)))
+    fails = fails + check("lgamma(-1) is +inf (a pole)", is_pos_inf(math.lgamma(-1.0)))
+    fails = fails + check("lgamma(+inf) is +inf", is_pos_inf(math.lgamma(inf)))
+    fails = fails + check("lgamma(-inf) is +inf", is_pos_inf(math.lgamma(0.0 - inf)))
+    fails = fails + check("lgamma(NaN) is NaN", is_nan(math.lgamma(nan)))
+
+    if fails > 0 {
+        println("${fails} failed")
+        exit(1)
+    }
+    println("all passed")
+}

@@ -55,7 +55,7 @@ header comment is the authoritative description.
 | `std.longarr` | Fixed-size packed-long buffer. | 15 | [guide](../std/longarr/README.md) · [source](../std/longarr/module.ae) |
 | `std.lzf` | One-shot LZF compression and decompression. | 9 | [guide](../std/lzf/README.md) · [source](../std/lzf/module.ae) |
 | `std.map` | Hash map, re-exported from `std.collections`, with readable key snapshots. | 20 | [guide](../std/map/README.md) · [source](../std/map/module.ae) |
-| `std.math` | Arithmetic, trigonometry, rounding and floating-point helpers. | 45 | [full section](#math-stdmath) |
+| `std.math` | Arithmetic, trigonometry, error and gamma functions, rounding and floating-point helpers. | 49 | [full section](#math-stdmath) |
 | `std.mem` | Byte-level reads and writes over caller-allocated raw pointers. | 99 | [guide](../std/mem/README.md) · [source](../std/mem/module.ae) |
 | `std.message` | ICU MessageFormat formatting and message catalogues. | 8 | [guide](../std/message/README.md) · [source](../std/message/module.ae) |
 | `std.msgpack` | MessagePack serialisation and deserialisation. | 39 | [guide](../std/msgpack/README.md) · [source](../std/msgpack/module.ae) |
@@ -3639,6 +3639,21 @@ main() {
 - `math.log(x)` - Natural logarithm
 - `math.log10(x)` - Base-10 logarithm
 - `math.exp(x)` - Exponential (e^x)
+
+**Error and gamma functions (C99 7.12.8):**
+- `math.erf(x)`, `math.erfc(x)` - Error function and its complement; `erfc` keeps the tail (`erfc(10)` is 2.09e-45, where `1 - erf(10)` is 0)
+- `math.tgamma(x)` - Gamma(x): poles at 0 (+inf at +0, -inf at -0), NaN at the negative integers, +inf past 171.62 on every platform
+- `math.lgamma(x)` - log |Gamma(x)|, finite far past tgamma's overflow; +inf at 0 and the negative integers; safe from several threads at once
+
+```aether
+import std.math
+
+main() {
+    weibull_mean = 2.0 * math.tgamma(1.0 + 1.0 / 1.5)   // scale 2, shape 1.5
+    upper_tail = 0.5 * math.erfc(3.0 / math.sqrt(2.0))  // P(Z > 3)
+    println("${weibull_mean} ${upper_tail}")
+}
+```
 
 **Rounding:**
 - `math.floor(x)`, `math.ceil(x)`, `math.round(x)`
