@@ -41,6 +41,7 @@ exports(
     group_new, group_free, group_volume, group_get_volume, set_group,
     stream_open, stream_push, stream_queued, stream_capacity, stream_underruns,
     render, rendered_peak, rendered_sample,
+    set_limiter, limiter_off, limiter_latency_frames,
     unload
 )
 
@@ -86,6 +87,9 @@ extern aether_audio_is_headless() -> int
 extern aether_audio_render(frames: int) -> int
 extern aether_audio_rendered_peak(channel: int) -> float
 extern aether_audio_rendered_sample(frame: int, channel: int) -> float
+extern aether_audio_set_limiter(ceiling_db: float, release_ms: float) -> int
+extern aether_audio_limiter_off() -> int
+extern aether_audio_limiter_latency_frames() -> int
 
 // ---- engine lifecycle ----
 
@@ -142,6 +146,36 @@ rendered_peak(channel: int) -> float {
 // One sample of the last rendered block, or 0.0 out of range.
 rendered_sample(frame: int, channel: int) -> float {
     return aether_audio_rendered_sample(frame, channel)
+}
+
+// ---- master limiter ----
+
+// Turn on a look-ahead peak limiter on the engine's final mix, or change
+// its settings while it is on. Off until called, for every engine
+// (`open` and `open_headless` alike). No sample of the mix leaves above
+// `ceiling_db` (in [-60, 0] dBFS; -0.3 is a common master ceiling), however
+// many sources sum past full scale. The gain holds for 50 ms after a peak,
+// so a steady tone down to 20 Hz is not pumped, then recovers with the time
+// constant `release_ms` (in [1, 5000]). A mix that never reaches the
+// ceiling passes bit-identical. The look-ahead delays the output by
+// `limiter_latency_frames()` frames, 5 ms; turning the limiter on while
+// sources play shifts them by that much at once, so set it before playback.
+// Returns false, with `last_error`, for a value out of range or no open
+// engine.
+set_limiter(ceiling_db: float, release_ms: float) -> bool {
+    return aether_audio_set_limiter(ceiling_db, release_ms) == 1
+}
+
+// Turn the limiter off: the mix passes untouched and on time again.
+// Returns false, with `last_error`, when no engine is open.
+limiter_off() -> bool {
+    return aether_audio_limiter_off() == 1
+}
+
+// How many frames late the limiter makes the output: 5 ms at the engine's
+// sample rate (240 at 48 kHz) while it is on, 0 while it is off.
+limiter_latency_frames() -> int {
+    return aether_audio_limiter_latency_frames()
 }
 
 // ---- loading ----

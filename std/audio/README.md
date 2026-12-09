@@ -133,6 +133,38 @@ The sound reads its source a block (512 frames) ahead of the output, so
 `position_ms` and `stream_queued` can lead what has been rendered by up to
 a block; `played_frames` is exact.
 
+## Keeping the mix under full scale
+
+Twenty sources at a sensible level each can still sum past full scale, and
+past 1.0 a device clips. `set_limiter(ceiling_db, release_ms)` turns on a
+look-ahead peak limiter on the engine's final mix, after every group and
+source: no sample leaves above the ceiling, however much the sources sum
+to. It is off until called, on `open` and `open_headless` engines alike.
+
+```aether,fragment
+_ = audio.open()
+_ = audio.set_limiter(-0.3, 50.0)   // ceiling -0.3 dBFS, 50 ms release
+```
+
+- **How it limits.** It looks 5 ms ahead and ramps the gain down over those
+  5 ms, so a peak is met at the ceiling rather than clipped. The gain is
+  taken from the loudest channel and applied to all of them, so the stereo
+  image holds.
+- **No pumping.** After a peak the gain holds for 50 ms before it recovers,
+  so a steady loud tone down to 20 Hz gets a steady gain, not one that
+  rises and falls with each cycle. It then recovers with the time constant
+  `release_ms` (1 to 5000).
+- **Transparent below the ceiling.** A mix that never reaches the ceiling
+  comes out bit-identical, only later.
+- **Latency.** While it is on, the output is `limiter_latency_frames()`
+  frames late: 5 ms, 240 frames at 48 kHz. Turning it on or off while
+  sources play shifts the output by that much at once, so set it before
+  playback. `limiter_off()` turns it off.
+
+`ceiling_db` is in [-60, 0]; a value out of range, or no open engine,
+returns false with `last_error`. `std/audio/test_audio_limiter.ae` holds it
+to these numbers on a headless engine.
+
 ## Exports
 
 `open`, `open_headless`, `close`, `is_null_backend`, `is_headless`,
@@ -142,5 +174,5 @@ a block; `played_frames` is exact.
 `duration_ms`, `channels`, `sample_rate`, `group_new`, `group_free`,
 `group_volume`, `group_get_volume`, `set_group`, `stream_open`,
 `stream_push`, `stream_queued`, `stream_capacity`, `stream_underruns`,
-`render`, `rendered_peak`, `rendered_sample`, `last_error`, and the
-`FORMAT_*` constants.
+`render`, `rendered_peak`, `rendered_sample`, `set_limiter`, `limiter_off`,
+`limiter_latency_frames`, `last_error`, and the `FORMAT_*` constants.

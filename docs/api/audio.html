@@ -60,6 +60,9 @@
     <li><a href="#render">render</a></li>
     <li><a href="#rendered_peak">rendered_peak</a></li>
     <li><a href="#rendered_sample">rendered_sample</a></li>
+    <li><a href="#set_limiter">set_limiter</a></li>
+    <li><a href="#limiter_off">limiter_off</a></li>
+    <li><a href="#limiter_latency_frames">limiter_latency_frames</a></li>
     <li><a href="#unload">unload</a></li>
   </ul>
   <hr>
@@ -419,6 +422,22 @@
       <pre class="usage"><code>rendered_sample(frame, channel) <span class="arrow">-&gt;</span> float</code></pre>
       <p class="signature"><span class="sig-params">frame: int, channel: int</span></p>
       <p class="doc">One sample of the last rendered block, or 0.0 out of range.</p>
+    </div>
+    <div class="function" id="set_limiter" data-name="set_limiter">
+      <h3 class="function-name">set_limiter <span class="kind">fn</span></h3>
+      <pre class="usage"><code>set_limiter(ceiling_db, release_ms) <span class="arrow">-&gt;</span> bool</code></pre>
+      <p class="signature"><span class="sig-params">ceiling_db: float, release_ms: float</span></p>
+      <p class="doc">Turn on a look-ahead peak limiter on the engine's final mix, or change its settings while it is on. Off until called, for every engine (`open` and `open_headless` alike). No sample of the mix leaves above `ceiling_db` (in [-60, 0] dBFS; -0.3 is a common master ceiling), however many sources sum past full scale. The gain holds for 50 ms after a peak, so a steady tone down to 20 Hz is not pumped, then recovers with the time constant `release_ms` (in [1, 5000]). A mix that never reaches the ceiling passes bit-identical. The look-ahead delays the output by `limiter_latency_frames()` frames, 5 ms; turning the limiter on while sources play shifts them by that much at once, so set it before playback. Returns false, with `last_error`, for a value out of range or no open engine.</p>
+    </div>
+    <div class="function" id="limiter_off" data-name="limiter_off">
+      <h3 class="function-name">limiter_off <span class="kind">fn</span></h3>
+      <pre class="usage"><code>limiter_off() <span class="arrow">-&gt;</span> bool</code></pre>
+      <p class="doc">Turn the limiter off: the mix passes untouched and on time again. Returns false, with `last_error`, when no engine is open.</p>
+    </div>
+    <div class="function" id="limiter_latency_frames" data-name="limiter_latency_frames">
+      <h3 class="function-name">limiter_latency_frames <span class="kind">fn</span></h3>
+      <pre class="usage"><code>limiter_latency_frames() <span class="arrow">-&gt;</span> int</code></pre>
+      <p class="doc">How many frames late the limiter makes the output: 5 ms at the engine's sample rate (240 at 48 kHz) while it is on, 0 while it is off.</p>
     </div>
     <div class="function" id="unload" data-name="unload">
       <h3 class="function-name">unload <span class="kind">fn</span></h3>
