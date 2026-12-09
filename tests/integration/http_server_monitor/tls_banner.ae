@@ -4,40 +4,56 @@
 //
 //   CERT_PATH, KEY_PATH   the certificate and key
 //
-// A client actor waits until the port takes a TCP connection, which says the
-// server is listening and so the banner is out, and stops the server; it
-// speaks no TLS, so the test needs no trust in the certificate.
+// As in foreground.ae, the server is stopped from its own handler: a client
+// actor asks https://.../stop, which only a serving server answers, and the
+// handler stops the server, so server_start returns. A bare TCP connect
+// would not do: the port accepts from server_bind on, before server_start
+// runs, so a stop sent then came before the start and the server never
+// returned (#4019's sanitizer runs), and it raced server_free below. The
+// certificate is self-signed for this test, so the client skips verifying
+// it: what is under test is the banner, not the trust.
 
 import std.http
-import std.tcp
+import std.http.client
 import std.os
 import std.cryptography.tls13_server
+import std.cryptography.tls13_client
 
 extern http_server_port(server: ptr) -> int
 extern sleep(ms: int)
 extern exit(code: int)
 
-message StopWhenUp {
+stop_handler(req: ptr, res: ptr, ud: ptr) {
+    http.response_set_status(res, 200)
+    http.response_set_body(res, "stopping")
+    http.server_stop(ud)
+}
+
+message AskStop {
     port: int
-    server: ptr
 }
 
 actor Stopper {
-    state done = 0
+    state asked = 0
     receive {
-        StopWhenUp(port, server) -> {
+        AskStop(port) -> {
             tries = 0
+            done = 0
             while done == 0 && tries < 250 {
-                sock, cerr = tcp.connect("127.0.0.1", port)
-                if cerr == "" {
-                    tcp.close(sock)
+                req = client.request("GET", "https://127.0.0.1:${port}/stop")
+                client.set_timeout(req, 5s)
+                client.set_insecure(req, 1)
+                resp, err = client.send_request(req)
+                client.request_free(req)
+                if err == "" {
+                    client.response_free(resp)
                     done = 1
                 } else {
                     sleep(20)
                     tries = tries + 1
                 }
             }
-            http.server_stop(server)
+            asked = done
         }
     }
 }
@@ -45,11 +61,12 @@ actor Stopper {
 main() {
     s = http.server_create(0)
     http.server_set_host(s, "127.0.0.1")
+    http.server_get(s, "/stop", stop_handler, s)
     tls = http.server_set_tls(s, os.getenv("CERT_PATH"), os.getenv("KEY_PATH"))
     if tls != "" { println("FAIL tls: ${tls}"); exit(1) }
     if http.server_bind(s, "127.0.0.1", 0) != "" { println("FAIL bind"); exit(1) }
     stopper = spawn(Stopper())
-    stopper ! StopWhenUp { port: http_server_port(s), server: s }
+    stopper ! AskStop { port: http_server_port(s) }
     err = http.server_start(s)
     if err != "" { println("FAIL start: ${err}"); exit(1) }
     http.server_free(s)
