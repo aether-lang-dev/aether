@@ -228,8 +228,9 @@
     </div>
     <div class="function" id="free" data-name="free">
       <h3 class="function-name">free <span class="kind">fn</span></h3>
-      <pre class="usage"><code>free(pg as ptr) <span class="arrow">-&gt;</span> (_0, _1)</code></pre>
-      <p class="signature"><span class="sig-params">pg as ptr</span></p>
+      <pre class="usage"><code>free(prog)</code></pre>
+      <p class="signature"><span class="sig-params">prog: ptr</span></p>
+      <p class="doc">Release a program. Safe on null.</p>
     </div>
     <div class="function" id="warnings" data-name="warnings">
       <h3 class="function-name">warnings <span class="kind">fn</span></h3>
@@ -275,8 +276,8 @@
     </div>
     <div class="function" id="stream_free" data-name="stream_free">
       <h3 class="function-name">stream_free <span class="kind">fn</span></h3>
-      <pre class="usage"><code>stream_free(st as ptr) <span class="arrow">-&gt;</span> (ptr, string)</code></pre>
-      <p class="signature"><span class="sig-params">st as ptr</span></p>
+      <pre class="usage"><code>stream_free(stream)</code></pre>
+      <p class="signature"><span class="sig-params">stream: ptr</span></p>
     </div>
   </div>
 </main>

@@ -410,6 +410,7 @@ void add_symbol(SymbolTable* table, const char* name, Type* type, int is_actor, 
     symbol->inferred_closure = NULL;
     symbol->global_write = 0;
     symbol->import_bound = 0;
+    symbol->null_bound = 0;
     symtab_link(table, symbol);
 }
 
@@ -894,6 +895,7 @@ void add_module_alias(SymbolTable* table, const char* alias, const char* module_
     symbol->inferred_closure = NULL;
     symbol->global_write = 0;
     symbol->import_bound = 0;
+    symbol->null_bound = 0;
     symtab_link(table, symbol);
 }
 
@@ -8070,6 +8072,29 @@ static int program_has_struct(ASTNode* program, const char* name) {
     return 0;
 }
 
+/* #4018: a message literal is written where it is sent, asked or replied
+ * (`c ! Add { n: 2 }`, `c ? Get {}`, `reply Got { v: 1 }`); those are parsed
+ * as message literals. Anywhere else `Add { ... }` is parsed as a struct
+ * literal, and when Add is a message and no struct it had no type: the
+ * binding compiled and every use of it failed with an error naming
+ * something else. Refused at the literal, after the pass above turns a
+ * reply's into the message form. */
+static void refuse_stray_message_literals(ASTNode* program, ASTNode* n) {
+    if (!n) return;
+    if (n->type == AST_STRUCT_LITERAL && n->value && program_has_message(program, n->value) &&
+        !program_has_struct(program, n->value)) {
+        const char* msg = aether_internf(
+                 "'%s' is a message, and a message literal is written where it is sent, "
+                 "asked or replied, not kept as a value", n->value);
+        const char* hint = aether_internf(
+                 "send it as you write it: `actor ! %s { ... }`; to keep the values, keep "
+                 "them in locals or a struct and build the message in the send",
+                 n->value);
+        type_error_hint(msg, hint, n->line, n->column);
+    }
+    for (int i = 0; i < n->child_count; i++) refuse_stray_message_literals(program, n->children[i]);
+}
+
 static void drop_actor_form_qualifiers(ASTNode* program, ASTNode* n) {
     if (!n) return;
     int actor_form = n->type == AST_MESSAGE_CONSTRUCTOR || n->type == AST_MESSAGE_PATTERN ||
@@ -8652,6 +8677,7 @@ static int typecheck_program_checked(ASTNode* program) {
      * rewrite struct-named types into enums, distincts and sums). */
     check_qualified_types(program);
     drop_actor_form_qualifiers(program, program);
+    refuse_stray_message_literals(program, program);   /* #4018 */
 
     // Trusted names in `sandbox.enforce(perms, foo, bar) { ... }`: validate
     // them, mark the calls they cover, and reduce each such call to the
@@ -11848,6 +11874,11 @@ static int call_arg_mode(ASTNode* program, ASTNode* call, int i) {
     return is_into_param(p) ? FN_MODE_INTO : FN_MODE_BORROWED;
 }
 
+int tc_call_arg_keeps(ASTNode* program, ASTNode* call, int i) {
+    if (!call || call->type != AST_FUNCTION_CALL || !call->value) return 0;
+    return call_arg_mode(program, call, i) == FN_MODE_KEEP;
+}
+
 ASTNode* tc_call_aether_param(ASTNode* program, ASTNode* call, int i, int* keep) {
     if (keep) *keep = 0;
     if (!call || call->type != AST_FUNCTION_CALL || !call->value || call_value_type(call))
@@ -11884,6 +11915,17 @@ int tc_call_arg_effect(ASTNode* program, ASTNode* call, int i, int* into) {
     if (param_has_mode(p, "frees_param")) return TC_ARG_FREES;
     if (param_has_mode(p, "moves_param")) return TC_ARG_MOVES;
     return 0;
+}
+
+/* #4029: whether `call` is C's free itself (the builtin, `heap.free`, or an
+ * extern bound to free), as opposed to a function whose parameter is
+ * `@frees`, which may keep what it takes. Same rule as tc_call_arg_effect. */
+int tc_call_is_c_free(ASTNode* program, ASTNode* call) {
+    if (!call || call->type != AST_FUNCTION_CALL || !call->value || call_value_type(call)) return 0;
+    ASTNode* decl = call_callee_decl(program, call);
+    if (!decl) return !strcmp(call->value, "free") || !strcmp(call->value, "heap.free");
+    return decl->type == AST_EXTERN_FUNCTION && decl->value &&
+           (!strcmp(decl->value, "free") || binds_symbol(decl->annotation, "free"));
 }
 
 /* #3142: owned pointer types, `type T = owned ptr drop f`: each one's name,
@@ -13566,7 +13608,8 @@ static void check_borrowed_ptr_params(ASTNode* program, ASTNode* fn, ASTNode* bo
         ASTNode* p = fn->children[i];
         if (!p || (p->type != AST_PATTERN_VARIABLE && p->type != AST_VARIABLE_DECLARATION &&
                    p->type != AST_CLOSURE_PARAM) ||
-            !p->value || is_keep_param(p) || body_rebinds(body, p->value))
+            !p->value || is_keep_param(p) || param_has_mode(p, "frees_param") ||
+            body_rebinds(body, p->value))
             continue;
         /* #3034: a `fn` parameter (a closure, which may capture a borrowed
          * pointer) and a struct taken by value that holds a pointer or a
@@ -15940,6 +15983,27 @@ static void report_ptr_into_string(const char* name, ASTNode* rhs, int line, int
     type_error_code_hint(msg, hint, line, column, AETHER_ERR_PTR_INTO_STRING);
 }
 
+/* #4022: whether a local bound as `ptr` may be re-bound to a string. Only
+ * one first bound to `null` may (`s = null` then `s = "x"`): it takes the
+ * string type from there. A string local is a place that holds a counted
+ * string (R2), so one first bound to a real pointer (a handle, a C buffer)
+ * would become such a place and copy the pointer as text, losing it. */
+static void report_string_into_ptr_local(const char* name, int line, int column) {
+    const char* msg = aether_internf(
+             "cannot re-bind '%s' as string: it was bound as ptr by its first assignment, "
+             "and a local keeps that type; a string kept in it would have to be a copy, "
+             "and the pointer it held would be lost", name);
+    const char* hint = aether_internf(
+             "use a new name for the string value (only a local first bound to `null` "
+             "becomes a string)");
+    type_error_hint(msg, hint, line, column);
+}
+
+static int ptr_local_takes_string(const Symbol* bound) {
+    return bound && bound->null_bound && bound->type && bound->type->kind == TYPE_PTR &&
+           !bound->type->element_type && !bound->type->distinct_name;
+}
+
 /* #2762: a slot of a tuple destructure re-binds a local an enclosing local
  * scope already binds (a closure's `a, b = two()` writes the outer `a` and
  * `b` it sees, as `a = 7` does), so the slot follows the rules a bare
@@ -15978,15 +16042,20 @@ static int destructure_slot_rebind(ASTNode* var, SymbolTable* table, ASTNode* rh
         return 1;
     /* A string and a raw pointer convert freely, as for a bare re-bind. */
     int str_ptr_mix = (got->kind == TYPE_PTR && have->kind == TYPE_STRING) ||
-                      (got->kind == TYPE_STRING && have->kind == TYPE_PTR);
+                      (got->kind == TYPE_STRING && have->kind == TYPE_PTR &&
+                       ptr_local_takes_string(bound));
     if (got->kind == TYPE_PTR && !got->element_type && !got->distinct_name &&
         have->kind == TYPE_STRING)
         report_ptr_into_string(var->value, rhs, var->line, var->column);
     if (!str_ptr_mix &&
-        (!is_assignable(got, have) ||
+        (!is_assignable(got, have) || (got->kind == TYPE_STRING && have->kind == TYPE_PTR) ||
          (got->kind == TYPE_PTR && is_numeric_scalar(have->kind)) ||
          (is_numeric_scalar(got->kind) && have->kind == TYPE_PTR))) {
         const char* rmsg = "";
+        if (got->kind == TYPE_STRING && have->kind == TYPE_PTR) {
+            report_string_into_ptr_local(var->value, var->line, var->column);
+            return 0;
+        }
         rmsg = aether_internf(
             "cannot re-bind '%s' as %s: it was bound as %s by its first "
             "assignment, and a local keeps that type. Use a new name for "
@@ -17110,14 +17179,21 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                      * a raw C string pointer into it stay legal, as they
                      * always were. */
                     !((init_type->kind == TYPE_PTR && bound->type->kind == TYPE_STRING) ||
-                      (init_type->kind == TYPE_STRING && bound->type->kind == TYPE_PTR)) &&
+                      (init_type->kind == TYPE_STRING && bound->type->kind == TYPE_PTR &&
+                       ptr_local_takes_string(bound))) &&
                     (!is_assignable(init_type, bound->type) ||
+                     (init_type->kind == TYPE_STRING && bound->type->kind == TYPE_PTR) ||
                      /* int <-> ptr is assignable for C interop, but a
                       * number local re-bound to `null` (or a pointer to a
                       * number) is the C compiler's -Wint-conversion error. */
                      (init_type->kind == TYPE_PTR && is_numeric_scalar(bound->type->kind)) ||
                      (is_numeric_scalar(init_type->kind) && bound->type->kind == TYPE_PTR))) {
                     const char* rmsg = "";
+                    if (init_type->kind == TYPE_STRING && bound->type->kind == TYPE_PTR) {
+                        report_string_into_ptr_local(stmt->value, stmt->line, stmt->column);
+                        free_type(init_type);
+                        return 0;
+                    }
                     rmsg = aether_internf(
                         "cannot re-bind '%s' as %s: it was bound as %s by its first "
                         "assignment, and a local keeps that type. Use a new name for "
@@ -17591,7 +17667,19 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
             // #4). Mirrors the existing `_`-skip in the tuple-
             // destructure path above.
             if (stmt->value && strcmp(stmt->value, "_") != 0) {
+                /* #4022: whether the local's first binding is `null`; a
+                 * re-bind carries it from the binding before. */
+                Symbol* before = NULL;
+                for (SymbolTable* t = table; t && t->parent && !before; t = t->parent)
+                    before = lookup_symbol_local(t, stmt->value);
+                int null_first = before ? before->null_bound
+                                        : (stmt->child_count > 0 && stmt->children[0] &&
+                                           stmt->children[0]->type == AST_NULL_LITERAL);
                 add_symbol(table, stmt->value, clone_type(stmt->node_type), 0, 0, 0);
+                {
+                    Symbol* now = lookup_symbol_local(table, stmt->value);
+                    if (now) now->null_bound = null_first;
+                }
                 mark_const_symbol(table, stmt);   /* #2516 */
                 if (table->parent && tc_program_global_var(stmt->value)) {
                     Symbol* gw = lookup_symbol_local(table, stmt->value);

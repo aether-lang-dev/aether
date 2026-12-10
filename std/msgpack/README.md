@@ -37,6 +37,12 @@ Every constructed value is owned by the caller and freed with `msgpack.free`;
 freeing a container frees what it holds. `map_set` on a key the map already
 has frees the old value, unless it is the very value being set.
 
+`array_add` and `map_set` take the value (`@frees`, #4029): the container
+holds it, or, when the target is not an array or a map, the call frees it.
+Either way the name you passed is gone after the call, and the compiler
+refuses a later read or free of it (E0903); read it back with `array_get` or
+`map_get`.
+
 `get_type` returns the type tag, so a reader dispatches on the wire type
 rather than assuming: the same discipline `std.json`'s `json_type` asks for.
 

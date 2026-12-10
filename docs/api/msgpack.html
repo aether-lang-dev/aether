@@ -273,6 +273,7 @@
       <h3 class="function-name">array_add <span class="kind">fn</span></h3>
       <pre class="usage"><code>array_add(val, item) <span class="arrow">-&gt;</span> int</code></pre>
       <p class="signature"><span class="sig-params">val: ptr, item: ptr</span></p>
+      <p class="doc">Append `item` to an array: 1, or 0 if `val` is not an array. `item` is taken either way (#4029): the array keeps it and frees it with itself, or a refused call frees it. Do not use or free it after the call.</p>
     </div>
     <div class="function" id="map_size" data-name="map_size">
       <h3 class="function-name">map_size <span class="kind">fn</span></h3>
@@ -298,6 +299,7 @@
       <h3 class="function-name">map_set <span class="kind">fn</span></h3>
       <pre class="usage"><code>map_set(val, key, value) <span class="arrow">-&gt;</span> int</code></pre>
       <p class="signature"><span class="sig-params">val: ptr, key: string, value: ptr</span></p>
+      <p class="doc">Set `key` on a map to `value`: 1, or 0 if `val` is not a map. A value the key held is freed. `value` is taken either way (#4029): the map keeps it and frees it with itself, or a refused call frees it. Do not use or free it after the call.</p>
     </div>
     <div class="function" id="free" data-name="free">
       <h3 class="function-name">free <span class="kind">fn</span></h3>

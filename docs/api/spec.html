@@ -218,8 +218,9 @@
     </div>
     <div class="function" id="fail" data-name="fail">
       <h3 class="function-name">fail <span class="kind">fn</span></h3>
-      <pre class="usage"><code>fail(&quot;${description})</code></pre>
-      <p class="signature"><span class="sig-params">&quot;${description}: exceeded time budget: ${elapsed_ms}ms &gt;= ${budget_ms}ms&quot;</span></p>
+      <pre class="usage"><code>fail(msg)</code></pre>
+      <p class="signature"><span class="sig-params">msg: string</span></p>
+      <p class="doc">fail(msg) — record a failure against the ambient framework (current_fw, set by init()). Every matcher and user assertion reports through here, reading the ambient cell rather than threading `fw`. Single-framework-per-process is the documented tradeoff (a second init() rebinds current_fw).</p>
     </div>
     <div class="function" id="assert_true" data-name="assert_true">
       <h3 class="function-name">assert_true <span class="kind">fn</span></h3>

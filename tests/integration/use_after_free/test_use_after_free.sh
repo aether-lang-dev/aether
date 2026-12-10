@@ -218,6 +218,83 @@ expect_error modes.ae "'p' is declared \`@moves\`, but no call here may move or 
     "a @moves function that moves nothing was not refused"
 expect_count modes.ae E0904 3 "a @frees function that frees on every path (or finds null) was refused"
 
+# A `@frees` parameter may be handed on instead of freed (#4029): stored in a
+# field or an element, or given to a parameter that keeps it, on every path.
+# The caller's name is gone after the call either way. Stored only in a local
+# of the function, it is neither freed nor handed on.
+cat > "$tmp/takes.ae" <<'AE'
+import std.list
+
+struct Holder { item: ptr }
+
+extern malloc(n: int) -> ptr
+
+into_field(h: *Holder, p: @frees ptr) {
+    h.item = p
+}
+
+into_list(l: ptr, p: @frees ptr) {
+    list.add(l, p)
+}
+
+into_list_or_free(l: ptr, p: @frees ptr, ok: int) {
+    if ok == 0 {
+        free(p)
+        return
+    }
+    list.add(l, p)
+}
+
+only_a_local(kept_here: @frees ptr) {
+    q = kept_here
+}
+
+main() {
+    h = malloc(sizeof(Holder)) as *Holder
+    into_field(h, malloc(4))
+    free(h.item)
+    free(h)
+}
+AE
+expect_error takes.ae "error[E0904]: 'kept_here' is declared \`@frees\`, but a path reaches here without freeing it" \
+    "a @frees function that keeps its parameter only in a local was not refused"
+expect_count takes.ae E0904 1 "a @frees function that hands its parameter on (a field, a list) was refused"
+expect_count takes.ae E0902 0 "a @frees parameter stored where it outlives the call was refused as a borrowed one"
+
+# std containers that take a `ptr` declare `@frees` (#4029): msgpack, cbor.
+cat > "$tmp/containers.ae" <<'AE'
+import std.msgpack
+import std.cbor
+
+msgpack_free_after() {
+    m = msgpack.map()
+    v = msgpack.from_int(7)
+    msgpack.map_set(m, "a", v)
+    msgpack.free(v)
+    msgpack.free(m)
+}
+
+cbor_read_after() -> int {
+    m = cbor.obj()
+    v = cbor.from_int(7)
+    cbor.set(m, "a", v)
+    n = cbor.get_int(v)
+    cbor.free(m)
+    return n
+}
+
+main() {
+    msgpack_free_after()
+    println(cbor_read_after())
+}
+AE
+expect_error containers.ae "error[E0903]: 'v' is freed again: it was freed at line 7" \
+    "a free of a value msgpack.map_set took was not refused"
+expect_error containers.ae "'v' is used after it was freed at line 15" \
+    "a read of a value cbor.set took was not refused"
+expect_error containers.ae "'cbor.set' takes it (\`@frees\`): it frees it or keeps it" \
+    "the help does not say that cbor.set took the value"
+
 # Near misses: nothing here is a fault on every path.
 cat > "$tmp/fine.ae" <<'AE'
 import std.bytes

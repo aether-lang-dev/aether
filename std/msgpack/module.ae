@@ -285,11 +285,16 @@ array_get(val: ptr, index: int) -> ptr {
     return list.get_raw(m.arr_val, index)
 }
 
-array_add(val: ptr, item: @keep ptr) -> int {
-    if val == null || item == null { return 0 }
-    let m = val as *MsgValue
-    if m.type_id != TYPE_ARRAY { return 0 }
-    list.add_raw(m.arr_val, item)
+// Append `item` to an array: 1, or 0 if `val` is not an array. `item` is
+// taken either way (#4029): the array keeps it and frees it with itself,
+// or a refused call frees it. Do not use or free it after the call.
+array_add(val: ptr, item: @frees ptr) -> int {
+    if item == null { return 0 }
+    if val == null || (val as *MsgValue).type_id != TYPE_ARRAY {
+        free(item)
+        return 0
+    }
+    list.add_raw((val as *MsgValue).arr_val, item)
     return 1
 }
 
@@ -345,10 +350,17 @@ map_get(val: ptr, key: string) -> ptr {
     return null
 }
 
-map_set(val: ptr, key: string, value: @keep ptr) -> int {
-    if val == null || value == null { return 0 }
+// Set `key` on a map to `value`: 1, or 0 if `val` is not a map. A value the
+// key held is freed. `value` is taken either way (#4029): the map keeps it
+// and frees it with itself, or a refused call frees it. Do not use or free
+// it after the call.
+map_set(val: ptr, key: string, value: @frees ptr) -> int {
+    if value == null { return 0 }
+    if val == null || (val as *MsgValue).type_id != TYPE_MAP {
+        free(value)
+        return 0
+    }
     let m = val as *MsgValue
-    if m.type_id != TYPE_MAP { return 0 }
     let sz = list.size(m.map_keys)
     let i = 0
     while i < sz {

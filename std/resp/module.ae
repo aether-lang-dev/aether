@@ -114,7 +114,7 @@ fn set_str(v: *RespValue, src: string, len: int) {
 }
 
 // Free a value tree: every owned bytes payload and every std.list child.
-free_value(vp: ptr) {
+free_value(vp: @frees ptr) {
     if vp == null { return }
     v = vp as *RespValue
     if v.str_bytes != null { bytes.free(v.str_bytes) }
@@ -203,16 +203,27 @@ new_map() -> ptr {
     return v as ptr
 }
 
-// Append a child to an array/set/push (ownership moves into the aggregate).
-array_add(agg: ptr, child: @keep ptr) {
+// Append a child to an array/set/push. `child` is taken (#4029): the
+// aggregate frees it with itself, or, when `agg` is not one, it is freed
+// here. Do not use or free it after the call.
+array_add(agg: ptr, child: @frees ptr) {
     a = agg as *RespValue
-    if a.items != null { list.add_raw(a.items, child) }
+    if a.items == null {
+        free_value(child)
+        return
+    }
+    list.add_raw(a.items, child)
 }
-// Append a key/value pair to a map (ownership of both moves into the map).
-map_add(m: ptr, key: @keep ptr, val: @keep ptr) {
+// Append a key/value pair to a map. Both are taken, as by array_add.
+map_add(m: ptr, key: @frees ptr, val: @frees ptr) {
     mv = m as *RespValue
-    if mv.map_keys != null { list.add_raw(mv.map_keys, key) }
-    if mv.map_vals != null { list.add_raw(mv.map_vals, val) }
+    if mv.map_keys == null || mv.map_vals == null {
+        free_value(key)
+        free_value(val)
+        return
+    }
+    list.add_raw(mv.map_keys, key)
+    list.add_raw(mv.map_vals, val)
 }
 
 // ---- predicates / accessors ------------------------------------------------

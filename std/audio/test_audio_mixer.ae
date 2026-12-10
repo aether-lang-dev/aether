@@ -272,8 +272,8 @@ fn test_stream() -> int {
     fails = fails + ck(near(audio.rendered_peak(0), 0.0, 0.0001), "a starved stream renders silence")
 
     // The ring is bounded: an over-full push accepts what fits.
-    big, bn = make_pcm(5000, 1, 4096)
-    acc2, _ = audio.stream_push(st, big, bn)
+    over, bn = make_pcm(5000, 1, 4096)
+    acc2, _ = audio.stream_push(st, over, bn)
     fails = fails + ck(acc2 == 4000, "push into an empty ring accepts its capacity (got ${acc2})")
     acc3, _ = audio.stream_push(st, pcm, n)
     fails = fails + ck(acc3 == 0, "push into a full ring accepts nothing")

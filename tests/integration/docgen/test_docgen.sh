@@ -4,7 +4,11 @@
 # (std.http's header made `this` and `module` its exports), and nothing is
 # cut to a fixed buffer: a long name, a long parameter list, a long doc block
 # and a long module header come through whole, and a const's value keeps a
-# `/` inside its string. docs/api is checked against docgen's own output by
+# `/` inside its string. A statement in a body is no definition: a call
+# `release(q)` in a function above the real `release(p: ptr)` documented
+# the call (msgpack's `free`, six other pages). A definition written
+# `fn name(...)` is read (std.message's exports had no parameters).
+# docs/api is checked against docgen's own output by
 # check-api-docs, so only a test like this one sees docgen being wrong.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -35,7 +39,7 @@ header_tail="the header ends here, past a thousand and twenty four bytes"
     echo "// $header_tail."
     echo ""
     echo "exports("
-    echo "    plain, $long_name, many, SEP, NOTE"
+    echo "    plain, $long_name, many, SEP, NOTE, give, release, tagged"
     echo ")"
     echo ""
     echo "// $long_doc END_OF_DOC"
@@ -49,6 +53,19 @@ header_tail="the header ends here, past a thousand and twenty four bytes"
     echo ""
     echo "many($long_params) -> string {"
     echo "    return last_param"
+    echo "}"
+    echo ""
+    echo "give(q: ptr) -> int {"
+    echo "    release(q)"
+    echo "    return 0"
+    echo "}"
+    echo ""
+    echo "release(p: ptr) {"
+    echo "    return"
+    echo "}"
+    echo ""
+    echo "fn tagged(a: int) -> int {"
+    echo "    return a"
     echo "}"
     echo ""
     echo "const SEP = \"a/b\""
@@ -68,8 +85,12 @@ grep -qF "id=\"$long_name\"" "$page" || fail "a 130-byte name was cut"
 grep -q "END_OF_DOC" "$page" || fail "a long doc block was cut"
 grep -qF "last_param: string" "$page" || fail "a long parameter list was cut"
 grep -qF 'SEP = &quot;a/b&quot;' "$page" || fail "a const's string value was cut at its slash"
+grep -qF '<code>release(p)</code>' "$page" || fail "a call in a body was documented as the definition of release"
+grep -qF 'p: ptr' "$page" || fail "release's parameter is not documented"
+grep -qF 'tagged(a)' "$page" || fail "a definition written \`fn tagged(...)\` was not read"
+grep -qF 'a: int' "$page" || fail "tagged's parameter is not documented"
 grep -qF 'NOTE = 7<' "$page" || fail "a const's trailing comment was kept"
-grep -q '5 exports' "$out/index.html" || fail "the index does not count five exports"
+grep -q '8 exports' "$out/index.html" || fail "the index does not count eight exports"
 
 # An export list that never closes fails the run, rather than documenting
 # whatever followed it.

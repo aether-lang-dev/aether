@@ -52,8 +52,9 @@ Scalars have direct constructors: `new_simple`, `new_error`, `new_integer`,
 `new_bulk` (binary-safe, pass the byte length), `new_null`, `new_bool`,
 `new_double`. Aggregates start empty and take children: `new_array` / `new_set`
 / `new_push` with `array_add`, and `new_map` with `map_add`. Ownership moves
-**into** the aggregate: freeing a value you have already added, then freeing
-its parent, is a double free. Every value you still own is freed with
+**into** the aggregate: `array_add` and `map_add` take what they are given
+(`@frees`, #4029), freeing it when the aggregate cannot hold it, and the
+compiler refuses a later read or free of the name you passed (E0903). Every value you still own is freed with
 `free_value`, which reclaims the whole tree.
 
 ## Reading values

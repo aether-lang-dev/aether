@@ -270,6 +270,20 @@ static ASTNode* arg_place(ASTNode* a) {
     return a;
 }
 
+/* #4029: the help for a name given to a `@frees` parameter of a function
+ * other than C's free: the call took it, which may mean it is kept rather
+ * than freed, so name the call and the ways back. NULL for a plain free. */
+static const char* taken_help(Walk* w, const FVar* v) {
+    ASTNode* at = v->freed_at;
+    if (!at || at->type != AST_FUNCTION_CALL || !at->value || tc_call_is_c_free(w->c->program, at))
+        return NULL;
+    return aether_internf(
+             "'%s' takes it (`@frees`): it frees it or keeps it, and either way '%s' is gone "
+             "after the call; if it keeps it, read it back from there, or bind '%s' to a fresh "
+             "value",
+             at->value, v->name, v->name);
+}
+
 /* A read of local `id`. */
 static void use(Walk* w, FState* s, ASTNode* id) {
     FVar* v = find(s, id->value);
@@ -278,8 +292,10 @@ static void use(Walk* w, FState* s, ASTNode* id) {
     if (v->freed == FC_FREED) {
         msg = aether_internf("'%s' is used after it was freed%s at line %d", v->name,
                  w->carried ? " on the loop's previous turn" : "", node_line(v->freed_at));
-        help = aether_internf(
-                 "use it before the free, or bind '%s' to a fresh value first", v->name);
+        help = taken_help(w, v);
+        if (!help)
+            help = aether_internf(
+                     "use it before the free, or bind '%s' to a fresh value first", v->name);
         report(w, id, AETHER_ERR_USE_AFTER_FREE, msg, help);
         v->freed = FC_MAYBE;   /* once per path */
     } else if (v->root && v->gone == FC_FREED) {
@@ -409,6 +425,7 @@ static void free_call_check(Walk* w, FState* s, ASTNode* id) {
                               "once after the loop"
                             : "free '%s' once",
                  v->name);
+        if (!w->carried && taken_help(w, v)) help = taken_help(w, v);
         report(w, id, AETHER_ERR_USE_AFTER_FREE, msg, help);
     } else if (v->root && v->gone == FC_FREED) {
         use(w, s, id);
@@ -435,6 +452,24 @@ static void free_call_mark(FState* s, ASTNode* call, ASTNode* id) {
             storage_gone(s, root, call, 0);
         }
     }
+}
+
+/* #4029: a `@frees` parameter handed over on this path: given to a call
+ * that keeps it, or stored where it outlives the call (a field, an
+ * element). The function has taken it, which is what `@frees` tells its
+ * callers: their name is gone after the call, as after a free. */
+static void hand_over(FState* s, ASTNode* place) {
+    if (!place || place->type != AST_IDENTIFIER || !place->value) return;
+    FVar* v = get(s, place->value);
+    if (!v->unknown) v->released = 1;
+}
+
+/* A store into a place that is not a local of its own: a field, an
+ * element, or what a pointer points at. */
+static int store_outlives_call(ASTNode* target) {
+    return target && (target->type == AST_MEMBER_ACCESS || target->type == AST_ARRAY_ACCESS ||
+                      (target->type == AST_UNARY_EXPRESSION && target->value &&
+                       strcmp(target->value, "*") == 0));
 }
 
 /* A call: its arguments are evaluated first, in order; what it does to
@@ -469,6 +504,7 @@ static void walk_call(Walk* w, ASTNode* n, FState* s) {
         int effect = tc_call_arg_effect(w->c->program, n, i, NULL);
         if (effect == TC_ARG_FREES) free_call_mark(s, n, place);
         else if (effect == TC_ARG_MOVES) storage_gone(s, place->value, n, 1);
+        else if (tc_call_arg_keeps(w->c->program, n, i)) hand_over(s, place);
     }
     if (ast_call_never_returns(n)) s->dead = 1;
 }
@@ -492,8 +528,9 @@ static void check_exit(Walk* w, FState* s, ASTNode* at) {
                      "'%s' is declared `@frees`, but a path reaches here without freeing it",
                      c->frees_params[i]);
         help = aether_internf(
-                 "free it on every path (a null one need not be), or drop `@frees`: a caller "
-                 "takes it as freed after the call");
+                 "free it, or hand it on (store it in a field or a container, or pass it to a "
+                 "`@frees` or `@keep` parameter), on every path (a null one need not be); or "
+                 "drop `@frees`: a caller takes it as gone after the call");
         AetherError e = { at ? at->source_file : NULL, NULL, at ? at->line : 0,
                           at ? at->column : 0, msg, help, NULL, AETHER_ERR_FREES_MODE };
         aether_error_report(&e);
@@ -833,6 +870,13 @@ static void walk(Walk* w, ASTNode* n, FState* s) {
         case AST_BINARY_EXPRESSION: {
             int eq = 0;
             if (null_test(n, &eq)) return;   /* comparing a pointer with null reads no memory */
+            if (n->value && strcmp(n->value, "=") == 0 && n->child_count == 2 &&
+                store_outlives_call(n->children[0])) {
+                walk(w, n->children[0], s);
+                walk(w, n->children[1], s);
+                if (!s->dead) hand_over(s, arg_place(n->children[1]));
+                return;
+            }
             if (n->value && (strcmp(n->value, "&&") == 0 || strcmp(n->value, "||") == 0) &&
                 n->child_count == 2) {
                 walk(w, n->children[0], s);

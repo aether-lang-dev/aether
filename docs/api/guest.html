@@ -247,8 +247,9 @@
     </div>
     <div class="function" id="audit" data-name="audit">
       <h3 class="function-name">audit <span class="kind">fn</span></h3>
-      <pre class="usage"><code>audit(&amp;g, &quot;SPAWN refused)</code></pre>
-      <p class="signature"><span class="sig-params">&amp;g, &quot;SPAWN refused: ${err}&quot;</span></p>
+      <pre class="usage"><code>audit(g, line) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">g: *Guest, line: string</span></p>
+      <p class="doc">One line in the audit log, labelled with the guest's name: &quot;&quot; or why it could not be written. With no audit log, nothing.</p>
     </div>
     <div class="function" id="invoke" data-name="invoke">
       <h3 class="function-name">invoke <span class="kind">fn</span></h3>

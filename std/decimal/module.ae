@@ -89,8 +89,8 @@ exp_fits(e: long) -> int {
 
 // ---- construction --------------------------------------------------------
 
-// Wrap a coefficient bignum, taking ownership of it.
-dec_alloc(value: @keep ptr, exp: int) -> ptr {
+// Wrap a coefficient bignum, which the decimal takes (#4029): freed with it.
+dec_alloc(value: @frees ptr, exp: int) -> ptr {
     d = malloc(sizeof(Dec)) as *Dec
     d.value = value
     d.exp = exp

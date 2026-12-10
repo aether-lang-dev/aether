@@ -80,9 +80,10 @@ struct RsaKey {
     dbe: ptr // private exponent as k big-endian bytes (std.bytes), or null
 }
 
-// Build a key from already-parsed bignums. The key TAKES OWNERSHIP of n,
-// e, d (frees them in key_free) — pass clones if you need to keep them.
-key_from_components(n: @keep ptr, e: @keep ptr, d: @keep ptr) -> ptr {
+// Build a key from already-parsed bignums. The key takes n, e and d (#4029)
+// and frees them in key_free: do not use or free them after the call, and
+// pass clones to keep your own.
+key_from_components(n: @frees ptr, e: @frees ptr, d: @frees ptr) -> ptr {
     k = malloc(sizeof(RsaKey)) as *RsaKey
     k.n = n
     k.e = e
