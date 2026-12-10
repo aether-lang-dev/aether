@@ -433,6 +433,7 @@ straight through:
 | `WINDOW_X11` (3) | `Display*` | `Window` | `VK_KHR_xlib_surface` |
 | `WINDOW_WAYLAND` (4) | `wl_display*` | `wl_surface*` | `VK_KHR_wayland_surface` |
 | `WINDOW_METAL_LAYER` (5) | null | `CAMetalLayer*` | `VK_EXT_metal_surface` |
+| `WINDOW_ANDROID` (6) | null | `ANativeWindow*` | `VK_KHR_android_surface` |
 
 The instance enables each surface extension the loader offers and this build
 has headers for. A kind whose extension is missing is refused with the

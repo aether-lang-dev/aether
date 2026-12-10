@@ -484,7 +484,7 @@ main() {
         spec.it_when(have_dev, "refuses an unknown kind, a null instance and a null window", reason) callback {
             instance = create_vk_instance(kind, 1)
             spec.assert_true(vk.surface_create(instance, 9, null, tw_ae_handle(win)) == null, "kind 9")
-            spec.assert_true(string.index_of(vk.last_error(), "1..5") >= 0, "says which kinds exist (${vk.last_error()})")
+            spec.assert_true(string.index_of(vk.last_error(), "1..6") >= 0, "says which kinds exist (${vk.last_error()})")
             spec.assert_true(vk.surface_create(null, kind, tw_ae_display(win), tw_ae_handle(win)) == null, "null instance")
             spec.assert_true(vk.surface_create(instance, kind, tw_ae_display(win), null) == null, "null window")
             spec.assert_true(string.length(vk.last_error()) > 0, "explains why")
@@ -496,7 +496,9 @@ main() {
             spec.assert_eq(string.equals(vk.surface_extension(vulkan.WINDOW_X11), "VK_KHR_xlib_surface"), 1, "X11")
             spec.assert_eq(string.equals(vk.surface_extension(vulkan.WINDOW_WAYLAND), "VK_KHR_wayland_surface"), 1, "Wayland")
             spec.assert_eq(string.equals(vk.surface_extension(vulkan.WINDOW_METAL_LAYER), "VK_EXT_metal_surface"), 1, "CAMetalLayer")
+            spec.assert_eq(string.equals(vk.surface_extension(vulkan.WINDOW_ANDROID), "VK_KHR_android_surface"), 1, "Android")
             spec.assert_eq(string.length(vk.surface_extension(0)), 0, "kind 0 has none")
+            spec.assert_eq(string.length(vk.surface_extension(7)), 0, "nor kind 7")
         }
     }
 

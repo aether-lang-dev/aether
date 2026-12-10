@@ -213,8 +213,9 @@
 //
 // The window is never this module's: `kind`, `display` and `window` are what
 // the toolkit that owns it hands out, numbered as aether-ui's
-// native_view_kind() numbers them (WINDOW_WIN32 = 1 ... WINDOW_WAYLAND = 4),
-// plus WINDOW_METAL_LAYER for a program with its own CAMetalLayer.
+// native_view_kind() numbers them (WINDOW_WIN32 = 1 ... WINDOW_WAYLAND = 4,
+// WINDOW_ANDROID = 6), plus WINDOW_METAL_LAYER for a program with its own
+// CAMetalLayer.
 //
 // Nothing links against libvulkan: the loader is opened at runtime, so a
 // program using this module builds and starts on a machine with no driver and
@@ -292,7 +293,7 @@ exports (
     FORMAT_R32G32B32_SFLOAT, FORMAT_R32G32B32A32_SFLOAT,
     FORMAT_R8G8B8A8_UNORM,
     PER_VERTEX, PER_INSTANCE,
-    WINDOW_WIN32, WINDOW_NSVIEW, WINDOW_X11, WINDOW_WAYLAND, WINDOW_METAL_LAYER,
+    WINDOW_WIN32, WINDOW_NSVIEW, WINDOW_X11, WINDOW_WAYLAND, WINDOW_METAL_LAYER, WINDOW_ANDROID,
     FORMAT_R8G8B8A8_SRGB, FORMAT_R16G16B16A16_SFLOAT,
     aevk_ae_target_create_format, aevk_ae_target_format, aevk_ae_target_bytes_per_pixel,
     aevk_ae_copy_rgba8, aevk_ae_pixel_value,
@@ -1150,6 +1151,7 @@ const WINDOW_NSVIEW = 2        // window: NSView*, given a CAMetalLayer (main th
 const WINDOW_X11 = 3           // display: Display*, window: Window
 const WINDOW_WAYLAND = 4       // display: wl_display*, window: wl_surface*
 const WINDOW_METAL_LAYER = 5   // window: CAMetalLayer* the program made itself
+const WINDOW_ANDROID = 6       // window: ANativeWindow* (a SurfaceView's Surface)
 
 // A swapchain over a window the caller owns; the window must outlive it.
 // w x h is used only where the window system leaves the size to the

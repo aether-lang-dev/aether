@@ -28,6 +28,12 @@
 #elif defined(__APPLE__)
 #  include <vulkan/vulkan_metal.h>
 #  define AEVK_HAVE_METAL_SURFACE 1
+#elif defined(__ANDROID__)
+/* An ANativeWindow* is all VK_KHR_android_surface takes: a SurfaceView's
+ * Surface, which aether-ui's native_view hands out on Android. */
+struct ANativeWindow;
+#  include <vulkan/vulkan_android.h>
+#  define AEVK_HAVE_ANDROID_SURFACE 1
 #else
 struct wl_display;
 struct wl_surface;
@@ -170,6 +176,9 @@ typedef struct {
 #endif
 #if defined(AEVK_HAVE_XLIB_SURFACE)
     AEVK_KHR_XLIB_SURFACE_FNS(AEVK_DECL)
+#endif
+#if defined(AEVK_HAVE_ANDROID_SURFACE)
+    AEVK_KHR_ANDROID_SURFACE_FNS(AEVK_DECL)
 #endif
 } AevkInstanceApi;
 
@@ -779,13 +788,21 @@ static int aevk_has_ext(const VkExtensionProperties* list, uint32_t n,
 /* ------------------------------------------------------------------------ */
 
 static int aevk_load_instance_api(AevkInstanceApi* ia, VkInstance inst) {
+    /* The global commands are asked for with a NULL instance, as the spec
+     * says: asked for with an instance, the desktop loaders answer anyway,
+     * but Android's loader answers NULL, and nothing started there. */
+#define AEVK_LOAD_GLOBAL(name)                                              \
+    ia->name = (PFN_##name)g_gipa(VK_NULL_HANDLE, #name);                   \
+    if (!ia->name) return aevk_fail(AEVK_ERR_NO_LOADER,                     \
+                                    "loader has no %s", #name);
 #define AEVK_LOAD(name)                                                     \
     ia->name = (PFN_##name)g_gipa(inst, #name);                             \
     if (!ia->name) return aevk_fail(AEVK_ERR_NO_LOADER,                     \
                                     "loader has no %s", #name);
-    AEVK_GLOBAL_FNS(AEVK_LOAD)
+    AEVK_GLOBAL_FNS(AEVK_LOAD_GLOBAL)
     AEVK_INSTANCE_FNS(AEVK_LOAD)
 #undef AEVK_LOAD
+#undef AEVK_LOAD_GLOBAL
     return AEVK_OK;
 }
 
@@ -818,6 +835,9 @@ static void aevk_load_surface_api(AevkInstanceApi* ia, VkInstance inst, int have
 #endif
 #if defined(AEVK_HAVE_XLIB_SURFACE)
     AEVK_KHR_XLIB_SURFACE_FNS(AEVK_LOAD_OPT)
+#endif
+#if defined(AEVK_HAVE_ANDROID_SURFACE)
+    AEVK_KHR_ANDROID_SURFACE_FNS(AEVK_LOAD_OPT)
 #endif
 #undef AEVK_LOAD_OPT
 }
@@ -871,6 +891,11 @@ static int aevk_create_instance(AevkInstanceApi* ia, VkInstance* out, unsigned* 
                 if (aevk_has_ext(props, n, VK_EXT_METAL_SURFACE_EXTENSION_NAME)) {
                     exts[ext_count++] = VK_EXT_METAL_SURFACE_EXTENSION_NAME;
                     kinds |= (1u << AEVK_WINDOW_NSVIEW) | (1u << AEVK_WINDOW_METAL_LAYER);
+                }
+#elif defined(AEVK_HAVE_ANDROID_SURFACE)
+                if (aevk_has_ext(props, n, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME)) {
+                    exts[ext_count++] = VK_KHR_ANDROID_SURFACE_EXTENSION_NAME;
+                    kinds |= 1u << AEVK_WINDOW_ANDROID;
                 }
 #else
                 if (aevk_has_ext(props, n, VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME)) {
@@ -6112,12 +6137,13 @@ static const char* aevk_window_kind_name(int kind) {
         case AEVK_WINDOW_X11:         return "an X11 window (VK_KHR_xlib_surface)";
         case AEVK_WINDOW_WAYLAND:     return "a Wayland surface (VK_KHR_wayland_surface)";
         case AEVK_WINDOW_METAL_LAYER: return "a CAMetalLayer (VK_EXT_metal_surface)";
+        case AEVK_WINDOW_ANDROID:     return "an Android ANativeWindow (VK_KHR_android_surface)";
         default:                      return "an unknown kind of window";
     }
 }
 
 /* The instance extension a window kind's surface needs, "" for a kind that
- * is none of 1..5. What a program driving contrib.vulkan.vk enables on its
+ * is none of 1..6. What a program driving contrib.vulkan.vk enables on its
  * own instance before asking for a surface over that kind of window. */
 static const char* aevk_surface_extension(int kind) {
     switch (kind) {
@@ -6126,6 +6152,7 @@ static const char* aevk_surface_extension(int kind) {
         case AEVK_WINDOW_METAL_LAYER: return "VK_EXT_metal_surface";
         case AEVK_WINDOW_X11:         return "VK_KHR_xlib_surface";
         case AEVK_WINDOW_WAYLAND:     return "VK_KHR_wayland_surface";
+        case AEVK_WINDOW_ANDROID:     return "VK_KHR_android_surface";
         default:                      return "";
     }
 }
@@ -6142,8 +6169,8 @@ static int aevk_surface_for_instance(VkInstance inst, PFN_vkGetInstanceProcAddr 
                                      VkSurfaceKHR* out) {
     /* Only the X11 and Wayland kinds take a display connection. */
     (void)display;
-    if (kind < AEVK_WINDOW_WIN32 || kind > AEVK_WINDOW_METAL_LAYER) {
-        return aevk_fail(AEVK_ERR_ARG, "window kind %d is not one of 1..5", kind);
+    if (kind < AEVK_WINDOW_WIN32 || kind > AEVK_WINDOW_ANDROID) {
+        return aevk_fail(AEVK_ERR_ARG, "window kind %d is not one of 1..6", kind);
     }
     if (!inst) return aevk_fail(AEVK_ERR_ARG, "instance is null");
     if (!window) return aevk_fail(AEVK_ERR_ARG, "window handle is null");
@@ -6165,6 +6192,9 @@ static int aevk_surface_for_instance(VkInstance inst, PFN_vkGetInstanceProcAddr 
 #endif
 #if defined(AEVK_HAVE_XLIB_SURFACE)
         case AEVK_WINDOW_X11:         create = gipa(inst, "vkCreateXlibSurfaceKHR"); break;
+#endif
+#if defined(AEVK_HAVE_ANDROID_SURFACE)
+        case AEVK_WINDOW_ANDROID:     create = gipa(inst, "vkCreateAndroidSurfaceKHR"); break;
 #endif
         default:                      break;
     }
@@ -6226,6 +6256,15 @@ static int aevk_surface_for_instance(VkInstance inst, PFN_vkGetInstanceProcAddr 
             break;
         }
 #endif
+#if defined(AEVK_HAVE_ANDROID_SURFACE)
+        case AEVK_WINDOW_ANDROID: {
+            VkAndroidSurfaceCreateInfoKHR ci = {0};
+            ci.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
+            ci.window = (struct ANativeWindow*)window;
+            r = ((PFN_vkCreateAndroidSurfaceKHR)create)(inst, &ci, NULL, out);
+            break;
+        }
+#endif
         default:
             break;
     }
@@ -6241,8 +6280,8 @@ static int aevk_surface_for_instance(VkInstance inst, PFN_vkGetInstanceProcAddr 
  * records which kinds that made presentable. */
 static int aevk_make_surface(AevkDevice* d, int kind, void* display, void* window,
                              VkSurfaceKHR* out) {
-    if (kind < AEVK_WINDOW_WIN32 || kind > AEVK_WINDOW_METAL_LAYER) {
-        return aevk_fail(AEVK_ERR_ARG, "window kind %d is not one of 1..5", kind);
+    if (kind < AEVK_WINDOW_WIN32 || kind > AEVK_WINDOW_ANDROID) {
+        return aevk_fail(AEVK_ERR_ARG, "window kind %d is not one of 1..6", kind);
     }
     if (!(d->surface_kinds & (1u << kind))) {
         return aevk_fail(AEVK_ERR_UNSUPPORTED, "this build and loader cannot present to %s",

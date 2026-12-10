@@ -469,6 +469,7 @@ straight through:
 | 3 `WINDOW_X11` | `Display*` and `Window` | yes | | |
 | 4 `WINDOW_WAYLAND` | `wl_display*` and `wl_surface*` | yes | | |
 | 5 `WINDOW_METAL_LAYER` | `CAMetalLayer*` | yes | | yes |
+| 6 `WINDOW_ANDROID` | `ANativeWindow*` | yes | | |
 
 ```aether,fragment
 sc = vulkan.swapchain_create(dev, kind, display, window, width, height)
