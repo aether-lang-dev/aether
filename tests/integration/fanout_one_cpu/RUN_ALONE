@@ -1,0 +1,5 @@
+Asserts on its own wall time on one CPU, against the same stream on the
+process's CPUs: runs after the parallel shell phase, with nothing beside it
+(#4014). Beside other tests, whichever of them lands on the CPU it pins
+itself to takes that CPU's time, and the test read it as its own threads
+holding it (174 and 187 ms against 170 and 137 ms bounds on one PR).
