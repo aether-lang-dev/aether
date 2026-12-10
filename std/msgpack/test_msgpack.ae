@@ -380,11 +380,12 @@ main() {
     fails = fails + expect_error("c0c0", "trailing bytes after value")
 
     // 16. Setting the value a key already holds keeps it alive: map_set
-    // freed the old value even when it was the new one.
+    // freed the old value even when it was the new one. map_set takes the
+    // value it is given (#4029), so the one the map holds is fetched back.
     let same_map = msgpack.map()
-    let same_val = msgpack.str("kept")
-    msgpack.map_set(same_map, "k", same_val)
-    msgpack.map_set(same_map, "k", same_val)
+    msgpack.map_set(same_map, "k", msgpack.str("kept"))
+    let held = msgpack.map_get(same_map, "k")
+    msgpack.map_set(same_map, "k", held)
     fails = fails + check(msgpack.map_size(same_map) == 1, "map_set same value: one entry")
     fails = fails + check(msgpack.get_string(msgpack.map_get(same_map, "k")) == "kept", "map_set same value: value intact")
     fails = fails + assert_hex(same_map, "81a16ba46b657074", "map_set same value: packs")

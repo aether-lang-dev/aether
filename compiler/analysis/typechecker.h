@@ -240,6 +240,12 @@ int is_type_compatible(Type* from, Type* to);
 #define TC_ARG_FREES 2
 #define TC_ARG_MOVES 1
 int tc_call_arg_effect(ASTNode* program, ASTNode* call, int i, int* into);
+/* #4029: whether the callee of `call` keeps its argument `i` (a `@keep`
+ * parameter, an extern's `@retain` one, a function type's `@keep`). */
+int tc_call_arg_keeps(ASTNode* program, ASTNode* call, int i);
+/* #4029: whether `call` is C's free (the builtin, `heap.free`, an extern
+ * bound to free) rather than a function with a `@frees` parameter. */
+int tc_call_is_c_free(ASTNode* program, ASTNode* call);
 
 /* The parameter of the Aether function a direct `call` names that its
  * argument `i` fills, or NULL (a call through a value, an extern, a

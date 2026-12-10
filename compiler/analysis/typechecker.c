@@ -11848,6 +11848,11 @@ static int call_arg_mode(ASTNode* program, ASTNode* call, int i) {
     return is_into_param(p) ? FN_MODE_INTO : FN_MODE_BORROWED;
 }
 
+int tc_call_arg_keeps(ASTNode* program, ASTNode* call, int i) {
+    if (!call || call->type != AST_FUNCTION_CALL || !call->value) return 0;
+    return call_arg_mode(program, call, i) == FN_MODE_KEEP;
+}
+
 ASTNode* tc_call_aether_param(ASTNode* program, ASTNode* call, int i, int* keep) {
     if (keep) *keep = 0;
     if (!call || call->type != AST_FUNCTION_CALL || !call->value || call_value_type(call))
@@ -11884,6 +11889,17 @@ int tc_call_arg_effect(ASTNode* program, ASTNode* call, int i, int* into) {
     if (param_has_mode(p, "frees_param")) return TC_ARG_FREES;
     if (param_has_mode(p, "moves_param")) return TC_ARG_MOVES;
     return 0;
+}
+
+/* #4029: whether `call` is C's free itself (the builtin, `heap.free`, or an
+ * extern bound to free), as opposed to a function whose parameter is
+ * `@frees`, which may keep what it takes. Same rule as tc_call_arg_effect. */
+int tc_call_is_c_free(ASTNode* program, ASTNode* call) {
+    if (!call || call->type != AST_FUNCTION_CALL || !call->value || call_value_type(call)) return 0;
+    ASTNode* decl = call_callee_decl(program, call);
+    if (!decl) return !strcmp(call->value, "free") || !strcmp(call->value, "heap.free");
+    return decl->type == AST_EXTERN_FUNCTION && decl->value &&
+           (!strcmp(decl->value, "free") || binds_symbol(decl->annotation, "free"));
 }
 
 /* #3142: owned pointer types, `type T = owned ptr drop f`: each one's name,
@@ -13566,7 +13582,8 @@ static void check_borrowed_ptr_params(ASTNode* program, ASTNode* fn, ASTNode* bo
         ASTNode* p = fn->children[i];
         if (!p || (p->type != AST_PATTERN_VARIABLE && p->type != AST_VARIABLE_DECLARATION &&
                    p->type != AST_CLOSURE_PARAM) ||
-            !p->value || is_keep_param(p) || body_rebinds(body, p->value))
+            !p->value || is_keep_param(p) || param_has_mode(p, "frees_param") ||
+            body_rebinds(body, p->value))
             continue;
         /* #3034: a `fn` parameter (a closure, which may capture a borrowed
          * pointer) and a struct taken by value that holds a pointer or a

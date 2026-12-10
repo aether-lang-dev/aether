@@ -1711,7 +1711,7 @@ keys 2
 - `msgpack.nil_value()` / `boolean(b)` / `from_int(n)` / `num(f)` / `str(s)` / `bin(s)` → `ptr` - Scalars
 - `msgpack.arr()` / `msgpack.map()` → `ptr` - Containers
 - `msgpack.ext(type_id, data)` → `ptr`, `msgpack.get_ext_type(v)` → `int` - An extension value and its application-defined type id
-- `msgpack.array_add(a, v)`, `msgpack.map_set(m, key, v)` - Build
+- `msgpack.array_add(a, v)`, `msgpack.map_set(m, key, v)` - Build. The value is taken (`@frees`): held by the container, or freed when the target is not one; the name passed is gone after the call
 - `msgpack.array_size(a)` / `array_get(a, i)`, `msgpack.map_size(m)` / `map_get(m, key)` / `map_get_key(m, i)` / `map_get_value(m, i)` - Read
 - `msgpack.get_type(v)` → `int`, and `get_bool` / `get_int` / `get_float` / `get_string` / `get_bin` - Unwrap
 - `msgpack.get_int64(v)` → `(long, string)` - The integer, or an error for a uint 64 of 2^63 or more; `msgpack.get_uint(v)` → `(long, string)` - A non-negative integer as the bit pattern of a long; `msgpack.from_uint(bits)` builds one
@@ -1771,7 +1771,7 @@ diag {"id": 42, "name": "widget"}
 **Functions:**
 - `cbor.from_int(n)` / `num(f)` / `str(s)` / `bytes(s, len)` / `boolean(b)` / `null_value()` / `undefined_value()` → `ptr` - Scalars
 - `cbor.obj()` / `cbor.arr()` → `ptr`, `cbor.tag(n, child)` → `ptr` - Containers and tags
-- `cbor.set(o, key, v)` / `object_set` / `map_set`, `cbor.push(a, v)` / `array_add` - Build
+- `cbor.set(o, key, v)` / `object_set` / `map_set`, `cbor.push(a, v)` / `array_add` - Build. The value is taken (`@frees`): held by the container, or freed when the target is null or not a container of that kind; the name passed is gone after the call. `cbor.tag(n, child)` takes `child` the same way
 - `cbor.object_get(o, key)` → `(ptr, string)`, `cbor.map_get`, `cbor.object_size` / `array_size` / `object_entry` - Read
 - `cbor.type(v)` → `int`, `cbor.is_null(v)` / `is_undefined(v)`, and `get_bool` / `get_int` / `get_long` / `get_float` / `get_string` / `get_bytes` / `get_tag_val` / `get_tag_child` - Unwrap
 - `cbor.get_int64(v)` → `(long, string)` - The integer, or an error when it is outside the signed 64-bit range; `cbor.get_uint(v)` / `cbor.get_nint(v)` → `(long, string)` - A non-negative integer, or the argument n of a negative one (-1 - n), as the bit pattern of a long, so all of CBOR's 0..2^64-1 and -2^64..-1 is reachable; `cbor.from_uint(bits)` / `cbor.from_nint(bits)` build them

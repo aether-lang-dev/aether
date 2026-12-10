@@ -1761,10 +1761,14 @@ map_get(obj_ptr: ptr, key_ptr: ptr) -> ptr! {
     return null, ""
 }
 
-// Insert or update the text key `key` on a map. The map takes ownership of
-// `value`; a value it replaces is freed.
-object_set(obj_ptr: ptr, key: string, value: @keep ptr) -> string {
-    if obj_ptr == null { return "null map" }
+// Insert or update the text key `key` on a map; a value it replaces is
+// freed. `value` is taken either way (#4029): the map keeps it and frees it
+// with itself, or a refused call frees it. Do not use or free it after.
+object_set(obj_ptr: ptr, key: string, value: @frees ptr) -> string {
+    if obj_ptr == null {
+        free_value(value)
+        return "null map"
+    }
     cv = obj_ptr as *CborValue
     if cv.type != CBOR_MAP {
         free_value(value as *CborValue)
@@ -1792,12 +1796,16 @@ object_set(obj_ptr: ptr, key: string, value: @keep ptr) -> string {
 }
 
 // Terse helper alias for object_set (similar to json.set)
-set(obj_ptr: ptr, key: string, value: @keep ptr) -> string {
+set(obj_ptr: ptr, key: string, value: @frees ptr) -> string {
     return object_set(obj_ptr, key, value)
 }
 
-array_add(arr_ptr: ptr, value: @keep ptr) -> string {
-    if arr_ptr == null { return "null array" }
+// Append `value` to an array. `value` is taken either way, as by object_set.
+array_add(arr_ptr: ptr, value: @frees ptr) -> string {
+    if arr_ptr == null {
+        free_value(value)
+        return "null array"
+    }
     cv = arr_ptr as *CborValue
     if cv.type != CBOR_ARRAY {
         free_value(value as *CborValue)
@@ -1808,12 +1816,18 @@ array_add(arr_ptr: ptr, value: @keep ptr) -> string {
 }
 
 // Terse helper alias for array_add (similar to json.push)
-push(arr_ptr: ptr, value: @keep ptr) -> string {
+push(arr_ptr: ptr, value: @frees ptr) -> string {
     return array_add(arr_ptr, value)
 }
 
-map_set(obj_ptr: ptr, key_ptr: @keep ptr, value_ptr: @keep ptr) -> string {
-    if obj_ptr == null { return "null map" }
+// Append a pair with any key. The key and the value are taken either way,
+// as by object_set.
+map_set(obj_ptr: ptr, key_ptr: @frees ptr, value_ptr: @frees ptr) -> string {
+    if obj_ptr == null {
+        free_value(key_ptr)
+        free_value(value_ptr)
+        return "null map"
+    }
     cv = obj_ptr as *CborValue
     if cv.type != CBOR_MAP {
         free_value(key_ptr as *CborValue)
@@ -1826,7 +1840,7 @@ map_set(obj_ptr: ptr, key_ptr: @keep ptr, value_ptr: @keep ptr) -> string {
 }
 
 // Terse helper alias for map_set
-map_push(obj_ptr: ptr, key_ptr: @keep ptr, value_ptr: @keep ptr) -> string {
+map_push(obj_ptr: ptr, key_ptr: @frees ptr, value_ptr: @frees ptr) -> string {
     return map_set(obj_ptr, key_ptr, value_ptr)
 }
 
@@ -1951,7 +1965,8 @@ undefined_value() -> ptr {
     return cv as ptr
 }
 
-tag(tag_num: long, child: @keep ptr) -> ptr {
+// A tag around `child`, which the tag takes (#4029): freed with it.
+tag(tag_num: long, child: @frees ptr) -> ptr {
     cv = heap.new(CborValue)
     cv.type = CBOR_TAG
     cv.tag_val = tag_num

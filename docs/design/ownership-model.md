@@ -1106,6 +1106,21 @@ config, and names the rebuild with `--shared-runtime`.
 Closures cross either way: an environment carries its own release, which
 runs in the library that made it.
 
+**`@frees` is a hand-over (#4029).** Handles are not counted: the program
+frees them, and `@frees` (#1300) is what lets E0903 follow one. It used to
+say only "the call frees it", so a container's insert, which keeps the value
+rather than freeing it, could not declare it, and a read or a free of a value
+already stored in a `msgpack` or `cbor` container compiled and failed at run
+time. `@frees` now says the call takes the pointer, R3's hand-over in the
+terms a handle has: on every path the callee frees it, finds it null, stores
+it into a field, an element or through a pointer, or passes it to another
+`@frees` parameter or a keeping one (`@keep`, an extern's `@retain`), and the
+caller's name is dead after the call. A store into a local is not a
+hand-over: the local dies with the call (E0904). An insert that refuses the
+value (a null or wrong-kind container) frees it, so the caller's view is the
+same either way. No new annotation: the parameter's mode was already the one
+place the hand-over was said (R4), and the C it compiles to is unchanged.
+
 ## Decisions needed
 
 Stage 1 (the grid) needs none of these: it only measures, and it starts
