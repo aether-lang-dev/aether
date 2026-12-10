@@ -14,6 +14,61 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.978.0]
+
+### Fixed
+
+- **`@frees` now means the call takes the pointer, so a container's insert can
+  say so (#4029).** A function whose parameter is `@frees` may store it into a
+  field, an element or through a pointer, or pass it to another `@frees` or a
+  keeping parameter (`@keep`, an extern's `@retain`), as well as free it or
+  find it null; the caller's name is dead after the call either way.
+  `msgpack.array_add` / `map_set`, `cbor.set` and the other cbor setters,
+  `cbor.tag`, `resp.array_add` / `map_add` / `free_value` and
+  `rsa.key_from_components` declare it, and free what they refuse, so a read
+  or a free of a value already handed to one is now E0903 at compile time
+  instead of a double free at run time. The E0903 help names the call that
+  took the value.
+
+- **A local first bound to a pointer is no longer turned into a string by a
+  later string binding (#4022).** `h, err = audio.stream_open(...)` then
+  `h, n = make_pcm(...)` (or `p = getenv("X")` then `p = "x"`) made the whole
+  local a string, and its first value went in as a string place takes a
+  pointer that is no counted string: as a copy of the bytes it pointed at.
+  A later `audio.unload(h)` got the copy. Such a re-bind, plain or in a tuple
+  slot, is now refused, naming the local; use a new name for the string. A
+  local first bound to `null` still becomes a string (`s = null` then
+  `s = "x"`).
+
+- **A message literal kept as a value is refused at the literal (#4018).**
+  `a = Add { n: 2 }` compiled with no type, and every use of `a` failed with
+  an error about something else (`c ! a`: "`!` requires an optional"). It is
+  now an error at the literal naming the message and where a message literal
+  goes: a send, a `try_send`, an ask or a reply.
+
+- **`test_ask_slot_reuse` tells a slow runner from a stall (#4026).** The
+  handler's 3000 asks (and the nested 500) ran under the outer ask's default
+  5000 ms, and a timeout said nothing about why. The handler now counts each
+  inner ask answered with its own reply; after a wrong outer result the test
+  waits while that count climbs and fails only if it stops short, naming
+  where.
+
+- **The API pages show each function's own signature.** docgen took any
+  code line starting with a name as a definition, indented or not, so a
+  call statement in a body (`free(item)` in `msgpack.array_add`) was
+  documented as the definition of `free`, and on six pages a call replaced
+  the real signature (`sed.free(pg as ptr)`, `guest.audit(&g, "SPAWN
+  refused)`, `spec.fail("${description})`). A definition is now read only
+  from the start of its line, and the `fn name(...)` form is read too:
+  std.message's exports had no parameters.
+
+- **`fanout_one_cpu` runs with nothing beside it (#4014).** It pins its
+  threads to one CPU and holds their wall time there to 3 times the same
+  stream on the process's CPUs. The sweep ran it beside `nproc` other tests,
+  and whichever landed on that CPU took time the test read as its own
+  threads holding it. It now has the `RUN_ALONE` marker the timing-asserting
+  tests use (#3604); the bound is unchanged.
+
 ## [0.977.0]
 
 ### Added
