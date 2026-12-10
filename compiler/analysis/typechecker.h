@@ -70,6 +70,11 @@ typedef struct Symbol {
     // (the builtin `free`, which std.string's glob also names) is not the
     // import's, and stays visible to every module.
     int import_bound;
+    // #4022: a local whose first binding is the `null` literal. Such a local
+    // is a `ptr` until a string binding follows, which may then take it as a
+    // string (`s = null` then `s = "x"`); one first bound to a real pointer
+    // may not (it would become a string place, which copies the pointer).
+    int null_bound;
     struct Symbol* next;
     // #2007: chain within the scope's hash bucket. A symbol is at the head
     // of its bucket chain exactly when it is the newest of its name in the
