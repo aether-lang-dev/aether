@@ -131,36 +131,43 @@
   <div class="functions" id="functions">
     <div class="function" id="format" data-name="format">
       <h3 class="function-name">format <span class="kind">fn</span></h3>
-      <pre class="usage"><code>format()</code></pre>
+      <pre class="usage"><code>format(locale, msg, args) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">locale: string, msg: string, args: ptr</span></p>
     </div>
     <div class="function" id="parse" data-name="parse">
       <h3 class="function-name">parse <span class="kind">fn</span></h3>
-      <pre class="usage"><code>parse()</code></pre>
+      <pre class="usage"><code>parse(msg) <span class="arrow">-&gt;</span> (ptr, string)</code></pre>
+      <p class="signature"><span class="sig-params">msg: string</span></p>
     </div>
     <div class="function" id="format_pattern" data-name="format_pattern">
       <h3 class="function-name">format_pattern <span class="kind">fn</span></h3>
-      <pre class="usage"><code>format_pattern()</code></pre>
+      <pre class="usage"><code>format_pattern(locale, pat_ptr, args) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">locale: string, pat_ptr: ptr, args: ptr</span></p>
     </div>
     <div class="function" id="pattern_free" data-name="pattern_free">
       <h3 class="function-name">pattern_free <span class="kind">fn</span></h3>
-      <pre class="usage"><code>pattern_free(pat)</code></pre>
-      <p class="signature"><span class="sig-params">pat</span></p>
+      <pre class="usage"><code>pattern_free(pat_ptr)</code></pre>
+      <p class="signature"><span class="sig-params">pat_ptr: ptr</span></p>
     </div>
     <div class="function" id="catalog_new" data-name="catalog_new">
       <h3 class="function-name">catalog_new <span class="kind">fn</span></h3>
-      <pre class="usage"><code>catalog_new()</code></pre>
+      <pre class="usage"><code>catalog_new(locale) <span class="arrow">-&gt;</span> ptr</code></pre>
+      <p class="signature"><span class="sig-params">locale: string</span></p>
     </div>
     <div class="function" id="catalog_add" data-name="catalog_add">
       <h3 class="function-name">catalog_add <span class="kind">fn</span></h3>
-      <pre class="usage"><code>catalog_add()</code></pre>
+      <pre class="usage"><code>catalog_add(cat_ptr, id, msg)</code></pre>
+      <p class="signature"><span class="sig-params">cat_ptr: ptr, id: string, msg: string</span></p>
     </div>
     <div class="function" id="catalog_format" data-name="catalog_format">
       <h3 class="function-name">catalog_format <span class="kind">fn</span></h3>
-      <pre class="usage"><code>catalog_format()</code></pre>
+      <pre class="usage"><code>catalog_format(cat_ptr, id, args) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">cat_ptr: ptr, id: string, args: ptr</span></p>
     </div>
     <div class="function" id="catalog_free" data-name="catalog_free">
       <h3 class="function-name">catalog_free <span class="kind">fn</span></h3>
-      <pre class="usage"><code>catalog_free()</code></pre>
+      <pre class="usage"><code>catalog_free(cat_ptr)</code></pre>
+      <p class="signature"><span class="sig-params">cat_ptr: ptr</span></p>
     </div>
   </div>
 </main>

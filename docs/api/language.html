@@ -138,23 +138,28 @@
     </div>
     <div class="function" id="parse" data-name="parse">
       <h3 class="function-name">parse <span class="kind">fn</span></h3>
-      <pre class="usage"><code>parse()</code></pre>
+      <pre class="usage"><code>parse(s) <span class="arrow">-&gt;</span> (string, string)</code></pre>
+      <p class="signature"><span class="sig-params">s: string</span></p>
     </div>
     <div class="function" id="language" data-name="language">
       <h3 class="function-name">language <span class="kind">fn</span></h3>
-      <pre class="usage"><code>language()</code></pre>
+      <pre class="usage"><code>language(tag) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">tag: Tag</span></p>
     </div>
     <div class="function" id="script" data-name="script">
       <h3 class="function-name">script <span class="kind">fn</span></h3>
-      <pre class="usage"><code>script()</code></pre>
+      <pre class="usage"><code>script(tag) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">tag: Tag</span></p>
     </div>
     <div class="function" id="region" data-name="region">
       <h3 class="function-name">region <span class="kind">fn</span></h3>
-      <pre class="usage"><code>region()</code></pre>
+      <pre class="usage"><code>region(tag) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">tag: Tag</span></p>
     </div>
     <div class="function" id="base" data-name="base">
       <h3 class="function-name">base <span class="kind">fn</span></h3>
-      <pre class="usage"><code>base()</code></pre>
+      <pre class="usage"><code>base(tag) <span class="arrow">-&gt;</span> Tag</code></pre>
+      <p class="signature"><span class="sig-params">tag: Tag</span></p>
     </div>
     <div class="function" id="Matcher" data-name="Matcher">
       <h3 class="function-name">Matcher <span class="kind">struct</span></h3>
@@ -162,19 +167,23 @@
     </div>
     <div class="function" id="matcher_create" data-name="matcher_create">
       <h3 class="function-name">matcher_create <span class="kind">fn</span></h3>
-      <pre class="usage"><code>matcher_create()</code></pre>
+      <pre class="usage"><code>matcher_create(supported) <span class="arrow">-&gt;</span> *Matcher</code></pre>
+      <p class="signature"><span class="sig-params">supported: *StringSeq</span></p>
     </div>
     <div class="function" id="matcher_free" data-name="matcher_free">
       <h3 class="function-name">matcher_free <span class="kind">fn</span></h3>
-      <pre class="usage"><code>matcher_free()</code></pre>
+      <pre class="usage"><code>matcher_free(m)</code></pre>
+      <p class="signature"><span class="sig-params">m: *Matcher</span></p>
     </div>
     <div class="function" id="match_tags" data-name="match_tags">
       <h3 class="function-name">match_tags <span class="kind">fn</span></h3>
-      <pre class="usage"><code>match_tags()</code></pre>
+      <pre class="usage"><code>match_tags(m, preferred) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">m: *Matcher, preferred: *StringSeq</span></p>
     </div>
     <div class="function" id="match_strings" data-name="match_strings">
       <h3 class="function-name">match_strings <span class="kind">fn</span></h3>
-      <pre class="usage"><code>match_strings()</code></pre>
+      <pre class="usage"><code>match_strings(m, preferred) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">m: *Matcher, preferred: string</span></p>
     </div>
   </div>
 </main>

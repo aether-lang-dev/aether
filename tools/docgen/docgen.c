@@ -789,10 +789,20 @@ static int parse_module_ae(const char* filepath, const char* module_name) {
                 nm = xstrndup(name_start, (size_t)(q - name_start));
                 record_def(mod, exports, export_count, nm, DEF_STRUCT,
                            NULL, NULL, NULL, str_get(&pending_doc));
-            } else if (seen_exports && is_ident_char((unsigned char)t[0]) &&
+            } else if (seen_exports && t == buf && is_ident_char((unsigned char)t[0]) &&
                        !isdigit((unsigned char)t[0])) {
-                /* Candidate Aether wrapper definition. */
+                /* Candidate Aether wrapper definition: at the start of its
+                 * line, as a module's definitions are. An indented line is a
+                 * statement in a body, and a call statement there
+                 * (`free(item)` in msgpack.array_add) read as a definition
+                 * of that name and replaced the real one's signature. A
+                 * definition may be written `fn name(...)`
+                 * (std.message's pattern_free). */
                 const char* src_start = line + (t - buf);
+                if (strncmp(src_start, "fn", 2) == 0 && (src_start[2] == ' ' || src_start[2] == '\t')) {
+                    src_start += 2;
+                    while (*src_start == ' ' || *src_start == '\t') src_start++;
+                }
                 if (read_callable(src_start, &nm, &pr, &rt)) {
                     /* Wrappers written `name(...) -> { ... }` declare no
                      * explicit return type; reconstruct it from the body's

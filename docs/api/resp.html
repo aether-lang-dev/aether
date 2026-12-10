@@ -272,13 +272,13 @@
       <h3 class="function-name">array_add <span class="kind">fn</span></h3>
       <pre class="usage"><code>array_add(agg, child)</code></pre>
       <p class="signature"><span class="sig-params">agg: ptr, child: ptr</span></p>
-      <p class="doc">Append a child to an array/set/push (ownership moves into the aggregate).</p>
+      <p class="doc">Append a child to an array/set/push. `child` is taken (#4029): the aggregate frees it with itself, or, when `agg` is not one, it is freed here. Do not use or free it after the call.</p>
     </div>
     <div class="function" id="map_add" data-name="map_add">
       <h3 class="function-name">map_add <span class="kind">fn</span></h3>
       <pre class="usage"><code>map_add(m, key, val)</code></pre>
       <p class="signature"><span class="sig-params">m: ptr, key: ptr, val: ptr</span></p>
-      <p class="doc">Append a key/value pair to a map (ownership of both moves into the map).</p>
+      <p class="doc">Append a key/value pair to a map. Both are taken, as by array_add.</p>
     </div>
     <div class="function" id="value_type" data-name="value_type">
       <h3 class="function-name">value_type <span class="kind">fn</span></h3>

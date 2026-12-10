@@ -142,39 +142,47 @@
     </div>
     <div class="function" id="default_options" data-name="default_options">
       <h3 class="function-name">default_options <span class="kind">fn</span></h3>
-      <pre class="usage"><code>default_options()</code></pre>
+      <pre class="usage"><code>default_options() <span class="arrow">-&gt;</span> FormatOptions</code></pre>
     </div>
     <div class="function" id="format_decimal_string" data-name="format_decimal_string">
       <h3 class="function-name">format_decimal_string <span class="kind">fn</span></h3>
-      <pre class="usage"><code>format_decimal_string()</code></pre>
+      <pre class="usage"><code>format_decimal_string(locale, decimal, options) <span class="arrow">-&gt;</span> (string, string)</code></pre>
+      <p class="signature"><span class="sig-params">locale: string, decimal: string, options: FormatOptions</span></p>
     </div>
     <div class="function" id="format_percent_string" data-name="format_percent_string">
       <h3 class="function-name">format_percent_string <span class="kind">fn</span></h3>
-      <pre class="usage"><code>format_percent_string()</code></pre>
+      <pre class="usage"><code>format_percent_string(locale, decimal, options) <span class="arrow">-&gt;</span> (string, string)</code></pre>
+      <p class="signature"><span class="sig-params">locale: string, decimal: string, options: FormatOptions</span></p>
     </div>
     <div class="function" id="format_currency_string" data-name="format_currency_string">
       <h3 class="function-name">format_currency_string <span class="kind">fn</span></h3>
-      <pre class="usage"><code>format_currency_string()</code></pre>
+      <pre class="usage"><code>format_currency_string(locale, currency, decimal) <span class="arrow">-&gt;</span> (string, string)</code></pre>
+      <p class="signature"><span class="sig-params">locale: string, currency: string, decimal: string</span></p>
     </div>
     <div class="function" id="format_decimal" data-name="format_decimal">
       <h3 class="function-name">format_decimal <span class="kind">fn</span></h3>
-      <pre class="usage"><code>format_decimal()</code></pre>
+      <pre class="usage"><code>format_decimal(locale, value, options) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">locale: string, value: float, options: FormatOptions</span></p>
     </div>
     <div class="function" id="format_percent" data-name="format_percent">
       <h3 class="function-name">format_percent <span class="kind">fn</span></h3>
-      <pre class="usage"><code>format_percent()</code></pre>
+      <pre class="usage"><code>format_percent(locale, value, options) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">locale: string, value: float, options: FormatOptions</span></p>
     </div>
     <div class="function" id="format_currency" data-name="format_currency">
       <h3 class="function-name">format_currency <span class="kind">fn</span></h3>
-      <pre class="usage"><code>format_currency()</code></pre>
+      <pre class="usage"><code>format_currency(locale, currency, value) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">locale: string, currency: string, value: float</span></p>
     </div>
     <div class="function" id="format_decimal_default" data-name="format_decimal_default">
       <h3 class="function-name">format_decimal_default <span class="kind">fn</span></h3>
-      <pre class="usage"><code>format_decimal_default()</code></pre>
+      <pre class="usage"><code>format_decimal_default(locale, value) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">locale: string, value: float</span></p>
     </div>
     <div class="function" id="format_percent_default" data-name="format_percent_default">
       <h3 class="function-name">format_percent_default <span class="kind">fn</span></h3>
-      <pre class="usage"><code>format_percent_default()</code></pre>
+      <pre class="usage"><code>format_percent_default(locale, value) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">locale: string, value: float</span></p>
     </div>
     <div class="function" id="BYTES_SI" data-name="BYTES_SI">
       <h3 class="function-name">BYTES_SI <span class="kind">const</span></h3>
@@ -186,15 +194,21 @@
     </div>
     <div class="function" id="bytes" data-name="bytes">
       <h3 class="function-name">bytes <span class="kind">fn</span></h3>
-      <pre class="usage"><code>bytes()</code></pre>
+      <pre class="usage"><code>bytes(n, style, locale) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">n: long, style: int, locale: string</span></p>
+      <p class="doc">Render `n` bytes for a person to read. `style` is BYTES_SI or BYTES_IEC; `locale` sets the decimal separator (use &quot;en-US&quot; for a dot). Returns an owned string.</p>
     </div>
     <div class="function" id="bytes_si" data-name="bytes_si">
       <h3 class="function-name">bytes_si <span class="kind">fn</span></h3>
-      <pre class="usage"><code>bytes_si()</code></pre>
+      <pre class="usage"><code>bytes_si(n) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">n: long</span></p>
+      <p class="doc">Convenience: en-US locale (dot decimal), decimal (SI) style.</p>
     </div>
     <div class="function" id="bytes_iec" data-name="bytes_iec">
       <h3 class="function-name">bytes_iec <span class="kind">fn</span></h3>
-      <pre class="usage"><code>bytes_iec()</code></pre>
+      <pre class="usage"><code>bytes_iec(n) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">n: long</span></p>
+      <p class="doc">Convenience: en-US locale, binary (IEC) style.</p>
     </div>
   </div>
 </main>
