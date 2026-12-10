@@ -14,6 +14,26 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.979.0]
+
+### Added
+
+- **contrib.vulkan presents on Android.** `vulkan.WINDOW_ANDROID` (6) takes
+  an `ANativeWindow*` -- a SurfaceView's Surface, which aether-ui's
+  `native_view` hands out on Android -- and makes its surface with
+  `VK_KHR_android_surface`, through `swapchain_create` or
+  `vk.surface_create`; `vk.surface_extension(6)` names the extension. The
+  kinds stay aether-ui's `native_view_kind()` numbering, 5 being the
+  CAMetalLayer no panel hands out.
+
+### Fixed
+
+- **contrib.vulkan starts on Android.** It asked the loader for the global
+  commands (`vkCreateInstance`, `vkEnumerateInstanceExtensionProperties`)
+  with an instance, where the spec says a null one. The desktop loaders
+  answered anyway; Android's answers null, so `vulkan.available()` was 0
+  there with "loader has no vkCreateInstance" on a device with a driver.
+
 ## [0.978.0]
 
 ### Fixed
