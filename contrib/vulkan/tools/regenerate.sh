@@ -30,7 +30,7 @@ REGISTRY=""
 # because every command aether_vulkan.c loads is a 1.0 one; vkgen stops if a
 # listed command is outside the selection.
 DISPATCH_API=1.0
-DISPATCH_EXTENSIONS=VK_KHR_surface,VK_KHR_swapchain,VK_KHR_win32_surface,VK_KHR_xlib_surface,VK_KHR_wayland_surface,VK_EXT_metal_surface
+DISPATCH_EXTENSIONS=VK_KHR_surface,VK_KHR_swapchain,VK_KHR_win32_surface,VK_KHR_xlib_surface,VK_KHR_wayland_surface,VK_EXT_metal_surface,VK_KHR_android_surface
 # The module adds ray queries (#2203): VK_KHR_acceleration_structure and
 # VK_KHR_ray_query, with VK_KHR_deferred_host_operations, which acceleration
 # structures require, and mesh shaders (#2556): VK_EXT_mesh_shader.

@@ -50,6 +50,7 @@ typedef struct AevkCompute AevkCompute;
 #define AEVK_WINDOW_X11          3   /* display = Display*, window = Window    */
 #define AEVK_WINDOW_WAYLAND      4   /* display = wl_display*, window = wl_surface* */
 #define AEVK_WINDOW_METAL_LAYER  5   /* window = CAMetalLayer*                 */
+#define AEVK_WINDOW_ANDROID      6   /* window = ANativeWindow*                */
 
 /* 1 when a loader AND at least one physical device are present. Cheap after
  * the first call: the probe result is cached, including the negative. */

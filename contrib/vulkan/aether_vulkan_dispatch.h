@@ -144,4 +144,8 @@
 #define AEVK_EXT_METAL_SURFACE_FNS(X) \
     X(vkCreateMetalSurfaceEXT)
 
+/* INSTANCE */
+#define AEVK_KHR_ANDROID_SURFACE_FNS(X) \
+    X(vkCreateAndroidSurfaceKHR)
+
 #endif /* AETHER_VULKAN_DISPATCH_H */
