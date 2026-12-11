@@ -19,6 +19,11 @@ $PREFIX/
 │   │                              # ucrt, glibc, musl, ...; empty where a platform has
 │   │                              # one): `ae` links the archive only with a compiler that
 │   │                              # targets the same one (build-system.md, #3813)
+│   ├── ucrt/                     # Windows release: another C runtime's lib directory,
+│   │                              # libaether.a and libaether.crt for UCRT with the contrib
+│   │                              # archives, libssl.a, libcrypto.a and libz.a, built by the
+│   │                              # compiler `ae` installs; linked when it refuses the
+│   │                              # first archive (build-system.md, #4013)
 │   ├── VERSION                   # the version libaether.a was built at
 │   ├── libaether_sandbox.so      # Linux and FreeBSD: the LD_PRELOAD library
 │   │                              # spawn_sandboxed starts a child with; it looks
@@ -196,6 +201,15 @@ names it); `ae` does, and compiles the runtime from source when they
 differ, and does not ask the compiler `cc <id>` names when the build
 gives no cflags. The MANIFEST's format does
 not change: the record is a file of its own.
+
+A directory under the archive's that holds a `libaether.a` and a
+`libaether.crt` of its own is another C runtime's lib directory (#4013;
+the Windows release's `lib/ucrt/`). When the compiler refuses the first
+archive, `ae` takes the next of them it accepts, in name order, with
+everything else of its directory (`-L`, `contrib/`), and `ae cflags
+--libs` names that directory. A build tool of its own can do the same:
+read each record and link the directory whose record its compiler
+targets.
 
 The MANIFEST never references trimmed paths, the regression test
 at `tests/integration/install_manifest/` verifies this on every

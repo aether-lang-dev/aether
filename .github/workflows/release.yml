@@ -577,6 +577,7 @@ jobs:
           mingw-w64-x86_64-ca-certificates
           pkg-config
           make
+          perl
           zip
           unzip
           bc
@@ -800,13 +801,44 @@ jobs:
         done
         exit $bad
 
+    # -- The UCRT lib of the Windows release (#4013) ---
+    # `ae` installs WinLibs (UCRT) where no C compiler is on PATH, which
+    # refuses the MSYS2 MINGW64 archive's C runtime and ships no OpenSSL or
+    # zlib. The release carries lib/ucrt/ for it, built by that compiler,
+    # installed here the way a newcomer gets it: `ae build` with no gcc on
+    # PATH. windows.yml's release-zip-ucrt leg builds and checks the same on
+    # every PR. A tag older than the scripts skips these steps.
+    - name: Install ae's compiler (Windows)
+      if: matrix.os == 'windows-latest'
+      shell: pwsh
+      run: |
+        if (-not (Test-Path scripts/stage-windows-ucrt.sh)) { exit 0 }
+        $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -and -not (Test-Path (Join-Path $_ 'gcc.exe')) }) -join ';'
+        Set-Content -Path "$env:RUNNER_TEMP\hello.ae" -Value 'main() { println("hello") }'
+        & .\build\ae.exe build "$env:RUNNER_TEMP\hello.ae" -o "$env:RUNNER_TEMP\hello.exe"
+        if (-not (Test-Path "$HOME\.aether\tools\mingw64\bin\gcc.exe")) { Write-Error "ae installed no compiler"; exit 1 }
+
+    - name: OpenSSL and zlib for UCRT (Windows)
+      if: matrix.os == 'windows-latest'
+      shell: msys2 {0}
+      run: |
+        [ -f scripts/build-windows-ucrt-deps.sh ] || exit 0
+        sh scripts/build-windows-ucrt-deps.sh "$(cygpath -u "$USERPROFILE")/.aether/tools/mingw64/bin" \
+            "$(cygpath -u "$RUNNER_TEMP")/ucrt-deps"
+
     # -- Package: Windows (MSYS2 shell) ---
     - name: Package (Windows)
       if: matrix.os == 'windows-latest'
       shell: msys2 {0}
+      env:
+        YAML: vendored
       run: |
         VERSION=$(cat VERSION | tr -d '[:space:]')
         sh scripts/stage-release.sh build release --contrib-archives --module-artifacts build/aetherc.exe
+        if [ -f scripts/stage-windows-ucrt.sh ]; then
+          sh scripts/stage-windows-ucrt.sh "$(cygpath -u "$USERPROFILE")/.aether/tools/mingw64/bin" \
+              "$(cygpath -u "$RUNNER_TEMP")/ucrt-deps" release
+        fi
         # A zip entry's main timestamp is a DOS date and time with no zone,
         # written in the packer's local zone and read back in the
         # extractor's. Packed in UTC, the files of the archive extracted

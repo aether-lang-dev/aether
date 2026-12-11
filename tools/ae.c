@@ -4825,18 +4825,122 @@ static void crt_name_of(const char* cc, const char* flags, const char* header, c
  *
  * The archive is linked as before when there is nothing to compare: an
  * archive with no record (one an older tree built, or a platform with one C
- * runtime), no header to ask with, or a compiler that cannot be asked. */
+ * runtime), no header to ask with, or a compiler that cannot be asked.
+ *
+ * A toolchain can carry archives for other C runtimes (#4013): each a whole
+ * lib directory of its own in a directory under the first archive's, with
+ * its own record, its contrib archives and the libraries its link names
+ * (the Windows release's lib/ucrt/: the runtime, OpenSSL and zlib built by
+ * the UCRT compiler `ae` installs, which ships neither library). Refused, the
+ * check moves tc.lib to the next of them, in name order, and asks again;
+ * everything derived from tc.lib (-L, contrib/, the manifest object, the
+ * record and the remembered decision) follows it. Only when every one is
+ * refused is the runtime compiled from source, with tc.lib the first again.
+ * A toolchain with none asks exactly as before. */
 static int g_crt_refused = 0;   /* archive_crt_check refused libaether.a */
 
 int ae_archive_crt_refused(void) { return g_crt_refused; }
 
+/* The archive the toolchain found, before any move to another runtime's. */
+static char s_lib_first[sizeof(tc.lib)] = "";
+
+/* `lib`'s directory, into `dir`. */
+static void lib_dir_of(const char* lib, char* dir, size_t cap) {
+    snprintf(dir, cap, "%s", lib);
+    char* slash = strrchr(dir, '/');
+    char* bslash = strrchr(dir, '\\');
+    if (bslash && (!slash || bslash > slash)) slash = bslash;
+    if (slash) *slash = '\0';
+    else dir[0] = '\0';
+}
+
+/* Whether `<dir>/<name>` is another runtime's lib directory: an archive and
+ * its record. */
+static int archive_variant_at(const char* dir, const char* name) {
+    if (!strcmp(name, ".") || !strcmp(name, "..")) return 0;
+    char* a = ae_path_printf("%s/%s/libaether.a", dir, name);
+    char* r = ae_path_printf("%s/%s/libaether.crt", dir, name);
+    int ok = a && r && path_exists(a) && path_exists(r);
+    free(a);
+    free(r);
+    return ok;
+}
+
+/* The name, after `after` (all of them for ""), first in byte order, of a
+ * directory under `dir` that holds another runtime's archive, into `best`
+ * (empty when there is none). */
+static void archive_variant_after(const char* dir, const char* after, char* best, size_t cap) {
+    best[0] = '\0';
+#ifdef _WIN32
+    char* pattern = ae_path_printf("%s\\*", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = pattern ? FindFirstFileA(pattern, &fd) : INVALID_HANDLE_VALUE;
+    free(pattern);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        const char* name = fd.cFileName;
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+#else
+    DIR* d = opendir(dir);
+    if (!d) return;
+    struct dirent* e;
+    while ((e = readdir(d)) != NULL) {
+        const char* name = e->d_name;
+#endif
+        if (strlen(name) >= cap || strcmp(name, after) <= 0) continue;
+        if (best[0] && strcmp(name, best) >= 0) continue;
+        if (archive_variant_at(dir, name)) snprintf(best, cap, "%s", name);
+#ifdef _WIN32
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    }
+    closedir(d);
+#endif
+}
+
+/* Moves tc.lib to the next archive for another runtime, after the one it
+ * names; 0 when none is left. */
+static int archive_next_variant(void) {
+    if (!s_lib_first[0]) snprintf(s_lib_first, sizeof(s_lib_first), "%s", tc.lib);
+    char first_dir[sizeof(tc.lib)];
+    lib_dir_of(s_lib_first, first_dir, sizeof(first_dir));
+    char current[256] = "";
+    if (strcmp(tc.lib, s_lib_first) != 0) {
+        char dir[sizeof(tc.lib)];
+        lib_dir_of(tc.lib, dir, sizeof(dir));
+        const char* base = dir + strlen(first_dir);
+        if (*base == '/' || *base == '\\') base++;
+        snprintf(current, sizeof(current), "%s", base);
+    }
+    char next[256];
+    archive_variant_after(first_dir, current, next, sizeof(next));
+    if (!next[0]) return 0;
+    snprintf(tc.lib, sizeof(tc.lib), "%s/%s/libaether.a", first_dir, next);
+    return 1;
+}
+
+/* Whether the toolchain carries an archive for another runtime at all. */
+static int archive_has_variants(void) {
+    char first_dir[sizeof(tc.lib)];
+    lib_dir_of(s_lib_first[0] ? s_lib_first : tc.lib, first_dir, sizeof(first_dir));
+    char next[256];
+    archive_variant_after(first_dir, "", next, sizeof(next));
+    return next[0] != '\0';
+}
+
 static void archive_crt_check(const char* cc) {
-    static char* asked = NULL;
+    static char* asked = NULL;   /* the compiler and the archive last asked about */
     static int matches = 1;
     if (!tc.has_lib || !cc || !*cc) return;
-    if (!(asked && strcmp(asked, cc) == 0)) {
+    if (!s_lib_first[0]) snprintf(s_lib_first, sizeof(s_lib_first), "%s", tc.lib);
+    char* key = ae_strdup_printf("%s\n%s", cc, tc.lib);
+    if (!key) return;
+    if (asked && strcmp(asked, key) == 0) {
+        free(key);
+    } else {
         free(asked);
-        asked = strdup(cc);
+        asked = key;
         matches = 1;
         char name[64] = "";
         int mingw = -1;   /* the record's mingw-w64 major, -1 when there is none */
@@ -4888,9 +4992,15 @@ static void archive_crt_check(const char* cc) {
             if (tc.verbose) {
                 char theirs[128]; /* crt_name_of: a name of 63 and a major of 31 */
                 crt_name_of(cc, flags, header, theirs, sizeof(theirs));
-                fprintf(stderr, "[toolchain] libaether.a is %s; %s targets %s: the runtime is "
-                                "compiled from source\n",
-                        ours, cc, theirs[0] ? theirs : "another C runtime");
+                /* What follows (#4013): another runtime's archive when
+                 * the toolchain has one after this, else the source. */
+                char was[sizeof(tc.lib)];
+                snprintf(was, sizeof(was), "%s", tc.lib);
+                int another = archive_next_variant();
+                snprintf(tc.lib, sizeof(tc.lib), "%s", was);
+                fprintf(stderr, "[toolchain] libaether.a is %s; %s targets %s: %s\n",
+                        ours, cc, theirs[0] ? theirs : "another C runtime",
+                        another ? "not linked" : "the runtime is compiled from source");
             }
         } else if (tc.verbose && text) {
             /* Said either way, so a log tells a match from a compiler that
@@ -4907,6 +5017,13 @@ static void archive_crt_check(const char* cc) {
         free(header);
     }
     if (!matches) {
+        if (archive_next_variant()) {
+            if (tc.verbose)
+                fprintf(stderr, "[toolchain] another C runtime's archive: %s\n", tc.lib);
+            archive_crt_check(cc);
+            return;
+        }
+        snprintf(tc.lib, sizeof(tc.lib), "%s", s_lib_first);
         tc.has_lib = false;
         g_crt_refused = 1;
     }
@@ -6937,7 +7054,7 @@ static char* generated_c_compile_flags(const char* cc, bool optimize, const char
  * cflags is read back (cache_crt_decision_get), and otherwise the compiler is
  * found and asked now, as build_gcc_cmd would a moment later. */
 int ae_runtime_from_source(void) {
-    if (tc.has_lib) {
+    while (tc.has_lib) {
         char name[64];
         int mingw;
         unsigned long long built_by;
@@ -6945,7 +7062,15 @@ int ae_runtime_from_source(void) {
         if (built_by && !get_cflags()[0] && built_by == cache_c_compiler_id()) return 0;
         int known = cache_crt_decision_get();
         if (known == 0) return 0;
-        if (known < 0) {
+        /* Refused before (#4013): another runtime's archive, if the
+         * toolchain carries one, is decided the same way; the check moves
+         * back to the first when none is left. */
+        if (known > 0) {
+            if (archive_next_variant()) continue;
+            if (s_lib_first[0]) snprintf(tc.lib, sizeof(tc.lib), "%s", s_lib_first);
+            break;
+        }
+        {
             const char* cc = NULL;
 #ifdef _WIN32
             if (find_gcc_windows(false)) cc = s_gcc_cmd;
@@ -15210,6 +15335,28 @@ static int cmd_cflags(int argc, char** argv) {
         // pthread / math libs that every Aether program needs. The
         // explicit `-L<dir>` keeps `-laether` resolvable even when the
         // install path isn't on the linker's default search list.
+        /* #4013: the archive `ae build` links with this compiler, where the
+         * toolchain carries one for another C runtime (the Windows
+         * release's lib/ucrt/, with the OpenSSL and zlib its link names).
+         * Where none matches, the first, as before: a link outside `ae` has
+         * no runtime compiled from source to fall back on. */
+        if (tc.has_lib && tc.lib[0] && archive_has_variants()) {
+            const char* lcc = cc;
+            if (!lcc) {
+#if defined(_WIN32)
+                lcc = find_gcc_windows(false) ? s_gcc_cmd : NULL;
+#else
+                lcc = posix_driven_cc();
+#endif
+            }
+            if (lcc) {
+                archive_crt_check(lcc);
+                if (!tc.has_lib) {
+                    tc.has_lib = true;
+                    g_crt_refused = 0;
+                }
+            }
+        }
         if (tc.has_lib && tc.lib[0]) {
             char libdir[1024];
             strncpy(libdir, tc.lib, sizeof(libdir) - 1);
