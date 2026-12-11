@@ -14,6 +14,80 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.980.0]
+
+### Added
+
+- **A message is a value.** `a = Add { n: 2, s: "hi" }` gives `a` the
+  message's type: `a.n` reads a field, and `c ! a`, `try_send(c, a)`,
+  `c ? a` and `reply a` send it. It is copied, passed, returned, stored in a
+  struct or an array and released like any struct value; a send reads its
+  fields, as `c ! Add { n: a.n, s: a.s }` does, so a string is copied into
+  the message and `a` keeps its own. The literal's fields are checked where
+  it is written. A value computed inside an expression is bound first
+  (`m = make()`, then `c ? m`), and a message with an owned field is still
+  built where it is sent, because an owned value is moved, not copied
+  (#4018).
+
+### Fixed
+
+- **The Windows release links with the compiler `ae` installs, OpenSSL and
+  zlib included.** With no gcc on PATH, `ae` installs WinLibs (UCRT), which
+  refused the release's MINGW64 (msvcrt) `libaether.a` and ships no OpenSSL
+  or zlib: every first build compiled the runtime from source (20 s here),
+  `std.zlib` answered "zlib unavailable" and TLS was only the pure-Aether
+  client and server. The zip now carries `lib/ucrt/`: the runtime, the
+  contrib archives, OpenSSL 3.6.5 and zlib 1.3.2, built by that compiler
+  (pinned digests, `scripts/build-windows-ucrt-deps.sh`,
+  `scripts/stage-windows-ucrt.sh`). `ae` takes another C runtime's archive
+  when the compiler refuses the first, and `ae cflags --libs` names the same
+  one. The first build now takes 1 s with zlib and OpenSSL in the program;
+  `lib/ucrt/` adds 10.4 MB to the zip. A CI leg builds the release zip and
+  checks this with that compiler on every PR (#4013).
+
+- **`!` refuses a target that cannot hold an actor reference.** `k ! Msg
+  { ... }` checked no target, so with `k` a string it compiled and sent to
+  the string's bytes. It is refused at the target, *Cannot send to 'k':
+  expected an actor reference*, as a send statement refuses it, for a
+  string, a float, a bool, a struct, a message, an array, a tuple or a
+  function. An actor reference, a `ptr` or an integer holding one, and a
+  type not known there are sent to as before (#4018).
+
+- **`ae`'s compiler install on Windows reports a failed extraction.** With
+  PowerShell 7 installed, its module path reached Windows PowerShell 5.1,
+  whose `Expand-Archive` then failed, and the install script went on to
+  print "GCC ready." with nothing extracted. The scripts now run with
+  PowerShell's module path cleared and `$ErrorActionPreference = 'Stop'`,
+  extract to a staging folder moved into place only when complete (a
+  half-extracted remnant is replaced), and the compiler fingerprint no
+  longer tries to start a `gcc.exe` that is not there, which printed
+  "could not start gcc.exe" three times on a machine with none (#4013).
+
+- **Windows temporary names do not repeat within a process.**
+  `fs.make_temp_file` and `fs.make_temp_dir` under an enforce block drew
+  each name's four hex digits at random, so a name deleted at once could be
+  drawn again later in a burst. The names now come from one process-wide
+  sequence, started from the process id and the tick count, as
+  `GetTempFileName` makes them: no name repeats before all 65,536 have been
+  asked for (#4036).
+
+### Performance
+
+- **A fan-out spreads over the cores.** Spawns land on the spawning core, and
+  an idle core looked for work only after 5,000 empty passes, at a core that
+  had taken 100 queued messages, one actor per look, while a send stepped
+  its target inline child after child: a parent's workers ran on its own
+  core. A core with two or more actors ready now publishes the count; a
+  spinning core asks it to share, and it hands over up to half its ready
+  pass between two steps, by the move every migration makes. A send steps
+  its target inline once per step of the sender (as Go's `runnext`), and an
+  actor moves once nothing it sent is still in a core's queue, told by a
+  mark on the actor rather than by the whole core's queues (#3240). Actors
+  come from per-thread 256 KB chunks instead of one `_aligned_malloc` each.
+  Skynet on Windows: 561 to 322 ns per message (425 without the chunks);
+  ping-pong, whose only new work is the inline-step check, 1 to 2 ns slower
+  of its 45; fork-join, counting and thread-ring unchanged (#3967).
+
 ## [0.979.0]
 
 ### Added
