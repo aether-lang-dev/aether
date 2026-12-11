@@ -766,11 +766,21 @@ static inline void sched_wake(Scheduler* target) {
 // actors or more wakes one parked core when no core is spinning; that core,
 // and any spinning one, asks the core with the most for some (ready_share).
 // At most one wake per spin: the woken core spins, so the next pass of the
-// busy one wakes no other.
+// busy one wakes no other. The busy core is not one of them: a core whose
+// spin just found work is still counted until its pass ends, and counting
+// it woke no core for the work it found (Go's spinning M leaves the count,
+// resetspinning, before its wakep).
 static atomic_int g_spinning = 0;   // cores in their idle spin
 
 static void wake_one_idle(Scheduler* me) {
-    if (atomic_load_explicit(&g_spinning, memory_order_relaxed) > 0) return;
+    // After the store of `runnable` that made the work visible, before the
+    // reads of who spins or parks: pairs with the fence of a core going to
+    // park, which publishes `parked` and then reads `runnable`
+    // (other_core_has_work). Either this sees it parked and wakes it, or it
+    // sees the work and does not sleep: a core whose spin ended between the
+    // two was counted by neither and slept through the work.
+    atomic_thread_fence(memory_order_seq_cst);
+    if (atomic_load_explicit(&g_spinning, memory_order_relaxed) - me->spin_counted > 0) return;
     for (int k = 1; k < num_cores; k++) {
         int c = me->core_id + k;
         if (c >= num_cores) c -= num_cores;
@@ -780,6 +790,19 @@ static void wake_one_idle(Scheduler* me) {
             return;
         }
     }
+}
+
+// Another core publishes work for an idle one to take, and no idle core has
+// asked it for some yet (#3967): the last look of a core going to park,
+// which spins again to ask. Once asked, the busy core answers between two
+// of its steps, and wakes the core it hands actors to (ready_share); a core
+// in a long step would otherwise keep the idle ones spinning to its end.
+static int other_core_has_work(const Scheduler* me) {
+    for (int k = 0; k < num_cores; k++)
+        if (k != me->core_id && atomic_load_explicit(&schedulers[k].runnable, memory_order_relaxed) >= 2 &&
+            atomic_load_explicit(&schedulers[k].steal_ask, memory_order_relaxed) == 0)
+            return 1;
+    return 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -3269,40 +3292,65 @@ static inline void runnable_publish(Scheduler* sched, int n) {
 /* An idle core's ask (#3967), between two entries of the pass: up to half of
  * the entries left, at most AETHER_STEAL_MAX, taken from the end of the pass
  * and moved to that core, which steps them while this one steps the rest.
- * Go's idle P takes half of a busy P's run queue the same way. The move is
+ * Go's idle P takes half of a busy P's run queue the same way. Only work is
+ * taken: an actor with messages in its mailbox. An entry whose actor has
+ * none (its registration's, a look that found its mailbox drained) stays,
+ * in its order: moving it took the actor from the core the program placed
+ * it on for nothing to step there, and an asker so moved waited on another
+ * core than the actors it was placed beside (test_ask_relief). The move is
  * this core's, as every move between cores is (#3090): move_actor moves an
  * actor with nothing of it in flight, stepping on no core, onto a core that
  * waits on no ask, and gives it a fresh entry there. An entry whose actor
  * left the slot it names is one the pass would drop unread; it goes. The
- * first actor that cannot move ends the share. Returns whether any moved. */
+ * first actor with work that cannot move ends the share. Returns whether
+ * any moved. */
 static int ready_share(Scheduler* sched) {
     int thief = atomic_exchange_explicit(&sched->steal_ask, 0, memory_order_relaxed) - 1;
     int left = sched->ready_work_count - sched->ready_at;
     if (thief < 0 || thief >= num_cores || thief == sched->core_id || left < 2) return 0;
     int give = left / 2;
     if (give > AETHER_STEAL_MAX) give = AETHER_STEAL_MAX;
-    int moved = 0;
-    while (moved < give && sched->ready_work_count - sched->ready_at >= 2) {
-        AetherReady e = sched->ready_work[sched->ready_work_count - 1];
+    AetherReady* work = sched->ready_work;
+    int end = sched->ready_work_count;   // the entries kept from the tail go below it
+    int keep_at = end;
+    int i = end - 1;
+    int moved = 0, kept_work = 0;
+    // Never the pass's next entry, ready_at: this core steps it now.
+    for (; i > sched->ready_at && moved < give; i--) {
+        AetherReady e = work[i];
         // Named while it is looked at, as a service names it: a deregister
         // on another thread waits for the look (#3718).
         LOOK_NAME(&sched->serving, (uintptr_t)e.actor);
-        int r = entry_holds(sched, e.actor, e.slot)
-                    ? move_actor(sched, e.actor, thief, e.slot, 0) : 2;
+        int r = 2;   // gone from its slot: dropped
+        if (entry_holds(sched, e.actor, e.slot)) {
+            if (atomic_load_explicit(&e.actor->mailbox.count, memory_order_relaxed) > 0) {
+                r = move_actor(sched, e.actor, thief, e.slot, 0);
+                if (r != 1 && r != 2) kept_work = 1;
+            } else {
+                r = 0;   // nothing to step: it stays
+            }
+        }
         atomic_store_explicit(&sched->serving, 0, memory_order_release);
         if (r == 1) moved++;
-        else if (r != 2) break;
-        sched->ready_work_count--;
+        if (r != 1 && r != 2) work[--keep_at] = e;   // kept, in order
+        if (kept_work) { i--; break; }
     }
+    // The entries not looked at, ready_at..i, then the ones kept.
+    int kept = end - keep_at;
+    if (kept > 0 && keep_at != i + 1) memmove(&work[i + 1], &work[keep_at], (size_t)kept * sizeof(AetherReady));
+    sched->ready_work_count = i + 1 + kept;
     if (moved > 0) {
         atomic_fetch_add_explicit(&schedulers[thief].steal_attempts, moved, memory_order_relaxed);
         sched_wake(&schedulers[thief]);
     }
+    // Looked at to the pass's next entry and no work left for another core:
+    // none is published until the next pass, so idle cores stop asking.
     int rest = sched->ready_work_count - sched->ready_at;
-    runnable_publish(sched, rest);
+    int unseen = i - sched->ready_at;   // after the next entry, not looked at
+    runnable_publish(sched, unseen > 0 || kept_work ? rest : 0);
     // More than one core's work left: another idle core is woken to ask,
     // as Go's spinning M wakes another when it finds work.
-    if (rest >= 2) wake_one_idle(sched);
+    if (rest >= 2 && (unseen > 0 || kept_work)) wake_one_idle(sched);
     return moved > 0;
 }
 
@@ -3607,7 +3655,6 @@ void* AETHER_HOT scheduler_thread(void* arg) {
     int park_ms = PARK_MS_MIN;
     uint64_t idle_since = 0;   // when this idle stretch began (#3540)
     int spinning = 0;          // within AETHER_IDLE_SPIN_NS of it
-    int counted_spinning = 0;  // this core is in g_spinning (#3967)
     // This core changed what wait_for_idle() counts since it last told it
     // (#3966): it handled, dropped or moved messages, or finalized deaths.
     int quiet_due = 0;
@@ -3945,12 +3992,12 @@ void* AETHER_HOT scheduler_thread(void* arg) {
             }
             // In g_spinning while it spins, so a busy core wakes no other
             // (#3967); out of it once the spin ends, before any park.
-            if (spinning && !counted_spinning) {
+            if (spinning && !sched->spin_counted) {
                 atomic_fetch_add_explicit(&g_spinning, 1, memory_order_relaxed);
-                counted_spinning = 1;
-            } else if (!spinning && counted_spinning) {
+                sched->spin_counted = 1;
+            } else if (!spinning && sched->spin_counted) {
                 atomic_fetch_sub_explicit(&g_spinning, 1, memory_order_relaxed);
-                counted_spinning = 0;
+                sched->spin_counted = 0;
             }
             // WORK STEALING (#3967): while it spins, every
             // AETHER_IDLE_YIELD_PASSES passes from its first, a core with
@@ -4054,7 +4101,13 @@ void* AETHER_HOT scheduler_thread(void* arg) {
                     // longer than until its next receive timeout is due.
                     int wait_ms = atomic_load_explicit(&g_core_park_ms, memory_order_relaxed);
                     int sleep_ms = timers_park_ms(sched, wait_ms > 0 ? wait_ms : park_ms);
-                    if (atomic_load_explicit(&sched->running, memory_order_acquire) &&
+                    // Work another core published after this one's spin
+                    // ended: no sleep, and the spin starts again to ask for
+                    // it (#3967, wake_one_idle's fence pairs with the one
+                    // above).
+                    int work_elsewhere = other_core_has_work(sched);
+                    if (work_elsewhere) idle_count = 0;
+                    if (!work_elsewhere && atomic_load_explicit(&sched->running, memory_order_acquire) &&
                         !has_pending_cross_core(sched) && sleep_ms > 0 && sched->ready_count == 0 &&
                         atomic_load_explicit(&sched->ready_in.count, memory_order_relaxed) == 0) {
                         // Until a waker takes `parked` back to 0, which ends
@@ -4077,9 +4130,9 @@ void* AETHER_HOT scheduler_thread(void* arg) {
             park_ms = PARK_MS_MIN;
             quiet_due = 1;
             atomic_store_explicit(&sched->idle_cycles, 0, memory_order_relaxed);
-            if (counted_spinning) {
+            if (sched->spin_counted) {
                 atomic_fetch_sub_explicit(&g_spinning, 1, memory_order_relaxed);
-                counted_spinning = 0;
+                sched->spin_counted = 0;
             }
         }
         
@@ -4089,7 +4142,10 @@ void* AETHER_HOT scheduler_thread(void* arg) {
         }
     }
 
-    if (counted_spinning) atomic_fetch_sub_explicit(&g_spinning, 1, memory_order_relaxed);
+    if (sched->spin_counted) {
+        atomic_fetch_sub_explicit(&g_spinning, 1, memory_order_relaxed);
+        sched->spin_counted = 0;
+    }
     atomic_store_explicit(&sched->runnable, 0, memory_order_relaxed);
 
     // Its loop takes no more finalize requests (a death posted from now on
@@ -4213,6 +4269,7 @@ void scheduler_init(int cores) {
         atomic_store(&schedulers[i].steal_attempts, 0);
         atomic_store(&schedulers[i].runnable, 0);
         atomic_store(&schedulers[i].steal_ask, 0);
+        schedulers[i].spin_counted = 0;
         atomic_store(&schedulers[i].idle_cycles, 0);
         spinlock_init(&schedulers[i].actor_lock);
         // Looking at no actor (#3718).

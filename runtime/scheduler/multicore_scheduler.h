@@ -549,6 +549,8 @@ typedef struct {
     // The times this core has seen every queue it sends into, and its
     // thread's overflow, empty (#3967, #3240): ActorBase.out_gen. Its own.
     unsigned out_idle_gen;
+    // In g_spinning, the count of cores in their idle spin (#3967). Its own.
+    int spin_counted;
     struct AetherTimer* timers;       // a min-heap of receive timeout deadlines
     int timer_count;
     int timer_cap;

@@ -278,9 +278,9 @@ rejects timestamp macros outright.
 4. Migrated-actor messages forwarded with spin-retry to prevent drops
 
 **Work Stealing (idle cores, #3967):**
-1. A core whose ready list holds two or more actors publishes the count (`runnable`), and wakes one parked core when no core is spinning, as Go's scheduler wakes an idle P for new work
-2. A spinning core, every 16 idle passes, asks the core with the largest count to share, by a word on that core (`steal_ask`); one ask stands at a time
-3. The busy core reads the word between two entries of its ready pass and hands the asker up to half of the entries left (at most 128), from the end of the pass, each moved by `move_actor` as every move is made
+1. A core whose ready list holds two or more actors publishes the count (`runnable`), and wakes one parked core when no other core is spinning, as Go's scheduler wakes an idle P for new work (the waking core is not counted as spinning, as Go's spinning M leaves the count before its `wakep`)
+2. A spinning core, every 16 idle passes, asks the core with the largest count to share, by a word on that core (`steal_ask`); one ask stands at a time. A core about to park looks once more, after publishing `parked`, for a count nobody has asked for yet, and spins again to ask if it finds one; with the fence on the publishing side, a core whose spin ended as the work appeared does not sleep through it
+3. The busy core reads the word between two entries of its ready pass and hands the asker up to half of the entries left (at most 128), from the end of the pass, each moved by `move_actor` as every move is made. Only actors with messages waiting move: an entry with nothing to step (a registration's) stays where the program placed it, and a tail with no work publishes no count until the next pass
 4. An actor moves only when no message it sent is still on its way through a core's queues (#3240), which its own mark tells: a send stamps the sender with its core's generation, and the core's next look at its outbound queues that finds them empty settles every stamp before it
 5. A send steps its target inline once per step of the sender, as Go's `runnext` holds one goroutine: the rest wait on the ready list, where an idle core can take them, so a parent's fan-out is not run child after child on its own core
 

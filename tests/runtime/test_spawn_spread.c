@@ -18,6 +18,8 @@
 #include "../../runtime/utils/aether_thread.h"
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -169,9 +171,78 @@ static void test_thread_chunk_outlives_no_scheduler(void) {
     ASSERT_TRUE((char*)chunk_second != (char*)chunk_first + block);
 }
 
+/* An actor with nothing to step stays on the core it was placed on (#3967).
+ * A share hands an idle core work: actors with messages waiting. An entry
+ * whose actor has none (a registration pushes one) is no work, and moving
+ * it took the actor from where the program put it: test_ask_relief's asker,
+ * registered on core 0 beside the actor its ask waits on, was moved before
+ * its ask, so the wait ran on another core. Here W's 50 ms step holds core
+ * 0's first pass while core 1, idle, asks for a share of the 16 idle actors
+ * behind it; none of them may go. */
+enum { IDLE_ACTORS = 16 };
+static atomic_int idle_w_stepped;
+
+static void idle_w_step(SpreadChild* self) {
+    Message msg;
+    if (!mailbox_receive(&self->mailbox, &msg)) {
+        atomic_store_explicit(&self->active, 0, memory_order_relaxed);
+        return;
+    }
+    aether_message_free_payload(&msg);
+    spread_sleep_ms(50);
+    atomic_store(&idle_w_stepped, 1);
+    atomic_store_explicit(&self->active, self->mailbox.count > 0, memory_order_relaxed);
+}
+
+static SpreadChild* idle_actor(void (*step)(SpreadChild*), int core, int with_message) {
+    SpreadChild* a = calloc(1, sizeof(SpreadChild));
+    static int next_id = 9700;
+    a->id = next_id++;
+    a->step = (void (*)(void*))step;
+    atomic_init(&a->assigned_core, -1);
+    atomic_init(&a->migrate_to, -1);
+    atomic_init(&a->reply_slot, NULL);
+    atomic_flag_clear_explicit(&a->step_lock, memory_order_relaxed);
+    mailbox_init(&a->mailbox);
+    if (with_message) {
+        // In its mailbox before the scheduler starts, so the first pass
+        // steps it (a send from this thread would come through a queue).
+        Message m;
+        memset(&m, 0, sizeof m);
+        mailbox_send(&a->mailbox, m);
+        atomic_store_explicit(&a->active, 1, memory_order_relaxed);
+    }
+    scheduler_register_actor((ActorBase*)a, core);
+    return a;
+}
+
+static void test_idle_actor_stays(void) {
+    atomic_store(&idle_w_stepped, 0);
+    scheduler_init(2);
+    SpreadChild* w = idle_actor(idle_w_step, 0, 1);
+    SpreadChild* idle[IDLE_ACTORS];
+    for (int i = 0; i < IDLE_ACTORS; i++) idle[i] = idle_actor(spread_child_step, 0, 0);
+    scheduler_start();
+    for (int t = 0; t < 5000 && !atomic_load(&idle_w_stepped); t++) spread_sleep_ms(1);
+    spread_sleep_ms(20);
+    int stepped = atomic_load(&idle_w_stepped);
+    int moved = 0;
+    for (int i = 0; i < IDLE_ACTORS; i++)
+        if (atomic_load(&idle[i]->assigned_core) != 0) moved++;
+    scheduler_shutdown();
+    scheduler_cleanup();
+    free(w);
+    for (int i = 0; i < IDLE_ACTORS; i++) free(idle[i]);
+
+    ASSERT_TRUE(stepped);
+    ASSERT_EQ(0, moved);
+}
+
 void register_spawn_spread_tests(void) {
     register_test_with_category("A fan-out spreads over the cores",
         test_fan_out_spreads, TEST_CATEGORY_RUNTIME);
     register_test_with_category("A thread's chunk ends with its scheduler",
         test_thread_chunk_outlives_no_scheduler, TEST_CATEGORY_RUNTIME);
+    register_test_with_category("An actor with nothing to step stays on its core",
+        test_idle_actor_stays, TEST_CATEGORY_RUNTIME);
 }
