@@ -1,0 +1,31 @@
+// atlas.world: uses both Weathers, by value and through a pointer, and
+// has a struct of its own whose fields are of each.
+
+import atlas.sky
+import atlas.ground
+
+struct Day {
+    above: sky.Weather
+    below: *ground.Weather
+    hours: int
+}
+
+make_day(depth: float) -> *Day {
+    d = heap.new(Day)
+    d.above = sky.calm()
+    d.below = ground.soaked(depth)
+    d.hours = 24
+    return d
+}
+
+score(above: sky.Weather, below: *ground.Weather) -> float {
+    return above.cloud + above.wind + below.depth
+}
+
+// A negative constant, a parameter named with a keyword, and defaults: each
+// reaches an importer of the library as it reads in the source.
+const COLD = -5
+
+forecast(`state`: int = -2, label: string = "a, b", gusty: bool = false) -> string {
+    return "${label} ${`state`} ${gusty}"
+}

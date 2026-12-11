@@ -2668,6 +2668,8 @@ static void names_free(ModuleNames* l) {
  * const-like: a bare `return NotFound` inside the module is renamed to
  * `<ns>_NotFound` as a constant's reference is, so each member's bare name
  * is among the constants. */
+static int is_c_symbol_extern(const ASTNode* decl);
+
 static void module_collect_names(AetherModule* m) {
     if (!m || !m->ast) return;
     if (m->names_ast == m->ast && m->names_children == m->ast->child_count) return;
@@ -2679,6 +2681,13 @@ static void module_collect_names(AetherModule* m) {
         if ((decl->type == AST_FUNCTION_DEFINITION || decl->type == AST_BUILDER_FUNCTION) &&
             decl->value) {
             names_add(&m->func_names, decl->value);
+        } else if (is_c_symbol_extern(decl)) {
+            /* `@extern("sym") name(...)` merges as `<ns>_name`
+             * (clone_c_symbol_extern), so the module's own calls of `name`
+             * are renamed to it as a function's are. Left bare, they took
+             * whichever module's `name` the program met first: two modules
+             * binding `__x` to abs and to labs both called abs. */
+            if (!names_has(&m->func_names, decl->value)) names_add(&m->func_names, decl->value);
         } else if (decl->type == AST_CONST_DECLARATION && decl->value) {
             names_add(&m->const_names, decl->value);
         } else if (decl->type == AST_FAULT_DEFINITION) {
@@ -2999,6 +3008,11 @@ static int c_symbol_bound_by_extern(ASTNode* mod_ast, const char* sym) {
         if (m && m->ast != mod_ast && ast_binds_c_symbol(m->ast, sym)) return 1;
     }
     return 0;
+}
+
+/* Does module `m` define a function or builder named `name`? */
+int module_defines_function_named(AetherModule* m, const char* name) {
+    return m && m->ast && name && module_defines_function(m->ast, name);
 }
 
 /* The merged C name (malloc'd: as long as it is, #3545; cut to a buffer,
@@ -4341,9 +4355,13 @@ static void inject_synthetic_bare_imports_from(ASTNode* program,
  * identical to one of the program's own.
  *
  * `--emit=lib`: a struct a module exports keeps its plain C name in a
- * library build, since a C host or a header may spell it (the ABI note in
- * AGENTS.md); two exported structs of one name in one library are still the
- * #2129 clash. Only unexported module structs are mangled there.
+ * single-module library build, since a C host or a header may spell it (the
+ * ABI note in AGENTS.md); two exported structs of one name in one library
+ * are still the #2129 clash. Only unexported module structs are mangled
+ * there. A package library (`--lib-package`) names every struct of its
+ * modules by the module's path instead, `ae3d_core__Model`, so two of its
+ * modules may each have a `Weather`; its catalog records each struct's
+ * module and source name, and an importer declares it in that module.
  *
  * `extern struct`s name C's own types and are never renamed. */
 
@@ -4714,6 +4732,27 @@ static int ss_same_definition(const ScopedStruct* a, const ScopedStruct* b) {
     return 1;
 }
 
+/* `<path, dots as _>__<name>`: a package library's C name for a member of
+ * module `path` (#2297). The double underscore keeps `a.b_c`'s `x` apart
+ * from `a.b`'s `c_x`. Malloc'd. */
+char* module_qualified_cname(const char* path, const char* name) {
+    char* r = mod_strf("%s__%s", path, name);
+    for (char* p = r; *p && p < r + strlen(path); p++)
+        if (*p == '.') *p = '_';
+    return r;
+}
+
+/* The module whose struct is emitted as `cname`, NULL for the program's own
+ * or a name no module struct has. A struct that shares an earlier identical
+ * definition's name answers with the earlier one's module. */
+const char* module_struct_owner(const char* cname) {
+    if (!cname) return NULL;
+    for (int i = 0; i < g_ss_count; i++)
+        if (!g_ss[i].shared && strcmp(g_ss[i].cname, cname) == 0)
+            return g_ss[i].mod ? g_ss[i].mod->name : NULL;
+    return NULL;
+}
+
 /* Every struct of the program and of each loaded module, with the name it
  * is merged and emitted under. */
 static void ss_build_table(ASTNode* program) {
@@ -4735,9 +4774,20 @@ static void ss_build_table(ASTNode* program) {
         for (int j = 0; j < m->ast->child_count; j++) {
             ASTNode* d = unwrap_export(m->ast->children[j]);
             if (!ss_is_scoped_struct(d) || ss_find(m, d->value)) continue;
-            int keep_plain = g_ss_emit_lib &&
+            /* A package library (#2297) names each struct of its modules by
+             * the module's whole path, `<pkg>_<mod>__<Name>`, as it names
+             * their functions (aether_<pkg>_<mod>__<name>): stable whatever
+             * else the build loads, and apart from every other module's. A
+             * single-module library keeps an exported struct's plain name,
+             * which a C host's header may spell. */
+            int in_package = g_ss_emit_lib && module_in_lib_package(m);
+            int keep_plain = g_ss_emit_lib && !in_package &&
                              (m->export_count == 0 || module_exports_symbol(m, d->value));
-            if (keep_plain) {
+            if (in_package) {
+                char* cname = module_qualified_cname(m->name, d->value);
+                ss_add(m, d, cname);
+                free(cname);
+            } else if (keep_plain) {
                 ss_add(m, d, d->value);
             } else {
                 char* cname = mod_strf("%s_%s", ns, d->value);

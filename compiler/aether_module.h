@@ -123,6 +123,14 @@ AetherModule* module_lib_package_module_of(const ASTNode* decl);
  * merge: in an `--emit=lib` build a struct its module exports keeps its
  * plain C name. */
 void module_set_emit_lib(int on);
+/* A package library's C name for `name` of module `path`:
+ * `<path, dots as _>__<name>` (malloc'd). */
+char* module_qualified_cname(const char* path, const char* name);
+/* The module whose struct is emitted as `cname`; NULL for the program's
+ * own, or none. */
+const char* module_struct_owner(const char* cname);
+/* Does module `m` define a function or builder named `name`? */
+int module_defines_function_named(AetherModule* m, const char* name);
 
 // Import/export handling
 void module_add_export(AetherModule* module, const char* symbol);

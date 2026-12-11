@@ -3487,7 +3487,21 @@ static const char* lib_pkg_symbol(AetherModule* m, const char* base) {
 static int lib_pkg_exports(AetherModule* m, const char* base) {
     size_t n = strlen(base);
     if (n == 0 || base[n - 1] == '_') return 0;
-    return m->export_count == 0 || module_exports_symbol(m, base);
+    if (m->export_count == 0 || module_is_exported(m, base)) return 1;
+    if (!module_exports_symbol(m, base)) return 0;
+    /* Listed only as `<leaf>_<base>`, which a caller may also write
+     * `leaf.base`. When the module defines that longer name as a function
+     * of its own, `base` is another function, unlisted and so private:
+     * Ae3D's engine lists `engine_motion_blur_share`, a wrapper of its
+     * private `motion_blur_share`, and exporting both made the importer's
+     * stub fail with E0305 (two names for `engine.motion_blur_share`). */
+    const char* leaf = module_last_segment(m->name);
+    size_t ln = strlen(leaf) + 1 + n + 1;
+    char* longer = (char*)aether_xrealloc(NULL, ln);
+    snprintf(longer, ln, "%s_%s", leaf, base);
+    int other = module_defines_function_named(m, longer);
+    free(longer);
+    return !other;
 }
 
 /* The public identity of a top-level function in a --emit=lib build, or 0
@@ -4524,6 +4538,22 @@ static int emit_lib_const_value(FILE* out, ASTNode* program, ASTNode* val, Type*
     if (val->type == AST_LITERAL) return emit_lib_const_value_literal(out, val, t);
     ASTNode* folded = optimize_constant_folding(lib_const_inlined(val, program, 0));
     int ok = folded && folded->type == AST_LITERAL && emit_lib_const_value_literal(out, folded, t);
+    /* A negative number, `-1` or `-1.5`, is a minus over a literal, which
+     * the fold leaves as it is: the catalog recorded "" and the importer's
+     * stub read `const ALL_LAYERS =` with no value (Ae3D's physics). */
+    if (!ok && folded && folded->type == AST_UNARY_EXPRESSION && folded->value &&
+        strcmp(folded->value, "-") == 0 && folded->child_count == 1 && folded->children[0] &&
+        folded->children[0]->type == AST_LITERAL && folded->children[0]->value &&
+        (t->kind == TYPE_INT || t->kind == TYPE_INT64 || t->kind == TYPE_FLOAT ||
+         t->kind == TYPE_LONGDOUBLE)) {
+        const char* lit = folded->children[0]->value;
+        char* neg = (char*)aether_xrealloc(NULL, strlen(lit) + 2);
+        if (lit[0] == '-') strcpy(neg, lit + 1);
+        else { neg[0] = '-'; strcpy(neg + 1, lit); }
+        emit_lib_metadata_c_string_literal(out, neg);
+        free(neg);
+        ok = 1;
+    }
     free_ast_node(folded);
     return ok;
 }
@@ -4675,6 +4705,60 @@ static const char* fn_param_mode_at(CodeGenerator* gen, ASTNode* fn, int pos) {
     return "";
 }
 
+/* A parameter's default as Aether source, malloc'd, when it is (or folds
+ * to) a literal: a number, a negative one, a bool or a string. NULL for no
+ * default, or one an importer could not write (a call, a struct). */
+static char* lib_param_default_source(CodeGenerator* gen, ASTNode* param) {
+    if (!param || !annotation_has_marker(param->annotation, "has_default") ||
+        param->child_count < 1 || !param->children[0])
+        return NULL;
+    ASTNode* folded = optimize_constant_folding(
+        lib_const_inlined(param->children[0], gen->program, 0));
+    char* r = NULL;
+    ASTNode* lit = folded;
+    int negative = 0;
+    if (lit && lit->type == AST_UNARY_EXPRESSION && lit->value && strcmp(lit->value, "-") == 0 &&
+        lit->child_count == 1) {
+        negative = 1;
+        lit = lit->children[0];
+    }
+    if (lit && lit->type == AST_LITERAL && lit->value) {
+        /* The parameter's declared type: the default's own node may not
+         * have been given one yet. */
+        Type* t = param->node_type ? param->node_type : lit->node_type;
+        if (t && t->kind == TYPE_STRING && !negative) {
+            CgText b = {NULL, 0, 0};
+            cg_text_put(&b, "\"");
+            for (const char* p = lit->value; *p; p++) {
+                char one[8];
+                switch (*p) {
+                    case '\n': cg_text_put(&b, "\\n"); break;
+                    case '\t': cg_text_put(&b, "\\t"); break;
+                    case '\r': cg_text_put(&b, "\\r"); break;
+                    case '\\': cg_text_put(&b, "\\\\"); break;
+                    case '"': cg_text_put(&b, "\\\""); break;
+                    case '$': cg_text_put(&b, "\\$"); break;
+                    default:
+                        one[0] = *p; one[1] = '\0';
+                        cg_text_put(&b, one);
+                        break;
+                }
+            }
+            cg_text_put(&b, "\"");
+            r = b.s;
+        } else if (t && (t->kind == TYPE_INT || t->kind == TYPE_INT64 || t->kind == TYPE_FLOAT ||
+                         t->kind == TYPE_LONGDOUBLE || (t->kind == TYPE_BOOL && !negative))) {
+            const char* v = lit->value;
+            r = (char*)aether_xrealloc(NULL, strlen(v) + 2);
+            if (negative && v[0] == '-') strcpy(r, v + 1);
+            else if (negative) { r[0] = '-'; strcpy(r + 1, v); }
+            else strcpy(r, v);
+        }
+    }
+    free_ast_node(folded);
+    return r;
+}
+
 static char* fn_source_signature_string(CodeGenerator* gen, ASTNode* fn) {
     CgText b = {NULL, 0, 0};
     cg_text_put(&b, "(");
@@ -4694,6 +4778,16 @@ static char* fn_source_signature_string(CodeGenerator* gen, ASTNode* fn) {
         cg_text_put(&b, ": ");
         cg_text_put(&b, fn_param_mode_at(gen, fn, pos));
         cg_text_put(&b, ts);
+        /* A default the importer can write as a literal goes with the
+         * parameter (`density: float = 1.0`), so a call that leaves it out
+         * reads as it does against the source: Ae3D's
+         * physics.box_collider(o, half, m) was refused as 3 arguments of 5. */
+        char* dflt = lib_param_default_source(gen, fn_param_at(fn, pos));
+        if (dflt) {
+            cg_text_put(&b, " = ");
+            cg_text_put(&b, dflt);
+            free(dflt);
+        }
     }
     lib_sig_free(&sig);
     Type* result = fn_result_type(gen, fn);
@@ -4903,6 +4997,9 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
                           t->kind == TYPE_STRUCT || t->kind == TYPE_FUNCTION))
                     src_sig_needed = 1;
                 if (fn_param_mode_at(gen, fn, pos)[0]) src_sig_needed = 1;
+                /* A default only the source signature carries. */
+                ASTNode* pn = fn_param_at(fn, pos);
+                if (pn && annotation_has_marker(pn->annotation, "has_default")) src_sig_needed = 1;
             }
         }
     }
@@ -4952,7 +5049,8 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         "    const unsigned char* closure_config_unused;\n"
         "    const char* string_release;\n"
         "    const char* outcome;\n"
-        "    int host_abi; const char* runtime_abi; const char* requires; };\n\n");
+        "    int host_abi; const char* runtime_abi; const char* requires;\n"
+        "    const char* const* struct_modules; const char* const* struct_names; };\n\n");
 
     fprintf(gen->output,
         "static const struct _AetherLibFn _aether_lib_fns[] = {\n");
@@ -5363,6 +5461,35 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         }
     }
     primary_src = codegen_output_path(primary_src);   /* #3890 */
+    /* Schema 1.12: in a package library each struct of one of its modules
+     * is named by the module's path (ae3d_core__Model, module_qualified_cname),
+     * so its record says which module it is declared in and under what
+     * name; parallel to the struct table, "" for a struct of no package
+     * module, which an importer declares by its record's name as before. */
+    int struct_modules = 0;
+    for (int i = 0; pkg_lib && i < struct_count; i++) {
+        const char* owner = module_struct_owner(structs[i]->value);
+        if (owner && strcmp(ast_struct_source_name(structs[i]->value), structs[i]->value) != 0)
+            struct_modules = 1;
+    }
+    if (struct_modules) {
+        fprintf(gen->output, "static const char* const _aether_lib_struct_modules[] = {\n");
+        for (int i = 0; i < struct_count; i++) {
+            const char* owner = module_struct_owner(structs[i]->value);
+            fprintf(gen->output, "    ");
+            emit_lib_metadata_c_string_literal(gen->output, owner ? owner : "");
+            fprintf(gen->output, ",\n");
+        }
+        fprintf(gen->output, "};\n");
+        fprintf(gen->output, "static const char* const _aether_lib_struct_names[] = {\n");
+        for (int i = 0; i < struct_count; i++) {
+            fprintf(gen->output, "    ");
+            emit_lib_metadata_c_string_literal(gen->output,
+                ast_struct_source_name(structs[i]->value));
+            fprintf(gen->output, ",\n");
+        }
+        fprintf(gen->output, "};\n\n");
+    }
     fprintf(gen->output,
         "static const struct _AetherLibMeta _aether_lib_meta = {\n");
     /* The schema was the highest feature level present ("1.0" functions,
@@ -5434,12 +5561,17 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
      * whose runtime ABI must be the library's; a library that runs actors
      * has the program run the scheduler. `own_runtime` follows the list
      * where it applies (#3481, below). */
-    const char* schema = "1.11";
+    /* "1.12": a package library's struct records name their module
+     * (struct_modules, struct_names). An importer that does not know the
+     * `module_structs` duty would declare `ae3d_core__Model` where the
+     * program writes `core.Model`, so it refuses the library instead. */
+    const char* schema = struct_modules ? "1.12" : "1.11";
     char requires[160];
-    snprintf(requires, sizeof(requires), "outcome_check%s%s%s",
+    snprintf(requires, sizeof(requires), "outcome_check%s%s%s%s",
              strings_returned ? ",string_release" : "",
              gen->lib_shared_runtime ? ",shared_runtime,runtime_abi" : "",
-             lib_runs_actors ? ",actors" : "");
+             lib_runs_actors ? ",actors" : "",
+             struct_modules ? ",module_structs" : "");
     fprintf(gen->output, "    \"%s\", \"", schema);
     fprintf(gen->output, "%s", AETHER_VERSION);   /* the aetherc that wrote it */
     fprintf(gen->output, "\", ");
@@ -5473,6 +5605,9 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
     fprintf(gen->output, "    %d, AETHER_RUNTIME_ABI_ID, \"%s\"\n", AETHER_HOST_ABI, requires);
     if (needs_own_runtime)
         fprintf(gen->output, "#if defined(__ELF__)\n    \",own_runtime\"\n#endif\n");
+    fprintf(gen->output, "    , %s\n",
+            struct_modules ? "_aether_lib_struct_modules, _aether_lib_struct_names"
+                           : "NULL, NULL");
     fprintf(gen->output, "};\n\n");
 
     /* #996 --emit=csrc: serialize the identical catalog as JSON alongside the
@@ -5653,6 +5788,14 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
                     fputs(" }", j);
                 }
                 fputs("]", j);
+                /* Schema 1.12: the module a package library's struct is
+                 * declared in, and its source name. */
+                if (struct_modules) {
+                    const char* owner = module_struct_owner(sd->value);
+                    fputs(", \"module\": ", j);  emit_json_string(j, owner ? owner : "");
+                    fputs(", \"aether_name\": ", j);
+                    emit_json_string(j, ast_struct_source_name(sd->value));
+                }
                 fputs(", \"source_file\": ", j);  emit_json_string(j, sd->source_file ? codegen_output_path(sd->source_file) : "");
                 fprintf(j, ", \"source_line\": %d }", sd->line);
             }

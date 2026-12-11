@@ -148,6 +148,102 @@ with a member `util_x` can produce the same symbol. The options:
 - **AGENTS.md's ABI note** ("exported names stay stable") would say how
   the rename was made, and when the aliases go.
 
+## What this PR does, and does not
+
+Built, with the PR that carries this proposal:
+
+- **Package libraries name their structs by module path.** Only
+  `--emit=lib --package`: `ae3d_core__Model`, `gamekit_math__Vec2`. The
+  catalog goes to schema 1.12 with `struct_modules` and `struct_names`, a
+  `module_structs` duty so an older `ae` refuses the library, and the JSON
+  catalog's struct records gain `module` and `aether_name`. A single-module
+  library and every executable keep the names they had: the proposal's
+  rename of executables' `core_Model` to `ae3d_core__Model` is left for
+  your answer to question 1, as is the header alias of question 2 (no
+  header spells a struct by value today, so nothing needs one yet).
+- **Stubs declare a struct in its own module.** The stub of `ae3d.world`
+  that uses `ae3d.sky`'s `Weather` imports `ae3d.sky as aebi_ae3d_sky` and
+  writes `aebi_ae3d_sky.Weather`; `ae` writes `ae3d.sky`'s stub if the
+  program does not import it.
+- **Four older gaps Ae3D met next,** each with a test:
+  - two modules binding one name with `@extern("sym")` called the first
+    binding from both (a source build too, not only a library);
+  - a parameter named with a keyword (`` `state` ``) lost its backticks in
+    the catalog, so the stub did not parse;
+  - a negative constant was recorded as `""`;
+  - defaults were not recorded, so `physics.box_collider(o, half, m)` was
+    three arguments of five.
+- **Ae3D as one library.** `ae build --emit=lib --package ae3d
+  --shared-runtime --with=fs,net,os,extern` builds it, in 55 seconds on an
+  M-series Mac: 6,126 functions, 1,423 constants, 599 structs. Suites then
+  link it (results below).
+
+Not built, and found on the way:
+
+- **Slices and tuples across a library.** 118 of Ae3D's exports and 59 of
+  aephysics's are left out of the library ABI with a warning: 76 return a
+  tuple, and most of the rest take or return an unsized `T[]`. A slice is an
+  `AetherSlice` by value inside Aether, but an `@extern` takes a `T[]` as a
+  C pointer, so a stub's extern and the library disagree. The fix is a stub
+  extern the compiler knows speaks Aether's ABI (the stub directory already
+  tells it which files are stubs), so a slice and a tuple cross by value.
+  Until then Ae3D cannot link aephysics as a library of its own: two of
+  its calls (`hull.hull_points`, `dynamics.body_get_contact_data`) are
+  slices.
+
+### Measured, on an M-series Mac, Ae3D at main with this branch's `ae`
+
+`libae3d.dylib` (Ae3D with aephysics compiled in): 55 s, 16 MB. Then each
+of Ae3D's 377 suites built against it, with `ae`'s cache cleared:
+
+| Suite | From source | Against libae3d | Checks, both builds |
+|---|---|---|---|
+| test_jump | 32.2 s | 0.4 s | 35 passed, run 1.5 s |
+| test_arrive | 32.2 s | 0.4 s | 3 passed, run 0.7 s |
+| test_engine_view | 21.8 s | 0.3 s | built only |
+| test_ecs_render | 14.2 s | 0.2 s | built only |
+
+230 of the 377 built against the library, all of them in 125 s; one heavy
+suite from source takes about 30. The 147 that did not:
+
+- about 45 import aephysics themselves (`human.BONE_PELVIS`,
+  `dynamics.body_get_position`), which is compiled privately into this
+  libae3d: they want aephysics as a library of its own, which waits on
+  slices (above);
+- 12 call `ikrig.feet_soles`, which returns a tuple;
+- about 25 use `shaderlib`'s distinct types (`type vec3 = distinct f32x4`),
+  which a catalog does not carry, nor a struct with such a field;
+- about 10 import Ae3D's `tests/lib` helpers, which the sweep did not copy:
+  the sweep's fault, not the library's;
+- the rest, a few each: exports the library leaves out for a slice
+  parameter, and two `calloc` calls that a source build reached through a
+  module's bare extern.
+
+## Later: libraries built from libraries
+
+From the same conversation, a design, not yet built:
+
+1. **Within one repository, layers merge.** A repository's release
+   pipeline may build `libae3d` from aephysics's archive and its own code
+   as one library, with link-time optimisation across the join, and it
+   publishes every meaningful combination (A, A+B, A+C, A+B+C). The
+   catalog of a merged library lists every module it holds and the
+   repository and release they came from.
+2. **Within one program, one artifact per repository.** `ae` refuses two
+   artifacts of one repository (A+B and A+C would be two copies of A) and
+   names the combination that holds both.
+3. **Across repositories, private by default.** A dependency whose types
+   appear nowhere in a library's exports (its catalog says so) is that
+   library's own copy, hidden (`-Bsymbolic` on ELF, as the runtime already
+   is, #3481): two libraries may each carry their own lowdash-ae, at their
+   own versions, without meeting. One whose types are in the exports, or
+   that declares itself single (its state is the process's: a runtime, a
+   signal handler), is linked once, and each library that uses it is
+   checked against the copy that is linked: a hash of the signatures and
+   struct layouts it compiled against, module by module, so a mismatch is
+   a build error naming the export or struct, not a wrong read at run
+   time. Java's classpath caught that at run time, if at all.
+
 ## What happens next
 
 If you agree:

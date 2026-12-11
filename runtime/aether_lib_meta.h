@@ -258,6 +258,15 @@ typedef struct {
                                                     ABI it was compiled for */
     const char*               requires;          /* schema >= 1.11: its
                                                     importer's duties       */
+    const char* const*        struct_modules;    /* schema >= 1.12: in a
+                                                    package library, the
+                                                    module of each struct,
+                                                    parallel to structs, ""
+                                                    for one of no package
+                                                    module, or NULL         */
+    const char* const*        struct_names;      /* schema >= 1.12: each
+                                                    struct's source name,
+                                                    parallel to structs     */
 } AetherLibMeta;
 
 /* The single entry point. Every `--emit=lib` artifact exports this

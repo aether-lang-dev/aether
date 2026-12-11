@@ -1,0 +1,11 @@
+// atlas.sky: one of two modules of the atlas package that each have a
+// struct named Weather, different ones.
+
+struct Weather {
+    cloud: float
+    wind: float
+}
+
+calm() -> Weather {
+    return Weather { cloud: 0.25, wind: 1.5 }
+}

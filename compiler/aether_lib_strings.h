@@ -124,6 +124,14 @@ static inline const char* aether_lib_signature_string_type(const char* sig, Aeth
     int depth = 0;
     const char* start = sig[0] == '(' ? sig + 1 : sig;
     for (const char* p = start; ; p++) {
+        /* A parameter's default (`d: string = "x, y"`) may be a string
+         * holding a comma or a parenthesis: skipped whole. */
+        if (*p == '"') {
+            for (p++; *p && *p != '"'; p++)
+                if (*p == '\\' && p[1]) p++;
+            if (!*p) p--;
+            continue;
+        }
         if (*p == '(') depth++;
         else if (*p == ')' && depth > 0) depth--;
         else if (*p == '\0' || (depth == 0 && (*p == ',' || *p == ')'))) {
@@ -131,7 +139,11 @@ static inline const char* aether_lib_signature_string_type(const char* sig, Aeth
             for (const char* q = start; q < p; q++)
                 if (*q == ':') { t = q + 1; break; }
             while (t < p && (*t == ' ' || *t == '-' || *t == '>')) t++;
-            size_t len = (size_t)(p - t);
+            /* The type ends where its default starts. */
+            const char* end = p;
+            for (const char* q = t; q < p; q++)
+                if (*q == '=') { end = q; break; }
+            size_t len = (size_t)(end - t);
             while (len > 0 && t[len - 1] == ' ') len--;
             /* The whole spelling decides (#3574); `out` only shows it. Read
              * through `out`, a 200-byte one cut a long spelling, and a

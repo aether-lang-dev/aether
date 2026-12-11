@@ -1,0 +1,6 @@
+import pa.one
+import pa.two
+
+main() {
+    println("${one.f(97)} ${two.f(97)}")
+}
