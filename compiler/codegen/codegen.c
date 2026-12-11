@@ -5940,10 +5940,42 @@ static void emit_value_type_deps(CodeGenerator* gen, ASTNode* program, Type* t, 
     }
 }
 
+static void emit_message_definition(CodeGenerator* gen, ASTNode* child);
+
+/* #4018: message `name`'s definition, at the top level of the program. */
+static ASTNode* message_definition_named(ASTNode* program, const char* name) {
+    for (int i = 0; program && name && i < program->child_count; i++) {
+        ASTNode* c = program->children[i];
+        if (c && c->type == AST_EXPORT_STATEMENT && c->child_count > 0) c = c->children[0];
+        if (c && c->type == AST_MESSAGE_DEFINITION && c->value && strcmp(c->value, name) == 0)
+            return c;
+    }
+    return NULL;
+}
+
 static void emit_struct_in_order(CodeGenerator* gen, ASTNode* program, int i, char* state) {
     if (state[i]) return;
     state[i] = 1;
     ASTNode* sd = program->children[i];
+    /* #4018: a struct holds a message value by value, so the message is
+     * complete before it: emitted here, ahead of the rest, which skip it,
+     * after what its fields embed and the prototypes its release calls, as
+     * for a struct (emit_struct_ops). */
+    if (ast_is_message_value_struct(sd)) {
+        ASTNode* m = message_definition_named(program, sd->value);
+        if (!m || lookup_message(gen->message_registry, m->value)) return;
+        for (int f = 0; f < m->child_count; f++) {
+            ASTNode* fld = m->children[f];
+            if (fld && fld->type == AST_MESSAGE_FIELD)
+                emit_value_type_deps(gen, program, fld->node_type, state);
+        }
+        for (int f = 0; f < m->child_count; f++) {
+            ASTNode* fld = m->children[f];
+            if (fld && fld->type == AST_MESSAGE_FIELD) own_emit_prototypes(gen, fld->node_type);
+        }
+        emit_message_definition(gen, m);
+        return;
+    }
     for (int f = 0; f < sd->child_count; f++) {
         ASTNode* fld = sd->children[f];
         if (fld && fld->type == AST_STRUCT_FIELD)
@@ -9498,6 +9530,16 @@ static void emit_message_definition(CodeGenerator* gen, ASTNode* child) {
             print_line(gen, "");
         }
 
+        /* #4018: the message as a value: its struct's copy, drop, store
+         * and move, over this typedef. */
+        for (int vi = 0; vi < gen->program->child_count; vi++) {
+            ASTNode* vs = gen->program->children[vi];
+            if (ast_is_message_value_struct(vs) && vs->value && strcmp(vs->value, child->value) == 0) {
+                generate_message_value_struct_ops(gen, vs);
+                break;
+            }
+        }
+
         // Generate type-specific memory pool for this message type
         print_line(gen, "// Type-specific memory pool for %s", child->value);
         print_line(gen, "// DECLARE_TYPE_POOL(%s)", child->value);
@@ -11616,7 +11658,10 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
         }
         for (int i = 0; i < n; i++) {
             ASTNode* sd = program->children[i];
-            if (sd && sd->type == AST_STRUCT_DEFINITION) emit_struct_in_order(gen, program, i, state);
+            /* #4018: a message's value struct goes out with its message,
+             * unless a struct before it holds it (emit_struct_in_order). */
+            if (sd && sd->type == AST_STRUCT_DEFINITION && !ast_is_message_value_struct(sd))
+                emit_struct_in_order(gen, program, i, state);
         }
         // #914: sum/variant tagged-union typedefs, after the variant structs
         // their unions embed by value and before the function forward
@@ -12057,7 +12102,9 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
      * handle it (#3341). */
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* child = program->children[i];
-        if (child && child->type == AST_MESSAGE_DEFINITION)
+        /* #4018: not one a struct holding it emitted already. */
+        if (child && child->type == AST_MESSAGE_DEFINITION && child->value &&
+            !lookup_message(gen->message_registry, child->value))
             emit_message_definition(gen, child);
     }
 

@@ -513,6 +513,8 @@ Symbol* lookup_type_symbol(SymbolTable* table, const char* name) {
  * itself is checked against its own declaration. */
 static ASTNode* g_typecheck_program;
 
+static int message_value_to_literal(ASTNode** slot, SymbolTable* table, int report);   /* #4018 */
+
 /* #3537: each file's own externs by name, the program's (under "") and each
  * module's (under its name), with the symbol made for one beside it. A
  * scope's index is built the first time a lookup asks about it, in one walk
@@ -5574,8 +5576,12 @@ Type* infer_type(ASTNode* expr, SymbolTable* table) {
              * <expr>`, resolved from the actor that answers this request.
              * Unresolvable (no such handler, no reply, a reply whose own
              * type is unknown) stays TYPE_UNKNOWN, which is what it was for
-             * every ask before this. */
+             * every ask before this. A message value asked is its
+             * literal over its fields (#4018), so the request is named. */
+            if (expr->child_count >= 2 && expr->children[1])
+                message_value_to_literal(&expr->children[1], table, 0);
             if (expr->child_count >= 2 && expr->children[1] &&
+                expr->children[1]->type == AST_MESSAGE_CONSTRUCTOR &&
                 expr->children[1]->value) {
                 Type* reply = aether_reply_type(aether_typecheck_program_node(),
                                                 expr->children[1]->value);
@@ -8061,38 +8067,223 @@ static int program_has_message(ASTNode* program, const char* name) {
     return 0;
 }
 
-/* Does the merged program define a struct `name` (#3963)? */
+/* Does the merged program define a struct `name` (#3963)? A message's value
+ * struct (#4018) is the message, not a struct of that name. */
 static int program_has_struct(ASTNode* program, const char* name) {
     for (int i = 0; program && name && i < program->child_count; i++) {
         ASTNode* c = program->children[i];
         if (c && c->type == AST_EXPORT_STATEMENT && c->child_count > 0) c = c->children[0];
-        if (c && c->type == AST_STRUCT_DEFINITION && c->value && strcmp(c->value, name) == 0)
+        if (c && c->type == AST_STRUCT_DEFINITION && !ast_is_message_value_struct(c) &&
+            c->value && strcmp(c->value, name) == 0)
             return 1;
     }
     return 0;
 }
 
-/* #4018: a message literal is written where it is sent, asked or replied
- * (`c ! Add { n: 2 }`, `c ? Get {}`, `reply Got { v: 1 }`); those are parsed
- * as message literals. Anywhere else `Add { ... }` is parsed as a struct
- * literal, and when Add is a message and no struct it had no type: the
- * binding compiled and every use of it failed with an error naming
- * something else. Refused at the literal, after the pass above turns a
- * reply's into the message form. */
-static void refuse_stray_message_literals(ASTNode* program, ASTNode* n) {
-    if (!n) return;
-    if (n->type == AST_STRUCT_LITERAL && n->value && program_has_message(program, n->value) &&
-        !program_has_struct(program, n->value)) {
-        const char* msg = aether_internf(
-                 "'%s' is a message, and a message literal is written where it is sent, "
-                 "asked or replied, not kept as a value", n->value);
-        const char* hint = aether_internf(
-                 "send it as you write it: `actor ! %s { ... }`; to keep the values, keep "
-                 "them in locals or a struct and build the message in the send",
-                 n->value);
-        type_error_hint(msg, hint, n->line, n->column);
+/* #4018: the value struct of message `name`, or NULL. */
+static ASTNode* message_value_struct(ASTNode* program, const char* name) {
+    for (int i = 0; program && name && i < program->child_count; i++) {
+        ASTNode* c = program->children[i];
+        if (ast_is_message_value_struct(c) && c->value && strcmp(c->value, name) == 0) return c;
     }
-    for (int i = 0; i < n->child_count; i++) refuse_stray_message_literals(program, n->children[i]);
+    return NULL;
+}
+
+/* #4018: a message is a value. `Add { n: 2 }` outside a send, an ask or a
+ * reply is parsed as a struct literal, and each message gets a struct of its
+ * own name and fields (ast_is_message_value_struct), so that literal is
+ * checked and typed as any struct literal is (a field the message does not
+ * declare, a value of another type), and the value is held, copied, dropped,
+ * passed and returned by the struct rules (ownership-model.md R1: a composite
+ * whose copy and destroy are its parts'). It is added before the passes that
+ * resolve the names in field types, so its fields resolve with the
+ * message's. Not registered as a symbol: the name is the message's, whose
+ * definition the field reads find. Added once, however often a program is
+ * checked. */
+static void add_message_value_structs(ASTNode* program) {
+    int n = program ? program->child_count : 0;
+    for (int i = 0; i < n; i++) {
+        ASTNode* m = program->children[i];
+        if (m && m->type == AST_EXPORT_STATEMENT && m->child_count > 0) m = m->children[0];
+        if (!m || m->type != AST_MESSAGE_DEFINITION || !m->value) continue;
+        if (message_value_struct(program, m->value) || program_has_struct(program, m->value))
+            continue;
+        ASTNode* sd = create_ast_node(AST_STRUCT_DEFINITION, m->value, m->line, m->column);
+        sd->annotation = strdup("message_value");
+        sd->is_imported = m->is_imported;
+        if (m->origin_module) sd->origin_module = m->origin_module;
+        for (int k = 0; k < m->child_count; k++) {
+            ASTNode* f = m->children[k];
+            if (!f || f->type != AST_MESSAGE_FIELD || !f->value) continue;
+            ASTNode* sf = create_ast_node(AST_STRUCT_FIELD, f->value, f->line, f->column);
+            sf->node_type = f->node_type ? clone_type(f->node_type) : create_type(TYPE_UNKNOWN);
+            add_child(sd, sf);
+        }
+        add_child(program, sd);
+    }
+}
+
+/* #4018: is `e` a place, read the same however often it is read (a name, a
+ * field or an element of one by a literal or a name)? A send of a message
+ * value reads each of its fields from it. */
+static int message_value_place(const ASTNode* e) {
+    if (!e) return 0;
+    if (e->type == AST_IDENTIFIER) return 1;
+    if (e->type == AST_MEMBER_ACCESS && e->child_count == 1) return message_value_place(e->children[0]);
+    if (e->type == AST_ARRAY_ACCESS && e->child_count == 2 && e->children[1] &&
+        (e->children[1]->type == AST_IDENTIFIER || e->children[1]->type == AST_LITERAL))
+        return message_value_place(e->children[0]);
+    return 0;
+}
+
+/* #4018: the send, ask or `try_send` that statement `s` is, or that is its
+ * whole value (a binding, an assignment, a destructuring, a return, an
+ * expression statement), or NULL. Its operands are evaluated once, as the
+ * statement runs, so they can be bound just ahead of it. */
+static ASTNode* statement_send(ASTNode* s) {
+    if (!s) return NULL;
+    if (s->type == AST_SEND_FIRE_FORGET || s->type == AST_SEND_ASK) return s;
+    ASTNode* v = NULL;
+    switch (s->type) {
+        case AST_EXPRESSION_STATEMENT: case AST_VARIABLE_DECLARATION: case AST_RETURN_STATEMENT:
+            v = s->child_count > 0 ? s->children[0] : NULL;
+            break;
+        case AST_ASSIGNMENT: case AST_TUPLE_DESTRUCTURE:
+            v = s->child_count > 0 ? s->children[s->child_count - 1] : NULL;
+            break;
+        default:
+            return NULL;
+    }
+    return v && (v->type == AST_SEND_FIRE_FORGET || v->type == AST_SEND_ASK) ? v : NULL;
+}
+
+static int g_message_value_seq = 0;
+
+/* #4018: is reply value `v` a message value that is no place and no literal? */
+static int reply_needs_message_binding(ASTNode* v, SymbolTable* table) {
+    if (!v || v->type == AST_MESSAGE_CONSTRUCTOR || v->type == AST_STRUCT_LITERAL ||
+        message_value_place(v))
+        return 0;
+    Type* t = infer_type(v, table);
+    Symbol* s = t && t->kind == TYPE_STRUCT && t->struct_name
+                    ? lookup_type_symbol(table, t->struct_name) : NULL;
+    int is_msg = s && s->node && s->node->type == AST_MESSAGE_DEFINITION;
+    if (t) free_type(t);
+    return is_msg;
+}
+
+/* `name = value` ahead of `block->children[at]`. */
+static ASTNode* bind_ahead(ASTNode* block, int at, ASTNode* value, const char* prefix) {
+    char name[48];
+    snprintf(name, sizeof(name), "%s%d", prefix, g_message_value_seq++);
+    ASTNode* decl = create_ast_node(AST_VARIABLE_DECLARATION, name, value->line, value->column);
+    decl->node_type = create_type(TYPE_UNKNOWN);
+    decl->type_inferred = 1;
+    add_child(decl, value);
+    add_child(block, decl);   /* grows the array; moved into place below */
+    for (int k = block->child_count - 1; k > at; k--) block->children[k] = block->children[k - 1];
+    block->children[at] = decl;
+    return create_ast_node(AST_IDENTIFIER, name, value->line, value->column);
+}
+
+/* #4018: a message value given to a send, an ask, a `try_send` or a reply by
+ * something other than a place (`c ! make(1)`, `reply build()`): evaluated
+ * once into a local just ahead of the statement, after the target, which a
+ * send reads first (#3827), so the order is the one written. The send then
+ * reads the local's fields, and the local is left at the end of its block.
+ * Only a statement's whole value is bound so: inside a condition, a loop
+ * header or an operand, binding it ahead would run it at another time or
+ * another number of times, so there it is refused, naming the form that
+ * works. A message literal stays as it is. */
+static void bind_message_values(ASTNode* n, int top) {
+    if (!n) return;
+    if (n->type == AST_BLOCK) {
+        for (int i = 0; i < n->child_count; i++) {
+            ASTNode* s = n->children[i];
+            ASTNode* send = statement_send(s);
+            ASTNode* operand = send && send->child_count >= 2 ? send->children[1] : NULL;
+            /* A reply's value is any expression, so whether it is a message
+             * is its type's to say: the block's check binds it
+             * (reply_needs_message_binding). */
+            if (operand && operand->type != AST_MESSAGE_CONSTRUCTOR &&
+                !message_value_place(operand)) {
+                int at = i;
+                if (!message_value_place(send->children[0])) {
+                    send->children[0] = bind_ahead(n, at, send->children[0], "_aeto");
+                    at++;
+                    i++;
+                }
+                send->children[1] = bind_ahead(n, at, operand, "_aemv");
+                i++;
+            }
+            bind_message_values(s, 1);
+        }
+        return;
+    }
+    /* A send or an ask of a value that is not a whole statement's. */
+    if ((n->type == AST_SEND_FIRE_FORGET || n->type == AST_SEND_ASK) && n->child_count >= 2 &&
+        !top) {
+        ASTNode* v = n->children[1];
+        if (v && v->type != AST_MESSAGE_CONSTRUCTOR && !message_value_place(v)) {
+            type_error_hint("a message value given here is computed inside an expression, and "
+                            "it is sent from a name or a field",
+                            "bind it first: `m = ...`, then send or ask `m`",
+                            v->line, v->column);
+        }
+    }
+    int child_top = 0;
+    /* The send a statement is (statement_send) is not inside an expression. */
+    for (int i = 0; i < n->child_count; i++) {
+        ASTNode* c = n->children[i];
+        child_top = top && statement_send(n) == c;
+        bind_message_values(c, child_top || (top && n->type == AST_EXPRESSION_STATEMENT));
+    }
+}
+
+/* #4018: a send, an ask, a `try_send` or a reply of a message value read
+ * from a place is the message's literal over the place's fields: `c ! a` is
+ * `c ! Add { n: a.n, s: a.s }`. Every send shape is then the one a literal
+ * has (a lone int carried in the payload word, a closure boxed into a `ptr`
+ * field, the target read first), and each field is read from a place the
+ * value keeps, so a string is copied into the message (#466) and the value
+ * keeps its own (R3: the send stores into the message; the value is left at
+ * the end of its scope). Returns 1 when `*slot` was rewritten. `report`
+ * says whether a value that is not a message is an error here. */
+static int message_value_to_literal(ASTNode** slot, SymbolTable* table, int report) {
+    ASTNode* e = slot ? *slot : NULL;
+    if (!e || e->type == AST_MESSAGE_CONSTRUCTOR || !message_value_place(e)) return 0;
+    Type* t = infer_type(e, table);
+    Symbol* s = t && t->kind == TYPE_STRUCT && t->struct_name
+                    ? lookup_type_symbol(table, t->struct_name) : NULL;
+    ASTNode* def = s && s->node && s->node->type == AST_MESSAGE_DEFINITION ? s->node : NULL;
+    if (!def) {
+        if (report) {
+            type_error_hint(t && t->kind != TYPE_UNKNOWN
+                                ? aether_internf("this value is a %s, and a send or an ask takes "
+                                                 "a message", type_name(t))
+                                : "this value's type is not known here, and a send or an ask "
+                                  "takes a message",
+                            "send a message literal, `actor ! Msg { ... }`, or a value of a "
+                            "message's type",
+                            e->line, e->column);
+        }
+        if (t) free_type(t);
+        return 0;
+    }
+    ASTNode* k = create_ast_node(AST_MESSAGE_CONSTRUCTOR, def->value, e->line, e->column);
+    for (int i = 0; i < def->child_count; i++) {
+        ASTNode* f = def->children[i];
+        if (!f || f->type != AST_MESSAGE_FIELD || !f->value) continue;
+        ASTNode* fi = create_ast_node(AST_FIELD_INIT, f->value, e->line, e->column);
+        ASTNode* read = create_ast_node(AST_MEMBER_ACCESS, f->value, e->line, e->column);
+        add_child(read, clone_ast_node(e));
+        add_child(fi, read);
+        add_child(k, fi);
+    }
+    free_type(t);
+    free_ast_node(e);
+    *slot = k;
+    return 1;
 }
 
 static void drop_actor_form_qualifiers(ASTNode* program, ASTNode* n) {
@@ -8677,7 +8868,8 @@ static int typecheck_program_checked(ASTNode* program) {
      * rewrite struct-named types into enums, distincts and sums). */
     check_qualified_types(program);
     drop_actor_form_qualifiers(program, program);
-    refuse_stray_message_literals(program, program);   /* #4018 */
+    add_message_value_structs(program);   /* #4018 */
+    bind_message_values(program, 0);      /* #4018 */
 
     // Trusted names in `sandbox.enforce(perms, foo, bar) { ... }`: validate
     // them, mark the calls they cover, and reduce each such call to the
@@ -9005,6 +9197,8 @@ static int typecheck_program_checked(ASTNode* program) {
                 break;
             }
             case AST_STRUCT_DEFINITION: {
+                /* #4018: a message's value struct; the name is the message's. */
+                if (ast_is_message_value_struct(child)) break;
                 Type* struct_type = create_type(TYPE_STRUCT);
                 struct_type->struct_name = strdup(child->value);
                 add_symbol(global_table, child->value, struct_type, 0, 0, 0);
@@ -9712,6 +9906,9 @@ int typecheck_node(ASTNode* node, SymbolTable* table) {
             // codegen for width/offset resolution. Nothing to typecheck here.
             return 1;
         case AST_STRUCT_DEFINITION:
+            /* #4018: a message's value struct; its fields are checked as
+             * the message's. */
+            if (ast_is_message_value_struct(node)) return 1;
             return typecheck_struct_definition(node, table);
         case AST_MESSAGE_DEFINITION: {
             /* A field of a type that names nothing, refused as a struct's
@@ -12222,6 +12419,8 @@ static void check_owned_rules(ASTNode* program) {
         if (!d) continue;
         switch (d->type) {
             case AST_STRUCT_DEFINITION:
+                /* #4018: a message's value struct; the message's rule below. */
+                if (ast_is_message_value_struct(d)) break;
                 for (int k = 0; k < d->child_count; k++) {
                     ASTNode* f = d->children[k];
                     if (f && f->type == AST_STRUCT_FIELD && owned_def_of(f->node_type))
@@ -18116,6 +18315,15 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                               child->type == AST_SEAL_DIRECTIVE)) {
                     continue;
                 }
+                /* #4018: `reply build()`, a message value from something
+                 * other than a place, is bound just ahead of the reply, as
+                 * a send's is (bind_message_values): a reply's value is any
+                 * expression, so its type says whether it is a message. */
+                if (child && child->type == AST_REPLY_STATEMENT && child->child_count > 0 &&
+                    reply_needs_message_binding(child->children[0], block_table)) {
+                    child->children[0] = bind_ahead(stmt, i, child->children[0], "_aemv");
+                    child = stmt->children[i];
+                }
                 typecheck_statement(child, block_table);
             }
 
@@ -18329,6 +18537,15 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                     return 0;
                 }
                 free_type(actor_type);
+
+                /* #4018: a message value, sent as its literal over its fields. */
+                if (message && message->type != AST_MESSAGE_CONSTRUCTOR) {
+                    int before = error_count;
+                    typecheck_expression(message, table);
+                    if (!message_value_to_literal(&stmt->children[1], table, error_count == before))
+                        return 0;
+                    message = stmt->children[1];
+                }
 
                 // Validate that the message type is a registered message definition
                 if (message->type == AST_MESSAGE_CONSTRUCTOR && message->value) {
@@ -19074,8 +19291,14 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
             for (int i = 0; i < stmt->child_count; i++) {
                 ASTNode* v = stmt->children[i];
                 if (!v) continue;
+                /* #4018: a message value replies as its literal over its
+                 * fields; any other value is the expression reply. */
+                if (v->type != AST_MESSAGE_CONSTRUCTOR) {
+                    typecheck_expression(v, table);
+                    if (message_value_to_literal(&stmt->children[i], table, 0))
+                        v = stmt->children[i];
+                }
                 if (v->type == AST_MESSAGE_CONSTRUCTOR) typecheck_message_constructor(v, table);
-                else typecheck_expression(v, table);
             }
             return 1;
 
@@ -20614,6 +20837,27 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
             ASTNode* sdef = (sdef_sym && sdef_sym->node &&
                              sdef_sym->node->type == AST_STRUCT_DEFINITION)
                             ? sdef_sym->node : NULL;
+            /* #4018: a message's literal kept as a value is its value
+             * struct's, checked field by field as a struct literal is. */
+            if (!sdef && sdef_sym && sdef_sym->node &&
+                sdef_sym->node->type == AST_MESSAGE_DEFINITION)
+                sdef = message_value_struct(g_typecheck_program, expr->value);
+            const char* sdef_kind = ast_is_message_value_struct(sdef) ? "message" : "struct";
+            /* An owned pointer is never copied, and a value is (a send
+             * reads its fields): such a message is built in its send. */
+            for (int f = 0; ast_is_message_value_struct(sdef) && f < sdef->child_count; f++) {
+                ASTNode* fd = sdef->children[f];
+                if (fd && owned_def_of(fd->node_type)) {
+                    type_error_hint(aether_internf("message '%s' holds an owned value in field "
+                                                   "'%s', and an owned value is not copied, so "
+                                                   "'%s' is not kept as a value",
+                                                   expr->value, fd->value, expr->value),
+                                    aether_internf("build it where it is sent: `actor ! %s { "
+                                                   "... }`", expr->value),
+                                    expr->line, expr->column);
+                    return 0;
+                }
+            }
             int sdef_is_extern = sdef && sdef->annotation &&
                                  strncmp(sdef->annotation, "extern", 6) == 0;
             int fields_ok = 1;
@@ -20625,7 +20869,7 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                      * uses, so the header, not this list, says what it has. */
                     if (sdef && !(sdef->annotation &&
                                   strncmp(sdef->annotation, "extern_c_import", 15) == 0) &&
-                        !literal_field_declared(table, sdef, "struct", field_init)) {
+                        !literal_field_declared(table, sdef, sdef_kind, field_init)) {
                         fields_ok = 0;
                         continue;
                     }
@@ -21091,7 +21335,9 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                         if (!found) {
                             const char* error_msg = "";
                             error_msg = aether_internf(
-                                     "Struct '%s' has no field '%s'",
+                                     "%s '%s' has no field '%s'",
+                                     children_owner->type == AST_MESSAGE_DEFINITION
+                                         ? "message" : "Struct",   /* #4018 */
                                      ast_struct_display_name(base_type->struct_name), expr->value ? expr->value : "?");
                             free_type(base_type);
                             type_error(error_msg, expr->line, expr->column);
@@ -21181,6 +21427,15 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                     }
                 }
 
+                /* #4018: a message value, sent as its literal over its fields. */
+                if (message && message->type != AST_MESSAGE_CONSTRUCTOR) {
+                    int before = error_count;
+                    typecheck_expression(message, table);
+                    if (!message_value_to_literal(&expr->children[1], table, error_count == before))
+                        return 0;
+                    message = expr->children[1];
+                }
+
                 // Validate that the message type is a registered message definition
                 if (message->type == AST_MESSAGE_CONSTRUCTOR && message->value) {
                     Symbol* msg_sym = lookup_symbol(table, message->value);
@@ -21212,6 +21467,14 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
             if (expr->child_count >= 2) {
                 typecheck_expression(expr->children[0], table);
                 ASTNode* message = expr->children[1];
+                /* #4018: a message value, asked as its literal over its fields. */
+                if (message && message->type != AST_MESSAGE_CONSTRUCTOR) {
+                    int before = error_count;
+                    typecheck_expression(message, table);
+                    if (!message_value_to_literal(&expr->children[1], table, error_count == before))
+                        return 0;
+                    message = expr->children[1];
+                }
                 if (message && message->type == AST_MESSAGE_CONSTRUCTOR && message->value) {
                     Symbol* msg_sym = lookup_symbol(table, message->value);
                     if (!msg_sym || !msg_sym->type || msg_sym->type->kind != TYPE_MESSAGE) {

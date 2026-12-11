@@ -87,6 +87,7 @@ Token* peek_ahead(Parser* parser, int offset) {
 
 static int qualified_type_name_at(Parser* parser, int offset);
 static Type* parse_type_name_qualifier(Parser* parser);
+static ASTNode* parse_postfix_expression(Parser* parser);
 
 /* #3115: the offset of the `]` that closes the `[` at offset `open` from the
  * current token, on that `[`'s line; -1 when there is none. A declaration's
@@ -1888,13 +1889,16 @@ static ASTNode* parse_primary_expression_inner(Parser* parser) {
         if (!target) return NULL;
         if (!expect_token(parser, TOKEN_COMMA)) return NULL;
         Token* name = peek_token(parser);
-        if ((!name || name->type != TOKEN_IDENTIFIER || !name->value ||
+        /* #4018: a message value, `try_send(ref, m)`, as `!` takes one. */
+        int value = name && name->type == TOKEN_IDENTIFIER && name->value &&
+                    ((name->value[0] >= 'a' && name->value[0] <= 'z') || name->value[0] == '_');
+        if (!value && (!name || name->type != TOKEN_IDENTIFIER || !name->value ||
              name->value[0] < 'A' || name->value[0] > 'Z') &&
             !qualified_type_name_at(parser, 0)) {   /* #3950: `mod.Msg` */
             parser_error(parser, "try_send(ref, Msg { ... }) takes a message, as `!` does");
             return NULL;
         }
-        ASTNode* message = parse_message_constructor(parser);
+        ASTNode* message = value ? parse_postfix_expression(parser) : parse_message_constructor(parser);
         if (!message) return NULL;
         if (!expect_token(parser, TOKEN_RIGHT_PAREN)) return NULL;
         ASTNode* send = create_ast_node(AST_SEND_FIRE_FORGET, NULL, token->line, token->column);
@@ -2786,6 +2790,34 @@ ASTNode* parse_binary_expression(Parser* parser, int precedence) {
 }
 
 // Parse postfix expressions like i++ / i-- / obj.field
+/* #4018: is the token `offset` ahead the start of a message value sent or
+ * asked by `op` (`actor ! m`, `actor ? make(1)`)? A message literal starts
+ * with its type's capital; a value starts with a name in lower case or `_`,
+ * on the operator's line. An unwrap `t!` is never followed there by a name,
+ * but for the contextual `or` (`t! or { ... }`) and `where`. */
+static int message_value_operand_at(Parser* parser, Token* op, int offset) {
+    Token* t = peek_ahead(parser, offset);
+    if (!t || t->type != TOKEN_IDENTIFIER || !t->value || !op || t->line != op->line) return 0;
+    if (!((t->value[0] >= 'a' && t->value[0] <= 'z') || t->value[0] == '_')) return 0;
+    return strcmp(t->value, "or") != 0 && strcmp(t->value, "where") != 0;
+}
+
+/* #4018: does a `:` follow `op` on its line, outside brackets? Then `c ? a :
+ * b` is an attempted ternary, which keeps its own diagnostic. */
+static int colon_ahead_on_line(Parser* parser, Token* op) {
+    int depth = 0;
+    for (int k = 1;; k++) {
+        Token* t = peek_ahead(parser, k);
+        if (!t || t->type == TOKEN_EOF || t->line != op->line) return 0;
+        if (t->type == TOKEN_LEFT_PAREN || t->type == TOKEN_LEFT_BRACKET ||
+            t->type == TOKEN_LEFT_BRACE) depth++;
+        else if (t->type == TOKEN_RIGHT_PAREN || t->type == TOKEN_RIGHT_BRACKET ||
+                 t->type == TOKEN_RIGHT_BRACE) {
+            if (--depth < 0) return 0;
+        } else if (t->type == TOKEN_COLON && depth == 0) return 1;
+    }
+}
+
 static ASTNode* parse_postfix_expression(Parser* parser) {
     ASTNode* expr = parse_primary_expression(parser);
     if (!expr) return NULL;
@@ -3335,6 +3367,17 @@ static ASTNode* parse_postfix_expression(Parser* parser) {
                                   after->value[0] <= 'Z') ||
                                  (after && after->line == op->line &&
                                   qualified_type_name_at(parser, 1));
+            /* #4018: `actor ! m`, a message value, sent. */
+            if (!is_fire_forget && message_value_operand_at(parser, op, 1)) {
+                advance_token(parser); // consume '!'
+                ASTNode* value = parse_postfix_expression(parser);
+                if (!value) return NULL;
+                ASTNode* send_op = create_ast_node(AST_SEND_FIRE_FORGET, NULL, op->line, op->column);
+                add_child(send_op, expr);
+                add_child(send_op, value);
+                expr = send_op;
+                continue;
+            }
             if (!is_fire_forget) {
                 // Unwrap-or-trap: yields the tuple's first slot, panics
                 // if the trailing error slot is non-empty.
@@ -3373,6 +3416,19 @@ static ASTNode* parse_postfix_expression(Parser* parser) {
             int qualified_ask = after_q && after_q->line == op->line &&
                                 qualified_type_name_at(parser, 1) &&
                                 !(after_name && after_name->type == TOKEN_COLON);
+            /* #4018: `actor ? m`, a message value, asked; unless a `:`
+             * follows on the line, as in an attempted ternary. */
+            if (!qualified_ask && message_value_operand_at(parser, op, 1) &&
+                !colon_ahead_on_line(parser, op)) {
+                advance_token(parser); // consume '?'
+                ASTNode* value = parse_postfix_expression(parser);
+                if (!value) return NULL;
+                ASTNode* ask_op = create_ast_node(AST_SEND_ASK, NULL, op->line, op->column);
+                add_child(ask_op, expr);
+                add_child(ask_op, value);
+                expr = ask_op;
+                continue;
+            }
             if (after_q && !qualified_ask && (
                     (after_q->type == TOKEN_IDENTIFIER && after_q->value &&
                      after_q->value[0] >= 'a' && after_q->value[0] <= 'z') ||

@@ -2996,8 +2996,18 @@ static void emit_struct_ops(CodeGenerator* gen, ASTNode* sd) {
     print_line(gen, "}");
 }
 
+/* #4018: a message's value struct is laid out by the message's own typedef
+ * (emit_message_definition), which calls this after it for the struct's
+ * copy, drop, store and move, when the message owns a field. */
+void generate_message_value_struct_ops(CodeGenerator* gen, ASTNode* sd) {
+    if (ast_is_message_value_struct(sd) && struct_owns_heap_strings(gen, sd))
+        emit_struct_ops(gen, sd);
+}
+
 void generate_struct_definition(CodeGenerator* gen, ASTNode* struct_def) {
     if (!struct_def || struct_def->type != AST_STRUCT_DEFINITION) return;
+    /* #4018: no body of its own; see generate_message_value_struct_ops. */
+    if (ast_is_message_value_struct(struct_def)) return;
 
     /* `extern type Name` — an opaque, header-defined C type.  Its
      * complete emission is the incomplete forward typedef

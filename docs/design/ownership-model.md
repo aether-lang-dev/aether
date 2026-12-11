@@ -1121,6 +1121,27 @@ value (a null or wrong-kind container) frees it, so the caller's view is the
 same either way. No new annotation: the parameter's mode was already the one
 place the hand-over was said (R4), and the C it compiles to is unchanged.
 
+**A message is a value (#4018).** R1: a message value is a struct-like
+composite, with no kind of its own. Each message gets a companion struct
+definition with the same field names and types, which is never a symbol and
+emits no typedef (the message's own typedef is the C type), and whose struct
+ops (one copy and one release, #2921) are emitted after the message's
+release function. So `a = Add { ... }` owns its fields as a struct local
+does: a copy is a value of its own, a store drops what the field held, and
+the scope's exit releases it, journaled like any owning local (R2). A send
+does not hand the value over: `c ! a` is `c ! Add { n: a.n, s: a.s }`, and
+each field read from a place is copied into the message (#466), so `a` is
+unchanged and every send path (`!`, `try_send`, `?`, `reply`) is the one a
+literal takes. An operand that is no place is a value that would die with
+its statement, so it is bound once to a hidden local before the statement
+and released by its scope; at statement level this is done for the writer,
+and inside a larger expression it is refused, naming the binding. A message
+with an owned field is not a value: an owned value is moved, never copied
+(R3), so a copy would give one value two owners; such a message is refused
+at its literal outside a send and stays built where it is sent. No new rule
+and no new runtime call: the value paths are the struct paths and the send
+paths that already existed.
+
 ## Decisions needed
 
 Stage 1 (the grid) needs none of these: it only measures, and it starts
