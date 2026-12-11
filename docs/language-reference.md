@@ -4034,12 +4034,7 @@ n, why = ingest ? Count {}                   // why: "the mailbox is full"
 
 `try_send(ref, Msg { ... })` sends as `!` does and says what happened: `""`
 when it sent, `"the mailbox is full"` or `"the actor is dead"` when it did
-not (the message is released). Both take the same targets, by one check: an
-actor reference (`spawn(A())`'s result, an `actor_ref[A]` or a bare
-`actor_ref`), or a `ptr` or an `int` holding one, as a `parent: ptr` message
-field or an actor's `state parent_ref = 0` does. Anything else is refused at
-the target, *cannot send to 'k': it is a string, and a send goes to an actor
-reference*. A plain `!` past the bound is dropped,
+not (the message is released). A plain `!` past the bound is dropped,
 counted by `actors.full_drops(ref)`, and reported once on stderr. An ask past
 it fails at once with `"the mailbox is full"`. N counts every message
 accepted for the actor and not yet taken by its handler, wherever it waits,

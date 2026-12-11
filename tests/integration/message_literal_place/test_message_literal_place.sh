@@ -61,6 +61,44 @@ main() {
 AE
 expect_run "$tmp/kept.ae" "got 2" "a message literal kept in a local is not sent"
 
+# A closure field: the value and its copy each hold the closure, every send
+# carries it, and nothing is left behind over rounds.
+cat > "$tmp/closure.ae" <<'AE'
+import std.mem
+message Job { f: fn, tag: string }
+message Done {}
+message Sum { v: int }
+actor W {
+    state total = 0
+    receive {
+        Job(f, tag) -> { total = total + call(f, 2) }
+        Done() -> { reply Sum { v: total } }
+    }
+}
+round(w: actor_ref[W], k: int) {
+    base = k
+    j = Job { f: |x: int| -> x + base, tag: "t${k}" }
+    j2 = j
+    w ! j
+    w ! j2
+}
+main() {
+    w = spawn(W())
+    for i in 0..10 { round(w, i) }
+    wait_for_idle()
+    int got = w ? Done {}
+    long grown = 0
+    if mem.heap_in_use_exact() {
+        grown = mem.steady_growth(|| {
+                round(w, 7)
+                wait_for_idle()
+            }, 4)
+    }
+    println("sum ${got} grown ${grown}")
+}
+AE
+expect_run "$tmp/closure.ae" "sum 130 grown 0" "a message value with a closure field is not sent whole, or leaks"
+
 # A message's value code (its forward typedef and its copy and release) is
 # emitted only for a message the program holds as a value: a program that
 # only sends literals compiles to the C it did before messages were values.

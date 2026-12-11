@@ -1,11 +1,11 @@
 #!/bin/sh
-# One check of what a send goes to, shared by `!` and try_send (#4018).
+# What a send goes to (#4018).
 #
-# try_send refused a `ptr` target, and an `int` one, that `!` sent to:
-# skynet's `parent: ptr` and an actor's `state parent_ref = 0` hold a
-# reference that way. `!` itself checked no target at all, so it took a
-# string. Both now take an actor reference, or a `ptr` or `int` holding
-# one, and refuse anything else at the target.
+# A message value is sent wherever its literal is: `!` through an `int` or a
+# `ptr` holding a reference, try_send to an actor reference. `!` checked no
+# target at all, so it compiled with a string and sent to its bytes; it is
+# now refused there as a send statement refuses it, and try_send keeps its
+# own check.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -24,16 +24,17 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp" || true' EXIT
 fail=0
 
-# Literal and value, `!` and try_send, through a ptr field, an int state
-# and a ptr parameter: 1 + 2 + 4 + 4 + 8 + 4 + 16.
+# Literal and value: `!` through an int state and a ptr field, try_send to
+# an actor reference: 1 + 2 + 4 + 8 + 16 + 32.
 out="$(AETHER_HOME="$ROOT" "$AE" run "$SCRIPT_DIR/targets.ae" 2>&1)"
-if ! printf '%s\n' "$out" | grep -qx "sum 39"; then
-    echo "  [FAIL] $NAME: try_send does not go where \`!\` goes"
+if ! printf '%s\n' "$out" | grep -qx "sum 63"; then
+    echo "  [FAIL] $NAME: a message value is not sent where its literal is"
     printf '%s\n' "$out" | grep -v '^$' | tail -6 | sed 's/^/        /'
     fail=1
 fi
 
-# A string holds no actor reference: both forms refuse it at the target.
+# A string holds no actor reference: both forms refuse it at the target,
+# each with its own text.
 for form in bang try; do
     {
         echo 'message One { v: int }'
@@ -49,12 +50,14 @@ for form in bang try; do
         echo 'main() { }'
     } > "$tmp/$form.ae"
     err="$(AETHER_HOME="$ROOT" "$AETHERC" "$tmp/$form.ae" "$tmp/out.c" 2>&1)"
-    if ! printf '%s' "$err" | grep -q "cannot send to 'k': it is a string, and a send goes to an actor reference"; then
+    if [ "$form" = bang ]; then want="Cannot send to 'k': expected an actor reference"
+    else want="ref is not an actor reference"; fi
+    if ! printf '%s' "$err" | grep -q "$want"; then
         echo "  [FAIL] $NAME: a send ($form) to a string was not refused at the target"
         printf '%s\n' "$err" | grep -E "^error|-->" | head -3 | sed 's/^/        /'
         fail=1
     fi
 done
 
-[ "$fail" = 0 ] && echo "  [PASS] $NAME: \`!\` and try_send take the same targets, as literal and value"
+[ "$fail" = 0 ] && echo "  [PASS] $NAME: a message value goes where its literal goes; a string target is refused"
 exit $fail

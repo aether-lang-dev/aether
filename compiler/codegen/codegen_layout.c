@@ -109,11 +109,15 @@ static int marks_put(LMarks* m, const char* name, const char* reason) {
     return 1;
 }
 
+/* A message's value struct (#4018) is not a struct of the program: the
+ * report lays out the message as the message it is (message_record). */
 static ASTNode* def_named(ASTNode* program, ASTNodeType kind, const char* name) {
     if (!program || !name) return NULL;
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* c = program->children[i];
-        if (c && c->type == kind && c->value && strcmp(c->value, name) == 0) return c;
+        if (c && c->type == kind && c->value && strcmp(c->value, name) == 0 &&
+            !ast_is_message_value_struct(c))
+            return c;
     }
     return NULL;
 }
@@ -304,7 +308,7 @@ static void collect_marks(CodeGenerator* gen, ASTNode* program, const char* path
      * annotation first, then what C declares, then what C is handed. */
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* c = program->children[i];
-        if (c && c->type == AST_STRUCT_DEFINITION && c->value) {
+        if (c && c->type == AST_STRUCT_DEFINITION && c->value && !ast_is_message_value_struct(c)) {
             const char* why = own_reason(c);
             if (why) marks_put(m, c->value, why);
         }
@@ -802,6 +806,7 @@ int codegen_layout_report(CodeGenerator* gen, ASTNode* program, const char* path
         if (!c || !c->value || !is_local(c, path)) continue;
         if (c->type != AST_STRUCT_DEFINITION && c->type != AST_MESSAGE_DEFINITION &&
             c->type != AST_ACTOR_DEFINITION) continue;
+        if (ast_is_message_value_struct(c)) continue;   /* the message's own record */
         LRec* r = &recs[n++];
         r->name = c->value;
         r->file = c->source_file ? c->source_file : (path ? path : "<input>");

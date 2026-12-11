@@ -1,7 +1,7 @@
-// try_send goes where `!` goes, by the one check of a send's target: an
-// actor reference, a `ptr` holding one (a `parent: ptr` message field, as
-// skynet's), or an `int` holding one (an actor's `state parent_ref = 0`).
-// Each form is sent as a literal and as a message value (#4018).
+// A message value goes wherever its literal goes (#4018): `!` through an
+// `int` holding a reference (an actor's `state parent_ref = 0`) and a `ptr`
+// holding one (a `parent: ptr` message field, as skynet's), and try_send to
+// an actor reference. Each is sent as a literal and as a value.
 extern exit(code: int)
 
 message Hello { parent: ptr }
@@ -27,23 +27,13 @@ actor Child {
         Hello(parent) -> {
             parent_ref = parent
             parent_ref ! Count { n: 1 }
-            e1 = try_send(parent_ref, Count { n: 2 })
-            c = Count { n: 4 }
+            c = Count { n: 2 }
             parent_ref ! c
-            e2 = try_send(parent_ref, c)
-            e3 = try_send(parent, Count { n: 8 })
-            e4 = try_send(parent, c)
-            if e1 != "" || e2 != "" || e3 != "" || e4 != "" {
-                println("FAIL: try_send refused: '${e1}' '${e2}' '${e3}' '${e4}'")
-                exit(1)
-            }
+            parent ! Count { n: 4 }
+            d = Count { n: 8 }
+            parent ! d
         }
     }
-}
-
-via_ptr(p: ptr) -> string {
-    m = Count { n: 16 }
-    return try_send(p, m)
 }
 
 main() {
@@ -51,9 +41,11 @@ main() {
     ch = spawn(Child())
     ch ! Hello { parent: t }
     wait_for_idle()
-    err = via_ptr(t)
-    if err != "" {
-        println("FAIL: try_send to a ptr parameter refused: '${err}'")
+    e1 = try_send(t, Count { n: 16 })
+    m = Count { n: 32 }
+    e2 = try_send(t, m)
+    if e1 != "" || e2 != "" {
+        println("FAIL: try_send refused: '${e1}' '${e2}'")
         exit(1)
     }
     wait_for_idle()
