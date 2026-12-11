@@ -29,7 +29,10 @@ set -eu
 ccbin="$(cd "$1" && pwd)"
 deps="$(cd "$2" && pwd)"
 rel="$(cd "$3" && pwd)"
-root="$(cd "$(dirname "$0")/.." && pwd)"
+# The tree is the working directory: the release workflow runs this script
+# from its own commit, outside the tree it stages (#4013).
+root="$(pwd)"
+[ -f "$root/Makefile" ] && [ -d "$root/runtime" ] || { echo "$0: run it from the root of an Aether tree" >&2; exit 2; }
 [ -f "$rel/lib/libaether.a" ] || { echo "$0: no lib/libaether.a in $rel" >&2; exit 1; }
 for f in libssl.a libcrypto.a libz.a pkgconfig/openssl.pc pkgconfig/zlib.pc; do
     [ -f "$deps/lib/$f" ] || { echo "$0: no lib/$f in $deps" >&2; exit 1; }

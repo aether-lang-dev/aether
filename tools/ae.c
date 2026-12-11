@@ -5165,6 +5165,7 @@ static bool find_gcc_windows(bool may_download) {
     }
     fprintf(ps,
         "$ProgressPreference = 'SilentlyContinue'\n"
+        "$ErrorActionPreference = 'Stop'\n"
         "Write-Host '[ae] Downloading GCC...'\n"
         "Invoke-WebRequest -Uri '%s' -OutFile '%s'\n",
         WINLIBS_URL, zip_path);
@@ -5173,7 +5174,7 @@ static bool find_gcc_windows(bool may_download) {
     {
         char run_ps[2048];
         snprintf(run_ps, sizeof(run_ps),
-            "powershell -NoProfile -ExecutionPolicy Bypass -File \"%s\"", ps_path);
+            AE_POWERSHELL_FILE " \"%s\"", ps_path);
         int ret = system(run_ps);
         remove(ps_path);
         if (ret != 0) goto fail;
@@ -5197,16 +5198,33 @@ static bool find_gcc_windows(bool may_download) {
     }
     fprintf(ps,
         "$ProgressPreference = 'SilentlyContinue'\n"
+        /* A step that fails ends the script with an error (#4013): it went
+         * on, and said the compiler was ready after an extraction that had
+         * failed. */
+        "$ErrorActionPreference = 'Stop'\n"
         "Write-Host '[ae] Extracting...'\n"
-        "Expand-Archive -Path '%s' -DestinationPath '%s' -Force\n"
-        "Remove-Item -Path '%s' -Force\n"
+        /* Unpacked beside it and renamed into place once whole: unpacked
+         * in place, an extraction cut short left a bin\gcc.exe that every
+         * later build took for an installed compiler. A mingw64 there
+         * without its gcc.exe (this function is here because there is
+         * none) is such a remnant. */
+        "$stage = '%s\\mingw64.part'\n"
+        "try {\n"
+        "  if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }\n"
+        "  Expand-Archive -Path '%s' -DestinationPath $stage -Force\n"
+        "  if (Test-Path '%s\\mingw64') { Remove-Item '%s\\mingw64' -Recurse -Force }\n"
+        "  Move-Item (Join-Path $stage 'mingw64') '%s\\mingw64'\n"
+        "} finally {\n"
+        "  Remove-Item -Path '%s' -Force -ErrorAction SilentlyContinue\n"
+        "  if (Test-Path $stage) { Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue }\n"
+        "}\n"
         "Write-Host '[ae] GCC ready.'\n",
-        zip_path, tools_dir, zip_path);
+        tools_dir, zip_path, tools_dir, tools_dir, tools_dir, zip_path);
     fclose(ps);
     {
         char run_ps[2048];
         snprintf(run_ps, sizeof(run_ps),
-            "powershell -NoProfile -ExecutionPolicy Bypass -File \"%s\"", ps_path);
+            AE_POWERSHELL_FILE " \"%s\"", ps_path);
         int ret = system(run_ps);
         remove(ps_path);
         if (ret != 0 || stat(tools_gcc, &st) != 0) goto fail;

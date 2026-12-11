@@ -135,7 +135,7 @@ static int ae_download_raw(const char* url, const char* dest, int max_seconds,
     fclose(ps);
     char cmd[2048];
     snprintf(cmd, sizeof(cmd),
-        "powershell -NoProfile -ExecutionPolicy Bypass -File \"%s\" >nul 2>&1", ps_path);
+        AE_POWERSHELL_FILE " \"%s\" >nul 2>&1", ps_path);
     int r = system(cmd);
     remove(ps_path);
     return r;
@@ -737,7 +737,7 @@ int ae_extract(const char* archive, const char* dest_dir) {
     fclose(ps);
     char cmd[2048];
     snprintf(cmd, sizeof(cmd),
-        "powershell -NoProfile -ExecutionPolicy Bypass -File \"%s\" >nul 2>&1", ps_path);
+        AE_POWERSHELL_FILE " \"%s\" >nul 2>&1", ps_path);
     int r = system(cmd);
     remove(ps_path);
     return r;

@@ -807,24 +807,36 @@ jobs:
     # zlib. The release carries lib/ucrt/ for it, built by that compiler,
     # installed here the way a newcomer gets it: `ae build` with no gcc on
     # PATH. windows.yml's release-zip-ucrt leg builds and checks the same on
-    # every PR. A tag older than the scripts skips these steps.
+    # every PR. Under Windows PowerShell, not pwsh: the tag's ae may predate
+    # the fix that keeps pwsh's module path from its install (#4013).
     - name: Install ae's compiler (Windows)
       if: matrix.os == 'windows-latest'
-      shell: pwsh
+      shell: powershell
       run: |
-        if (-not (Test-Path scripts/stage-windows-ucrt.sh)) { exit 0 }
         $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -and -not (Test-Path (Join-Path $_ 'gcc.exe')) }) -join ';'
         Set-Content -Path "$env:RUNNER_TEMP\hello.ae" -Value 'main() { println("hello") }'
         & .\build\ae.exe build "$env:RUNNER_TEMP\hello.ae" -o "$env:RUNNER_TEMP\hello.exe"
         if (-not (Test-Path "$HOME\.aether\tools\mingw64\bin\gcc.exe")) { Write-Error "ae installed no compiler"; exit 1 }
 
+    # The two scripts from this workflow's commit, which the tag can predate;
+    # MSYS2 here has no git.
+    - name: The UCRT scripts (Windows)
+      if: matrix.os == 'windows-latest'
+      shell: bash
+      env:
+        WF_SHA: ${{ github.sha }}
+      run: |
+        t="$(cygpath -u "$RUNNER_TEMP")"
+        git cat-file -e "$WF_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$WF_SHA"
+        git show "$WF_SHA:scripts/build-windows-ucrt-deps.sh" > "$t/build-windows-ucrt-deps.sh"
+        git show "$WF_SHA:scripts/stage-windows-ucrt.sh" > "$t/stage-windows-ucrt.sh"
+
     - name: OpenSSL and zlib for UCRT (Windows)
       if: matrix.os == 'windows-latest'
       shell: msys2 {0}
       run: |
-        [ -f scripts/build-windows-ucrt-deps.sh ] || exit 0
-        sh scripts/build-windows-ucrt-deps.sh "$(cygpath -u "$USERPROFILE")/.aether/tools/mingw64/bin" \
-            "$(cygpath -u "$RUNNER_TEMP")/ucrt-deps"
+        t="$(cygpath -u "$RUNNER_TEMP")"
+        sh "$t/build-windows-ucrt-deps.sh" "$(cygpath -u "$USERPROFILE")/.aether/tools/mingw64/bin" "$t/ucrt-deps"
 
     # -- Package: Windows (MSYS2 shell) ---
     - name: Package (Windows)
@@ -835,10 +847,9 @@ jobs:
       run: |
         VERSION=$(cat VERSION | tr -d '[:space:]')
         sh scripts/stage-release.sh build release --contrib-archives --module-artifacts build/aetherc.exe
-        if [ -f scripts/stage-windows-ucrt.sh ]; then
-          sh scripts/stage-windows-ucrt.sh "$(cygpath -u "$USERPROFILE")/.aether/tools/mingw64/bin" \
-              "$(cygpath -u "$RUNNER_TEMP")/ucrt-deps" release
-        fi
+        t="$(cygpath -u "$RUNNER_TEMP")"
+        sh "$t/stage-windows-ucrt.sh" "$(cygpath -u "$USERPROFILE")/.aether/tools/mingw64/bin" \
+            "$t/ucrt-deps" release
         # A zip entry's main timestamp is a DOS date and time with no zone,
         # written in the packer's local zone and read back in the
         # extractor's. Packed in UTC, the files of the archive extracted
