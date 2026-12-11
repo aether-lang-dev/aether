@@ -8,6 +8,8 @@
 // and a delete still pending on it failed the call. The burst below makes
 // and removes a file and a directory in turn, as std/sandbox's
 // test_sandbox_checked_use does after its race, and every name must differ.
+// Names drawn at random from the 65,536 a name can be would repeat about
+// twice in a burst of 512; the names come from one sequence, so none does.
 #include "test_harness.h"
 #include "../../runtime/aether_sandbox.h"
 #include "../../std/collections/aether_collections.h"
@@ -28,7 +30,7 @@
 #define ae_test_pid() getpid()
 #endif
 
-#define BURST 32
+#define BURST 512
 
 TEST_CATEGORY(sandbox_temp_names_differ_in_a_burst, TEST_CATEGORY_RUNTIME) {
     const char* tmp = getenv("TEMP");
