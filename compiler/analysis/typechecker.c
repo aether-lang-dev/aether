@@ -10286,6 +10286,28 @@ static void reject_duplicate_receive_arms(ASTNode* actor) {
     strmap_free(&seen);
 }
 
+/* The one check of what a send goes to, for `!`, try_send and a send
+ * statement alike: an actor reference, typed or bare; a `ptr` holding one
+ * (skynet's `parent: ptr`); an `int` holding one (an actor's `state
+ * parent_ref = 0`, zero until a reference is stored, which the state's
+ * type records as int); or a value whose type is not known here. Anything
+ * else is refused at the target. Returns 1 when it may be sent to. */
+static int check_send_target(ASTNode* target, SymbolTable* table) {
+    Type* t = infer_type(target, table);
+    int ok = !t || t->kind == TYPE_ACTOR_REF || t->kind == TYPE_PTR || t->kind == TYPE_INT ||
+             t->kind == TYPE_UNKNOWN;
+    if (!ok)
+        type_error_hint(aether_internf("cannot send to '%s': it is a %s, and a send goes to an "
+                                       "actor reference",
+                                       target->value ? target->value : "this expression",
+                                       type_name(t)),
+                        "send to `spawn(A())`'s result, an `actor_ref[A]`, or a `ptr` or `int` "
+                        "holding one",
+                        target->line, target->column);
+    if (t) free_type(t);
+    return ok;
+}
+
 /* #385: the actor a reference's type names, a `spawn(A())` result or a
  * reference typed `actor_ref[A]`; NULL for a bare `actor_ref`, which is the
  * dynamic escape and stays unchecked. */
@@ -18524,19 +18546,8 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                 ASTNode* actor_ref = stmt->children[0];
                 ASTNode* message = stmt->children[1];
 
-                // Validate actor reference type
                 typecheck_expression(actor_ref, table);
-                Type* actor_type = infer_type(actor_ref, table);
-                if (actor_type && actor_type->kind != TYPE_ACTOR_REF && actor_type->kind != TYPE_UNKNOWN) {
-                    const char* error_msg = "";
-                    error_msg = aether_internf(
-                             "Cannot send to '%s': expected an actor reference",
-                             actor_ref->value ? actor_ref->value : "expression");
-                    free_type(actor_type);
-                    type_error(error_msg, actor_ref->line, actor_ref->column);
-                    return 0;
-                }
-                free_type(actor_type);
+                if (!check_send_target(actor_ref, table)) return 0;
 
                 /* #4018: a message value, sent as its literal over its fields. */
                 if (message && message->type != AST_MESSAGE_CONSTRUCTOR) {
@@ -21415,17 +21426,8 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                 ASTNode* message   = expr->children[1];
 
                 typecheck_expression(actor_ref, table);
-                if (expr->annotation && strcmp(expr->annotation, "try_send") == 0) {
-                    /* #2974: as a send statement checks its target. */
-                    Type* at = infer_type(actor_ref, table);
-                    int bad = at && at->kind != TYPE_ACTOR_REF && at->kind != TYPE_UNKNOWN;
-                    free_type(at);
-                    if (bad) {
-                        type_error("try_send(ref, Msg { ... }): ref is not an actor reference",
-                                   actor_ref->line, actor_ref->column);
-                        return 0;
-                    }
-                }
+                /* #2974: try_send goes where `!` does. */
+                if (!check_send_target(actor_ref, table)) return 0;
 
                 /* #4018: a message value, sent as its literal over its fields. */
                 if (message && message->type != AST_MESSAGE_CONSTRUCTOR) {
