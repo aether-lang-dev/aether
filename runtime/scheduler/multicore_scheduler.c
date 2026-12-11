@@ -1975,12 +1975,25 @@ static int g_chunk_cap = 0;
 static AETHER_TLS char* t_chunk_at = NULL;    // the next block of this thread's chunk
 static AETHER_TLS char* t_chunk_end = NULL;
 static AETHER_TLS int t_chunk_node = -2;      // the NUMA node it is on
+// The chunks' lifetime, counted: chunks_free_all ends one. A thread that is
+// no core's (the main thread, a worker, an actor's own thread) spawns from
+// a chunk too and outlives the scheduler, so its carving point is good only
+// in the lifetime it was taken in (t_chunk_gen); in a later one it named a
+// freed chunk.
+static atomic_uint g_chunk_gen = 1;
+static AETHER_TLS unsigned t_chunk_gen = 0;
 
 // A block of `size` (a multiple of AETHER_ACTOR_ALIGN) on `node`, from this
 // thread's chunk; NULL when the block is not one a chunk holds, or no chunk
 // could be had.
 static ActorBase* actor_block_from_chunk(size_t size, int node) {
     if (!AETHER_ACTOR_CHUNKS || size > AETHER_ACTOR_CHUNK / 8) return NULL;
+    unsigned gen = atomic_load_explicit(&g_chunk_gen, memory_order_acquire);
+    if (t_chunk_gen != gen) {   // taken in a lifetime whose chunks are freed
+        t_chunk_at = t_chunk_end = NULL;
+        t_chunk_node = -2;
+        t_chunk_gen = gen;
+    }
     if (!t_chunk_at || t_chunk_node != node || (size_t)(t_chunk_end - t_chunk_at) < size) {
         char* base = aether_numa_alloc_aligned(AETHER_ACTOR_CHUNK, AETHER_ACTOR_ALIGN, node);
         if (!base) return NULL;
@@ -2047,9 +2060,10 @@ static void chunks_free_all(void) {
     free(g_chunks);
     g_chunks = NULL;
     g_chunk_count = g_chunk_cap = 0;
+    // Every thread's carving point named a freed chunk: each drops its own
+    // at its next spawn (actor_block_from_chunk), this one now.
+    atomic_fetch_add_explicit(&g_chunk_gen, 1, memory_order_release);
     atomic_flag_clear_explicit(&g_chunk_lock, memory_order_release);
-    // This thread's carving point named a freed chunk; other threads' are
-    // gone with them (the cores have stopped).
     t_chunk_at = t_chunk_end = NULL;
     t_chunk_node = -2;
 }

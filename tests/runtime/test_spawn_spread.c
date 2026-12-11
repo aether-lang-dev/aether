@@ -15,6 +15,7 @@
 #include "../../runtime/actors/actor_state_machine.h"
 #include "../../runtime/actors/aether_send_message.h"
 #include "../../runtime/scheduler/multicore_scheduler.h"
+#include "../../runtime/utils/aether_thread.h"
 #include <stdatomic.h>
 #include <stdint.h>
 
@@ -124,7 +125,53 @@ static void test_fan_out_spreads(void) {
     ASSERT_TRUE(spread_popcount(cores) >= 2);
 }
 
+/* A thread that is no core's spawns from a chunk of its own too, and lives
+ * on past the scheduler. Its carving point named a chunk that the
+ * scheduler's cleanup freed, and its first spawn in the next scheduler was
+ * carved from that freed chunk, just past its last block. */
+static atomic_int chunk_phase;
+static ActorBase* chunk_first;
+static ActorBase* chunk_second;
+
+static void* chunk_spawner(void* arg) {
+    (void)arg;
+    chunk_first = scheduler_spawn_actor(-1, (void (*)(void*))spread_child_step, sizeof(SpreadChild));
+    atomic_store(&chunk_phase, 1);
+    while (atomic_load(&chunk_phase) != 2) spread_sleep_ms(1);
+    chunk_second = scheduler_spawn_actor(-1, (void (*)(void*))spread_child_step, sizeof(SpreadChild));
+    atomic_store(&chunk_phase, 3);
+    return NULL;
+}
+
+static void test_thread_chunk_outlives_no_scheduler(void) {
+    atomic_store(&chunk_phase, 0);
+    chunk_first = chunk_second = NULL;
+    scheduler_init(2);
+    scheduler_start();
+    pthread_t t;
+    int started = pthread_create(&t, NULL, chunk_spawner, NULL) == 0;
+    for (int w = 0; started && w < 5000 && atomic_load(&chunk_phase) != 1; w++) spread_sleep_ms(1);
+    scheduler_shutdown();
+    scheduler_cleanup();   // the chunks go
+    scheduler_init(2);
+    scheduler_start();
+    atomic_store(&chunk_phase, 2);
+    for (int w = 0; started && w < 5000 && atomic_load(&chunk_phase) != 3; w++) spread_sleep_ms(1);
+    if (started) pthread_join(t, NULL);
+    scheduler_shutdown();
+    scheduler_cleanup();
+
+    size_t block = (sizeof(SpreadChild) + AETHER_ACTOR_ALIGN - 1) & ~(size_t)(AETHER_ACTOR_ALIGN - 1);
+    ASSERT_TRUE(started);
+    ASSERT_TRUE(chunk_first != NULL);
+    ASSERT_TRUE(chunk_second != NULL);
+    // Carved on from where it stopped, it was the block after the first.
+    ASSERT_TRUE((char*)chunk_second != (char*)chunk_first + block);
+}
+
 void register_spawn_spread_tests(void) {
     register_test_with_category("A fan-out spreads over the cores",
         test_fan_out_spreads, TEST_CATEGORY_RUNTIME);
+    register_test_with_category("A thread's chunk ends with its scheduler",
+        test_thread_chunk_outlives_no_scheduler, TEST_CATEGORY_RUNTIME);
 }
