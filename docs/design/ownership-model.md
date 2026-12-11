@@ -1126,7 +1126,9 @@ composite, with no kind of its own. Each message gets a companion struct
 definition with the same field names and types, which is never a symbol and
 emits no typedef (the message's own typedef is the C type), and whose struct
 ops (one copy and one release, #2921) are emitted after the message's
-release function. So `a = Add { ... }` owns its fields as a struct local
+release function, for a message the program holds as a value (a place the
+typed tree gives the message's type); a program that only sends literals
+compiles to the C it did before. So `a = Add { ... }` owns its fields as a struct local
 does: a copy is a value of its own, a store drops what the field held, and
 the scope's exit releases it, journaled like any owning local (R2). A send
 does not hand the value over: `c ! a` is `c ! Add { n: a.n, s: a.s }`, and

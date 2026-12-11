@@ -61,6 +61,32 @@ main() {
 AE
 expect_run "$tmp/kept.ae" "got 2" "a message literal kept in a local is not sent"
 
+# A message's value code (its forward typedef and its copy and release) is
+# emitted only for a message the program holds as a value: a program that
+# only sends literals compiles to the C it did before messages were values.
+c_has() {  # file, pattern: 0 when the C aetherc writes for file has pattern
+    AETHER_HOME="$ROOT" "$AETHERC" "$1" "$tmp/shape.c" >/dev/null 2>&1 &&
+        grep -q "$2" "$tmp/shape.c"
+}
+cat > "$tmp/sent.ae" <<'AE'
+message Note { n: int, s: string }
+actor C { receive { Note(n, s) -> { println(s) } } }
+main() {
+    c = spawn(C())
+    c ! Note { n: 1, s: "hi" }
+    wait_for_idle()
+    println("${sizeof(Note)}")
+}
+AE
+if c_has "$tmp/sent.ae" "_aether_copy_Note\|typedef struct Note Note;"; then
+    echo "  [FAIL] $NAME: a program sending only literals carries a message value's code"
+    fail=1
+fi
+if ! c_has "$SCRIPT_DIR/values.ae" "_aether_copy_Note"; then
+    echo "  [FAIL] $NAME: a program holding a message value lacks its copy"
+    fail=1
+fi
+
 # The literal's fields are checked at the literal.
 cat > "$tmp/unknown.ae" <<'AE'
 message Add { n: int }
