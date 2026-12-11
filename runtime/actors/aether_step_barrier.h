@@ -314,6 +314,10 @@ static inline void aether_step_barrier(ActorBase* actor,
     if (AETHER_SIGSETJMP(f->buf, 1) == 0) {
         g_aether_in_actor_step = 1;
         g_aether_current_actor_id = actor->id;
+        /* The actor stepping, for what reads it during the step (a C
+         * actor's too, whose step names nothing): a send marks it
+         * (#3967). The generated step names it again. */
+        g_current_step_actor = actor;
         AETHER_TRACE_EVENT(AE_TRACE_STEP_BEGIN, actor->id, -1, -1);
         actor->step(actor);
         AETHER_TRACE_EVENT(AE_TRACE_STEP_END, actor->id, -1, -1);
@@ -407,6 +411,10 @@ static inline int aether_step_barrier_run(ActorBase* actor,
     if (AETHER_SIGSETJMP(f->buf, 1) == 0) {
         g_aether_in_actor_step = 1;
         g_aether_current_actor_id = actor->id;
+        /* The actor stepping, for what reads it during the step (a C
+         * actor's too, whose step names nothing): a send marks it
+         * (#3967). The generated step names it again. */
+        g_current_step_actor = actor;
         AETHER_TRACE_EVENT(AE_TRACE_STEP_BEGIN, actor->id, -1, -1);
         actor->step(actor);
         AETHER_TRACE_EVENT(AE_TRACE_STEP_END, actor->id, -1, -1);

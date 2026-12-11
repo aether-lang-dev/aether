@@ -13,6 +13,7 @@ void register_scheduler_optimization_tests(void);
 void register_worksteal_race_tests(void);
 void register_ask_relief_tests(void);
 void register_sender_move_order_tests(void);
+void register_spawn_spread_tests(void);
 void register_actor_thread_sends_tests(void);
 void register_overflow_reentry_tests(void);
 void register_actor_death_tests(void);
@@ -56,6 +57,7 @@ static void register_all_tests(void) {
     register_worksteal_race_tests();
     register_ask_relief_tests();
     register_sender_move_order_tests();
+    register_spawn_spread_tests();
     register_actor_thread_sends_tests();
     register_overflow_reentry_tests();
     register_actor_death_tests();

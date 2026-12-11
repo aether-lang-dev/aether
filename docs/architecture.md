@@ -273,16 +273,16 @@ rejects timestamp macros outright.
 
 **Message-Driven Migration:**
 1. Cross-core sender sets `migrate_to` hint on target actor, requesting migration to the sender's core
-2. Owning scheduler checks migration hints after coalesce-buffer processing (targeted, O(batch_size)) and when it takes the actor from its ready list (#3540): a work steal pushes the actor it asks for there, and a move that fails is pushed again and asked on the next pass
+2. Owning scheduler checks migration hints after coalesce-buffer processing (targeted, O(batch_size)) and when it takes the actor from its ready list (#3540): a move that fails is pushed again and asked on the next pass
 3. Actor relocated using ascending core-id lock ordering with non-blocking try-lock
 4. Migrated-actor messages forwarded with spin-retry to prevent drops
 
-**Work Stealing (idle cores):**
-1. Core becomes idle after extended empty cycles
-2. Scans all cores to find busiest (most pending work)
-3. Non-blocking try-lock attempt using ascending core-id ordering
-4. Steals one actor if victim has more than 4 actors
-5. Stolen actor reassigned to idle core
+**Work Stealing (idle cores, #3967):**
+1. A core whose ready list holds two or more actors publishes the count (`runnable`), and wakes one parked core when no core is spinning, as Go's scheduler wakes an idle P for new work
+2. A spinning core, every 16 idle passes, asks the core with the largest count to share, by a word on that core (`steal_ask`); one ask stands at a time
+3. The busy core reads the word between two entries of its ready pass and hands the asker up to half of the entries left (at most 128), from the end of the pass, each moved by `move_actor` as every move is made
+4. An actor moves only when no message it sent is still on its way through a core's queues (#3240), which its own mark tells: a send stamps the sender with its core's generation, and the core's next look at its outbound queues that finds them empty settles every stamp before it
+5. A send steps its target inline once per step of the sender, as Go's `runnext` holds one goroutine: the rest wait on the ready list, where an idle core can take them, so a parent's fan-out is not run child after child on its own core
 
 **NUMA-Aware Allocation:**
 1. Detects NUMA topology at scheduler initialization
@@ -427,6 +427,20 @@ See [runtime-optimizations.md](runtime-optimizations.md) for implementation deta
 - Automatic load balancing for uneven workloads
 - Cache-friendly for local work
 - Non-blocking: failed steals do not block progress
+
+**How it is shaped, and what it cannot do (#3967):** spawns land on the
+spawning core, which keeps a parent's messages to its children local, so a
+fan-out starts on one core and spreads only by stealing. An idle core asks
+and the busy core gives, between two steps, because only an actor's own core
+moves it (#3090). What one step does cannot be split: a single long handler
+keeps its core until it returns, and the actors it feeds spread once it has.
+The skynet benchmark (a tree of 1,111 actors that sums a million leaves) runs
+in about 57% of the time it took when an idle core looked only after 5,000
+empty passes, at a core that had taken 100 queued messages, and took one actor
+per look: 561 to 322 ns per message (Windows, 24 threads, medians of 21
+runs), of which the per-thread actor chunks of the same change give 425 to
+322. Ping-pong, which never has two actors ready and whose only new work is
+the inline-step check, measures 1 to 2 ns slower of its 45 ns per message.
 
 **Alternatives Considered:**
 - Round-robin: poor load balancing

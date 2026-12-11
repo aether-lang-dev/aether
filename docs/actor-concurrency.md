@@ -11,16 +11,17 @@ The actor runtime includes several performance optimizations applied automatical
 **Partitioned Multicore Scheduler:**
 - Locality-aware actor placement at spawn time (actors placed on the caller's core)
 - Each core processes only its local actors in the fast path
-- Work stealing activated when cores become idle
-- Non-blocking work stealing using try-lock with ascending core-id lock ordering
+- Work stealing while a core spins idle: it asks a core with two or more actors ready to share them
+- Non-blocking: the busy core hands actors over between two steps, by the same move every migration makes (try-lock in ascending core-id order)
 - NUMA-aware allocation when available (Linux and Windows; on macOS `aether_numa_alloc` is a plain `malloc`)
 - Message-driven actor migration co-locates communicating actors on the sender's core: an actor a message from another core reaches moves to that core before it runs it, so a chain of sends (a ring, a pipeline) gathers on one core in its first round, where its sends are local
 - An actor moves only by its own core, and only while no message for it is on its way through a core's queues (each such message is counted in the actor's `inflight`), so the messages one actor sends another arrive in order across a move (#3090, #3093)
 
-**Work Stealing:**
-- Triggered after extended idle scheduler cycles
-- Selects the core with the most pending work
-- Takes entire actors (not individual messages) to preserve cache locality: the idle core asks the busy one for an actor, and the busy core moves it, as every move is made
+**Work Stealing (#3967):**
+- Asked by a core in its idle spin, every 16 passes, not after a long idle stretch
+- Selects the core whose ready list holds the most actors, two or more (`runnable`)
+- Takes entire actors (not individual messages) to preserve cache locality: the idle core asks, and the busy core hands it up to half the actors left in its ready pass, at most 128, moving each as every move is made
+- A send steps its target inline once per step of the sender, so the rest of a fan-out waits on the ready list, where it can be taken, instead of running child after child on the parent's core
 - Uses ascending core-id lock ordering consistent with migration to prevent deadlock
 
 **Message Delivery:**

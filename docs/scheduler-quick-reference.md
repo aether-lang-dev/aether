@@ -170,7 +170,7 @@ Actors are assigned to cores at spawn time using locality-aware placement: the r
 
 During operation, cross-core senders set a `migrate_to` hint on the target actor. The owning scheduler checks migration hints after processing messages in the coalesce buffer and migrates the actor to the sender's core. This co-locates communicating actors regardless of their initial placement.
 
-Both migration and work stealing use ascending core-id lock ordering to prevent deadlock.
+Both migration and work stealing use ascending core-id lock ordering to prevent deadlock: an idle core asks a core with two or more actors ready to share them, and that core hands them over between two steps by the same move a migration makes (#3967).
 
 ## Best Practices
 
