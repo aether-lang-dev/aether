@@ -1,0 +1,54 @@
+// A message value goes wherever its literal goes (#4018): `!` through an
+// `int` holding a reference (an actor's `state parent_ref = 0`) and a `ptr`
+// holding one (a `parent: ptr` message field, as skynet's), and try_send to
+// an actor reference. Each is sent as a literal and as a value.
+extern exit(code: int)
+
+message Hello { parent: ptr }
+message Count { n: int }
+message Total {}
+message Sum { v: int }
+
+actor Tally {
+    state total = 0
+    receive {
+        Count(n) -> {
+            total = total + n
+        }
+        Total() -> {
+            reply Sum { v: total }
+        }
+    }
+}
+
+actor Child {
+    state parent_ref = 0
+    receive {
+        Hello(parent) -> {
+            parent_ref = parent
+            parent_ref ! Count { n: 1 }
+            c = Count { n: 2 }
+            parent_ref ! c
+            parent ! Count { n: 4 }
+            d = Count { n: 8 }
+            parent ! d
+        }
+    }
+}
+
+main() {
+    t = spawn(Tally())
+    ch = spawn(Child())
+    ch ! Hello { parent: t }
+    wait_for_idle()
+    e1 = try_send(t, Count { n: 16 })
+    m = Count { n: 32 }
+    e2 = try_send(t, m)
+    if e1 != "" || e2 != "" {
+        println("FAIL: try_send refused: '${e1}' '${e2}'")
+        exit(1)
+    }
+    wait_for_idle()
+    int got = t ? Total {}
+    println("sum ${got}")
+}

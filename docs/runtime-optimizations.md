@@ -145,7 +145,7 @@ When a cross-core send occurs, the sender sets a `migrate_to` hint on the target
 
 1. **After coalesce-buffer processing** (targeted, O(batch_size)): Immediately after delivering and processing messages from the coalesce buffer, the scheduler checks `migrate_to` on each actor it just processed. This provides fast migration response without scanning the full actor list.
 
-2. **From the ready list** (O(actors with work), #3540): a hint the targeted path could not act on (the move failed: a lock was taken, a message of the actor was in flight) pushes the actor on its core's ready list, and a work steal pushes the actor it asks for, so the core asks the move again on its next pass. The scheduler used to scan all local actors for pending hints whenever no message arrived through its queues, which loaded every actor of the core, idle ones included, on every idle pass.
+2. **From the ready list** (O(actors with work), #3540): a hint the targeted path could not act on (the move failed: a lock was taken, a message of the actor was in flight) pushes the actor on its core's ready list, so the core asks the move again on its next pass. A work steal is served from the same list: the busy core hands an asking idle core actors from the end of its ready pass (#3967). The scheduler used to scan all local actors for pending hints whenever no message arrived through its queues, which loaded every actor of the core, idle ones included, on every idle pass.
 
 Migration uses ascending core-id lock ordering to prevent deadlock between concurrent migration and work-stealing operations. Both locks are acquired via non-blocking try-lock, if either lock is contended, migration is deferred to the next iteration. The actor is always processed before migration is attempted, ensuring progress even under constant migration pressure.
 
@@ -398,6 +398,17 @@ routed NUMA-allocated memory to plain `free()`.
 
 Not worth it at this ratio. Revisit if a profile ever shows allocation as a
 double-digit share.
+
+**Where allocation did pay (#3967):** not reuse but the allocation itself, on
+Windows. A machine with one NUMA node takes each actor from `_aligned_malloc`,
+one call per spawn into the process heap from every core's thread. Actors
+spawned for the spawning thread's own core, and the main thread's spawns, now
+come from that thread's 256 KB chunks, bump-allocated in order and freed with the scheduler's tables (off
+under ASan, which then sees each block). Skynet on Windows went from 425 to
+322 ns per message with the chunks, the rest of the change equal (24 threads,
+medians of 21 runs). An actor released early leaves its block in the chunk,
+kept for the next spawn of its size (#2517) as before. Not measured on macOS
+or Linux, where the profile above put the allocator at 3%.
 
 **Side finding worth its own look:** `tlv_get_addr` is 6.7% of non-idle time,
 stable across all three samples, and about twice the allocator. Thread-local

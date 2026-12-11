@@ -1510,13 +1510,15 @@ void aether_sandbox_stage_abort(AetherSandboxStaged* s) {
     CloseHandle(root);
 }
 
-/* Each call's names start from a place of their own: the process-wide count
- * of calls, as the POSIX aether_sandbox_temp_in mixes in g_stage_counter.
- * Seeded by the tick count alone, every call in the same 15 ms tick began
- * at the same name, so make_temp_dir's directory and the make_temp_file
- * after it, both prefixed "t", asked for one name, which a delete still
- * pending made unusable (#3817). */
-static volatile LONG g_win_temp_calls = 0;
+/* The names come from one process-wide sequence, as GetTempFileName's do:
+ * started once at a place made from the process id and the tick count, and
+ * stepped by every attempt of every call, so no name repeats within a
+ * process before all 65,536 have been asked for, whether or not the names
+ * before were deleted. Seeded by the tick count alone, every call in the
+ * same 15 ms tick began at the same name, which a delete still pending made
+ * unusable (#3817); drawn at random per call, a burst of 32 repeated a
+ * deleted name in about one run in 130. Bit 30 marks the sequence started. */
+static volatile LONG g_win_temp_next = 0;
 
 /* fs.make_temp_file and fs.make_temp_dir: a fresh name in `dir`, made by
  * NtCreateFile relative to `dir` opened and verified, named as
@@ -1537,12 +1539,14 @@ int aether_sandbox_temp_in(const char* dir, const char* prefix, int is_dir, char
     if (root == INVALID_HANDLE_VALUE) return -1;
     char pre[4] = { 0, 0, 0, 0 };
     for (int i = 0; i < 3 && prefix[i]; i++) pre[i] = prefix[i];
-    unsigned seed = (unsigned)GetTickCount() ^ ((unsigned)GetCurrentProcessId() << 16) ^
-                    ((unsigned)InterlockedIncrement(&g_win_temp_calls) * 0x9E3779B9u);
+    if (g_win_temp_next == 0) {
+        unsigned mix = ((unsigned)GetCurrentProcessId() * 0x9E3779B9u) ^ (unsigned)GetTickCount();
+        InterlockedCompareExchange(&g_win_temp_next, (LONG)(((mix >> 8) & 0xFFFFu) | 0x40000000u), 0);
+    }
     for (int attempt = 0; attempt < 256; attempt++) {
         char name[32];
-        seed = seed * 1103515245u + 12345u;
-        snprintf(name, sizeof name, "%s%04X.tmp", pre, (seed >> 8) & 0xFFFF);
+        unsigned n = (unsigned)InterlockedIncrement(&g_win_temp_next);
+        snprintf(name, sizeof name, "%s%04X.tmp", pre, n & 0xFFFFu);
         wchar_t wname[64];
         if (!MultiByteToWideChar(CP_UTF8, 0, name, -1, wname, 64)) break;
         HANDLE h = INVALID_HANDLE_VALUE;

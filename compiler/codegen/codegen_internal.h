@@ -846,6 +846,7 @@ unsigned long long aether_bitstruct_mask(int lo, int hi);
 void generate_extern_declaration(CodeGenerator* gen, ASTNode* ext);
 void generate_function_definition(CodeGenerator* gen, ASTNode* func);
 void generate_struct_definition(CodeGenerator* gen, ASTNode* struct_def);
+void generate_message_value_struct_ops(CodeGenerator* gen, ASTNode* sd);   /* #4018 */
 void generate_combined_function(CodeGenerator* gen, ASTNode** clauses, int clause_count);
 
 /* Main/program (codegen.c) */

@@ -438,6 +438,11 @@ static atomic_int g_overflow_total = 0;
 #ifndef AETHER_IDLE_YIELD_PASSES
 #define AETHER_IDLE_YIELD_PASSES 16
 #endif
+// The most actors a busy core hands an idle one per ask (#3967): half of
+// what its pass has left, up to this.
+#ifndef AETHER_STEAL_MAX
+#define AETHER_STEAL_MAX 128
+#endif
 // A core that handled messages tells a sleeping wait_for_idle() once it has
 // found nothing to do on this many passes in a row (#3966). Fewer than
 // AETHER_IDLE_SPIN_PASSES, so it does before any park.
@@ -749,6 +754,55 @@ static inline void sched_wake(Scheduler* target) {
     if (atomic_load_explicit(&target->parked, memory_order_relaxed) &&
         atomic_exchange_explicit(&target->parked, 0, memory_order_relaxed))
         word_wake(&target->parked, 0);
+}
+
+// Spawned work reaches idle cores (#3967). A core whose actors make more
+// work for it than one pass steps (a tree spawned by its actors, a fan-out
+// among them) kept all of it: its sends are local, so no other core was
+// woken, and an idle core looked for an actor to take only after 5000 idle
+// passes, past the spin that parks it, so never in a burst. skynet's 1,111
+// actors all ran on the root's core. As Go's scheduler wakes an idle P when
+// new work is made and none is spinning (wakep), a core whose pass holds two
+// actors or more wakes one parked core when no core is spinning; that core,
+// and any spinning one, asks the core with the most for some (ready_share).
+// At most one wake per spin: the woken core spins, so the next pass of the
+// busy one wakes no other. The busy core is not one of them: a core whose
+// spin just found work is still counted until its pass ends, and counting
+// it woke no core for the work it found (Go's spinning M leaves the count,
+// resetspinning, before its wakep).
+static atomic_int g_spinning = 0;   // cores in their idle spin
+
+static void wake_one_idle(Scheduler* me) {
+    // After the store of `runnable` that made the work visible, before the
+    // reads of who spins or parks: pairs with the fence of a core going to
+    // park, which publishes `parked` and then reads `runnable`
+    // (other_core_has_work). Either this sees it parked and wakes it, or it
+    // sees the work and does not sleep: a core whose spin ended between the
+    // two was counted by neither and slept through the work.
+    atomic_thread_fence(memory_order_seq_cst);
+    if (atomic_load_explicit(&g_spinning, memory_order_relaxed) - me->spin_counted > 0) return;
+    for (int k = 1; k < num_cores; k++) {
+        int c = me->core_id + k;
+        if (c >= num_cores) c -= num_cores;
+        Scheduler* other = &schedulers[c];
+        if (atomic_load_explicit(&other->parked, memory_order_relaxed)) {
+            sched_wake(other);
+            return;
+        }
+    }
+}
+
+// Another core publishes work for an idle one to take, and no idle core has
+// asked it for some yet (#3967): the last look of a core going to park,
+// which spins again to ask. Once asked, the busy core answers between two
+// of its steps, and wakes the core it hands actors to (ready_share); a core
+// in a long step would otherwise keep the idle ones spinning to its end.
+static int other_core_has_work(const Scheduler* me) {
+    for (int k = 0; k < num_cores; k++)
+        if (k != me->core_id && atomic_load_explicit(&schedulers[k].runnable, memory_order_relaxed) >= 2 &&
+            atomic_load_explicit(&schedulers[k].steal_ask, memory_order_relaxed) == 0)
+            return 1;
+    return 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -1214,12 +1268,25 @@ static void overflow_release(Scheduler* sched) {
     tls_overflow_any = 0;
 }
 
+// The actor stepping on this thread sent into a core's queues (its own
+// included) or this thread's overflow (#3967): it leaves this core only once
+// the core has seen all of those empty since (actor_outbound_idle, #3240).
+// A message sent outside a step (a forward, a delivery's) is no actor's.
+static inline void out_mark_sender(void) {
+    ActorBase* a = (ActorBase*)g_current_step_actor;
+    if (a && t_core >= 0) {
+        unsigned m = schedulers[t_core].out_idle_gen + 1;
+        a->out_gen = m ? m : 1;
+    }
+}
+
 // Queue a counted message for one of this core's own actors on this core's
 // own queue, behind whatever this core's own overflow buffer holds: an entry
 // there overflowed when the queue was full, so it is older, and a message
 // put in the queue past it was stepped first (#3093). send_through_core
 // keeps the same order for another core's queue.
 static void requeue_own(int core, ActorBase* actor, Message msg) {
+    out_mark_sender();
     if (tls_overflow[core].count > 0 ||
         !queue_enqueue(&schedulers[core].from_queues[core], actor, msg)) {
         overflow_append(core, actor, msg);
@@ -1889,6 +1956,141 @@ static void reclaim_reader_exit(int slot) {
 // tables.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Fresh actor blocks (#3967)
+//
+// A spawn that finds no kept block of its size (below) takes a fresh one
+// from its thread's chunk: AETHER_ACTOR_ALIGN-aligned blocks carved, in
+// order, from an allocation of AETHER_ACTOR_CHUNK bytes. An aligned
+// allocation per actor cost a spawn 0.30 of its 0.39 us on Windows
+// (_aligned_malloc), in skynet, whose spawning was 59% of its core's busy
+// time. A block never goes back on its own: a released actor's block is
+// kept for the next spawn of its size, as before, and the chunks are freed
+// with the kept blocks, when the tables go. A block larger than an eighth of
+// a chunk, and one for a core other than the spawning thread's (another
+// NUMA node, perhaps), is allocated on its own, as before.
+// ---------------------------------------------------------------------------
+
+#ifndef AETHER_ACTOR_CHUNK
+#define AETHER_ACTOR_CHUNK (256 * 1024)
+#endif
+// Under AddressSanitizer every block stays an allocation of its own: carved
+// side by side, a write past one actor would land in the next unseen.
+#if defined(__SANITIZE_ADDRESS__)
+#  define AETHER_ACTOR_CHUNKS 0
+#elif defined(__has_feature)
+#  if __has_feature(address_sanitizer)
+#    define AETHER_ACTOR_CHUNKS 0
+#  endif
+#endif
+#ifndef AETHER_ACTOR_CHUNKS
+#  define AETHER_ACTOR_CHUNKS 1
+#endif
+
+typedef struct {
+    char* base;
+} ActorChunk;
+
+static atomic_flag g_chunk_lock = ATOMIC_FLAG_INIT;
+static ActorChunk* g_chunks = NULL;
+static int g_chunk_count = 0;
+static int g_chunk_cap = 0;
+static AETHER_TLS char* t_chunk_at = NULL;    // the next block of this thread's chunk
+static AETHER_TLS char* t_chunk_end = NULL;
+static AETHER_TLS int t_chunk_node = -2;      // the NUMA node it is on
+// The chunks' lifetime, counted: chunks_free_all ends one. A thread that is
+// no core's (the main thread, a worker, an actor's own thread) spawns from
+// a chunk too and outlives the scheduler, so its carving point is good only
+// in the lifetime it was taken in (t_chunk_gen); in a later one it named a
+// freed chunk.
+static atomic_uint g_chunk_gen = 1;
+static AETHER_TLS unsigned t_chunk_gen = 0;
+
+// A block of `size` (a multiple of AETHER_ACTOR_ALIGN) on `node`, from this
+// thread's chunk; NULL when the block is not one a chunk holds, or no chunk
+// could be had.
+static ActorBase* actor_block_from_chunk(size_t size, int node) {
+    if (!AETHER_ACTOR_CHUNKS || size > AETHER_ACTOR_CHUNK / 8) return NULL;
+    unsigned gen = atomic_load_explicit(&g_chunk_gen, memory_order_acquire);
+    if (t_chunk_gen != gen) {   // taken in a lifetime whose chunks are freed
+        t_chunk_at = t_chunk_end = NULL;
+        t_chunk_node = -2;
+        t_chunk_gen = gen;
+    }
+    if (!t_chunk_at || t_chunk_node != node || (size_t)(t_chunk_end - t_chunk_at) < size) {
+        char* base = aether_numa_alloc_aligned(AETHER_ACTOR_CHUNK, AETHER_ACTOR_ALIGN, node);
+        if (!base) return NULL;
+        while (atomic_flag_test_and_set_explicit(&g_chunk_lock, memory_order_acquire)) AETHER_PAUSE();
+        if (g_chunk_count == g_chunk_cap) {
+            int cap = g_chunk_cap ? g_chunk_cap * 2 : 64;
+            ActorChunk* grown = realloc(g_chunks, (size_t)cap * sizeof(ActorChunk));
+            if (!grown) {
+                atomic_flag_clear_explicit(&g_chunk_lock, memory_order_release);
+                aether_numa_free_aligned(base, AETHER_ACTOR_CHUNK);
+                return NULL;
+            }
+            g_chunks = grown;
+            g_chunk_cap = cap;
+        }
+        g_chunks[g_chunk_count++].base = base;
+        atomic_flag_clear_explicit(&g_chunk_lock, memory_order_release);
+        // The rest of the chunk before stays unused: at most an eighth.
+        t_chunk_at = base;
+        t_chunk_end = base + AETHER_ACTOR_CHUNK;
+        t_chunk_node = node;
+    }
+    ActorBase* block = (ActorBase*)(void*)t_chunk_at;
+    t_chunk_at += size;
+    return block;
+}
+
+static int chunk_cmp(const void* a, const void* b) {
+    const char* x = ((const ActorChunk*)a)->base;
+    const char* y = ((const ActorChunk*)b)->base;
+    return x < y ? -1 : x > y;
+}
+
+// Whether `p` is a block of a chunk: by a walk of the chunks, or, with
+// `sorted` (the chunks sorted by chunks_sort), by halving.
+static int in_chunk(const void* p, int sorted) {
+    const char* c = (const char*)p;
+    if (!sorted) {
+        for (int i = 0; i < g_chunk_count; i++)
+            if (c >= g_chunks[i].base && c < g_chunks[i].base + AETHER_ACTOR_CHUNK) return 1;
+        return 0;
+    }
+    int lo = 0, hi = g_chunk_count - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (c < g_chunks[mid].base) hi = mid - 1;
+        else if (c >= g_chunks[mid].base + AETHER_ACTOR_CHUNK) lo = mid + 1;
+        else return 1;
+    }
+    return 0;
+}
+
+// Gives an actor's block back, unless a chunk holds it (the chunk goes with
+// the tables). `sorted` as in_chunk.
+static void actor_block_free(ActorBase* actor, int sorted) {
+    if (in_chunk(actor, sorted)) return;
+    aether_numa_free_aligned(actor, actor->alloc_size);
+}
+
+// The chunks, once nothing is carved from them any more.
+static void chunks_free_all(void) {
+    while (atomic_flag_test_and_set_explicit(&g_chunk_lock, memory_order_acquire)) AETHER_PAUSE();
+    for (int i = 0; i < g_chunk_count; i++) aether_numa_free_aligned(g_chunks[i].base, AETHER_ACTOR_CHUNK);
+    free(g_chunks);
+    g_chunks = NULL;
+    g_chunk_count = g_chunk_cap = 0;
+    // Every thread's carving point named a freed chunk: each drops its own
+    // at its next spawn (actor_block_from_chunk), this one now.
+    atomic_fetch_add_explicit(&g_chunk_gen, 1, memory_order_release);
+    atomic_flag_clear_explicit(&g_chunk_lock, memory_order_release);
+    t_chunk_at = t_chunk_end = NULL;
+    t_chunk_node = -2;
+}
+
 typedef struct {
     size_t size;
     ActorBase** blocks;
@@ -1950,8 +2152,12 @@ static void tombstone_keep(ActorBase* actor) {
     }
     tombstone_unlock();
     // Out of memory to keep it: a late send would then read freed memory,
-    // which is the contract violation's own risk; the block goes back.
-    aether_numa_free_aligned(actor, actor->alloc_size);
+    // which is the contract violation's own risk; the block goes back
+    // (a chunk's goes with the chunk).
+    while (atomic_flag_test_and_set_explicit(&g_chunk_lock, memory_order_acquire)) AETHER_PAUSE();
+    int chunked = in_chunk(actor, 0);
+    atomic_flag_clear_explicit(&g_chunk_lock, memory_order_release);
+    if (!chunked) aether_numa_free_aligned(actor, actor->alloc_size);
 }
 
 // The most recently kept block of this size that no message is on its way
@@ -1981,10 +2187,13 @@ static ActorBase* tombstone_take(size_t size) {
 // going, and with them any pointer a late send could still use.
 static void tombstone_free_all(void) {
     tombstone_lock();
+    // Sorted once, so each block's look is a halving (a million actors are
+    // about four thousand chunks).
+    if (g_chunk_count > 1) qsort(g_chunks, (size_t)g_chunk_count, sizeof(ActorChunk), chunk_cmp);
     for (int i = 0; i < g_tombstone_buckets; i++) {
         TombstoneBucket* b = &g_tombstones[i];
         for (int k = 0; k < b->count; k++) {
-            aether_numa_free_aligned(b->blocks[k], b->blocks[k]->alloc_size);
+            actor_block_free(b->blocks[k], 1);
         }
         free(b->blocks);
     }
@@ -2828,6 +3037,22 @@ static int core_outbound_idle(int core) {
     return 1;
 }
 
+// Whether nothing `actor` sent from this core can still be on its way
+// (#3240): it sent nothing into a queue or the overflow since this core last
+// saw them all empty (out_gen), or they are all empty now. The rule is the
+// actor's own: an actor that sent nothing (a child spawned here and not yet
+// stepped) moves while the core's other messages are on their way (#3967);
+// read for the whole core, one message to a core busy in a long step kept
+// every actor of this one from moving for as long.
+static int actor_outbound_idle(Scheduler* sched, ActorBase* actor) {
+    unsigned m = actor->out_gen;
+    if (m == 0 || (int)(sched->out_idle_gen - m) >= 0) return 1;
+    if (!core_outbound_idle(sched->core_id)) return 0;
+    unsigned g = sched->out_idle_gen + 1;
+    sched->out_idle_gen = g ? g : 1;
+    return 1;
+}
+
 // Move `actor` from `sched`, its core, to core `dst`, on `sched`'s own thread
 // while it steps nothing (or relieves its core from an ask, #3197): every
 // move of an actor between cores is made here
@@ -2851,7 +3076,7 @@ static int move_actor(Scheduler* sched, ActorBase* actor, int dst, int slot_hint
     /* What the actor sent from here and is still on its way leaves no
      * order behind it: moved, its next messages leave from another core's
      * queues, which a receiver may drain first (#3240). */
-    if (!core_outbound_idle(sched->core_id)) return 0;
+    if (!actor_outbound_idle(sched, actor)) return 0;
     Scheduler* to = &schedulers[dst];
     OptimizedSpinlock* first  = sched->core_id < dst ? &sched->actor_lock : &to->actor_lock;
     OptimizedSpinlock* second = sched->core_id < dst ? &to->actor_lock : &sched->actor_lock;
@@ -2890,6 +3115,9 @@ static int move_actor(Scheduler* sched, ActorBase* actor, int dst, int slot_hint
             // takes the actor from its ready list (#3540).
             timer_remove(sched, actor);
             actor_table_remove_locked(sched, at);
+            // Nothing it sent from here is on its way (the check above):
+            // none from its new core yet (#3967).
+            actor->out_gen = 0;
             atomic_store_explicit(&actor->assigned_core, dst, memory_order_release);
             atomic_store_explicit(&actor->migrate_to, -1, memory_order_relaxed);
             // With a fresh entry on the new core, which looks at what moved
@@ -3051,6 +3279,81 @@ static inline int ready_service(Scheduler* sched, ActorBase* actor, int slot) {
     return did;
 }
 
+/* What this core's ready list holds for an idle core to take (#3967): the
+ * count when it is two or more, else 0, written only when it changes, so a
+ * core stepping one actor after another (a ring, a ping-pong) never writes
+ * it. Idle cores read it every few spin passes. */
+static inline void runnable_publish(Scheduler* sched, int n) {
+    int v = n >= 2 ? n : 0;
+    if (atomic_load_explicit(&sched->runnable, memory_order_relaxed) != v)
+        atomic_store_explicit(&sched->runnable, v, memory_order_relaxed);
+}
+
+/* An idle core's ask (#3967), between two entries of the pass: up to half of
+ * the entries left, at most AETHER_STEAL_MAX, taken from the end of the pass
+ * and moved to that core, which steps them while this one steps the rest.
+ * Go's idle P takes half of a busy P's run queue the same way. Only work is
+ * taken: an actor with messages in its mailbox. An entry whose actor has
+ * none (its registration's, a look that found its mailbox drained) stays,
+ * in its order: moving it took the actor from the core the program placed
+ * it on for nothing to step there, and an asker so moved waited on another
+ * core than the actors it was placed beside (test_ask_relief). The move is
+ * this core's, as every move between cores is (#3090): move_actor moves an
+ * actor with nothing of it in flight, stepping on no core, onto a core that
+ * waits on no ask, and gives it a fresh entry there. An entry whose actor
+ * left the slot it names is one the pass would drop unread; it goes. The
+ * first actor with work that cannot move ends the share. Returns whether
+ * any moved. */
+static int ready_share(Scheduler* sched) {
+    int thief = atomic_exchange_explicit(&sched->steal_ask, 0, memory_order_relaxed) - 1;
+    int left = sched->ready_work_count - sched->ready_at;
+    if (thief < 0 || thief >= num_cores || thief == sched->core_id || left < 2) return 0;
+    int give = left / 2;
+    if (give > AETHER_STEAL_MAX) give = AETHER_STEAL_MAX;
+    AetherReady* work = sched->ready_work;
+    int end = sched->ready_work_count;   // the entries kept from the tail go below it
+    int keep_at = end;
+    int i = end - 1;
+    int moved = 0, kept_work = 0;
+    // Never the pass's next entry, ready_at: this core steps it now.
+    for (; i > sched->ready_at && moved < give; i--) {
+        AetherReady e = work[i];
+        // Named while it is looked at, as a service names it: a deregister
+        // on another thread waits for the look (#3718).
+        LOOK_NAME(&sched->serving, (uintptr_t)e.actor);
+        int r = 2;   // gone from its slot: dropped
+        if (entry_holds(sched, e.actor, e.slot)) {
+            if (atomic_load_explicit(&e.actor->mailbox.count, memory_order_relaxed) > 0) {
+                r = move_actor(sched, e.actor, thief, e.slot, 0);
+                if (r != 1 && r != 2) kept_work = 1;
+            } else {
+                r = 0;   // nothing to step: it stays
+            }
+        }
+        atomic_store_explicit(&sched->serving, 0, memory_order_release);
+        if (r == 1) moved++;
+        if (r != 1 && r != 2) work[--keep_at] = e;   // kept, in order
+        if (kept_work) { i--; break; }
+    }
+    // The entries not looked at, ready_at..i, then the ones kept.
+    int kept = end - keep_at;
+    if (kept > 0 && keep_at != i + 1) memmove(&work[i + 1], &work[keep_at], (size_t)kept * sizeof(AetherReady));
+    sched->ready_work_count = i + 1 + kept;
+    if (moved > 0) {
+        atomic_fetch_add_explicit(&schedulers[thief].steal_attempts, moved, memory_order_relaxed);
+        sched_wake(&schedulers[thief]);
+    }
+    // Looked at to the pass's next entry and no work left for another core:
+    // none is published until the next pass, so idle cores stop asking.
+    int rest = sched->ready_work_count - sched->ready_at;
+    int unseen = i - sched->ready_at;   // after the next entry, not looked at
+    runnable_publish(sched, unseen > 0 || kept_work ? rest : 0);
+    // More than one core's work left: another idle core is woken to ask,
+    // as Go's spinning M wakes another when it finds work.
+    if (rest >= 2 && (unseen > 0 || kept_work)) wake_one_idle(sched);
+    return moved > 0;
+}
+
 /* The ready list's pass: every entry pushed before it, each serviced once.
  * What the services push goes in the next pass. */
 static int ready_pass(Scheduler* sched) {
@@ -3066,13 +3369,23 @@ static int ready_pass(Scheduler* sched) {
     sched->ready_count = 0;
     sched->ready_work = work;
     sched->ready_work_cap = work_cap;
+    // Two actors or more to step: an idle core can take some (#3967). One
+    // is woken when none is spinning, as Go's scheduler wakes an idle P
+    // for new work (wakep); a spinning one asks by itself.
+    runnable_publish(sched, sched->ready_work_count);
+    if (sched->ready_work_count >= 2) wake_one_idle(sched);
     int did = 0;
     for (sched->ready_at = 0; sched->ready_at < sched->ready_work_count;) {
+        if (unlikely(atomic_load_explicit(&sched->steal_ask, memory_order_relaxed) != 0) &&
+            ready_share(sched))
+            did = 1;
         AetherReady e = sched->ready_work[sched->ready_at++];
         if (ready_service(sched, e.actor, e.slot)) did = 1;
     }
     sched->ready_work_count = 0;
     sched->ready_at = 0;
+    // What the next pass holds, pushed during this one.
+    runnable_publish(sched, sched->ready_count);
     return did;
 }
 
@@ -3654,91 +3967,6 @@ void* AETHER_HOT scheduler_thread(void* arg) {
                 quiet_poke();
             }
 
-            // WORK STEALING: After significant idle time, try to steal work.
-            // Safe with atomic mailbox.count: mailbox_send uses release on count++
-            // and mailbox_receive uses acquire on count read, establishing the
-            // happens-before chain needed after a work-steal handoff on ARM64.
-            if (idle_count > 5000 && idle_count % 1000 == 0) {
-                // Find busiest core
-                int busiest_core = -1;
-                int max_work = 0;
-                for (int i = 0; i < num_cores; i++) {
-                    if (i == sched->core_id) continue;
-                    int work = atomic_load_explicit(&schedulers[i].work_count, memory_order_relaxed);
-                    if (work > max_work) {
-                        max_work = work;
-                        busiest_core = i;
-                    }
-                }
-
-                // If found a busy core, try to steal an actor.
-                // Lock in ascending core-id order to prevent deadlock
-                // (same convention as migration).
-                if (busiest_core >= 0 && max_work > 100) {
-                    Scheduler* victim = &schedulers[busiest_core];
-                    OptimizedSpinlock* first_lock  = (sched->core_id < busiest_core) ? &sched->actor_lock : &victim->actor_lock;
-                    OptimizedSpinlock* second_lock = (sched->core_id < busiest_core) ? &victim->actor_lock : &sched->actor_lock;
-                    ActorBase* asked = NULL;   // the actor asked for, if any
-
-                    if (!atomic_flag_test_and_set_explicit(&first_lock->lock, memory_order_acquire)) {
-                        if (!atomic_flag_test_and_set_explicit(&second_lock->lock, memory_order_acquire)) {
-                            AetherActorTable* victim_table =
-                                atomic_load_explicit(&victim->actor_table, memory_order_relaxed);
-                            int victim_count =
-                                atomic_load_explicit(&victim->actor_count, memory_order_relaxed);
-                            if (victim_count > 4 && actor_table_has_room_locked(sched)) {
-                                // Search backward for a stealable actor.  Only steal actors
-                                // that have been activated (active flag set, or messages in
-                                // mailbox).  A freshly spawned actor whose first messages
-                                // are still in from_queues must NOT be stolen: changing its
-                                // assigned_core mid-flight would route subsequent messages
-                                // (e.g. Spawn) to the new core while earlier messages
-                                // (e.g. Setup) are still queued on the old core, breaking
-                                // the FIFO ordering that actors depend on for initialization.
-                                // The victim moves it (#3090): this core asks
-                                // for one, by migrate_to, and the victim's loop
-                                // moves it with no message of it in flight, as
-                                // every move between cores is made. Moved from
-                                // here, it left the victim's queued messages
-                                // for it behind, and the victim could be in a
-                                // local send to it as it went.
-                                for (int s = victim_count - 1; s >= 4; s--) {
-                                    ActorBase* candidate = atomic_load_explicit(&victim_table->slots[s],
-                                                                                memory_order_relaxed);
-                                    if (!atomic_load_explicit(&candidate->active, memory_order_relaxed) &&
-                                        atomic_load_explicit(&candidate->mailbox.count,
-                                                             memory_order_relaxed) == 0) {
-                                        continue;  // freshly spawned or fully idle, skip
-                                    }
-                                    // No core steps an actor that has its own
-                                    // thread, so stealing one gains nothing,
-                                    // and the move would change the core its
-                                    // thread parks on and stops with (#2598).
-                                    if (candidate->auto_process) continue;
-                                    int none = -1;
-                                    if (atomic_compare_exchange_strong_explicit(
-                                            &candidate->migrate_to, &none, sched->core_id,
-                                            memory_order_relaxed, memory_order_relaxed)) {
-                                        atomic_fetch_add(&sched->steal_attempts, 1);
-                                        asked = candidate;
-                                    }
-                                    break;
-                                }
-                            }
-                            // The victim looks at the ask on its next pass,
-                            // through its ready list (#3540): nothing else would
-                            // bring it to an actor that has no message coming.
-                            // Pushed under the victim's lock, while the actor is
-                            // in its table: a deregister takes that lock, so the
-                            // actor is not freed under the push.
-                            if (asked) ready_push(asked);
-                            atomic_flag_clear_explicit(&second_lock->lock, memory_order_release);
-                        }
-                        atomic_flag_clear_explicit(&first_lock->lock, memory_order_release);
-                    }
-                }
-            }
-
             // Keep spinning aggressively for high-throughput workloads
             // The spin before a park is a time, not a count of passes
             // (#3540): it was 10,000 passes, calibrated against a pass that
@@ -3762,6 +3990,48 @@ void* AETHER_HOT scheduler_thread(void* arg) {
                        aether_now_ns() - idle_since >= AETHER_IDLE_SPIN_NS) {
                 spinning = 0;
             }
+            // In g_spinning while it spins, so a busy core wakes no other
+            // (#3967); out of it once the spin ends, before any park.
+            if (spinning && !sched->spin_counted) {
+                atomic_fetch_add_explicit(&g_spinning, 1, memory_order_relaxed);
+                sched->spin_counted = 1;
+            } else if (!spinning && sched->spin_counted) {
+                atomic_fetch_sub_explicit(&g_spinning, 1, memory_order_relaxed);
+                sched->spin_counted = 0;
+            }
+            // WORK STEALING (#3967): while it spins, every
+            // AETHER_IDLE_YIELD_PASSES passes from its first, a core with
+            // nothing to do asks the core whose ready list holds the most
+            // actors, two or more, to share them, by its steal_ask; that core
+            // hands it actors from the end of its pass (ready_share). It
+            // looked only after 5000 idle passes, past the spin that parks
+            // it, and only at a core that had taken 100 messages from its
+            // queues, so the work a core's own actors made (a spawned tree)
+            // was never taken; and what it asked for, one actor at a time,
+            // moved only once that core had stepped it.
+            if (spinning && (idle_count & (AETHER_IDLE_YIELD_PASSES - 1)) == 1) {
+                int busiest_core = -1;
+                int max_work = 1;
+                for (int i = 0; i < num_cores; i++) {
+                    if (i == sched->core_id) continue;
+                    int work = atomic_load_explicit(&schedulers[i].runnable, memory_order_relaxed);
+                    if (work > max_work) {
+                        max_work = work;
+                        busiest_core = i;
+                    }
+                }
+                // One ask at a time on a core: another idle core's stands.
+                // Read first: the busy core reads the word before each
+                // entry, and a compare-exchange that fails still takes its
+                // line.
+                Scheduler* victim = busiest_core >= 0 ? &schedulers[busiest_core] : NULL;
+                if (victim && atomic_load_explicit(&victim->steal_ask, memory_order_relaxed) == 0) {
+                    int none = 0;
+                    atomic_compare_exchange_strong_explicit(&victim->steal_ask, &none, sched->core_id + 1,
+                                                            memory_order_relaxed, memory_order_relaxed);
+                }
+            }
+
             if (spinning) {
                 // Spin with the architecture's pause, and yield the processor
                 // every AETHER_IDLE_YIELD_PASSES passes, from the first
@@ -3831,13 +4101,26 @@ void* AETHER_HOT scheduler_thread(void* arg) {
                     // longer than until its next receive timeout is due.
                     int wait_ms = atomic_load_explicit(&g_core_park_ms, memory_order_relaxed);
                     int sleep_ms = timers_park_ms(sched, wait_ms > 0 ? wait_ms : park_ms);
-                    if (atomic_load_explicit(&sched->running, memory_order_acquire) &&
+                    // Work another core published after this one's spin
+                    // ended: no sleep, and the spin starts again to ask for
+                    // it (#3967, wake_one_idle's fence pairs with the one
+                    // above).
+                    int work_elsewhere = other_core_has_work(sched);
+                    if (work_elsewhere) idle_count = 0;
+                    if (!work_elsewhere && atomic_load_explicit(&sched->running, memory_order_acquire) &&
                         !has_pending_cross_core(sched) && sleep_ms > 0 && sched->ready_count == 0 &&
                         atomic_load_explicit(&sched->ready_in.count, memory_order_relaxed) == 0) {
                         // Until a waker takes `parked` back to 0, which ends
                         // the sleep before it starts if it came first.
                         word_wait(&sched->parked, 1, sleep_ms);
                     }
+                    // Woken by another thread (sched_wake clears the word):
+                    // the spin starts again, so a core woken to take work
+                    // (wake_one_idle) asks for some (#3967). Past its spin,
+                    // it parked again at once, and the wake took nothing.
+                    // Asleep to its timeout, it keeps parking.
+                    if (atomic_load_explicit(&sched->parked, memory_order_relaxed) == 0)
+                        idle_count = 0;
                     atomic_store_explicit(&sched->parked, 0, memory_order_release);
                     if (park_ms < PARK_MS_MAX) park_ms *= 2;
                 }
@@ -3847,6 +4130,10 @@ void* AETHER_HOT scheduler_thread(void* arg) {
             park_ms = PARK_MS_MIN;
             quiet_due = 1;
             atomic_store_explicit(&sched->idle_cycles, 0, memory_order_relaxed);
+            if (sched->spin_counted) {
+                atomic_fetch_sub_explicit(&g_spinning, 1, memory_order_relaxed);
+                sched->spin_counted = 0;
+            }
         }
         
         // Explicit check to ensure timely exit on all platforms
@@ -3854,6 +4141,12 @@ void* AETHER_HOT scheduler_thread(void* arg) {
             break;
         }
     }
+
+    if (sched->spin_counted) {
+        atomic_fetch_sub_explicit(&g_spinning, 1, memory_order_relaxed);
+        sched->spin_counted = 0;
+    }
+    atomic_store_explicit(&sched->runnable, 0, memory_order_relaxed);
 
     // Its loop takes no more finalize requests (a death posted from now on
     // is finalized by the thread that ended the actor), and what was posted
@@ -3974,6 +4267,9 @@ void scheduler_init(int cores) {
         atomic_store(&schedulers[i].running, 0);
         atomic_store(&schedulers[i].work_count, 0);
         atomic_store(&schedulers[i].steal_attempts, 0);
+        atomic_store(&schedulers[i].runnable, 0);
+        atomic_store(&schedulers[i].steal_ask, 0);
+        schedulers[i].spin_counted = 0;
         atomic_store(&schedulers[i].idle_cycles, 0);
         spinlock_init(&schedulers[i].actor_lock);
         // Looking at no actor (#3718).
@@ -4430,6 +4726,7 @@ static void scheduler_free_core_tables(void) {
     // g_sched_state is not running here (init has claimed it, or cleanup
     // cleared it); a foreign sender still on its way out finishes first.
     wait_for_foreign_senders();
+    int threads_running = 0;   // actors whose own thread was still running
     // Actors never released (a program or host that stops the scheduler
     // with actors alive, a panicked actor) are reachable only through the
     // tables freed here. Those the scheduler spawned end the way a release
@@ -4485,7 +4782,10 @@ static void scheduler_free_core_tables(void) {
                 // has already left.
                 int was = atomic_fetch_or_explicit(&actor->dead, AETHER_ACTOR_RELEASED,
                                                    memory_order_acq_rel);
-                if (!(was & AETHER_ACTOR_THREAD_GONE)) continue;
+                if (!(was & AETHER_ACTOR_THREAD_GONE)) {
+                    threads_running++;
+                    continue;
+                }
             }
             actor_free_now(actor);
         }
@@ -4503,6 +4803,10 @@ static void scheduler_free_core_tables(void) {
     // Then the kept blocks go back to the allocator (#2517).
     actor_reclaim_all();
     tombstone_free_all();
+    // The chunks the fresh blocks came from (#3967), unless an actor's own
+    // thread is still running in one: its block stays, as it did when it
+    // was an allocation of its own, and the chunks go at a later shutdown.
+    if (threads_running == 0) chunks_free_all();
     for (int i = 0; i < num_cores; i++) {
         // Clean up thread resources
         schedulers[i].thread = 0;
@@ -4912,6 +5216,19 @@ static int scheduler_io_poll(Scheduler* sched, int timeout_ms) {
 // Thread-local recursion guard for work inlining (prevent stack overflow)
 static AETHER_TLS int inline_depth = 0;
 #define MAX_INLINE_DEPTH 2
+// One actor stepped inline per step (#3967), as Go's scheduler runs one of
+// the goroutines a goroutine readies next (runnext) and queues the rest,
+// where an idle P takes them. A step's later local sends leave their
+// targets on the ready list, where an idle core can take some
+// (ready_share); stepped inline one after another, the children a step
+// spawned and sent to (a fan-out, a tree) all ran in that step, on its
+// core, and no other core ever saw them. A chain of sends (a ring, a
+// ping-pong) sends once per step and is stepped inline as before. The
+// step is its actor and that actor's mailbox head: each step takes one
+// message, which moves the head (the step barrier names the actor). One
+// per depth. A send outside any step is stepped inline as before.
+static AETHER_TLS void* inline_step_actor[MAX_INLINE_DEPTH];
+static AETHER_TLS int inline_step_head[MAX_INLINE_DEPTH];
 
 static void send_local_admitted(ActorBase* actor, Message msg);
 static void send_remote_admitted(ActorBase* actor, Message msg, int from_core);
@@ -5035,12 +5352,19 @@ static void send_local_admitted(ActorBase* actor, Message msg) {
     // here when the thread has just moved a message in and is about to step,
     // and stepping it here as well ran its handler on two threads at once
     // (#2598).
+    ActorBase* stepping = (ActorBase*)g_current_step_actor;
     if (likely(current_core_id >= 0) &&
         !actor->auto_process &&
         inline_depth < MAX_INLINE_DEPTH &&
         atomic_load_explicit(&actor->assigned_core, memory_order_relaxed) == current_core_id &&
         atomic_load_explicit(&actor->mailbox.count, memory_order_relaxed) == 1 &&
+        (!stepping || inline_step_actor[inline_depth] != stepping ||
+         inline_step_head[inline_depth] != stepping->mailbox.head) &&
         !atomic_flag_test_and_set_explicit(&actor->step_lock, memory_order_acquire)) {
+        if (stepping) {
+            inline_step_actor[inline_depth] = stepping;
+            inline_step_head[inline_depth] = stepping->mailbox.head;
+        }
         inline_depth++;
         count_processed((uint64_t)aether_step_safe(actor));
         int left = atomic_load_explicit(&actor->mailbox.count, memory_order_relaxed) > 0;
@@ -5195,6 +5519,7 @@ static void send_through_core(ActorBase* actor, Message msg, int from_core) {
         return;
     }
 
+    out_mark_sender();   // into a queue or the overflow, from a core (#3967)
     // Ordering invariant: if any messages are already pending for this target core,
     // we must defer this one too — otherwise it would arrive before the pending ones.
     if (from_core >= 0 && unlikely(tls_overflow[target_core].count > 0)) {
@@ -5265,6 +5590,7 @@ void scheduler_send_many(ActorBase* actor, const Message* msgs, int n) {
             i++;
             continue;
         }
+        out_mark_sender();   // into a queue or the overflow (#3967)
         void* actors[SEND_MANY_CHUNK];
         for (int j = 0; j < k; j++) actors[j] = actor;
         // Counted before the receiver can take them, as a single send counts
@@ -5611,9 +5937,13 @@ ActorBase* scheduler_spawn_actor(int preferred_core, void (*step)(void*), size_t
     if (!actor) {
         int numa_node = aether_numa_node_of_cpu(preferred_core >= 0 ? preferred_core : 0);
         // Generated actor structs are aligned(64), which plain malloc does not
-        // honour (#2485). The block goes back through the matching
-        // aether_numa_free_aligned once the tables are freed.
-        actor = aether_numa_alloc_aligned(actor_size, AETHER_ACTOR_ALIGN, numa_node);
+        // honour (#2485). From this thread's chunk when the actor is for
+        // this thread's core (or a main-thread spawn), which goes with the
+        // tables; else a block of its own, which goes back through the
+        // matching aether_numa_free_aligned then (#3967).
+        size_t block = (actor_size + AETHER_ACTOR_ALIGN - 1) & ~(size_t)(AETHER_ACTOR_ALIGN - 1);
+        if (preferred_core == current_core_id) actor = actor_block_from_chunk(block, numa_node);
+        if (!actor) actor = aether_numa_alloc_aligned(actor_size, AETHER_ACTOR_ALIGN, numa_node);
         if (!actor) return NULL;
         AETHER_STAT_INC(actors_malloced);
     }
@@ -5650,6 +5980,7 @@ ActorBase* scheduler_spawn_actor(int preferred_core, void (*step)(void*), size_t
     atomic_flag_clear_explicit(&actor->step_lock, memory_order_relaxed);
     actor->timeout_ns = 0;
     actor->last_activity_ns = 0;
+    actor->out_gen = 0;   // nothing sent yet (#3967)
     atomic_init(&actor->dead, 0);
 
     aether_on_actor_spawn();

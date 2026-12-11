@@ -1166,6 +1166,15 @@ void add_child(ASTNode* parent, ASTNode* child) {
     append_child(parent, child);
 }
 
+/* #4018: the struct a message is as a value. The type checker adds one per
+ * message (its fields the message's, in their declared order), so a message
+ * value is held, copied, dropped, passed and returned by the struct rules;
+ * the message's own C typedef is its layout, so the struct emits none. */
+int ast_is_message_value_struct(const ASTNode* n) {
+    return n && n->type == AST_STRUCT_DEFINITION && n->annotation &&
+           strcmp(n->annotation, "message_value") == 0;
+}
+
 ASTNode* clone_ast_node(ASTNode* node) {
     if (!node) return NULL;
 

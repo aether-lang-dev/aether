@@ -3598,7 +3598,12 @@ matches by the message alone, so a second arm for a message the actor already
 receives (in the same `receive` block or another) could never run, and the
 compiler refuses it, naming the first.
 
-A message literal is written where it is sent, asked or replied: `c ! Add { n: 2 }`, `try_send(c, Add { n: 2 })`, `c ? Get {}`, `reply Got { v: 1 }`. Bound to a local, passed to a function or stored, it is refused at the literal, *'Add' is a message, and a message literal is written where it is sent, asked or replied, not kept as a value*; keep the field values in locals or a struct and build the message in the send (#4018).
+A message is a value (#4018). `a = Add { n: 2, s: "hi" }` gives `a` the type `Add`, as a parameter `m: Add` or a return type `-> Add` names it. `a.n` reads a field and `a.n = 3` stores one; `a` is copied by assignment (`b = a` is a value of its own), passed, returned, held in a struct field or an array, and released when its scope ends, like a struct value. It is sent, asked and replied as the message it is: `c ! a`, `try_send(c, a)`, `r = c ? a`, `reply a`. A send reads the value's fields, exactly as `c ! Add { n: a.n, s: a.s }` does, so a string field is copied into the message and `a` keeps its own; a send leaves `a` as it was. The literal's fields are checked where it is written: `Add { m: 2 }` is *message 'Add' has no field 'm'; its fields are n, s*, and a wrong type is refused at that field. Two shapes are refused:
+
+- A message value computed inside an expression, `if (c ? make(1)) == 1`, since a send reads the value field by field and so takes it from a name or a field: bind it first, `m = make(1)`, then `c ? m`. A send or ask that is a whole statement (`c ! make(1)`, `r = c ? make(1)`, `return c ? make(1)`) binds it for you.
+- A message with an owned field kept as a value, *message 'Chunk' holds an owned value in field 'data', and an owned value is not copied, so 'Chunk' is not kept as a value*: an owned value is moved into the message, so the message is built where it is sent, `c ! Chunk { data: move b }`.
+
+Sending anything else is refused at the operand, *this value is a int, and a send or an ask takes a message*.
 
 ### Receive Timeouts
 

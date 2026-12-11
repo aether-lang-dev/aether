@@ -5940,10 +5940,104 @@ static void emit_value_type_deps(CodeGenerator* gen, ASTNode* program, Type* t, 
     }
 }
 
+static void emit_message_definition(CodeGenerator* gen, ASTNode* child);
+
+/* #4018: message `name`'s definition, at the top level of the program. */
+static ASTNode* message_definition_named(ASTNode* program, const char* name) {
+    for (int i = 0; program && name && i < program->child_count; i++) {
+        ASTNode* c = program->children[i];
+        if (c && c->type == AST_EXPORT_STATEMENT && c->child_count > 0) c = c->children[0];
+        if (c && c->type == AST_MESSAGE_DEFINITION && c->value && strcmp(c->value, name) == 0)
+            return c;
+    }
+    return NULL;
+}
+
+/* #4018: the messages the program holds as values. A message's value
+ * struct ops are emitted only for these, so a program that only sends
+ * literals compiles to the C it did before. A value is any place typed by
+ * the message: a local (a hidden binding too), a parameter, a return, a
+ * field or an element, which the typed tree records in a node_type. */
+static const char** g_msg_value_names;
+static char* g_msg_value_used;
+static int g_msg_value_count;
+
+static void mark_message_value_type(Type* t) {
+    if (!t) return;
+    if (t->kind == TYPE_STRUCT && t->struct_name) {
+        for (int i = 0; i < g_msg_value_count; i++)
+            if (strcmp(g_msg_value_names[i], t->struct_name) == 0) g_msg_value_used[i] = 1;
+    }
+    mark_message_value_type(t->element_type);
+    mark_message_value_type(t->return_type);
+    for (int i = 0; t->tuple_types && i < t->tuple_count; i++)
+        mark_message_value_type(t->tuple_types[i]);
+    for (int i = 0; t->param_types && i < t->param_count; i++)
+        mark_message_value_type(t->param_types[i]);
+}
+
+static void mark_message_values(ASTNode* n) {
+    if (!n) return;
+    /* A value struct's own fields name the message's field types, not a
+     * use of any message as a value. */
+    if (ast_is_message_value_struct(n)) return;
+    /* `sizeof(Add)` measures the message's typedef; it holds no value. */
+    if (n->type == AST_SIZEOF || n->type == AST_OFFSETOF) return;
+    mark_message_value_type(n->node_type);
+    for (int i = 0; i < n->child_count; i++) mark_message_values(n->children[i]);
+}
+
+static void collect_message_values(ASTNode* program) {
+    free(g_msg_value_names);
+    free(g_msg_value_used);
+    g_msg_value_names = NULL;
+    g_msg_value_used = NULL;
+    g_msg_value_count = 0;
+    int n = 0;
+    for (int i = 0; program && i < program->child_count; i++)
+        if (ast_is_message_value_struct(program->children[i])) n++;
+    if (n == 0) return;
+    g_msg_value_names = (const char**)calloc((size_t)n, sizeof(char*));
+    g_msg_value_used = (char*)calloc((size_t)n, 1);
+    if (!g_msg_value_names || !g_msg_value_used) {
+        fprintf(stderr, "aetherc: out of memory collecting message values\n");
+        exit(1);
+    }
+    for (int i = 0; i < program->child_count; i++)
+        if (ast_is_message_value_struct(program->children[i]))
+            g_msg_value_names[g_msg_value_count++] = program->children[i]->value;
+    mark_message_values(program);
+}
+
+static int message_value_used(const char* name) {
+    for (int i = 0; name && i < g_msg_value_count; i++)
+        if (strcmp(g_msg_value_names[i], name) == 0) return g_msg_value_used[i];
+    return 0;
+}
+
 static void emit_struct_in_order(CodeGenerator* gen, ASTNode* program, int i, char* state) {
     if (state[i]) return;
     state[i] = 1;
     ASTNode* sd = program->children[i];
+    /* #4018: a struct holds a message value by value, so the message is
+     * complete before it: emitted here, ahead of the rest, which skip it,
+     * after what its fields embed and the prototypes its release calls, as
+     * for a struct (emit_struct_ops). */
+    if (ast_is_message_value_struct(sd)) {
+        ASTNode* m = message_definition_named(program, sd->value);
+        if (!m || lookup_message(gen->message_registry, m->value)) return;
+        for (int f = 0; f < m->child_count; f++) {
+            ASTNode* fld = m->children[f];
+            if (fld && fld->type == AST_MESSAGE_FIELD)
+                emit_value_type_deps(gen, program, fld->node_type, state);
+        }
+        for (int f = 0; f < m->child_count; f++) {
+            ASTNode* fld = m->children[f];
+            if (fld && fld->type == AST_MESSAGE_FIELD) own_emit_prototypes(gen, fld->node_type);
+        }
+        emit_message_definition(gen, m);
+        return;
+    }
     for (int f = 0; f < sd->child_count; f++) {
         ASTNode* fld = sd->children[f];
         if (fld && fld->type == AST_STRUCT_FIELD)
@@ -9498,6 +9592,16 @@ static void emit_message_definition(CodeGenerator* gen, ASTNode* child) {
             print_line(gen, "");
         }
 
+        /* #4018: the message as a value: its struct's copy, drop, store
+         * and move, over this typedef, when the program holds it as one. */
+        for (int vi = 0; message_value_used(child->value) && vi < gen->program->child_count; vi++) {
+            ASTNode* vs = gen->program->children[vi];
+            if (ast_is_message_value_struct(vs) && vs->value && strcmp(vs->value, child->value) == 0) {
+                generate_message_value_struct_ops(gen, vs);
+                break;
+            }
+        }
+
         // Generate type-specific memory pool for this message type
         print_line(gen, "// Type-specific memory pool for %s", child->value);
         print_line(gen, "// DECLARE_TYPE_POOL(%s)", child->value);
@@ -11422,8 +11526,12 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     // the actor forward typedefs at line ~537. Without this, any
     // function whose param or return type is `*StructName` produces
     // `unknown type name 'StructName'` at the forward decl site.
+    collect_message_values(program);   /* #4018 */
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* sd = program->children[i];
+        /* #4018: a message's value struct is its message's typedef, named
+         * ahead only where the program holds the message as a value. */
+        if (ast_is_message_value_struct(sd) && !message_value_used(sd->value)) continue;
         if (sd && sd->type == AST_STRUCT_DEFINITION && sd->value) {
             /* `extern struct ... @c_import` — the C header owns the
              * struct AND its typedef.  Suppress even the forward
@@ -11616,7 +11724,10 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
         }
         for (int i = 0; i < n; i++) {
             ASTNode* sd = program->children[i];
-            if (sd && sd->type == AST_STRUCT_DEFINITION) emit_struct_in_order(gen, program, i, state);
+            /* #4018: a message's value struct goes out with its message,
+             * unless a struct before it holds it (emit_struct_in_order). */
+            if (sd && sd->type == AST_STRUCT_DEFINITION && !ast_is_message_value_struct(sd))
+                emit_struct_in_order(gen, program, i, state);
         }
         // #914: sum/variant tagged-union typedefs, after the variant structs
         // their unions embed by value and before the function forward
@@ -12057,7 +12168,9 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
      * handle it (#3341). */
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* child = program->children[i];
-        if (child && child->type == AST_MESSAGE_DEFINITION)
+        /* #4018: not one a struct holding it emitted already. */
+        if (child && child->type == AST_MESSAGE_DEFINITION && child->value &&
+            !lookup_message(gen->message_registry, child->value))
             emit_message_definition(gen, child);
     }
 

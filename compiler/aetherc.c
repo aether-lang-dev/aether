@@ -1297,7 +1297,9 @@ static void emit_inspect_report(FILE* out, ASTNode* program, const char* path) {
                 break;
             case AST_BUILDER_FUNCTION:   n_builder++; break;
             case AST_ACTOR_DEFINITION:   n_actor++;  break;
-            case AST_STRUCT_DEFINITION:  n_struct++; break;
+            case AST_STRUCT_DEFINITION:   /* not a message's value struct (#4018) */
+                if (!ast_is_message_value_struct(c)) n_struct++;
+                break;
             case AST_CONST_DECLARATION:  n_const++;  break;
             case AST_EXTERN_FUNCTION:    n_extern++; need_extern = 1; break;
             case AST_EXPORTS_LIST:       n_export += c->child_count; break;
@@ -1395,7 +1397,8 @@ static void emit_inspect_report(FILE* out, ASTNode* program, const char* path) {
         fprintf(out, "  structs (%d):", n_struct);
         for (int i = 0; i < program->child_count; i++) {
             ASTNode* c = program->children[i];
-            if (inspect_is_local(c, path) && c->type == AST_STRUCT_DEFINITION && c->value)
+            if (inspect_is_local(c, path) && c->type == AST_STRUCT_DEFINITION && c->value &&
+                !ast_is_message_value_struct(c))
                 fprintf(out, " %s", c->value);
         }
         fputc('\n', out);

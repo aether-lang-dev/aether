@@ -1230,6 +1230,14 @@ void collect_expression_constraints(ASTNode* node, InferenceContext* ctx) {
                     // Set the struct literal's type to the struct type
                     free_type(node->node_type);
                     node->node_type = clone_type(struct_sym->type);
+                } else if (struct_sym && struct_sym->type &&
+                           struct_sym->type->kind == TYPE_MESSAGE) {
+                    /* #4018: a message's literal kept as a value has the
+                     * message's value type, the struct of its name that a
+                     * parameter `m: Msg` is. */
+                    free_type(node->node_type);
+                    node->node_type = create_type(TYPE_STRUCT);
+                    node->node_type->struct_name = strdup(node->value);
                 }
                 
                 // Process each field initializer and propagate types to struct definition

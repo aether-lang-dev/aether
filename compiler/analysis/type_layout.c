@@ -129,8 +129,15 @@ static ASTNode* def_named(ASTNode* program, ASTNodeType kind, const char* name) 
     return NULL;
 }
 
+/* A message held as a value (#4018) is typed by its value struct, whose
+ * fields are the message's in declared order; its C type is the message's
+ * typedef, which puts `_message_id` and the send's box marks first and
+ * orders the fields by alignment (message_struct_fields, codegen). Those
+ * rules are codegen's, so this table does not lay it out, as it does not
+ * lay out a C header's type: NULL here, and its layout is unknown. */
 static ASTNode* struct_def_named(ASTNode* program, const char* name) {
-    return def_named(program, AST_STRUCT_DEFINITION, name);
+    ASTNode* sd = def_named(program, AST_STRUCT_DEFINITION, name);
+    return ast_is_message_value_struct(sd) ? NULL : sd;
 }
 
 static int members_layout(ASTNode* parent, int is_extern, int is_union, int packed,

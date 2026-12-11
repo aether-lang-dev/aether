@@ -829,6 +829,7 @@ static inline int ast_literal_length(const ASTNode* node) {
 void add_child(ASTNode* parent, ASTNode* child);
 void free_ast_node(ASTNode* node);
 ASTNode* clone_ast_node(ASTNode* node);
+int ast_is_message_value_struct(const ASTNode* n);   /* #4018 */
 void print_ast(ASTNode* node, int indent);
 const char* ast_node_type_to_string(ASTNodeType type);
 

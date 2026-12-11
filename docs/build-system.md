@@ -912,10 +912,42 @@ against the MINGW64 (msvcrt) archive the releases ship; and the WinLibs GCC
 that `ae` downloads when no gcc is on PATH, GCC 14.2.0 on UCRT. Its zip is
 checked against a pinned SHA-256 before it is unpacked.
 
-`ae cflags --libs` names the archive as it is and asks no compiler anything: a
-build that links `libaether.a` with a compiler of its own reads
-`libaether.crt` and compares it with what that compiler targets
-(install-layout.md), as `ae` does.
+**Archives for other C runtimes (#4013).** A toolchain can carry more than one
+archive: each further one is a whole lib directory of its own, in a directory
+under the first archive's, with its own `libaether.crt`, its contrib archives
+and the libraries its link names. When the compiler refuses the first, `ae`
+asks about the next, in name order, and links the first it accepts; only when
+it accepts none is the runtime compiled from source. Everything taken from the
+archive's directory follows the one chosen: `-L`, `contrib/`, the manifest
+object and the remembered decision. A toolchain with none asks exactly as
+before.
+
+The Windows release carries `lib/ucrt/` for the compiler `ae` installs:
+WinLibs refuses the MINGW64 archive's msvcrt, and ships no OpenSSL and no
+zlib, so before it a program built with it compiled the runtime from source
+without either (std.zlib answered "zlib unavailable", and TLS was only the
+pure-Aether client and server). `lib/ucrt/` holds the runtime, the contrib
+archives, OpenSSL 3.6.5 and zlib 1.3.2, all built by that compiler
+(`scripts/build-windows-ucrt-deps.sh`, `scripts/stage-windows-ucrt.sh`), which
+checks that the UCRT archive needs the same OpenSSL and zlib symbols as the
+first. Measured on Windows with no gcc on PATH, a first build of a program
+importing std.zlib and std.cryptography:
+
+| release | first build | `zlib.available()` | OpenSSL (`hash_supported("sha3-256")`) |
+|---|---|---|---|
+| without `lib/ucrt/` | 20 s, runtime from source | 0 | 0 |
+| with `lib/ucrt/` | 1 s, `lib/ucrt/libaether.a` linked | 1 | 1 |
+
+`lib/ucrt/` is 37 MB unpacked and 10.4 MB of the zip. The `Windows / release
+zip with ae's own compiler` CI leg stages the release, installs the compiler
+the way a newcomer gets it and checks all of this on every PR.
+
+`ae cflags --libs` names the archive as it is and asks no compiler anything,
+except in a toolchain that carries an archive for another C runtime: there it
+names the one `ae build` links with the compiler (`--cc`, else the one `ae`
+drives), and the first when none is accepted. A build that links
+`libaether.a` with a compiler of its own reads `libaether.crt` and compares it
+with what that compiler targets (install-layout.md), as `ae` does.
 
 The same-OS, cross-arch cell is then a one-liner. On an x86_64 Linux host with
 a cross-gcc installed:

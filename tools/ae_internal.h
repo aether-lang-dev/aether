@@ -132,6 +132,18 @@ extern char s_cache_dir[512];   /* resolved once by init_cache_dir (ae_cache.c) 
  * callers only need to know the compile never began. */
 #define AE_SPAWN_FAILED INT_MIN
 
+/* How ae runs one of its PowerShell scripts on Windows, through cmd.exe
+ * (system()), the script's path to follow, quoted. PowerShell 7 exports its
+ * own module path, and Windows PowerShell started under it (ae run from a
+ * pwsh terminal, or from a CI step) loads 7's modules: 7's Expand-Archive
+ * calls an overload of ExtractToDirectory that Windows PowerShell's .NET
+ * lacks, and the WinLibs install failed ("Cannot find an overload for
+ * ExtractToDirectory", #4013). Cleared for the child alone, Windows
+ * PowerShell makes its own; ae's environment, which the programs it runs
+ * inherit, keeps it. */
+#define AE_POWERSHELL_FILE \
+    "set \"PSModulePath=\" & powershell -NoProfile -ExecutionPolicy Bypass -File"
+
 int  run_cmd_show_warnings(const char* cmd);
 int  run_cmd_capture_stdout(const char* cmd, const char* path);
 int  run_cmd_capture_all(const char* cmd, const char* path);   /* stdout and stderr (#3806) */

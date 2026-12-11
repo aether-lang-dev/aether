@@ -351,6 +351,147 @@ jobs:
         retention-days: 30
 
   # ============================================================
+  # The release zip as a newcomer's machine uses it (#4013): no C compiler on
+  # PATH, so `ae` installs its own (WinLibs, UCRT, WINLIBS_TAG in tools/ae.c),
+  # which refuses the MSYS2 MINGW64 archive's C runtime and ships no OpenSSL
+  # or zlib. The release carries lib/ucrt/ for it: the runtime, the contrib
+  # archives, OpenSSL and zlib built by that compiler
+  # (scripts/build-windows-ucrt-deps.sh, scripts/stage-windows-ucrt.sh).
+  # This leg stages the release as release.yml does, then builds with the
+  # staged `ae` and that compiler: the UCRT archive must be the one linked,
+  # zlib and OpenSSL must be in the program, and the TLS example must build.
+  #
+  # The compiler and the two libraries are cached by their pins, so a run
+  # that changes neither builds only the toolchain and the UCRT runtime.
+  # ============================================================
+  release-zip-ucrt:
+    name: Windows / release zip with ae's own compiler
+    runs-on: windows-latest
+    timeout-minutes: 40
+    needs: windows-cross
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    # The packages release.yml's Windows leg builds with, and perl for
+    # OpenSSL's Configure.
+    - name: Set up MSYS2 / MinGW-w64
+      uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+      with:
+        msystem: MINGW64
+        update: true
+        install: >-
+          mingw-w64-x86_64-gcc
+          mingw-w64-x86_64-zlib
+          mingw-w64-x86_64-openssl
+          mingw-w64-x86_64-ca-certificates
+          pkg-config
+          make
+          perl
+          zip
+          unzip
+          bc
+
+    - name: Build the toolchain (MINGW64, as the release is)
+      env:
+        YAML: vendored
+      run: make -j4 compiler ae stdlib
+
+    - name: Read the compiler pin
+      id: pins
+      run: |
+        sha="$(sed -n 's/^#define WINLIBS_SHA256 "\([0-9a-f]*\)"$/\1/p' tools/ae.c)"
+        [ -n "$sha" ] || { echo "::error::no WINLIBS_SHA256 in tools/ae.c"; exit 1; }
+        echo "winlibs=$sha" >> "$GITHUB_OUTPUT"
+        echo "deps=${{ hashFiles('scripts/build-windows-ucrt-deps.sh') }}" >> "$GITHUB_OUTPUT"
+
+    - name: Restore ae's compiler
+      id: winlibs_cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.aether/tools/mingw64
+        key: winlibs-${{ steps.pins.outputs.winlibs }}
+
+    # Installed the way a newcomer gets it: `ae build` with no gcc on PATH.
+    - name: Install ae's compiler
+      if: steps.winlibs_cache.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: |
+        $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -and -not (Test-Path (Join-Path $_ 'gcc.exe')) }) -join ';'
+        Set-Content -Path "$env:RUNNER_TEMP\hello.ae" -Value 'main() { println("hello") }'
+        & .\build\ae.exe build "$env:RUNNER_TEMP\hello.ae" -o "$env:RUNNER_TEMP\hello.exe"
+        if (-not (Test-Path "$HOME\.aether\tools\mingw64\bin\gcc.exe")) { Write-Error "ae installed no compiler"; exit 1 }
+
+    - name: Save ae's compiler (merge to main, on miss only)
+      if: >-
+        github.event_name == 'push' && github.ref == 'refs/heads/main'
+        && steps.winlibs_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.aether/tools/mingw64
+        key: winlibs-${{ steps.pins.outputs.winlibs }}
+
+    - name: Restore OpenSSL and zlib for UCRT
+      id: deps_cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/ucrt-deps
+        key: ucrt-deps-${{ steps.pins.outputs.deps }}-${{ steps.pins.outputs.winlibs }}
+
+    - name: Build OpenSSL and zlib with ae's compiler
+      run: |
+        sh scripts/build-windows-ucrt-deps.sh "$(cygpath -u "$USERPROFILE")/.aether/tools/mingw64/bin" \
+            "$(cygpath -u "$RUNNER_TEMP")/ucrt-deps"
+
+    - name: Save OpenSSL and zlib for UCRT (merge to main, on miss only)
+      if: >-
+        github.event_name == 'push' && github.ref == 'refs/heads/main'
+        && steps.deps_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/ucrt-deps
+        key: ucrt-deps-${{ steps.pins.outputs.deps }}-${{ steps.pins.outputs.winlibs }}
+
+    - name: Stage the release, with its UCRT lib
+      env:
+        YAML: vendored
+      run: |
+        sh scripts/stage-release.sh build release --contrib-archives
+        sh scripts/stage-windows-ucrt.sh "$(cygpath -u "$USERPROFILE")/.aether/tools/mingw64/bin" \
+            "$(cygpath -u "$RUNNER_TEMP")/ucrt-deps" release
+
+    - name: Build with ae's compiler from the staged release
+      shell: pwsh
+      run: |
+        $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -and -not (Test-Path (Join-Path $_ 'gcc.exe')) }) -join ';'
+        $env:AETHER_HOME = (Resolve-Path release).Path
+        $ae = "$env:AETHER_HOME\bin\ae.exe"
+        $dir = "$env:RUNNER_TEMP\ucrt-check"
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        Set-Content -Path "$dir\features.ae" -Value @'
+        import std.cryptography
+        import std.zlib
+
+        main() {
+            println("zlib ${zlib.available()}")
+            println("openssl ${cryptography.hash_supported("sha3-256")}")
+        }
+        '@
+        $log = & $ae -v build "$dir\features.ae" -o "$dir\features.exe" 2>&1 | Out-String
+        Write-Output $log
+        if ($LASTEXITCODE -ne 0) { Write-Error "the build failed"; exit 1 }
+        if ($log -notmatch "another C runtime's archive: .*[\\/]ucrt[\\/]libaether\.a") { Write-Error "the UCRT archive was not tried"; exit 1 }
+        if ($log -notmatch "targets the same: the archive is linked") { Write-Error "the UCRT archive was not linked"; exit 1 }
+        $out = & "$dir\features.exe" | Out-String
+        Write-Output $out
+        if ($out -notmatch "zlib 1" -or $out -notmatch "openssl 1") { Write-Error "zlib or OpenSSL is missing from the program"; exit 1 }
+        & $ae build examples\03-std\06-http2-tls.ae -o "$dir\tls.exe"
+        if ($LASTEXITCODE -ne 0) { Write-Error "the TLS example did not build"; exit 1 }
+
+  # ============================================================
   # Ownership grid (tests/ownership_grid/README.md): the regression gate of
   # the ownership design (docs/design/ownership-model.md). Each cell is a
   # generated program that checks the values it stored and the heap's growth,

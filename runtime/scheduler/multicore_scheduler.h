@@ -157,9 +157,10 @@ struct ActorInbox;   /* runtime/actors/aether_actor_inbox.h */
  * each send from another core cost the next step transfers of those lines
  * back to its core. sizeof(ActorBase) is 952 (1720 with the 32-slot ring it
  * had before #3776, which shrank by twelve whole lines, so the groups after
- * it keep their lines): the table slot (#3540) took
- * the last line's free bytes. On a target with 4-byte pointers the groups
- * fall elsewhere on their lines; nothing reads a field by its offset. */
+ * it keep their lines): the table slot (#3540) and the outbound mark
+ * (#3967) took the last line's free bytes. On a target with 4-byte pointers
+ * the groups fall elsewhere on their lines; nothing reads a field by its
+ * offset. */
 #define AETHER_ACTOR_BASE_FIELDS \
     atomic_int active; \
     int id; \
@@ -300,7 +301,14 @@ struct ActorInbox;   /* runtime/actors/aether_actor_inbox.h */
      * as the scan's move, which knew the slot it was at, did. And the tag \
      * of its ready list and timer heap entries: a core reads the actor of \
      * an entry only while its table holds it at that slot. */ \
-    atomic_int table_slot;
+    atomic_int table_slot; \
+    /* The generation of its core's outbound (Scheduler.out_idle_gen) once \
+     * it sent into a core's queues or its thread's overflow, + 1; 0 when \
+     * nothing it sent there can still be on its way (#3967, #3240). It \
+     * moves to another core only once its core has seen all of those empty \
+     * since. Written and read by the thread stepping it, its core's, and \
+     * set to 0 by a move. In the padding after table_slot. */ \
+    unsigned out_gen;
 
 typedef struct {
     AETHER_ACTOR_BASE_FIELDS
@@ -538,6 +546,11 @@ typedef struct {
     int ready_work_count;
     int ready_work_cap;
     int ready_at;
+    // The times this core has seen every queue it sends into, and its
+    // thread's overflow, empty (#3967, #3240): ActorBase.out_gen. Its own.
+    unsigned out_idle_gen;
+    // In g_spinning, the count of cores in their idle spin (#3967). Its own.
+    int spin_counted;
     struct AetherTimer* timers;       // a min-heap of receive timeout deadlines
     int timer_count;
     int timer_cap;
@@ -553,6 +566,15 @@ typedef struct {
     _Atomic uintptr_t       serving;
     _Atomic(ActorBase*)     placing;
     _Atomic(ActorBase*)     relieving;
+    // What this core's ready list holds for an idle core to take, and the
+    // idle core asking for some, as its id + 1 (#3967). The ready list is
+    // the core's own, and work_count counts only what came through the
+    // queues, so a core whose actors sent to each other (a spawned tree)
+    // showed no load. On a line of their own: idle cores read `runnable`
+    // every few spin passes, and messages_sent and messages_processed are
+    // written on every message.
+    AETHER_ALIGNED(64) atomic_int runnable;
+    atomic_int steal_ask;
     // Entries pushed by other threads, under `lock`; taken into `ready` by
     // the core. On a line of their own: other threads write it.
     struct {
@@ -572,7 +594,8 @@ typedef struct {
 _Static_assert(AETHER_APART(running, foreign_lock) && AETHER_APART(running, actor_count) &&
                AETHER_APART(running, actor_lock) && AETHER_APART(running, work_count) &&
                AETHER_APART(foreign_lock, work_count) && AETHER_APART(actor_lock, work_count) &&
-               AETHER_APART(actor_count, work_count) && AETHER_APART(foreign_lock, actor_lock),
+               AETHER_APART(actor_count, work_count) && AETHER_APART(foreign_lock, actor_lock) &&
+               AETHER_APART(runnable, messages_processed) && AETHER_APART(runnable, ready_count),
                "Scheduler: a word other threads write shares a line with one it should not");
 #endif
 #undef AETHER_APART

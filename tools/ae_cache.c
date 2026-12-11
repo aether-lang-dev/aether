@@ -1511,6 +1511,8 @@ void cache_ccid_start(void) {
     s_ccver_early.started = -1;   /* tried; set to 1 below when running */
     char* owned;
     const char* spec = cc_fingerprint_spec(&owned);
+    /* Not installed yet: nothing to start (c_compiler_fingerprint). */
+    if (owned && access(owned, F_OK) != 0) spec = NULL;
     char* asked = spec ? cc_version_asked(spec) : NULL;
     char* cmd = asked ? str_join4(asked, strlen(asked), " --version", "", "") : NULL;
     free(asked);
@@ -1573,8 +1575,15 @@ static unsigned long long c_compiler_fingerprint(void) {
     char* asked = cc_version_asked(spec);
     if (!asked) { free(owned); return 0; }
     char line[512];
+    line[0] = '\0';
     int version_rc = 0, runs = 0;
-    int outcome = compiler_version_probe(asked, line, sizeof(line), &version_rc, &runs);
+    /* The gcc ae installs, not installed yet (the build installs it next):
+     * there is nothing to start, and the build is not cached, as when a
+     * run cannot be started. Started all the same, each of the tries
+     * printed that it could not start. */
+    int outcome = (owned && access(owned, F_OK) != 0)
+                      ? CCVER_NO_SPAWN
+                      : compiler_version_probe(asked, line, sizeof(line), &version_rc, &runs);
     if (outcome == CCVER_LINE) {
         h = (h * 1099511628211ULL) ^ fnv64_str(line);
     } else if (outcome == CCVER_NO_LINE) {
