@@ -159,6 +159,7 @@ These live in their own repositories, release on their own, and use Aether the w
 - **[aeo](https://github.com/aether-lang-dev/aeo)**: an infrastructure orchestrator. One Aether composition brings up a tree of containers, jails and VMs in dependency order, confines them and tears them down in reverse.
 - **[sae](https://github.com/aether-lang-dev/sae-it-aint-so)**: a browser whose pages are small TypeScript programs, each run on QuickJS with memory and time limits and a grant list. [spraedsheet](https://github.com/aether-lang-dev/spraedsheet) is a spreadsheet built on it.
 - **[ae3d](https://github.com/aether-lang-dev/ae3d)**: a 3D engine for open worlds full of people: crowds, animated characters, physics and a Vulkan renderer, with shaders written in Aether.
+  - **[Voxael](https://github.com/paul-hammant/voxael/tree/port/aether-voxel)** is an isometric sandbox ported from Quickshell/QML to Aether. It uses Aether UI and ae3d's CPU renderer.
 
 A change that is not a compiler, runtime or standard library concern may belong in one of them.
 
