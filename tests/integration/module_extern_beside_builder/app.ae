@@ -1,0 +1,8 @@
+import lw.crew
+import lw.grid
+
+main() {
+    crew.log(null, "hello")
+    s = grid.span(2.718281828459045, 1.0)
+    if s > 0.999 && s < 1.001 { println("span 1") } else { println("span ${s}") }
+}

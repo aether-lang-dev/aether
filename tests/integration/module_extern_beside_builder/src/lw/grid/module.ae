@@ -1,0 +1,6 @@
+// C's log, bound by this module under the same name as crew's builder.
+extern log(x: float) -> float
+
+span(far: float, near: float) -> float {
+    return log(far / near)
+}
