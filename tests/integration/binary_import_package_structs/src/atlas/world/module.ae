@@ -29,3 +29,16 @@ const COLD = -5
 forecast(`state`: int = -2, label: string = "a, b", gusty: bool = false) -> string {
     return "${label} ${`state`} ${gusty}"
 }
+
+// Defaults written as arithmetic, and `null` for a pointer and a function:
+// the library records their values (Ae3D's motion.hit, `0.0 - 1.0`, and
+// engine.script's `= null` callbacks).
+gauge(scale: float = 0.0 - 1.0, steps: int = 2 * 3 + 1, half: float = 3.0 / 2.0) -> float {
+    return scale * steps + half
+}
+
+hook(name: string, state: ptr = null, on: fn(int) -> int = null) -> int {
+    if state != null { return 2 }
+    if on != null { return 3 }
+    return 1
+}

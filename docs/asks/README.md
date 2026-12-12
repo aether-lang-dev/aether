@@ -75,4 +75,5 @@ answer to anyone.
 | Proposal | Status |
 |---|---|
 | [PROPOSAL-one-capability-vocabulary](PROPOSAL-one-capability-vocabulary.md) | A plan for one capability vocabulary across Aether, aeb and aeo; written 2026-10-23 (#3124), not yet decided |
-| [PROPOSAL-qualified-names-in-libraries](PROPOSAL-qualified-names-in-libraries.md) | Full-path names for every member a library exports, structs included, so a package such as Ae3D builds as one library; written 2026-12-11, not yet decided |
+| [PROPOSAL-qualified-names-in-libraries](PROPOSAL-qualified-names-in-libraries.md) | Full-path names for every member a library exports, structs included, so a package such as Ae3D builds as one library; written 2026-12-11, carried out in 0.981.0 (#4038) |
+| [PROPOSAL-libraries-built-from-libraries](PROPOSAL-libraries-built-from-libraries.md) | Libraries that depend on libraries: merged within a repository, linked across them, private unless exposed, checked by interface hash; written 2026-12-12, not yet decided |
