@@ -8208,7 +8208,7 @@ typedef struct { char* cname; char* module; char* name; } AeQualStruct;
 static AeQualStruct* s_qs = NULL;
 static int s_qs_count = 0;
 #define AE_QS_NEEDED_MAX 64
-static char s_qs_needed[AE_QS_NEEDED_MAX][256];
+static char* s_qs_needed[AE_QS_NEEDED_MAX];
 static int s_qs_needed_count = 0;
 
 static void ae_qs_reset(void) {
@@ -8220,19 +8220,22 @@ static void ae_qs_reset(void) {
     free(s_qs);
     s_qs = NULL;
     s_qs_count = 0;
+    for (int i = 0; i < s_qs_needed_count; i++) free(s_qs_needed[i]);
     s_qs_needed_count = 0;
 }
 
-static void ae_qs_alias(const char* module, char* out, size_t cap) {
-    snprintf(out, cap, "aebi_%s", module);
+/* The alias a stub imports `module` under, on the heap. */
+static char* ae_qs_alias(const char* module) {
+    char* out = ae_path_printf("aebi_%s", module);
     for (char* p = out; *p; p++) if (*p == '.') *p = '_';
+    return out;
 }
 
 static void ae_qs_need(const char* module) {
     for (int i = 0; i < s_qs_needed_count; i++)
         if (strcmp(s_qs_needed[i], module) == 0) return;
     if (s_qs_needed_count < AE_QS_NEEDED_MAX)
-        snprintf(s_qs_needed[s_qs_needed_count++], sizeof(s_qs_needed[0]), "%s", module);
+        s_qs_needed[s_qs_needed_count++] = ae_path_printf("%s", module);
 }
 
 /* `text`, the stub of `module` as written with the catalog's C names,
@@ -8277,10 +8280,10 @@ static char* ae_binimport_qualify(const char* text, const char* module) {
             } else if (strcmp(hit->module, module) == 0) {
                 AE_QS_PUT(hit->name, strlen(hit->name));
             } else {
-                char alias[300];
-                ae_qs_alias(hit->module, alias, sizeof(alias));
+                char* alias = ae_qs_alias(hit->module);
                 ae_qs_need(hit->module);
                 AE_QS_PUT(alias, strlen(alias));
+                free(alias);
                 AE_QS_PUT(".", 1);
                 AE_QS_PUT(hit->name, strlen(hit->name));
             }
@@ -8915,7 +8918,7 @@ static int ae_emit_binimport_stub(const char* mod, const char* so_path,
     if (!sf) return 0;   /* best-effort: leave the build to fail later */
     int rc = ae_generate_binimport_stub(so_path, dotted ? mod : NULL, sf);
     fclose(sf);
-    char needed[AE_QS_NEEDED_MAX][256];
+    char* needed[AE_QS_NEEDED_MAX];
     int needed_count = 0;
     if (rc == 0) {
         char* text = NULL;
@@ -8932,11 +8935,11 @@ static int ae_emit_binimport_stub(const char* mod, const char* so_path,
         FILE* of = text ? fopen(stub_path, "w") : NULL;
         if (of) {
             if (final) {
-                char alias[300];
                 for (int i = 0; i < s_qs_needed_count; i++) {
-                    ae_qs_alias(s_qs_needed[i], alias, sizeof(alias));
+                    char* alias = ae_qs_alias(s_qs_needed[i]);
                     fprintf(of, "import %s as %s\n", s_qs_needed[i], alias);
-                    snprintf(needed[needed_count++], sizeof(needed[0]), "%s", s_qs_needed[i]);
+                    free(alias);
+                    needed[needed_count++] = ae_path_printf("%s", s_qs_needed[i]);
                 }
             }
             fputs(final ? final : text, of);
@@ -8949,19 +8952,24 @@ static int ae_emit_binimport_stub(const char* mod, const char* so_path,
     }
     remove(raw_path);
     ae_qs_reset();
-    if (rc != 0) remove(stub_path);
+    if (rc != 0) {
+        remove(stub_path);
+        for (int i = 0; i < needed_count; i++) free(needed[i]);
+    }
     if (rc == 2) exit(1);   /* refused, and said why; atexit removes the stub dir */
     if (rc != 0) return 0;
     /* The stubs of the modules this one's structs come from, when the
      * program does not import them itself. Each exists before its own
      * imports are followed, so a cycle ends. */
     for (int i = 0; i < needed_count; i++) {
-        char rel[512], other[1100];
-        snprintf(rel, sizeof(rel), "%s", needed[i]);
+        char* rel = ae_path_printf("%s", needed[i]);
         for (char* p = rel; *p; p++) if (*p == '.') *p = '/';
-        snprintf(other, sizeof(other), "%s/%s/module.ae", stubdir, rel);
+        char* other = ae_path_printf("%s/%s/module.ae", stubdir, rel);
         struct stat ost;
         if (stat(other, &ost) != 0) ae_emit_binimport_stub(needed[i], so_path, stubdir, stubdir_cap);
+        free(other);
+        free(rel);
+        free(needed[i]);
     }
 
     // Make the stub resolvable and link the artifact (absolute path +
