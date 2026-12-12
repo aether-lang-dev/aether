@@ -1,0 +1,6 @@
+// pa.one binds __x to C's abs.
+@extern("abs") __x(a: int) -> int
+
+f(a: int) -> int {
+    return __x(a)
+}

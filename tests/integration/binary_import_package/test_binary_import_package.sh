@@ -39,7 +39,12 @@ INFO="$(AETHER_HOME="$ROOT" "$AE" lib-info "./libgamekit$SO_EXT" 2>&1)" || fail 
 # 1.11: every catalog has the outcome slot (#2956) and the host ABI, the runtime ABI and the duties (#2957); an export returning a
 # string (1.9, #2931), core.label never using its config (1.8, #2860) and
 # the package's module records (1.6) are there too.
-echo "$INFO" | grep -q "Schema:[[:space:]]*1\.11" || { echo "$INFO"; fail "schema is not 1.11"; }
+# 1.12: the package's structs are named by their module's path and their
+# records say which module declares them, so the importer declares
+# gamekit.math's Vec2 in math's stub and names it from core's.
+echo "$INFO" | grep -q "Schema:[[:space:]]*1\.12" || { echo "$INFO"; fail "schema is not 1.12"; }
+echo "$INFO" | grep -q "Requires:.*module_structs" || { echo "$INFO"; fail "module_structs is not a duty"; }
+echo "$INFO" | grep -q "gamekit_math__Vec2" || { echo "$INFO"; fail "Vec2 is not named by its module's path"; }
 echo "$INFO" | grep -q "String release:[[:space:]]*aether_gamekit_string_release" || { echo "$INFO"; fail "no string release named for gamekit"; }
 echo "$INFO" | grep -q "config: never used" || { echo "$INFO"; fail "core.label is not recorded as never using its config"; }
 echo "$INFO" | grep -q "c_symbol: aether_gamekit_core__create" \

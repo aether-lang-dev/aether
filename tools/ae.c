@@ -513,6 +513,8 @@ typedef struct {
     int         host_abi;                  /* schema >= 1.11 (#2957): libaether.h's level */
     const char* runtime_abi;               /* schema >= 1.11: aether_abi.h's id it was compiled for */
     const char* requires;                  /* schema >= 1.11: the duties of its importer */
+    const char* const* struct_modules;     /* schema >= 1.12, parallel to structs */
+    const char* const* struct_names;       /* schema >= 1.12, parallel to structs */
 } _AeLibInfoMeta;
 
 /* The catalog's schema minor ("1.<minor>"). A reader may touch a field only
@@ -537,9 +539,11 @@ static const char* const k_ae_import_duties[] = {
     "own_runtime",      /* #3481: the library keeps its own runtime, so what needs
                          * one runtime is refused (ae_refuse_split_ownership) and
                          * its actors' in-flight messages are warned of */
+    "module_structs",   /* 1.12: a package library's structs are declared in
+                         * their own modules, under their source names */
 };
 
-#define AE_CATALOG_MINOR_KNOWN 11
+#define AE_CATALOG_MINOR_KNOWN 12
 
 #if !defined(_WIN32) && !defined(__APPLE__)
 /* An unsigned field of n bytes of an ELF file, in its byte order. */
@@ -7941,6 +7945,88 @@ static char g_binimport_static_names[1024] = "";
 static char g_binimport_static_actor_names[1024] = "";
 
 // The argument list ("a, b") that forwards a parameter list ("a: A, b: B").
+/* `params` (`name: T, ...`, `len` bytes of it) with each name written as a
+ * raw identifier, `` `state`: ptr ``: a catalog records a parameter's name
+ * as the source spelled it inside the backticks, and a name that is a
+ * keyword (Ae3D's `state`) did not parse in the stub. A raw identifier is
+ * any name, so every one is escaped. */
+static void ae_escape_param_names(const char* params, int len, char* out, size_t cap) {
+    size_t off = 0;
+    int depth = 0, at_name = 1;
+    out[0] = '\0';
+    for (int i = 0; i < len && off + 4 < cap; i++) {
+        char c = params[i];
+        if (c == '"') {   /* a string default, copied as it is */
+            int j = i + 1;
+            while (j < len && params[j] != '"') { if (params[j] == '\\' && j + 1 < len) j++; j++; }
+            if (j < len) j++;
+            int n = snprintf(out + off, cap - off, "%.*s", j - i, params + i);
+            if (n > 0 && (size_t)n < cap - off) off += (size_t)n;
+            i = j - 1;
+            at_name = 0;
+            continue;
+        }
+        if (c == '(' || c == '[') depth++;
+        else if (c == ')' || c == ']') depth--;
+        if (at_name && depth == 0 && (isalpha((unsigned char)c) || c == '_')) {
+            int j = i;
+            while (j < len && (isalnum((unsigned char)params[j]) || params[j] == '_')) j++;
+            int k = j;
+            while (k < len && params[k] == ' ') k++;
+            if (k < len && params[k] == ':') {
+                int n = snprintf(out + off, cap - off, "`%.*s`", j - i, params + i);
+                if (n > 0 && (size_t)n < cap - off) off += (size_t)n;
+                i = j - 1;
+                at_name = 0;
+                continue;
+            }
+        }
+        if (c == ',' && depth == 0) at_name = 1;
+        else if (c != ' ' && c != '`') at_name = 0;
+        out[off++] = c;
+        out[off] = '\0';
+    }
+}
+
+/* `params` without its defaults (`b: float = 1.5` -> `b: float`): an
+ * @extern takes none, so a stub whose export has defaults declares the
+ * extern without them and a wrapper with them. */
+static void ae_strip_param_defaults(const char* params, char* out, size_t cap) {
+    size_t off = 0;
+    int depth = 0, skipping = 0;
+    out[0] = '\0';
+    for (const char* p = params; *p && off + 1 < cap; p++) {
+        if (*p == '"') {
+            const char* q = p + 1;
+            while (*q && *q != '"') { if (*q == '\\' && q[1]) q++; q++; }
+            if (!skipping) {
+                size_t n = (size_t)(q - p) + (*q ? 1 : 0);
+                if (off + n + 1 > cap) n = cap - off - 1;
+                memcpy(out + off, p, n);
+                off += n;
+            }
+            p = *q ? q : q - 1;
+            continue;
+        }
+        if (*p == '(' || *p == '[') depth++;
+        else if (*p == ')' || *p == ']') depth--;
+        if (depth == 0 && *p == '=') {
+            while (off > 0 && out[off - 1] == ' ') off--;
+            skipping = 1;
+            continue;
+        }
+        if (depth == 0 && *p == ',') skipping = 0;
+        if (!skipping) out[off++] = *p;
+    }
+    out[off] = '\0';
+}
+
+static int ae_params_have_defaults(const char* params) {
+    char stripped[1400];
+    ae_strip_param_defaults(params, stripped, sizeof(stripped));
+    return strcmp(stripped, params) != 0;
+}
+
 static void ae_param_names(const char* params, char* args, size_t acap) {
     size_t off = 0;
     int depth = 0, first = 1;
@@ -8023,20 +8109,30 @@ static const char* ae_result_attr(const char* ret) {
     return "";
 }
 
+/* `check`: the outcome is read after the call (#2956). 0 for a wrapper that
+ * is there only because the export has defaults, which an @extern cannot
+ * declare. */
+static void ae_emit_wrapped_export(FILE* out, const char* csym, const char* name,
+                                   const char* params, const char* ret, int check) {
+    char args[700], ext_params[1400];
+    ae_param_names(params, args, sizeof(args));
+    ae_strip_param_defaults(params, ext_params, sizeof(ext_params));
+    int is_void = strcmp(ret, "void") == 0;
+    const char* after = check ? "    __aeo_check()\n" : "";
+    if (is_void) {
+        fprintf(out, "@extern(\"%s\") __aex_%s(%s)\n", csym, name, ext_params);
+        fprintf(out, "%s(%s) {\n    __aex_%s(%s)\n%s}\n", name, params, name, args, after);
+    } else {
+        fprintf(out, "@extern(\"%s\") __aex_%s(%s) -> %s%s\n", csym, name, ext_params, ret,
+                ae_result_attr(ret));
+        fprintf(out, "%s(%s) -> %s {\n    _aex_r = __aex_%s(%s)\n%s    return _aex_r\n}\n",
+                name, params, ret, name, args, after);
+    }
+}
+
 static void ae_emit_checked_export(FILE* out, const char* csym, const char* name,
                                    const char* params, const char* ret) {
-    char args[700];
-    ae_param_names(params, args, sizeof(args));
-    int is_void = strcmp(ret, "void") == 0;
-    if (is_void) {
-        fprintf(out, "@extern(\"%s\") __aex_%s(%s)\n", csym, name, params);
-        fprintf(out, "%s(%s) {\n    __aex_%s(%s)\n    __aeo_check()\n}\n", name, params, name, args);
-    } else {
-        fprintf(out, "@extern(\"%s\") __aex_%s(%s) -> %s%s\n", csym, name, params, ret,
-                ae_result_attr(ret));
-        fprintf(out, "%s(%s) -> %s {\n    _aex_r = __aex_%s(%s)\n    __aeo_check()\n    return _aex_r\n}\n",
-                name, params, ret, name, args);
-    }
+    ae_emit_wrapped_export(out, csym, name, params, ret, 1);
 }
 
 // Split a rendered signature "(A, B) -> R" into an Aether parameter list
@@ -8102,6 +8198,106 @@ static void ae_split_signature(const char* sig,
 
 typedef const _AeLibInfoMeta* (*ae_meta_fn_t)(void);
 
+/* Schema 1.12: a package library names each struct of its modules by the
+ * module's path (ae3d_core__Model) and records the module and source name
+ * of each. The stub of one module declares that module's structs under
+ * their source names, and spells another module's as `<alias>.<Name>`
+ * through an import of that module's stub (ae_binimport_qualify). Filled
+ * by ae_generate_binimport_stub for the module it writes. */
+typedef struct { char* cname; char* module; char* name; } AeQualStruct;
+static AeQualStruct* s_qs = NULL;
+static int s_qs_count = 0;
+#define AE_QS_NEEDED_MAX 64
+static char* s_qs_needed[AE_QS_NEEDED_MAX];
+static int s_qs_needed_count = 0;
+
+static void ae_qs_reset(void) {
+    for (int i = 0; i < s_qs_count; i++) {
+        free(s_qs[i].cname);
+        free(s_qs[i].module);
+        free(s_qs[i].name);
+    }
+    free(s_qs);
+    s_qs = NULL;
+    s_qs_count = 0;
+    for (int i = 0; i < s_qs_needed_count; i++) free(s_qs_needed[i]);
+    s_qs_needed_count = 0;
+}
+
+/* The alias a stub imports `module` under, on the heap. */
+static char* ae_qs_alias(const char* module) {
+    char* out = ae_path_printf("aebi_%s", module);
+    for (char* p = out; *p; p++) if (*p == '.') *p = '_';
+    return out;
+}
+
+static void ae_qs_need(const char* module) {
+    for (int i = 0; i < s_qs_needed_count; i++)
+        if (strcmp(s_qs_needed[i], module) == 0) return;
+    if (s_qs_needed_count < AE_QS_NEEDED_MAX)
+        s_qs_needed[s_qs_needed_count++] = ae_path_printf("%s", module);
+}
+
+/* `text`, the stub of `module` as written with the catalog's C names,
+ * with each package struct's C name spelled as the stub's code must: its
+ * source name in its own module, `<alias>.<Name>` in another (noted in
+ * s_qs_needed). String literals and comments are left as they are. Returns
+ * a malloc'd string. */
+static char* ae_binimport_qualify(const char* text, const char* module) {
+    size_t cap = strlen(text) * 2 + 64, len = 0;
+    char* out = malloc(cap);
+    if (!out) return NULL;
+#define AE_QS_PUT(ptr, n) do { \
+        size_t n_ = (n); \
+        if (len + n_ + 1 > cap) { while (len + n_ + 1 > cap) cap *= 2; out = realloc(out, cap); } \
+        memcpy(out + len, (ptr), n_); len += n_; \
+    } while (0)
+    const char* p = text;
+    while (*p) {
+        if (*p == '"') {
+            const char* q = p + 1;
+            while (*q && *q != '"') { if (*q == '\\' && q[1]) q++; q++; }
+            if (*q) q++;
+            AE_QS_PUT(p, (size_t)(q - p));
+            p = q;
+        } else if (p[0] == '/' && p[1] == '/') {
+            const char* q = strchr(p, '\n');
+            if (!q) q = p + strlen(p);
+            AE_QS_PUT(p, (size_t)(q - p));
+            p = q;
+        } else if (isalpha((unsigned char)*p) || *p == '_') {
+            const char* q = p;
+            while (isalnum((unsigned char)*q) || *q == '_') q++;
+            size_t n = (size_t)(q - p);
+            const AeQualStruct* hit = NULL;
+            if (p == text || p[-1] != '.') {
+                for (int i = 0; i < s_qs_count && !hit; i++)
+                    if (strlen(s_qs[i].cname) == n && strncmp(s_qs[i].cname, p, n) == 0)
+                        hit = &s_qs[i];
+            }
+            if (!hit) {
+                AE_QS_PUT(p, n);
+            } else if (strcmp(hit->module, module) == 0) {
+                AE_QS_PUT(hit->name, strlen(hit->name));
+            } else {
+                char* alias = ae_qs_alias(hit->module);
+                ae_qs_need(hit->module);
+                AE_QS_PUT(alias, strlen(alias));
+                free(alias);
+                AE_QS_PUT(".", 1);
+                AE_QS_PUT(hit->name, strlen(hit->name));
+            }
+            p = q;
+        } else {
+            AE_QS_PUT(p, 1);
+            p++;
+        }
+    }
+#undef AE_QS_PUT
+    out[len] = '\0';
+    return out;
+}
+
 // dlopen `so_path`, read its aether_lib_meta catalog, and write an Aether
 // interface stub to `out`. Returns 0 on success, -1 if the artifact has
 // no readable metadata.
@@ -8119,6 +8315,10 @@ static int ae_lib_provides_module(const char* so_path, const char* module) {
             found = m->function_modules[i] && strcmp(m->function_modules[i], module) == 0;
         for (int i = 0; !found && m->constant_modules && i < m->constant_count; i++)
             found = m->constant_modules[i] && strcmp(m->constant_modules[i], module) == 0;
+    }
+    if (m && ae_lib_meta_minor(m) >= 12 && m->struct_modules) {
+        for (int i = 0; !found && i < m->struct_count; i++)
+            found = m->struct_modules[i] && strcmp(m->struct_modules[i], module) == 0;
     }
     ae_lib_close(h);
     return found;
@@ -8230,6 +8430,18 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
     char params[1100], args[600], ret[160];
     int minor = ae_lib_meta_minor(m);
 
+    ae_qs_reset();
+    int qualified = module && minor >= 12 && m->struct_modules && m->struct_names;
+    for (int i = 0; qualified && i < m->struct_count && m->structs; i++) {
+        const char* sm = m->struct_modules[i];
+        if (!sm || !sm[0] || !m->structs[i].name || !m->struct_names[i]) continue;
+        s_qs = realloc(s_qs, (size_t)(s_qs_count + 1) * sizeof(AeQualStruct));
+        s_qs[s_qs_count].cname = strdup(m->structs[i].name);
+        s_qs[s_qs_count].module = strdup(sm);
+        s_qs[s_qs_count].name = strdup(m->struct_names[i]);
+        s_qs_count++;
+    }
+
     /* #2297: a library linked against the shared runtime (schema >= 1.5)
      * makes the program link it too: they must run on one runtime. */
     if (minor >= 5 && m->runtime && strcmp(m->runtime, "shared") == 0) {
@@ -8269,6 +8481,10 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
     for (int i = 0; minor >= 3 && i < m->struct_count && m->structs; i++) {
         const _AeLibInfoStruct* st = &m->structs[i];
         if (!st->name || !st->name[0]) continue;
+        /* 1.12: a struct of another module of the package is declared in
+         * that module's stub, and named here through an import of it. */
+        if (qualified && m->struct_modules[i] && m->struct_modules[i][0] &&
+            strcmp(m->struct_modules[i], module) != 0) continue;
         const char* kind = st->kind ? st->kind : "";
         if (strcmp(kind, "extern_packed") == 0)
             fprintf(out, "\nextern struct %s @packed {\n", st->name);
@@ -8344,23 +8560,30 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
             if (close && arrow) {
                 const char* rt = arrow + 2;
                 while (*rt == ' ') rt++;
-                int plen = (int)(close - ssig - 1);
+                char escaped[1400];
+                ae_escape_param_names(ssig + 1, (int)(close - ssig - 1), escaped, sizeof(escaped));
+                int plen = (int)strlen(escaped);
                 if (strings_handed && strcmp(rt, "string") == 0) {
-                    snprintf(params, sizeof(params), "%.*s", plen, ssig + 1);
+                    snprintf(params, sizeof(params), "%.*s", plen, escaped);
                     ae_param_names(params, args, sizeof(args));
+                    char ext_params[1400];
+                    ae_strip_param_defaults(params, ext_params, sizeof(ext_params));
                     ae_emit_string_export(out, "", f->c_symbol, f->aether_name, f->aether_name,
-                                          params, params, args, shared_rt);
+                                          ext_params, params, args, shared_rt);
                     continue;
                 }
                 if (s_aeo_check) {
-                    snprintf(params, sizeof(params), "%.*s", plen, ssig + 1);
+                    snprintf(params, sizeof(params), "%.*s", plen, escaped);
                     ae_emit_checked_export(out, f->c_symbol, f->aether_name, params, rt);
+                } else if (ae_params_have_defaults(escaped)) {
+                    snprintf(params, sizeof(params), "%.*s", plen, escaped);
+                    ae_emit_wrapped_export(out, f->c_symbol, f->aether_name, params, rt, 0);
                 } else if (strcmp(rt, "void") == 0) {
                     fprintf(out, "@extern(\"%s\") %s(%.*s)\n",
-                            f->c_symbol, f->aether_name, plen, ssig + 1);
+                            f->c_symbol, f->aether_name, plen, escaped);
                 } else {
                     fprintf(out, "@extern(\"%s\") %s(%.*s) -> %s%s\n",
-                            f->c_symbol, f->aether_name, plen, ssig + 1, rt, ae_result_attr(rt));
+                            f->c_symbol, f->aether_name, plen, escaped, rt, ae_result_attr(rt));
                 }
                 continue;
             }
@@ -8389,7 +8612,10 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
     // "1.0"/"1.1" artifact (no constant slot) emits nothing here.
     for (int i = 0; i < m->constant_count && m->constants; i++) {
         const _AeLibInfoConst* k = &m->constants[i];
-        if (!k->name || !k->value) continue;
+        /* A value the library's compiler could not fold to a literal is ""
+         * (emit-lib.md): `const NAME =` with nothing after it ended the
+         * stub's parse there, so such a constant is left out. */
+        if (!k->name || !k->value || !k->value[0]) continue;
         if (module && !(minor >= 4 && m->constant_modules && m->constant_modules[i] &&
                         strcmp(m->constant_modules[i], module) == 0)) continue;
         fprintf(out, "const %s = %s\n", k->name, k->value);
@@ -8683,13 +8909,68 @@ static int ae_emit_binimport_stub(const char* mod, const char* so_path,
     } else {
         snprintf(stub_path, sizeof(stub_path), "%s/%s.ae", stubdir, mod);
     }
-    FILE* sf = fopen(stub_path, "w");
+    /* Written with the catalog's C names first; a 1.12 package library's
+     * stub then has its structs spelled as the module's code spells them
+     * (ae_binimport_qualify), which may import other modules' stubs. */
+    char raw_path[1100];
+    snprintf(raw_path, sizeof(raw_path), "%s.raw", stub_path);
+    FILE* sf = fopen(raw_path, "w");
     if (!sf) return 0;   /* best-effort: leave the build to fail later */
     int rc = ae_generate_binimport_stub(so_path, dotted ? mod : NULL, sf);
     fclose(sf);
-    if (rc != 0) remove(stub_path);
+    char* needed[AE_QS_NEEDED_MAX];
+    int needed_count = 0;
+    if (rc == 0) {
+        char* text = NULL;
+        FILE* rf = fopen(raw_path, "rb");
+        if (rf) {
+            fseek(rf, 0, SEEK_END);
+            long n = ftell(rf);
+            fseek(rf, 0, SEEK_SET);
+            text = malloc((size_t)n + 1);
+            if (text) text[fread(text, 1, (size_t)n, rf)] = '\0';
+            fclose(rf);
+        }
+        char* final = (text && s_qs_count > 0 && dotted) ? ae_binimport_qualify(text, mod) : NULL;
+        FILE* of = text ? fopen(stub_path, "w") : NULL;
+        if (of) {
+            if (final) {
+                for (int i = 0; i < s_qs_needed_count; i++) {
+                    char* alias = ae_qs_alias(s_qs_needed[i]);
+                    fprintf(of, "import %s as %s\n", s_qs_needed[i], alias);
+                    free(alias);
+                    needed[needed_count++] = ae_path_printf("%s", s_qs_needed[i]);
+                }
+            }
+            fputs(final ? final : text, of);
+            fclose(of);
+        } else {
+            rc = -1;
+        }
+        free(final);
+        free(text);
+    }
+    remove(raw_path);
+    ae_qs_reset();
+    if (rc != 0) {
+        remove(stub_path);
+        for (int i = 0; i < needed_count; i++) free(needed[i]);
+    }
     if (rc == 2) exit(1);   /* refused, and said why; atexit removes the stub dir */
     if (rc != 0) return 0;
+    /* The stubs of the modules this one's structs come from, when the
+     * program does not import them itself. Each exists before its own
+     * imports are followed, so a cycle ends. */
+    for (int i = 0; i < needed_count; i++) {
+        char* rel = ae_path_printf("%s", needed[i]);
+        for (char* p = rel; *p; p++) if (*p == '.') *p = '/';
+        char* other = ae_path_printf("%s/%s/module.ae", stubdir, rel);
+        struct stat ost;
+        if (stat(other, &ost) != 0) ae_emit_binimport_stub(needed[i], so_path, stubdir, stubdir_cap);
+        free(other);
+        free(rel);
+        free(needed[i]);
+    }
 
     // Make the stub resolvable and link the artifact (absolute path +
     // rpath so the produced binary finds it at run time). The .so runs on

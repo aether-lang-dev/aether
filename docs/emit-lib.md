@@ -141,10 +141,10 @@ content-addressable. Fields:
 | `functions[]` | `aether_name`, `c_symbol` (the `dlsym`/link name), `signature`, `source_file`, `source_line`; at schema 1.3 also `source_signature`, the signature as Aether source (`"(m: *Model, p: Vec3) -> void"`) |
 | `closures[]` | Closure surface reachable from exports: `name`, `role` (`builder` / `param` / `literal`), `enclosing_export`, `signature`, `captures[]` (`name` + `type`), `source_file`, `source_line` |
 | `constants[]` | Exported scalar/string consts: `name`, `type`, `value`. The value is the constant's initializer as an Aether literal, folded as the compiler folds a constant (with `const BASE = 10`, `const DERIVED = BASE + 1` records `11`, in the kind the generated C computes in). It is `""` when the initializer folds to no literal: an operator the compiler leaves to the C compiler, such as a shift or a bitwise one, or a duration; the library's own C still has the value. |
-| `structs[]` | Schema 1.3: the structs the exports use, `name`, `kind` (`""`, `"extern"`, `"extern_packed"`), `fields[]` (`name`, `type` as Aether source, `flags`), `source_file`, `source_line` |
+| `structs[]` | Schema 1.3: the structs the exports use, `name`, `kind` (`""`, `"extern"`, `"extern_packed"`), `fields[]` (`name`, `type` as Aether source, `flags`), `source_file`, `source_line`; at schema 1.12 (a package library) also `module` and `aether_name`, the module it is declared in and its source name |
 | `host_abi` | Schema 1.11: the host ABI level of `libaether.h` the library was built at ([abi-policy.md](abi-policy.md)) |
 | `runtime_abi` | Schema 1.11: the runtime ABI it was compiled for (`AETHER_RUNTIME_ABI_ID`, such as `"0.856.0/abi1"`) |
-| `requires[]` | Schema 1.11: what its importer must do (`outcome_check`, `string_release`, `shared_runtime`, `runtime_abi`, `actors`, and on ELF `own_runtime`); an importer that does not know one refuses the library |
+| `requires[]` | Schema 1.11: what its importer must do (`outcome_check`, `string_release`, `shared_runtime`, `runtime_abi`, `actors`, `module_structs` from 1.12, and on ELF `own_runtime`); an importer that does not know one refuses the library |
 
 ```json
 {
@@ -1237,12 +1237,22 @@ typedef struct {
   bit-width field, a field of enum, sum or distinct type) is left out with
   a compile-time warning naming why.
 - A struct's C name. Struct types are module-scoped, and an executable
-  emits a module's struct as `<ns>_<Name>`. A library keeps the plain name
-  for a struct its module exports (all of them when the module has no
-  `exports` list), since a C host or header may spell it; only unexported
-  module structs are mangled there. So two modules of one library that
-  both export a struct of one name still clash, as every same-named pair
-  did before struct types were module-scoped.
+  emits a module's struct as `<ns>_<Name>`. A single-module library keeps
+  the plain name for a struct its module exports (all of them when the
+  module has no `exports` list), since a C host or header may spell it;
+  only unexported module structs are mangled there. A package library
+  (`--package`, schema 1.12) names every struct of its modules by the
+  module's path instead, as it names their functions: `ae3d_core__Model`
+  beside `aether_ae3d_core__model_new`. So two of its modules may each have
+  a `Weather`, or one of its modules and a package it builds with.
+- `struct_modules[i]` and `struct_names[i]` (schema 1.12, a package library
+  only) are `structs[i]`'s module and the name its source gives it, `""`
+  for a struct of no module of the package. An importer declares each in
+  its own module's stub under that name, so a program writes `core.Model`
+  as it does against the source, and a stub whose exports use another
+  module's struct imports that module's stub (which `ae` writes when the
+  program does not import the module itself). Such a library names the
+  `module_structs` duty in `requires`, so an older `ae` refuses it.
 - `source_signatures[i]` is `functions[i]`'s signature as Aether source,
   with parameter names: `"(m: *Model, p: Vec3) -> void"`. A parameter's
   `@keep` or `@into` is part of it (`"(p: @keep ptr) -> void"`, #3013): the

@@ -1,0 +1,6 @@
+// pa.two binds the same name, __x, to C's toupper.
+@extern("toupper") __x(c: int) -> int
+
+f(a: int) -> int {
+    return __x(a) + 100
+}

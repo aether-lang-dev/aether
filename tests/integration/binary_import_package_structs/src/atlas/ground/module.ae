@@ -1,0 +1,15 @@
+// atlas.ground: the other Weather, of a different shape.
+
+struct Weather {
+    wet: bool
+    frost: int
+    depth: float
+}
+
+soaked(depth: float) -> *Weather {
+    w = heap.new(Weather)
+    w.wet = true
+    w.frost = 0
+    w.depth = depth
+    return w
+}

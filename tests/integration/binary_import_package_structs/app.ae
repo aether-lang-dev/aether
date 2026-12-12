@@ -1,0 +1,32 @@
+// A host of the atlas package library: two of its modules each have a
+// struct named Weather. It imports atlas.world and atlas.sky, not
+// atlas.ground, whose Weather reaches it through world's Day.
+
+import atlas.world
+import atlas.sky
+
+extern exit(code: int)
+
+fn check(cond: bool, msg: string) {
+    if !cond {
+        println("FAIL: ${msg}")
+        exit(1)
+    }
+}
+
+main() {
+    d = world.make_day(2.0)
+    check(d.hours == 24, "a field of world's own struct")
+    check(d.above.cloud == 0.25 && d.above.wind == 1.5, "sky's Weather, by value in world's Day")
+    check(d.below.wet && d.below.depth == 2.0, "ground's Weather, through a pointer in world's Day")
+    w = sky.calm()
+    check(w.wind == 1.5, "sky's Weather from sky itself")
+    check(world.score(w, d.below) == 3.75, "both Weathers passed to one export")
+    check(world.COLD == -5, "a negative constant")
+    check(world.forecast() == "a, b -2 false", "every default")
+    check(world.forecast(7) == "a, b 7 false", "the first argument, the rest defaulted")
+    check(world.forecast(1, "c", true) == "c 1 true", "no default used")
+    heap.free(d.below)
+    heap.free(d)
+    println("OK")
+}
