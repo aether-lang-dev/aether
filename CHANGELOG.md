@@ -14,6 +14,30 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.984.0]
+
+### Fixed
+
+- **A module's extern is not another module's builder of the same name.**
+  Builder-style functions (first parameter `_ctx: ptr`) are registered by
+  name, so a builder `log(_ctx: ptr, s: string)` in one module made every
+  bare `log` a builder call, the `extern log(x: float)` another module binds
+  included: that module's `log(far / near)` was emitted as
+  `log(_aether_ctx_get(), far / near)` and the C compiler refused it. A call
+  that reaches an extern in its own scope now takes that extern's
+  parameters. Low Water's Aether port met it with a crew log beside
+  `ae3d.lightgrid` (its GAPS.md row 7) and renamed its function meanwhile.
+
+- **An if-expression over float array constants keeps its element type.**
+  `c = if hit { A } else { B }`, with `A` and `B` module-level
+  `const A[] = [0.5, ...]`, warned "unresolved type in codegen, defaulting
+  to int", declared `int c[3]` and copied the doubles' bytes into it, so
+  `c[1]` read 1071644672. The early inference pass ran before the constants'
+  elements were typed and left an array of an unknown element, which the
+  if-expression and the local kept. Both now take the element their
+  initializer has once it is known. Int array constants read right before
+  only because `int` was the fallback. Low Water's GAPS.md row 11.
+
 ## [0.983.0]
 
 ### Fixed
