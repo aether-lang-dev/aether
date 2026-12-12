@@ -1,0 +1,37 @@
+// A local set from an if-expression whose arms are module-level float array
+// constants. The early inference pass ran before the constants' elements were
+// typed, so the if-expression and the local stayed arrays of an unknown
+// element; codegen declared `int c[3]` ("unresolved type in codegen,
+// defaulting to int") and copied the doubles' bytes into it, so c[1] read
+// 1071644672. Low Water's GAPS.md row 11 (`c = if hit { RED } else { WHITE }`).
+
+const A[] = [0.5, 0.25, 0.125]
+const B[] = [1.5, 2.25, 3.125]
+const N[] = [5, 6, 7]
+const M[] = [8, 9, 10]
+
+extern exit(code: int)
+
+fn check(cond: bool, msg: string) {
+    if !cond {
+        println("FAIL: ${msg}")
+        exit(1)
+    }
+}
+
+pick(hit: bool) -> float {
+    c = if hit { A } else { B }
+    return c[1] + c[2]
+}
+
+pick_int(hit: bool) -> int {
+    k = if hit { N } else { M }
+    return k[2]
+}
+
+main() {
+    check(pick(true) == 0.375, "the then arm's floats")
+    check(pick(false) == 5.375, "the else arm's floats")
+    check(pick_int(true) == 7 && pick_int(false) == 10, "int arrays, as before")
+    println("ok")
+}

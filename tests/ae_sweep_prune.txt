@@ -39,6 +39,7 @@ tests/integration/binary_import_lib_dir/
 tests/integration/argument_c_pass_reject/
 tests/integration/binary_import_package/
 tests/integration/binary_import_package_structs/
+tests/integration/module_extern_beside_builder/
 tests/integration/module_extern_same_name/
 tests/integration/bitset_argument_reject/
 tests/integration/bitset_word_reject/

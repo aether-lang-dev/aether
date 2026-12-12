@@ -13390,6 +13390,19 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                                 break;
                             }
                         }
+                        /* The registry is keyed by name, so a builder named
+                         * `log` in one module made every bare `log` a
+                         * builder call, the extern another module binds
+                         * under that name included: ae3d.lightgrid's
+                         * `extern log(x: float)` was called with the
+                         * builder context first (Low Water's crew log). A
+                         * call that reaches an extern in its own scope
+                         * takes that extern's parameters. */
+                        if (is_builder && ext_decl) {
+                            ASTNode* first = ext_decl->child_count > 0 ? ext_decl->children[0] : NULL;
+                            if (!first || !first->value || strcmp(first->value, "_ctx") != 0)
+                                is_builder = 0;
+                        }
                         if (is_builder) {
                             // Find the function's declared param count (counting
                             // both regular function params and extern params).

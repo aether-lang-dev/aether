@@ -17644,7 +17644,16 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                     int mode_fix = first_binding && have->kind == TYPE_FUNCTION &&
                                    !have->is_fnptr && !fn_type_has_modes(have) &&
                                    want->kind == TYPE_FUNCTION && fn_type_has_modes(want);
-                    if (scalar_fix || array_fix || wider_fix || narrow_fix || mode_fix) {
+                    /* An array whose element the early pass could not see (a
+                     * module-level `const A[] = [0.5, ...]`, typed after it
+                     * ran, read through an if-expression): the binding takes
+                     * the element the initializer has now. */
+                    int unseen_fix = have->kind == TYPE_ARRAY && want->kind == TYPE_ARRAY &&
+                                     (!have->element_type ||
+                                      have->element_type->kind == TYPE_UNKNOWN) &&
+                                     want->element_type &&
+                                     want->element_type->kind != TYPE_UNKNOWN;
+                    if (scalar_fix || array_fix || wider_fix || narrow_fix || mode_fix || unseen_fix) {
                         free_type(stmt->node_type);
                         stmt->node_type = clone_type(init_type);
                     }
@@ -19951,7 +19960,19 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                 /* #2854: the common type of the branches. One the early
                  * pass gave from a branch it knew alone widens to it. */
                 Type* t = infer_type(expr, table);
-                if (!expr->node_type || expr->node_type->kind == TYPE_UNKNOWN) {
+                /* The early pass's array of an element it could not see
+                 * yet (a module-level `const A[] = [0.5, ...]`, typed after
+                 * it ran) is no type to keep: `c = if hit { A } else { B }`
+                 * stayed an array of unknown, and codegen declared `int
+                 * c[3]` and copied the doubles' bytes into it. */
+                int early_unseen_elements =
+                    expr->node_type && expr->node_type->kind == TYPE_ARRAY &&
+                    (!expr->node_type->element_type ||
+                     expr->node_type->element_type->kind == TYPE_UNKNOWN) &&
+                    t && t->kind == TYPE_ARRAY && t->element_type &&
+                    t->element_type->kind != TYPE_UNKNOWN;
+                if (!expr->node_type || expr->node_type->kind == TYPE_UNKNOWN ||
+                    early_unseen_elements) {
                     if (expr->node_type) free_type(expr->node_type);
                     expr->node_type = clone_type(t);
                 } else {

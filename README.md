@@ -160,6 +160,7 @@ These live in their own repositories, release on their own, and use Aether the w
 - **[sae](https://github.com/aether-lang-dev/sae-it-aint-so)**: a browser whose pages are small TypeScript programs, each run on QuickJS with memory and time limits and a grant list. [spraedsheet](https://github.com/aether-lang-dev/spraedsheet) is a spreadsheet built on it.
 - **[ae3d](https://github.com/aether-lang-dev/ae3d)**: a 3D engine for open worlds full of people: crowds, animated characters, physics and a Vulkan renderer, with shaders written in Aether.
   - **[Voxael](https://github.com/paul-hammant/voxael/tree/port/aether-voxel)** is an isometric sandbox ported from Quickshell/QML to Aether. It uses Aether UI and ae3d's CPU renderer.
+  - **[Low Water](https://github.com/paul-hammant/low-wataer/tree/aether-fork/ae)** is Anthony Green's first-person shooter, ported from Common Lisp to Aether. ae3d draws its sectors with Vulkan or OpenGL, and Aether UI gives the window, menus and HUD, so AetherUIDriver can play it the way a player sees it.
 
 A change that is not a compiler, runtime or standard library concern may belong in one of them.
 
