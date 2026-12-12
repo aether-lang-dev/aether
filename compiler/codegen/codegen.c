@@ -7,6 +7,8 @@
 #include <stdarg.h>
 #include <stdbool.h>
 #include <ctype.h>
+#include <limits.h>
+#include <math.h>
 #include "codegen_internal.h"
 #include "../../std/string/aether_string_abi.h"
 #include "aether_stdlib_symbols.h"   /* #1366: generated */
@@ -4705,9 +4707,79 @@ static const char* fn_param_mode_at(CodeGenerator* gen, ASTNode* fn, int pos) {
     return "";
 }
 
+/* A default written as arithmetic over number literals (`0.0 - 1.0`,
+ * `2 * 3 + 1`): its value, integer or float. The optimizer's folding leaves
+ * a parameter's default as written (its literals carry a type the folder
+ * does not take), so a library recorded no default for it and an importer
+ * had to pass the argument (Ae3D's motion.hit). 0 for anything else. */
+static int lib_default_number(const ASTNode* n, int* is_float, long long* iv, double* fv) {
+    if (!n) return 0;
+    if (n->type == AST_LITERAL && n->value) {
+        if (!strcmp(n->value, "true") || !strcmp(n->value, "false")) return 0;
+        if (n->node_type && n->node_type->kind == TYPE_STRING) return 0;
+        const char* v = n->value;
+        char* end = NULL;
+        int hex = v[0] == '0' && (v[1] == 'x' || v[1] == 'X');
+        long long i = strtoll(v, &end, hex ? 16 : 10);
+        if (end && end != v && *end == '\0') {
+            *is_float = 0; *iv = i; *fv = (double)i;
+            return 1;
+        }
+        double d = strtod(v, &end);
+        if (!hex && end && end != v && *end == '\0' && isfinite(d)) {
+            *is_float = 1; *fv = d; *iv = (long long)d;
+            return 1;
+        }
+        return 0;
+    }
+    if (n->type == AST_UNARY_EXPRESSION && n->value && !strcmp(n->value, "-") && n->child_count == 1) {
+        if (!lib_default_number(n->children[0], is_float, iv, fv)) return 0;
+        if (!*is_float && *iv == LLONG_MIN) return 0;
+        *iv = -*iv; *fv = -*fv;
+        return 1;
+    }
+    if (n->type == AST_BINARY_EXPRESSION && n->value && n->child_count == 2 &&
+        n->value[0] && !n->value[1] && strchr("+-*/", n->value[0])) {
+        int af = 0, bf = 0;
+        long long ai = 0, bi = 0;
+        double ad = 0, bd = 0;
+        if (!lib_default_number(n->children[0], &af, &ai, &ad) ||
+            !lib_default_number(n->children[1], &bf, &bi, &bd))
+            return 0;
+        char op = n->value[0];
+        if (af || bf) {
+            double r;
+            switch (op) {
+                case '+': r = ad + bd; break;
+                case '-': r = ad - bd; break;
+                case '*': r = ad * bd; break;
+                default:  if (bd == 0.0) return 0; r = ad / bd; break;
+            }
+            if (!isfinite(r)) return 0;
+            *is_float = 1; *fv = r; *iv = (long long)r;
+            return 1;
+        }
+        long long r;
+        switch (op) {
+            case '+': if (__builtin_add_overflow(ai, bi, &r)) return 0; break;
+            case '-': if (__builtin_sub_overflow(ai, bi, &r)) return 0; break;
+            case '*': if (__builtin_mul_overflow(ai, bi, &r)) return 0; break;
+            default:
+                if (bi == 0 || (ai == LLONG_MIN && bi == -1)) return 0;
+                r = ai / bi;
+                break;
+        }
+        *is_float = 0; *iv = r; *fv = (double)r;
+        return 1;
+    }
+    return 0;
+}
+
 /* A parameter's default as Aether source, malloc'd, when it is (or folds
- * to) a literal: a number, a negative one, a bool or a string. NULL for no
- * default, or one an importer could not write (a call, a struct). */
+ * to) a literal: a number, a negative one, a bool or a string; arithmetic
+ * over number literals, as its value; or `null` for a pointer, a function or
+ * an actor reference. NULL for no default, or one an importer could not
+ * write (a call, a struct). */
 static char* lib_param_default_source(CodeGenerator* gen, ASTNode* param) {
     if (!param || !annotation_has_marker(param->annotation, "has_default") ||
         param->child_count < 1 || !param->children[0])
@@ -4753,6 +4825,30 @@ static char* lib_param_default_source(CodeGenerator* gen, ASTNode* param) {
             if (negative && v[0] == '-') strcpy(r, v + 1);
             else if (negative) { r[0] = '-'; strcpy(r + 1, v); }
             else strcpy(r, v);
+        }
+    }
+    Type* pt = param->node_type;
+    if (!r && folded && folded->type == AST_NULL_LITERAL && pt &&
+        (pt->kind == TYPE_PTR || pt->kind == TYPE_FUNCTION || pt->kind == TYPE_ACTOR_REF)) {
+        r = (char*)aether_xrealloc(NULL, 5);
+        strcpy(r, "null");
+    }
+    int nf = 0;
+    long long ni = 0;
+    double nd = 0;
+    if (!r && pt && lib_default_number(folded, &nf, &ni, &nd)) {
+        char num[64];
+        num[0] = '\0';
+        if (pt->kind == TYPE_FLOAT || pt->kind == TYPE_LONGDOUBLE) {
+            snprintf(num, sizeof(num), "%.17g", nd);
+            if (!strpbrk(num, ".eEn")) strcat(num, ".0");   /* a float, as written */
+        } else if (!nf && (pt->kind == TYPE_INT64 ||
+                           (pt->kind == TYPE_INT && ni >= INT_MIN && ni <= INT_MAX))) {
+            snprintf(num, sizeof(num), "%lld", ni);
+        }
+        if (num[0]) {
+            r = (char*)aether_xrealloc(NULL, strlen(num) + 1);
+            strcpy(r, num);
         }
     }
     free_ast_node(folded);
