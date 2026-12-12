@@ -14237,6 +14237,19 @@ static int ae_try_binary_package(const char* package, const char* tag,
         remove(toml_tmp);
         return 0;   /* an aether.toml, but not a binary package */
     }
+    /* The stem names a file in pkg_dir and the module a consumer imports: a
+     * plain name. It comes from the fetched manifest, so `../x` or `a/b`
+     * would have installed the library outside the package's directory. */
+    int stem_ok = strlen(stem_raw) < 256 && stem_raw[0] != '.';
+    for (const char* c = stem_raw; stem_ok && *c; c++)
+        stem_ok = isalnum((unsigned char)*c) || *c == '_' || *c == '-' || *c == '.';
+    if (!stem_ok) {
+        fprintf(stderr, "Error: binary package %s names its library '%s', which is not a plain "
+                        "file name; refusing to install it.\n", package, stem_raw);
+        toml_free_document(doc);
+        remove(toml_tmp);
+        return -1;
+    }
     char stem[256];
     snprintf(stem, sizeof(stem), "%s", stem_raw);
     toml_free_document(doc);
@@ -14312,6 +14325,25 @@ static int ae_try_binary_package(const char* package, const char* tag,
         remove(lib_dest); remove(toml_dest);   /* leave nothing half-installed */
         return -1;
     }
+#ifdef __APPLE__
+    /* A dylib carries its own name (its install_name), which the producer's
+     * link gave it: `@rpath/libgreetlib.so` when aeb built it as
+     * libgreetlib.so and staged it as greetlib-<tag>-macos-arm64.dylib. A
+     * consumer linked against it recorded that name and dyld looked for a
+     * file that was never installed. It is installed as <stem>.dylib, so that
+     * is its name now; the rewrite invalidates the ad-hoc signature, so it is
+     * signed again (as `ae build` does after its own rewrite). A foreign
+     * target's library is left as it came. */
+    if (strcmp(ext, ".dylib") == 0) {
+        char* id = ae_path_printf("@rpath/%s%s", stem, ext);
+        char* argv_id[] = {"install_name_tool", "-id", id, lib_dest, NULL};
+        if (ae_spawn(argv_id, 1, NULL, 0) != 0)
+            fprintf(stderr, "Warning: install_name_tool could not name %s %s; a program "
+                            "linked against it may not load it.\n", lib_dest, id);
+        free(id);
+        macos_prepare_binary(lib_dest);
+    }
+#endif
     /* A cache hit must not turn --target musl into success with previously
      * installed glibc bytes (or let a native add reuse a foreign package). */
     FILE* target_file = fopen(target_dest, "w");
