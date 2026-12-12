@@ -14,6 +14,50 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.981.0]
+
+### Added
+
+- **A package library may have one struct name in two of its modules.** An
+  `--emit=lib --package` build gave every struct a module exports its plain C
+  name, so two modules each with a `Weather` (or a module and the physics
+  package it builds with) were E0200, "defined differently in two modules",
+  and the library could not be built: Ae3D stopped there with twelve. Each
+  struct of a package module is now named by its module's path, as its
+  functions are (`ae3d_core__Model` beside `aether_ae3d_core__model_new`).
+  The catalog (schema 1.12) records each struct's module and source name,
+  and an importer declares it in its own module's stub, under the name the
+  source gives it, so a program still writes `core.Model`; a stub that uses
+  another module's struct imports that module's stub, which `ae` writes if
+  the program does not import it. A 1.12 library names the
+  `module_structs` duty, so an older `ae` refuses it rather than misreading
+  it. A single-module library is unchanged.
+
+### Fixed
+
+- **Two modules may bind one name with `@extern`.** When `pa.one` bound
+  `__x` to C's `abs` and `pa.two` bound `__x` to `toupper`, both modules'
+  calls of `__x` went to whichever binding the program met first: the merge
+  named each binding `<ns>___x` but left the modules' own calls bare. They
+  are renamed now, as calls of a module's functions are. A package library's
+  stubs met this at once, every module's export wrapper calling its
+  `__aex_<name>`: Ae3D's `inflate.gzip` called `deflate.gzip`.
+
+- **An export's defaults, a keyword parameter name and a negative constant
+  reach a binary importer.** A library's catalog recorded a parameter's
+  name without the backticks the source escaped it with (`state`), a
+  negative constant's value as "" (`-1` is a minus over a literal, which
+  the fold left alone), and no defaults, so the importer's stub did not
+  parse, or the program had to pass every argument. The stub now escapes
+  every parameter name, the catalog records a negative number, and a
+  default that is or folds to a literal goes into the source signature
+  (`density: float = 1.0`), the stub declaring the extern without it and a
+  wrapper with it. A constant still recorded as "" is left out of the stub
+  rather than written as `const NAME =`. A package library also stops
+  exporting a private function whose module lists only its
+  `<module>_<name>` wrapper (Ae3D's `engine.motion_blur_share`): both
+  answered to one short name, E0305.
+
 ## [0.980.0]
 
 ### Added
