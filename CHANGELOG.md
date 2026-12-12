@@ -14,6 +14,35 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.982.0]
+
+### Fixed
+
+- **`@pure` and `@no_fs` judge a call by the module it names.** Several std
+  modules declare the same extern for their own use (`std.file`, `std.fs`,
+  `std.os` and `std.json` each declare `string_concat`), and a call bound to
+  whichever declaration the program met first. With `std.file` imported
+  before `std.string`, `string.concat` in a `@pure` function was read as
+  `std.file`'s and refused as reaching `fs`. A call spelled `ns.fn` now
+  reaches the module `ns` names; one through an alias of a capability module
+  (`import std.fs as files`) is still refused. RexxAE's `make spec` met it in
+  every release from 0.809.0 on: 20 of its engine's `@pure` functions were
+  refused in any test that imported `std.file` first.
+
+- **A binary package `ae add` installs on macOS loads.** A dylib carries
+  its own name (its install_name), which its producer's link gave it: aeb
+  builds `lib<stem>.so` on every host and stages it under the asset name, so
+  the library called itself `@rpath/lib<stem>.so`, a program linked against
+  it recorded that name, and dyld looked for a file `ae add` never installed
+  (aeb's `itests/ae-add-binary-package-smoke.sh` on macOS). `ae add` now
+  names the installed library `@rpath/<stem>.dylib`, the file it installs,
+  and signs it again, as `ae build` does after its own rewrite.
+- **`ae add` refuses a binary package whose stem is not a plain file name.**
+  The stem comes from the fetched `aether.toml` and names the installed
+  file, so `binary = "../escaped"` installed the library outside the
+  package's directory. Letters, digits, `_`, `-` and `.` are taken, not
+  starting with a dot.
+
 ## [0.981.0]
 
 ### Added
