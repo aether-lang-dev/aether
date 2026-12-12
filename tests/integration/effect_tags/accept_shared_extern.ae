@@ -1,0 +1,17 @@
+// std.file declares string_concat for its own use, as std.string does. With
+// std.file imported first, `string.concat` bound to std.file's declaration and
+// a @pure function calling it was refused as reaching fs. It reaches the
+// module it names, std.string.
+import std.file
+import std.string
+
+@pure
+greet(name: string) -> string {
+    return string.concat("hello ", name)
+}
+
+main() {
+    println(greet("pure"))
+    s, _e = file.read("/nonexistent")
+    println(string.length(s))
+}

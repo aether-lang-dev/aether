@@ -27,6 +27,14 @@ check_rejected reject_transitive os
 check_rejected reject_net net
 check_rejected reject_multiclause os
 check_rejected reject_multiclause_transitive os
+check_rejected reject_alias fs
 
-echo "  [PASS] effect_tags: direct, transitive, and multi-clause violations all rejected"
+# A call reaches the module it names, not another std module's declaration of
+# the same extern (std.file's string_concat, imported first).
+if ! "$AE" build --with=fs "$SCRIPT_DIR/accept_shared_extern.ae" -o "$TMPDIR/accept" >"$TMPDIR/accept.log" 2>&1; then
+    echo "  [FAIL] effect_tags: accept_shared_extern.ae was refused (string.concat read as std.file's)"
+    sed 's/^/    /' "$TMPDIR/accept.log" | head -10; exit 1
+fi
+
+echo "  [PASS] effect_tags: direct, transitive, and multi-clause violations all rejected; a call reaches the module it names"
 exit 0
