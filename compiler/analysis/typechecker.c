@@ -14052,6 +14052,20 @@ static const char* extern_decl_module(ASTNode* program, const ASTNode* ext) {
 static const char* effect_callee_capability(ASTNode* program, const ASTNode* call,
                                             const ASTNode* def, const char** ns_out) {
     const char* mod = def && def->origin_module ? def->origin_module : NULL;
+    /* A call still spelled `ns.fn` reaches the module it names. Several std
+     * modules declare the same extern for their own use (std.file, std.fs,
+     * std.os and std.json each declare string_concat), and the call was
+     * bound to whichever declaration came first: with std.file imported
+     * before std.string, `string.concat` in a @pure function was read as
+     * std.file's and refused as reaching fs. */
+    if (!mod && call && call->value) {
+        const char* dot = strchr(call->value, '.');
+        if (dot) {
+            AetherModule* named =
+                module_find_by_namespace(aether_intern_n(call->value, (size_t)(dot - call->value)));
+            if (named && named->name) mod = named->name;
+        }
+    }
     if (!mod && call && call->callee_extern) mod = extern_decl_module(program, call->callee_extern);
     if (!mod || strncmp(mod, "std.", 4) != 0) return NULL;
     const char* ns = module_last_segment(mod);
