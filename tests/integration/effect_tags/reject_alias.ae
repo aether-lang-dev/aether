@@ -1,0 +1,12 @@
+// A call through an alias of a capability module still reaches it.
+import std.fs as files
+
+@no_fs
+probe() -> int {
+    files.exists("/tmp")
+    return 0
+}
+
+main() {
+    println(probe())
+}

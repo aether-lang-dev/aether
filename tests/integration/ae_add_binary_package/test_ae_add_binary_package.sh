@@ -168,6 +168,20 @@ grep -q "declares a binary package but publishes no" "$TMP/nolib.log" \
     || fail "missing-lib error did not name the missing asset" "$TMP/nolib.log"
 [ -d "$P/home/.aether/packages/$PKG" ] && fail "a failed binary-package install left files behind"
 
+# ---- Property 2b: a stem that is not a plain file name is refused --------
+# The stem comes from the fetched manifest and names the installed file:
+# `../escaped` would have put the lib outside the package's directory.
+SREL="$FORGE/$PKG/releases/download/v7.0.0"
+mkdir -p "$SREL"
+printf '[package]\nname = "pkg"\nmodules = "."\nbinary = "../escaped"\n' > "$SREL/aether.toml"
+P="$(new_proj badstem)"
+if ( cd "$P" && HOME="$P/home" USERPROFILE="$(native "$P/home")" AE_RELEASE_BASE_URL="$BASE" "$AE" add "$PKG@v7.0.0" ) \
+        >"$TMP/badstem.log" 2>&1; then
+    fail "a stem of ../escaped should have been refused" "$TMP/badstem.log"
+fi
+grep -q "not a plain file name" "$TMP/badstem.log" || fail "the bad stem was not refused by name" "$TMP/badstem.log"
+[ -e "$P/home/.aether/packages/fake.host/user/escaped$EXT" ] && fail "a bad stem installed a lib outside the package"
+
 # ---- Property 3: no `binary` key is NOT a binary package -----------------
 P="$(new_proj nobinkey)"
 # No lib is declared, so ae add must NOT treat it as a binary package; it falls
@@ -262,5 +276,36 @@ case "$RUN" in
        exit 1 ;;
 esac
 
-echo "  [PASS] ae_add_binary_package: install+import+run, require-checksum, --target foreign fetch, no fallback ladder"
+# ---- Property 6: on macOS the installed dylib is named as it was installed --
+# A dylib carries its own name (its install_name), given by its producer's
+# link: aeb builds lib<stem>.so on every host and stages it under the asset
+# name, so on macOS the lib called itself @rpath/lib<stem>.so, a consumer
+# linked against it recorded that, and dyld looked for a file `ae add` never
+# installed (aeb's itests/ae-add-binary-package-smoke.sh). `ae add` names it
+# @rpath/<stem>.dylib, the file it installs.
+if [ "$OS_PART" = macos ] && command -v otool >/dev/null 2>&1; then
+    NREL="$FORGE/$PKG/releases/download/v6.0.0"
+    mkdir -p "$NREL"
+    "$AE" build --emit=lib "$TMP/libsrc/$MOD.ae" -o "$TMP/libsrc/$BSTEM.so" >"$TMP/libbuild_so.log" 2>&1 \
+        || fail "could not build the lib under a .so name" "$TMP/libbuild_so.log"
+    printf '[package]\nname = "pkg"\nmodules = "."\nbinary = "%s"\n' "$BSTEM" > "$NREL/aether.toml"
+    NASSET="$BSTEM-v6.0.0-$TRIPLE$EXT"
+    cp "$TMP/libsrc/$BSTEM.so" "$NREL/$NASSET"
+    ( cd "$NREL" && $SHA "$NASSET" | awk -v n="$NASSET" '{print $1"  "n}' > "$NASSET.sha256" )
+    P="$(new_proj idname)"
+    cp "$TMP/proj_e2e/main.ae" "$P/main.ae"
+    ( cd "$P" && HOME="$P/home" AE_RELEASE_BASE_URL="$BASE" "$AE" add "$PKG@v6.0.0" ) \
+        >"$TMP/idname_add.log" 2>&1 || fail "install of the .so-named lib failed" "$TMP/idname_add.log"
+    ID="$(otool -D "$P/home/.aether/packages/$PKG/$BSTEM$EXT" | tail -1)"
+    [ "$ID" = "@rpath/$BSTEM$EXT" ] || fail "installed dylib is named '$ID', not @rpath/$BSTEM$EXT" "$TMP/idname_add.log"
+    RUN=$( cd "$P" && HOME="$P/home" AE_RELEASE_BASE_URL="$BASE" "$AE" run main.ae 2>&1 )
+    case "$RUN" in
+        *sum=42*) ;;
+        *) echo "  [FAIL] ae_add_binary_package: a lib built as $BSTEM.so did not load once installed"
+           printf '%s\n' "$RUN" | sed 's/^/        /'
+           exit 1 ;;
+    esac
+fi
+
+echo "  [PASS] ae_add_binary_package: install+import+run, require-checksum, --target foreign fetch, no fallback ladder, plain stems, installed dylib named as installed"
 exit 0
