@@ -3557,6 +3557,40 @@ void ae_dep_override_append(const char* spec) {
     g_ovr_count++;
 }
 
+/* An MSYS or Cygwin drive path, `/c/Users/...` or `/cygdrive/c/Users/...`,
+ * in the Windows spelling `C:/Users/...`, into `out`; NULL when `p` is not
+ * one. The shells hand a native program such paths converted, but a path
+ * written in a file (aether.toml's [patch]) reaches ae.exe as typed, where it
+ * names `\c\Users` on the current drive. */
+#ifdef _WIN32
+static const char* ae_msys_drive_path(const char* p, char* out, size_t cap) {
+    if (!p || p[0] != '/') return NULL;
+    const char* d = p + 1;
+    if (strncmp(d, "cygdrive/", 9) == 0) d += 9;
+    if (!isalpha((unsigned char)d[0]) || (d[1] != '/' && d[1] != '\0')) return NULL;
+    int n = snprintf(out, cap, "%c:/%s", toupper((unsigned char)d[0]), d[1] ? d + 2 : "");
+    return (n >= 0 && (size_t)n < cap) ? out : NULL;
+}
+#endif
+
+static const char* dep_unwrap_patch_value_raw(const char* v, char* buf, size_t bsz,
+                                              const char* name);
+
+/* The path a [patch] value names: dep_unwrap_patch_value_raw's, and on
+ * Windows an MSYS drive path in the native spelling. */
+static const char* dep_unwrap_patch_value(const char* v, char* buf, size_t bsz,
+                                          const char* name) {
+    const char* r = dep_unwrap_patch_value_raw(v, buf, bsz, name);
+#ifdef _WIN32
+    char native[1100];
+    if (r && ae_msys_drive_path(r, native, sizeof(native))) {
+        snprintf(buf, bsz, "%s", native);
+        r = buf;
+    }
+#endif
+    return r;
+}
+
 /* A [patch] value is either a bare path string or Cargo's inline table,
  * `{ path = "../selaenium" }` -- the shape the reporting ask quoted, so it
  * WILL be written. The TOML parser hands back the raw text for a table, so
@@ -3565,8 +3599,8 @@ void ae_dep_override_append(const char* spec) {
  * a table, and NULL for a table with no usable `path` key -- a table naming
  * something else (a git URL, say) is not an override we can honour, and
  * quietly treating it as "no override" would be a silent wrong build. */
-static const char* dep_unwrap_patch_value(const char* v, char* buf, size_t bsz,
-                                          const char* name) {
+static const char* dep_unwrap_patch_value_raw(const char* v, char* buf, size_t bsz,
+                                              const char* name) {
     while (*v == ' ' || *v == '\t') v++;
     if (*v != '{') return v;
     const char* k = strstr(v, "path");
@@ -3948,6 +3982,13 @@ static int dep_graph_enqueue(DepNode* nodes, int* count, TomlDocument* root_doc,
             if (!dir_exists(root)) {
                 fprintf(stderr,
                     "Error: override path for '%s' does not exist: %s\n", name, root);
+#ifdef _WIN32
+                /* A POSIX path an MSYS shell knows (/tmp, /home) means
+                 * nothing to ae.exe; a drive path (/c/...) was converted. */
+                if (root[0] == '/')
+                    fprintf(stderr,
+                        "       ae.exe reads Windows paths: write it as C:/... (cygpath -m prints it)\n");
+#endif
                 continue;
             }
         } else if (!dir_exists(root)) {

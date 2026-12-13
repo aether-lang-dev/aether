@@ -248,6 +248,36 @@ case "$PATCHED" in
     *) echo "  [FAIL] dep_resolution: [patch] applied silently"; exit 1 ;;
 esac
 
+# --- 6a. [patch] in the MSYS drive spelling, on Windows ----------------
+# A path copied from an MSYS shell, /c/Users/..., reaches a native ae.exe as
+# written in the file (the shell converts only arguments), where it named
+# \c\Users on the current drive and the override was refused as missing.
+# Both /c/... and /cygdrive/c/... are read as C:/... now.
+case "$FAKE_N" in
+    [A-Za-z]:/*)
+        drive=$(printf '%s' "$FAKE_N" | cut -c1 | tr 'A-Z' 'a-z')
+        rest=$(printf '%s' "$FAKE_N" | cut -c3-)
+        for msys in "/$drive$rest" "/cygdrive/$drive$rest"; do
+            cat > "$PROJ/aether.toml" <<TOMLEOF
+[package]
+name = "consumer"
+
+[dependencies]
+"example.com/acme/widgets" = "1.0.0"
+
+[patch]
+"example.com/acme/widgets" = "$msys"
+TOMLEOF
+            MSYSP=$("$AE" run use.ae 2>&1 || true)
+            case "$MSYSP" in
+                *OVERRIDDEN*) ;;
+                *) echo "  [FAIL] dep_resolution: [patch] = \"$msys\" did not redirect"
+                   echo "$MSYSP" | sed 's/^/    /' | head -8; exit 1 ;;
+            esac
+        done
+        ;;
+esac
+
 # --- 6b. [patch] in Cargo's inline-table form ---------------------------
 # The ask quoted `{ path = "../selaenium" }`, so someone will write it. Left
 # unhandled the whole brace expression reaches the filesystem as a filename.
