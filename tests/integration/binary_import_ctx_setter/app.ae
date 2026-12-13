@@ -1,0 +1,12 @@
+// The block calls of a single-module library's builder, from source and
+// through the library: canvas.box takes the block's context first.
+import canvas
+
+main() {
+    canvas.paint(10) {
+        canvas.box(2)
+        canvas.box(3)
+    }
+    if canvas.total() != 50 { println("FAIL paint: ${canvas.total()}"); exit(1) }
+    println("OK")
+}

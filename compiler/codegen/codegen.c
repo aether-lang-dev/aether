@@ -4472,26 +4472,6 @@ static char* render_closure_sig_ast(ASTNode* cnode) {
     return b.s;
 }
 
-/* Does this function's first parameter look like an injected builder
- * context (`_ctx: ptr`)? That convention (and the `builder` keyword,
- * caught separately via is_builder_func_reg) is what marks a function
- * as a trailing-block DSL entry point. */
-static int fn_takes_builder_context(ASTNode* fn) {
-    if (!fn) return 0;
-    for (int i = 0; i < fn->child_count; i++) {
-        ASTNode* c = fn->children[i];
-        if (!c) continue;
-        if (c->type == AST_GUARD_CLAUSE) continue;
-        if (c->type == AST_BLOCK) break;
-        if (c->type == AST_VARIABLE_DECLARATION || c->type == AST_PATTERN_VARIABLE) {
-            return (c->value && strcmp(c->value, "_ctx") == 0 &&
-                    c->node_type && c->node_type->kind == TYPE_PTR);
-        }
-        break;  /* first param only */
-    }
-    return 0;
-}
-
 /* Map an exported const's Type* to the catalog `type` string (v3). Returns
  * NULL for kinds we don't carry across the boundary (arrays, structs, ptr,
  * etc.) so the caller skips the record rather than emit a half-truth. */
@@ -5219,10 +5199,9 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
      * downstream Aether consumer can reconstruct a closure-with-context
      * builder DSL at full fidelity. Three sources, in this order:
      *
-     *   1. builder      — an export that takes an injected `_ctx`
-     *                     (the `builder` keyword or the `_ctx: ptr`
-     *                     first-param convention). Call it with a
-     *                     trailing block.
+     *   1. builder      — an export declared `builder`. Call it with
+     *                     a trailing block. (A `_ctx: ptr` setter is
+     *                     not one: it is in the function table.)
      *   2. param        — a closure-typed (`fn`) parameter of an export.
      *   3. literal      — a hoisted closure literal in an export's body
      *                     (gen->closures[] whose parent_func is one of
@@ -5235,7 +5214,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
     /* Closure-record candidate set: every top-level, non-imported,
      * non-trailing-underscore function definition (and `builder`-keyword
      * function) — WITHOUT the ABI-param gate fns[] applies. The closure
-     * surface (fn-typed params, builder `_ctx`) is exactly what the
+     * surface (fn-typed params, builders) is exactly what the
      * flattened ABI drops, so it rides on functions fns[] excludes; their
      * bare symbols still have external linkage for an Aether consumer. */
     int cfn_cap = program->child_count > 0 ? program->child_count : 1;
@@ -5302,8 +5281,14 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
          * its set's parameter types (#2665); every clause still encloses
          * its own closure literals (3). */
         if (!lib_fn_is_export_head(program, fn)) continue;
-        if (fn->type == AST_BUILDER_FUNCTION ||
-            is_builder_func_reg(gen, fn->value) || fn_takes_builder_context(fn)) {
+        /* Only a `builder` is a builder: it takes the trailing block and is
+         * exported with its config as the last argument. A plain function
+         * whose first parameter is `_ctx: ptr` (a setter its callers' blocks
+         * inject the context into) is an ordinary export in the function
+         * table, which the stub declares as an extern. Recorded here too,
+         * the stub also declared a builder of that name (E0200), whose
+         * forwarder passed a config argument the function does not take. */
+        if (fn->type == AST_BUILDER_FUNCTION || is_builder_func_reg(gen, fn->value)) {
             lit_ci[clo_count] = -1; cap_arr_id[clo_count] = -1;
             rec_name[clo_count] = fn->value;
             rec_role[clo_count] = "builder";

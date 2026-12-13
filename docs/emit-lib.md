@@ -1195,9 +1195,11 @@ ABI function table, a builder or a `fn`-parameter function is exactly
 what the ABI gate excludes, yet its bare symbol is still linkable by an
 Aether consumer):
 
-- **`builder`**, an export that takes an injected `_ctx` (the `builder`
-  keyword or the `_ctx: ptr` first-param convention). The "call me with
-  a trailing block" signal; `capture_count` is 0.
+- **`builder`**, an export declared with the `builder` keyword. The
+  "call me with a trailing block" signal; `capture_count` is 0. A plain
+  function whose first parameter is `_ctx: ptr` (a setter a block's calls
+  inject the context into) is not one: it is an ordinary export in the
+  function table.
 - **`param`**, a closure-typed (`fn`) parameter of an export. `name` is
   the parameter, `signature` its `|...| -> R` shape.
 - **`trailing-block`**, a trailing-block closure literal in an export's
