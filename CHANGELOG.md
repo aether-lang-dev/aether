@@ -14,6 +14,32 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.986.0]
+
+### Fixed
+
+- **On Windows, a program that imports a binary library links it when the
+  runtime is compiled from source.** `ae build --lib lib app.ae` found
+  `lib/libshapes.dll` and wrote its interface, but the link line for a
+  runtime compiled from source (any `--trace` build, and every build with
+  a GCC on another C runtime than the release's archive, such as a newer
+  MSYS2 UCRT64 GCC) left the library off, and the link failed with an
+  undefined reference to each `aether_<lib>_*` the program calls. The DLL is
+  linked and copied beside the program, as against the archive.
+
+- **A `[patch]` path in the MSYS spelling works with the native `ae.exe`.**
+  `/c/Users/...` and `/cygdrive/c/Users/...` in aether.toml's `[patch]` were
+  read as `\c\Users` on the current drive and the override was refused as
+  missing; they are read as `C:/Users/...` now. Any other path starting `/`
+  that does not exist is refused with a hint to write it as `C:/...`.
+
+- **A single-module library's function taking `_ctx: ptr` first is an
+  ordinary export, not a builder.** The `--emit=lib` catalog recorded every
+  such function as a `builder` closure too, so the stub `ae` writes for a
+  binary import declared both an extern and a builder of that name, and a
+  block's `canvas.box(2)` failed to type-check (E0200). A package library
+  did not do this. Only `builder` functions are recorded as builders.
+
 ## [0.985.0]
 
 ### Fixed
