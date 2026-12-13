@@ -1,0 +1,61 @@
+// canvas: a single-module library (no --package) whose block calls are
+// plain functions taking `_ctx: ptr` first. `box` is one: the block's
+// context is injected into it, and it is an ordinary export, not a builder.
+// `paint` is the builder whose block they are written in.
+import std.list
+
+exports(Node, frame_new, frame_free, box, total, paint)
+
+struct Node {
+    w: int
+    children: ptr
+}
+
+var last_total = 0
+
+node_new(w: int) -> *Node {
+    n = heap.new(Node)
+    n.w = w
+    n.children = list.new()
+    return n
+}
+
+node_free(n: *Node) {
+    i = 0
+    while i < list.size(n.children) {
+        node_free(list.get_raw(n.children, i) as *Node)
+        i = i + 1
+    }
+    list.free(n.children)
+    heap.free(n)
+}
+
+frame_new() -> ptr { return node_new(0) as ptr }
+
+frame_free(p: ptr) { node_free(p as *Node) }
+
+// Added to the node whose block it is written in.
+box(_ctx: ptr, w: int) -> *Node {
+    n = node_new(w)
+    parent = _ctx as *Node
+    list.add_raw(parent.children, n as ptr)
+    return n
+}
+
+sum(n: *Node) -> int {
+    t = n.w
+    i = 0
+    while i < list.size(n.children) {
+        t = t + sum(list.get_raw(n.children, i) as *Node)
+        i = i + 1
+    }
+    return t
+}
+
+total() -> int { return last_total }
+
+builder paint(scale: int) with frame_new {
+    root = _builder as *Node
+    last_total = sum(root) * scale
+    node_free(root)
+}

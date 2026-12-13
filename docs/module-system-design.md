@@ -677,6 +677,8 @@ per-invocation, leaving no trace in the manifest, right for a one-off and for CI
 
 Only a local path override is supported. A table naming anything else (a git URL, say) is an error rather than a silently-ignored line.
 
+On Windows the path may be written as an MSYS shell spells it, `/c/Users/me/selaenium` or `/cygdrive/c/Users/me/selaenium`: `ae` reads it as `C:/Users/me/selaenium`. Other MSYS paths (`/tmp/...`, `/home/...`) mean nothing to the native `ae.exe`; write those as `C:/...` (`cygpath -m` prints it).
+
 Either way the build prints `Overriding <dep> -> <path>`. A `--override` for a dependency also overridden by `[patch]` wins, since the invocation is the more specific instruction. The override target is read exactly like an installed package: it needs its own `[package] modules` declaration.
 
 #### Dependencies of dependencies

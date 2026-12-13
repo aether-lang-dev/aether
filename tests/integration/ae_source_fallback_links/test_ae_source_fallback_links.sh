@@ -17,6 +17,12 @@
 #      characters.
 #   3. Where OpenSSL does link, the fallback keeps it on the link: a user
 #      module's @link("-lssl") still gets the library.
+#   4. A program that imports a binary library (`ae build --lib out app.ae`)
+#      links it. The Windows fallback's link line left out the libraries the
+#      binary-import prepass found, so every call into one was an undefined
+#      reference (aether_<lib>_*), on any Windows box whose GCC is on
+#      another C runtime than the release's archive. --lib out/libfoo.dll
+#      passed as --extra linked it; the archive's link line always had it.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -150,6 +156,23 @@ if "$REAL_CC" $static "$TMP/probe.c" -o "$TMP/probe" -lssl -lcrypto > /dev/null 
     elif grep -q '^\[toolchain\] openssl does not link here' "$TMP/http2.log"; then
         fail "OpenSSL links here, but the fallback left it off the link"
     fi
+fi
+
+# 4. A binary library imported by a program built on the runtime from source.
+EXE=""
+SO_EXT=".so"
+[ "$(uname -s 2>/dev/null)" = Darwin ] && SO_EXT=".dylib"
+[ "$WIN" = 1 ] && { SO_EXT=".dll"; EXE=".exe"; }
+mkdir -p "$TMP/binlib/src" "$TMP/binlib/out"
+printf 'exports(twice)\n\ntwice(n: int) -> int {\n    return n * 2\n}\n' > "$TMP/binlib/src/twice.ae"
+printf 'import twice\n\nmain() {\n    println("${twice.twice(21)}")\n}\n' > "$TMP/binlib/use.ae"
+if ! (cd "$TMP/binlib/src" && "$AE" build --emit=lib twice.ae -o "$TMP/binlib/out/libtwice$SO_EXT") \
+        > "$TMP/binlib.log" 2>&1; then
+    fail "could not build the binary library: $(grep -m1 -i 'error' "$TMP/binlib.log" | cut -c1-200)"
+elif ! (cd "$TMP/binlib" && "$AE" build --trace --lib out use.ae -o use) > "$TMP/use.log" 2>&1; then
+    fail "a program importing a binary library did not link on the runtime compiled from source: $(grep -m1 -i 'undefined\|error' "$TMP/use.log" | cut -c1-200)"
+elif [ "$("$TMP/binlib/use$EXE" 2>/dev/null | tr -d '\r')" != "42" ]; then
+    fail "the program importing a binary library, built from source, did not print 42"
 fi
 
 if [ "$fails" -eq 0 ]; then
