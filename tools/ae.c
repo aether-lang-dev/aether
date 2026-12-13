@@ -515,6 +515,7 @@ typedef struct {
     const char* requires;                  /* schema >= 1.11: the duties of its importer */
     const char* const* struct_modules;     /* schema >= 1.12, parallel to structs */
     const char* const* struct_names;       /* schema >= 1.12, parallel to structs */
+    const char* const* closure_factories;  /* schema >= 1.13, parallel to closures */
 } _AeLibInfoMeta;
 
 /* The catalog's schema minor ("1.<minor>"). A reader may touch a field only
@@ -541,9 +542,11 @@ static const char* const k_ae_import_duties[] = {
                          * its actors' in-flight messages are warned of */
     "module_structs",   /* 1.12: a package library's structs are declared in
                          * their own modules, under their source names */
+    "builder_factory",  /* 1.13: a builder's config is made with the factory
+                         * its record names, not a map */
 };
 
-#define AE_CATALOG_MINOR_KNOWN 12
+#define AE_CATALOG_MINOR_KNOWN 13
 
 #if !defined(_WIN32) && !defined(__APPLE__)
 /* An unsigned field of n bytes of an ELF file, in its byte order. */
@@ -8055,17 +8058,20 @@ static void ae_param_names(const char* params, char* args, size_t acap) {
  * declaration takes it as it is (`@heap`). A library with a runtime of its
  * own made it in that runtime, which alone may free it: the stub copies it
  * into the program's (aether_string_import) and gives the library's back
- * through the release its catalog names. `kind` is "" or "builder ". */
+ * through the release its catalog names. `kind` is "" or "builder ", and
+ * `with` a builder's " with <factory>" (schema >= 1.13), else "". */
 /* #2956: set while a stub is written for a library whose catalog names its
  * outcome accessor (schema >= 1.10): each call is followed by __aeo_check(),
  * which raises a failed call again as a panic in the program. */
 static int s_aeo_check = 0;
 
-static void ae_emit_string_export(FILE* out, const char* kind, const char* csym,
+static void ae_emit_string_export(FILE* out, const char* kind, const char* with,
+                                  const char* csym,
                                   const char* ext_name, const char* name,
                                   const char* ext_params, const char* params,
                                   const char* call_args, int shared) {
     const char* check = s_aeo_check ? "    __aeo_check()\n" : "";
+    const char* tail = kind[0] ? with : " -> string";
     if (shared) {
         /* The call needs a wrapper to be checked: the extern takes another name. */
         char ext_own[300];
@@ -8076,7 +8082,7 @@ static void ae_emit_string_export(FILE* out, const char* kind, const char* csym,
         fprintf(out, "@extern(\"%s\") %s(%s) -> string @heap\n", csym, ext_name, ext_params);
         if (!strcmp(ext_name, name)) return;
         fprintf(out, "%s%s(%s)%s {\n    _aes_s = %s(%s)\n%s    return _aes_s\n}\n", kind, name,
-                params, kind[0] ? "" : " -> string", ext_name, call_args, check);
+                params, tail, ext_name, call_args, check);
         return;
     }
     /* #3388: a failed call's string goes back to the library before the
@@ -8084,7 +8090,7 @@ static void ae_emit_string_export(FILE* out, const char* kind, const char* csym,
      * returns none (NULL, which the release takes); one built before
      * returned its result whatever the outcome. */
     fprintf(out, "@extern(\"%s\") __aes_%s(%s) -> ptr\n", csym, name, ext_params);
-    fprintf(out, "%s%s(%s)%s {\n", kind, name, params, kind[0] ? "" : " -> string");
+    fprintf(out, "%s%s(%s)%s {\n", kind, name, params, tail);
     fprintf(out, "    _aes_h = __aes_%s(%s)\n", name, call_args);
     if (s_aeo_check) fprintf(out, "    if __aeo_code() != 0 {\n        __aes_release(_aes_h)\n    }\n");
     fprintf(out, "%s", check);
@@ -8568,7 +8574,7 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
                     ae_param_names(params, args, sizeof(args));
                     char ext_params[1400];
                     ae_strip_param_defaults(params, ext_params, sizeof(ext_params));
-                    ae_emit_string_export(out, "", f->c_symbol, f->aether_name, f->aether_name,
+                    ae_emit_string_export(out, "", "", f->c_symbol, f->aether_name, f->aether_name,
                                           ext_params, params, args, shared_rt);
                     continue;
                 }
@@ -8591,7 +8597,7 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
         ae_split_signature(f->signature, params, sizeof(params),
                             args, sizeof(args), ret, sizeof(ret));
         if (strings_handed && strcmp(ret, "string") == 0) {
-            ae_emit_string_export(out, "", f->c_symbol, f->aether_name, f->aether_name,
+            ae_emit_string_export(out, "", "", f->c_symbol, f->aether_name, f->aether_name,
                                   params, params, args, shared_rt);
         } else if (s_aeo_check) {
             ae_emit_checked_export(out, f->c_symbol, f->aether_name, params, ret);
@@ -8656,6 +8662,38 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
          * program's config itself, on the program's runtime that made it. */
         int config_unused = minor >= 8 && m->closure_config_unused &&
                             m->closure_config_unused[i];
+        /* Schema 1.13: a builder declared `with <factory>` has its config
+         * made by that export of its own module, declared above, as a call
+         * from source has; the program's codegen then releases it through
+         * the `<stem>_free` export beside a `<stem>_new` factory when the
+         * block is left early. Without the factory the call made a map, and
+         * the block's calls took it for the factory's object. A builder
+         * whose factory the stub cannot declare is left out, never given a
+         * map: the rest of the library stays usable, and a call of that
+         * builder names no function, after the warning saying why. */
+        const char* factory = (minor >= 13 && m->closure_factories &&
+                               m->closure_factories[i] && m->closure_factories[i][0])
+                              ? m->closure_factories[i] : NULL;
+        char with[300] = "";
+        if (factory) {
+            int declared = 0;
+            for (int k = 0; k < m->function_count && m->functions && !declared; k++) {
+                const _AeLibInfoFn* f = &m->functions[k];
+                if (!f->aether_name || strcmp(f->aether_name, factory) != 0) continue;
+                const char* fmod = (minor >= 4 && m->function_modules && m->function_modules[k])
+                                   ? m->function_modules[k] : "";
+                if (module ? strcmp(fmod, module) == 0 : fmod[0] == '\0') declared = 1;
+            }
+            if (!declared) {
+                fprintf(stderr, "Warning: %s: builder `%s` makes its config with `%s`, which the "
+                                "library does not export%s%s, so it cannot be called\n"
+                                "       Export `%s` from the builder's module, and rebuild the library.\n",
+                        so_path, c->name, factory, module ? " from " : "", module ? module : "",
+                        factory);
+                continue;
+            }
+            snprintf(with, sizeof(with), " with %s", factory);
+        }
         if (strings_handed && strcmp(ret, "string") == 0) {
             char ext_params[1200], call_args[700];
             snprintf(ext_params, sizeof(ext_params), "%s%s_builder: ptr", params, comma);
@@ -8664,14 +8702,14 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
             char aeb[300];
             snprintf(aeb, sizeof(aeb), "__aeb_%s", c->name);
             fprintf(out, "\n");
-            ae_emit_string_export(out, "builder ", csym, aeb, c->name,
+            ae_emit_string_export(out, "builder ", with, csym, aeb, c->name,
                                   ext_params, params, call_args, shared_rt);
             continue;
         }
         fprintf(out, "\n@extern(\"%s\") __aeb_%s(%s%s_builder: ptr)%s%s\n",
                 csym, c->name, params, comma,
                 is_void ? "" : " -> ", is_void ? "" : ret);
-        fprintf(out, "builder %s(%s) {\n", c->name, params);
+        fprintf(out, "builder %s(%s)%s {\n", c->name, params, with);
         if (s_aeo_check) {
             fprintf(out, "    %s__aeb_%s(%s%s%s)\n    __aeo_check()\n%s",
                     is_void ? "" : "_aex_r = ", c->name, args, acomma,
@@ -16076,6 +16114,9 @@ static int cmd_lib_info(int argc, char** argv) {
             }
             if (minor >= 8 && m->closure_config_unused && m->closure_config_unused[i])
                 printf("        config: never used\n");
+            if (minor >= 13 && m->closure_factories && m->closure_factories[i] &&
+                m->closure_factories[i][0])
+                printf("        factory: %s\n", m->closure_factories[i]);
             for (int k = 0; k < c->capture_count && c->captures; k++) {
                 const _AeLibInfoCap* cap = &c->captures[k];
                 printf("        captures %s: %s\n",

@@ -1,0 +1,32 @@
+// Calls of shapes.canvas's factory builders, from source and through the
+// library: each block's boxes land in the tree frame_new made, and a block
+// left early gives its tree back through frame_free.
+import shapes.canvas
+
+leave_early(stop: bool) {
+    canvas.paint(1) {
+        canvas.box(5)
+        if stop { return }
+        canvas.box(6)
+    }
+}
+
+main() {
+    canvas.paint(10) {
+        canvas.box(2)
+        canvas.box(3)
+    }
+    if canvas.total() != 50 { println("FAIL paint: ${canvas.total()}"); exit(1) }
+    s = canvas.caption("sum=") {
+        canvas.box(4)
+        canvas.box(9)
+    }
+    if s != "sum=13" { println("FAIL caption: ${s}"); exit(1) }
+    leave_early(true)
+    if canvas.freed() != 1 { println("FAIL early exit released ${canvas.freed()} trees"); exit(1) }
+    if canvas.total() != 50 { println("FAIL early exit painted: ${canvas.total()}"); exit(1) }
+    leave_early(false)
+    if canvas.total() != 11 { println("FAIL paint after: ${canvas.total()}"); exit(1) }
+    if canvas.freed() != 1 { println("FAIL a finished block released its tree"); exit(1) }
+    println("OK")
+}

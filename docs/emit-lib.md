@@ -139,12 +139,12 @@ content-addressable. Fields:
 | `primary_source` | The `.ae` the artifact was built from (mirrors the path passed to the compiler: pass a relative path for a reproducible, machine-independent value) |
 | `capabilities` | The `--with` grants this artifact was built with (e.g. `["fs","net"]`), empty when capability-empty. Because the emitted C only contains code paths for granted capabilities, this is the syscall surface a consumer can inspect *before* compiling the source |
 | `functions[]` | `aether_name`, `c_symbol` (the `dlsym`/link name), `signature`, `source_file`, `source_line`; at schema 1.3 also `source_signature`, the signature as Aether source (`"(m: *Model, p: Vec3) -> void"`) |
-| `closures[]` | Closure surface reachable from exports: `name`, `role` (`builder` / `param` / `literal`), `enclosing_export`, `signature`, `captures[]` (`name` + `type`), `source_file`, `source_line` |
+| `closures[]` | Closure surface reachable from exports: `name`, `role` (`builder` / `param` / `literal`), `enclosing_export`, `signature`, `captures[]` (`name` + `type`), `source_file`, `source_line`; at schema 1.13 a builder declared `with <factory>` also has `factory`, the export that makes its config |
 | `constants[]` | Exported scalar/string consts: `name`, `type`, `value`. The value is the constant's initializer as an Aether literal, folded as the compiler folds a constant (with `const BASE = 10`, `const DERIVED = BASE + 1` records `11`, in the kind the generated C computes in). It is `""` when the initializer folds to no literal: an operator the compiler leaves to the C compiler, such as a shift or a bitwise one, or a duration; the library's own C still has the value. |
 | `structs[]` | Schema 1.3: the structs the exports use, `name`, `kind` (`""`, `"extern"`, `"extern_packed"`), `fields[]` (`name`, `type` as Aether source, `flags`), `source_file`, `source_line`; at schema 1.12 (a package library) also `module` and `aether_name`, the module it is declared in and its source name |
 | `host_abi` | Schema 1.11: the host ABI level of `libaether.h` the library was built at ([abi-policy.md](abi-policy.md)) |
 | `runtime_abi` | Schema 1.11: the runtime ABI it was compiled for (`AETHER_RUNTIME_ABI_ID`, such as `"0.856.0/abi1"`) |
-| `requires[]` | Schema 1.11: what its importer must do (`outcome_check`, `string_release`, `shared_runtime`, `runtime_abi`, `actors`, `module_structs` from 1.12, and on ELF `own_runtime`); an importer that does not know one refuses the library |
+| `requires[]` | Schema 1.11: what its importer must do (`outcome_check`, `string_release`, `shared_runtime`, `runtime_abi`, `actors`, `module_structs` from 1.12, `builder_factory` from 1.13, and on ELF `own_runtime`); an importer that does not know one refuses the library |
 
 ```json
 {
@@ -1465,6 +1465,20 @@ ae build --emit=lib --package ae3d --lib src -o libae3d.so
   library. An importer of a builder also `import std.map`, as for a
   single-module library. A builder with a pattern parameter is the one form
   left out, with a warning naming it.
+- **A builder's factory** (schema 1.13). A builder declared
+  `builder draw(o: *Hud) with frame_new` has its config made by
+  `frame_new`, not a map: the block's calls cast `_ctx` to what the factory
+  makes. Its catalog record names the factory (`closure_factories`, the
+  `factory:` line of `ae lib-info`, `"factory"` in the JSON catalog), and
+  the interface declares the builder `with frame_new`, so the call makes
+  its config with the library's `frame_new` as a call from source does. A
+  block left before its builder runs gives the config back through
+  `frame_free`, the `<stem>_free(p: ptr)` beside a `<stem>_new` factory,
+  when the library exports one. The factory must be an export of the
+  builder's module: a builder whose factory is not is left out of the
+  interface, with a warning naming the factory. Such a library names the
+  `builder_factory` duty in `requires`, so an older `ae`, which would hand
+  the builder a map, refuses it.
 
 ### `ae lib-info <path>` inspect any artifact
 

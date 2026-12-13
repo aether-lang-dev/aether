@@ -5754,6 +5754,25 @@ static void prune_seed_ufcs_method(const char* method, NameSet* seen,
     }
 }
 
+/* `builder name(...) with <factory>` carries the factory name in the
+ * AST_BUILDER_FUNCTION's `annotation` field. Codegen lowers the call site
+ * as `_bcfg = <annotation>()`, so the factory is a real (call-site)
+ * dependency of the builder even though it does not appear in the body:
+ * without the seed the prune drops the cross-module-cloned factory body and
+ * the consumer TU emits an unresolved bare call (aether/new_aevg_asks.md
+ * ASK 1). A `<stem>_new` factory's `<stem>_free` is one too: a block left
+ * before its builder runs releases the config through it (#2791,
+ * builder_config_release), and pruned, nothing released it. */
+static void prune_seed_builder_factory(const char* factory, NameSet* seen,
+                                       NameStack* worklist) {
+    if (nameset_add(seen, factory)) namestack_push(worklist, factory);
+    size_t n = strlen(factory);
+    if (n <= 4 || strcmp(factory + n - 4, "_new") != 0) return;
+    char* release = mod_strf("%.*s_free", (int)(n - 4), factory);
+    if (nameset_add(seen, release)) namestack_push(worklist, release);
+    free(release);
+}
+
 /* #2218: the names a function binds for itself -- parameters, locals,
  * loop and tuple variables, closure parameters, match bindings and catch
  * names. A bare identifier spelt like one of these is that binding, not a
@@ -5864,11 +5883,8 @@ static void prune_collect_calls_in(ASTNode* node, NameSet* seen, NameStack* work
         for (int i = 0; i < node->child_count; i++) {
             prune_collect_calls_in(node->children[i], seen, worklist, &own, in_dsl_block);
         }
-        if (node->type == AST_BUILDER_FUNCTION && node->annotation) {
-            if (nameset_add(seen, node->annotation)) {
-                namestack_push(worklist, node->annotation);
-            }
-        }
+        if (node->type == AST_BUILDER_FUNCTION && node->annotation)
+            prune_seed_builder_factory(node->annotation, seen, worklist);
         nameset_free(&own.locals);
         free(own.bound);
         return;
@@ -5943,19 +5959,9 @@ static void prune_collect_calls_in(ASTNode* node, NameSet* seen, NameStack* work
             free(oq);
         }
     }
-    /* `builder name(...) with <factory>` carries the factory name in
-     * the AST_BUILDER_FUNCTION's `annotation` field. Codegen lowers
-     * the call site as `_bcfg = <annotation>()`, so the factory is
-     * a real (call-site) dependency of the builder even though it
-     * doesn't appear in the body. Without seeding it here, the
-     * mark-and-sweep dead-code prune drops the cross-module-cloned
-     * factory body and the consumer TU emits an unresolved bare
-     * call. Filed in aether/new_aevg_asks.md ASK 1. */
-    if (node->type == AST_BUILDER_FUNCTION && node->annotation) {
-        if (nameset_add(seen, node->annotation)) {
-            namestack_push(worklist, node->annotation);
-        }
-    }
+    /* A builder's factory and its release (prune_seed_builder_factory). */
+    if (node->type == AST_BUILDER_FUNCTION && node->annotation)
+        prune_seed_builder_factory(node->annotation, seen, worklist);
     for (int i = 0; i < node->child_count; i++) {
         ASTNode* c = node->children[i];
         int dsl = in_dsl_block ||

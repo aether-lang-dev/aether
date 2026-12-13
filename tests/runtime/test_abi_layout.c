@@ -181,6 +181,22 @@ TEST_CATEGORY(abi_catalog_schema_1_11_layouts, TEST_CATEGORY_RUNTIME) {
     SAME_MEMBER(AetherLibMeta, Meta_1_11, requires);
 }
 
+/* 1.12 and 1.13 append after 1.11's last field: an importer reads them only
+ * from a catalog whose minor has them. */
+typedef struct {
+    Meta_1_11 base;
+    const char* const* struct_modules;      /* 1.12 */
+    const char* const* struct_names;
+    const char* const* closure_factories;   /* 1.13 */
+} Meta_1_13;
+
+TEST_CATEGORY(abi_catalog_schema_1_13_layout, TEST_CATEGORY_RUNTIME) {
+    ASSERT_TRUE(sizeof(AetherLibMeta) >= sizeof(Meta_1_13));
+    SAME_MEMBER(AetherLibMeta, Meta_1_13, struct_modules);
+    SAME_MEMBER(AetherLibMeta, Meta_1_13, struct_names);
+    SAME_MEMBER(AetherLibMeta, Meta_1_13, closure_factories);
+}
+
 /* ---- The rendezvous the runtime copies of one process share ---- */
 
 /* Sandbox levels, version 2: version and size first, as every version
