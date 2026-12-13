@@ -3531,6 +3531,33 @@ static int lib_fn_identity(ASTNode* fn, const char** alias,
     return 1;
 }
 
+/* Schema 1.13: the catalog name of the factory a `builder ... with <factory>`
+ * makes its config with, NULL for a builder of the default `map_new`. The
+ * factory of a library export is named as the catalog names that export (its
+ * bare name, of the builder's own module in a package; `<module>.<name>` for
+ * another module's); any other function is named by its name in its own
+ * source. An importer that finds no such export of the builder's module
+ * leaves the builder out of its interface, with a warning. */
+static const char* lib_builder_factory(CodeGenerator* gen, ASTNode* builder) {
+    if (!builder || builder->type != AST_BUILDER_FUNCTION || !builder->annotation ||
+        !builder->annotation[0])
+        return NULL;
+    ASTNode* def = gen->program
+                   ? find_function_definition_by_name(gen->program, builder->annotation) : NULL;
+    if (def && def->type == AST_FUNCTION_DEFINITION) {
+        const char* alias = NULL;
+        const char* name = NULL;
+        const char* module = "";
+        AetherModule* bm = builder->is_imported ? module_lib_package_module_of(builder) : NULL;
+        const char* own = bm ? bm->name : "";
+        if (lib_fn_identity(def, &alias, &name, &module))
+            return strcmp(module, own) == 0 ? name : cg_internf("%s.%s", module, name);
+        AetherModule* pm = def->is_imported ? module_lib_package_module_of(def) : NULL;
+        if (pm) return lib_pkg_base_name(pm, def->value);
+    }
+    return builder->annotation;
+}
+
 /* #2937: a library function whose `aether_<name>` alias is its export keeps
  * its own name inside the library (AETHER_LIB_LOCAL): on ELF a call through
  * an exported name binds to the first definition in the process, so a host
@@ -5146,7 +5173,8 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         "    const char* string_release;\n"
         "    const char* outcome;\n"
         "    int host_abi; const char* runtime_abi; const char* requires;\n"
-        "    const char* const* struct_modules; const char* const* struct_names; };\n\n");
+        "    const char* const* struct_modules; const char* const* struct_names;\n"
+        "    const char* const* closure_factories; };\n\n");
 
     fprintf(gen->output,
         "static const struct _AetherLibFn _aether_lib_fns[] = {\n");
@@ -5546,6 +5574,27 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         fprintf(gen->output, " };\n\n");
     }
 
+    /* Schema 1.13: parallel to the closure table, the factory a builder
+     * declared `with <factory>` makes its config with, "" for the default
+     * map. An importer's call makes the builder's config with it, as the
+     * program's own call does from source; given a map instead, the block's
+     * calls read it as the factory's object. */
+    int factories_any = 0;
+    for (int r = 0; r < clo_count; r++)
+        if (strcmp(rec_role[r], "builder") == 0 && lib_builder_factory(gen, rec_fn[r]))
+            factories_any = 1;
+    if (factories_any) {
+        fprintf(gen->output, "static const char* const _aether_lib_closure_factories[] = {\n");
+        for (int r = 0; r < clo_count; r++) {
+            const char* f = strcmp(rec_role[r], "builder") == 0
+                            ? lib_builder_factory(gen, rec_fn[r]) : NULL;
+            fprintf(gen->output, "    ");
+            emit_lib_metadata_c_string_literal(gen->output, f ? f : "");
+            fprintf(gen->output, ",\n");
+        }
+        fprintf(gen->output, "};\n\n");
+    }
+
     const char* primary_src = "";
     for (int i = 0; i < fn_count; i++) {
         if (fns[i]->source_file) { primary_src = fns[i]->source_file; break; }
@@ -5661,13 +5710,17 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
      * (struct_modules, struct_names). An importer that does not know the
      * `module_structs` duty would declare `ae3d_core__Model` where the
      * program writes `core.Model`, so it refuses the library instead. */
-    const char* schema = struct_modules ? "1.12" : "1.11";
-    char requires[160];
-    snprintf(requires, sizeof(requires), "outcome_check%s%s%s%s",
+    /* "1.13": a builder's record names the factory it makes its config with
+     * (closure_factories). An importer that does not know the
+     * `builder_factory` duty would hand the builder a map, so it refuses. */
+    const char* schema = factories_any ? "1.13" : struct_modules ? "1.12" : "1.11";
+    char requires[192];
+    snprintf(requires, sizeof(requires), "outcome_check%s%s%s%s%s",
              strings_returned ? ",string_release" : "",
              gen->lib_shared_runtime ? ",shared_runtime,runtime_abi" : "",
              lib_runs_actors ? ",actors" : "",
-             struct_modules ? ",module_structs" : "");
+             struct_modules ? ",module_structs" : "",
+             factories_any ? ",builder_factory" : "");
     fprintf(gen->output, "    \"%s\", \"", schema);
     fprintf(gen->output, "%s", AETHER_VERSION);   /* the aetherc that wrote it */
     fprintf(gen->output, "\", ");
@@ -5701,9 +5754,10 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
     fprintf(gen->output, "    %d, AETHER_RUNTIME_ABI_ID, \"%s\"\n", AETHER_HOST_ABI, requires);
     if (needs_own_runtime)
         fprintf(gen->output, "#if defined(__ELF__)\n    \",own_runtime\"\n#endif\n");
-    fprintf(gen->output, "    , %s\n",
+    fprintf(gen->output, "    , %s, %s\n",
             struct_modules ? "_aether_lib_struct_modules, _aether_lib_struct_names"
-                           : "NULL, NULL");
+                           : "NULL, NULL",
+            factories_any ? "_aether_lib_closure_factories" : "NULL");
     fprintf(gen->output, "};\n\n");
 
     /* #996 --emit=csrc: serialize the identical catalog as JSON alongside the
@@ -5818,6 +5872,10 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
             fputs(", \"signature\": ", j);            emit_json_string(j, sig ? sig : "");
             if (strcmp(rec_role[r], "builder") == 0 && builder_never_uses_config(rec_fn[r]))
                 fputs(", \"config_unused\": true", j);
+            if (strcmp(rec_role[r], "builder") == 0 && lib_builder_factory(gen, rec_fn[r])) {
+                fputs(", \"factory\": ", j);
+                emit_json_string(j, lib_builder_factory(gen, rec_fn[r]));
+            }
             fputs(", \"captures\": [", j);
             if (lit_ci[r] >= 0 && gen->closures[lit_ci[r]].capture_count > 0) {
                 ASTNode* owner = NULL;

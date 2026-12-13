@@ -111,6 +111,20 @@
  * reads one whose newer fields it only does not know (docs/abi-policy.md).
  * Every catalog is "1.11".
  *
+ * v13 (schema "1.12") appends `struct_modules` and `struct_names`, parallel
+ * to `structs`: in a package library, the module each struct is declared in
+ * and its source name, with the `module_structs` duty.
+ *
+ * v14 (schema "1.13") appends `closure_factories`, parallel to `closures`:
+ * for a builder record declared `builder NAME(...) with <factory>`, the
+ * catalog name of the function that makes its config ("frame_new", an
+ * export of the builder's own module), "" for one of the default map and
+ * for every other record. An Aether importer makes the builder's config
+ * with that export, as a call from source does, and releases it on an early
+ * exit from the block through the export `<stem>_free` beside a
+ * `<stem>_new` factory. Set with the `builder_factory` duty: an importer
+ * that does not know it would hand the builder a map.
+ *
  * Schema versioning: `schema_version` is "1.0" for function-only
  * artifacts, "1.1" once closure records are present, "1.2" once
  * constant records are present, "1.3" once struct records or source
@@ -267,6 +281,11 @@ typedef struct {
     const char* const*        struct_names;      /* schema >= 1.12: each
                                                     struct's source name,
                                                     parallel to structs     */
+    const char* const*        closure_factories; /* schema >= 1.13: each
+                                                    builder's factory, ""
+                                                    for the default map;
+                                                    parallel to closures,
+                                                    or NULL                 */
 } AetherLibMeta;
 
 /* The single entry point. Every `--emit=lib` artifact exports this

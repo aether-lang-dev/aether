@@ -40,6 +40,7 @@ catalog asks of its importer is listed in `requires`, its duties:
 | `shared_runtime` | link the program against the shared runtime the library runs on (1.5) |
 | `runtime_abi` | check that runtime is the one the library was made for (1.11) |
 | `actors` | run the library's actors on the program's scheduler (1.7) |
+| `builder_factory` | make a builder's config with the factory its record names, not a map (1.13) |
 | `own_runtime` | keep apart from the program's the runtime the library carries: refuse what needs one runtime, warn that its actors are not drained (#3481; named on ELF only, by a static-runtime library that has such an export or runs actors) |
 
 An importer that finds a duty it does not know refuses the library, naming
