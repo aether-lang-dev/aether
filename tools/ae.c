@@ -7368,10 +7368,18 @@ void build_gcc_cmd(char* cmd, size_t size,
         }
         /* Order matters, same as the POSIX branch: the host-bridge .a
          * references runtime symbols defined in tc.runtime_srcs, so it must
-         * come BEFORE that source list on the command line. */
+         * come BEFORE that source list on the command line.
+         *
+         * The binary imports' DLLs are linked here too, as they are against
+         * the archive above and in the POSIX source fallback. Left out, a
+         * program that imports a library (`ae build --lib lib app.ae`) failed
+         * with an undefined reference to every aether_<lib>_* it calls
+         * whenever the runtime is compiled from source: under --trace, and
+         * on every build with a compiler whose C runtime is not the
+         * archive's (the release's archive and a newer MSYS2 GCC). */
         int w = snprintf(cmd, size,
-            "%s %s%s %s %s \"%s\"%s %s %s %s -o \"%s\" %s %s %s %s %s %s %s %s %s %s %s",
-            s_gcc_cmd, vendored_src_defs, opt, tc_include_flags(), ae_includes, c_file, config_c, extra, g_host_bridge_link, rt_objs ? rt_objs : tc.runtime_srcs, out_file, openssl_libs, zlib_libs, nghttp2_libs, pcre2_libs, brotli_libs, zstd_libs, audio_libs, yaml_libs, win_link_libs, ae_link, link_flags);
+            "%s %s%s %s %s \"%s\"%s %s %s%s %s -o \"%s\" %s %s %s %s %s %s %s %s %s %s %s",
+            s_gcc_cmd, vendored_src_defs, opt, tc_include_flags(), ae_includes, c_file, config_c, extra, g_host_bridge_link, binimport_link(), rt_objs ? rt_objs : tc.runtime_srcs, out_file, openssl_libs, zlib_libs, nghttp2_libs, pcre2_libs, brotli_libs, zstd_libs, audio_libs, yaml_libs, win_link_libs, ae_link, link_flags);
         free(rt_objs);
         if (w >= (int)size) {
             cmd_too_long(cmd, size, w);
