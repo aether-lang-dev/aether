@@ -3584,8 +3584,13 @@ static const char* dep_unwrap_patch_value(const char* v, char* buf, size_t bsz,
 #ifdef _WIN32
     char native[1100];
     if (r && ae_msys_drive_path(r, native, sizeof(native))) {
-        snprintf(buf, bsz, "%s", native);
-        r = buf;
+        /* Copied only whole: a path that would not fit is left as written
+         * (and refused as missing), never cut. */
+        size_t len = strlen(native);
+        if (len < bsz) {
+            memcpy(buf, native, len + 1);
+            r = buf;
+        }
     }
 #endif
     return r;
