@@ -474,9 +474,17 @@ static void test_rebirth_keeps_receive_timeout(void) {
         if (again != t || aether_actor_rebirth_end(t) != 1) { errors++; break; }
         if (!rb_wait_until(t, 0, 1000)) { lost++; break; }
     }
+    /* Revivals for 2 s, and on past that until the 1000 the check below
+     * wants: each one waits for the scheduler thread, and on a loaded
+     * runner 2 s held fewer (macOS x86_64 CI, #4060). The 20 s cap still
+     * fails a scheduler that stopped answering. */
     int revivals = 0;
-    uint64_t until = aether_now_ns() + 2000ULL * 1000000ULL;
-    for (; !lost && !errors && revivals < 400000 && aether_now_ns() < until; revivals++) {
+    uint64_t rev_start = aether_now_ns();
+    uint64_t until = rev_start + 2000ULL * 1000000ULL;
+    uint64_t cap = rev_start + 20000ULL * 1000000ULL;
+    for (; !lost && !errors && revivals < 400000; revivals++) {
+        uint64_t now = aether_now_ns();
+        if (now >= cap || (now >= until && revivals > 1000)) break;
         atomic_fetch_or(&t->dead, AETHER_ACTOR_KILLED);
         rb_arm(t);
         scheduler_timeout_armed(t);   // told while dead, as scheduler_spawn_ready does

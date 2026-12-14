@@ -1176,6 +1176,33 @@ it may contain is a subset of Aether (errors E0800 to E0805 below). A quote
 may call a `@quotable` function, whose body travels with the tree
 (docs/quote.md, "Helpers").
 
+### A name declared twice [E0400]
+
+A second declaration never replaces the first. Each of these is a compile
+error at the second, naming the first (#3708, #4054, #4056, #4057, #4058):
+
+- two top-level `const`s or `var`s of one name, or one of each;
+- two structs, messages, actors, enums, bitstructs, `type`s or `@c_struct`
+  overlays of one name;
+- two declarations of one name that both name something in the generated
+  C: a struct (an `extern struct` too, unless it is a header's
+  `@c_import`), a message, an actor, an enum, a bitstruct, a sum type, a
+  function and a `var`, and an `extern type` beside an enum, a bitstruct,
+  a function or a `var`;
+- a clause of a function after one that takes every call (see
+  [How a Clause Set Runs](#how-a-clause-set-runs));
+- two parameters of one function, two fields of one message, two `state`s
+  of one actor.
+
+What stands together: the clauses of one function; a `const`, a distinct
+type or a `@c_struct` overlay beside a declaration of another kind (a
+distinct type and the function that makes its values, `type Meters =
+distinct int` and `Meters(x: int) -> Meters`); an `extern type` and the
+struct, message, actor or sum type that completes it; and an Aether
+function named like an extern, which is renamed off the C symbol. One name
+per arm of a top-level `when` is one declaration, and the same name in two
+modules is two.
+
 ---
 
 ## Pattern Matching Functions
@@ -1284,8 +1311,11 @@ at 3,4
 The clauses are tried in order. A call runs the first clause whose literal,
 list and struct patterns all match its arguments and whose guard, if it has one, is true, and
 returns what that clause returns. Each guard is evaluated once, for the call
-that reaches its clause, and no clause after one that matches every call (no
-literal pattern, no guard) is ever tried. When no clause matches, a set that
+that reaches its clause. A clause after one that matches every call (no
+literal, list or struct pattern that tests its argument, no guard) could
+never run, and is a compile error (E0400) naming the clause that takes its
+calls: a second `pick(x: int)` below a first is not a replacement (#4054).
+When no clause matches, a set that
 returns a value returns its type's zero value: `0`, `false`, an empty string,
 a tuple of zeros with an empty string at each string position, a struct of
 zeros.
@@ -5182,8 +5212,10 @@ uses is evaluated ahead the same way.
 
 The same holds for every other list of operands: a call's arguments (a
 module call's too, and named arguments in the order written), the two
-sides of a binary operator, the indexes of an assignment's target and
-then its value, the fields of a struct literal or a message, the elements
+sides of a binary operator, an element read's slice or string and then
+its index (`s[f()]`), the slice an assignment's target indexes, its
+indexes and then its value (`s[f()] = g()`), the fields of a struct
+literal or a message, the elements
 of an array literal, and the values of a multi-value `return` are
 evaluated left to right. An operand is evaluated first, into a temporary,
 when a later one depends on it: one writes a variable the other uses
@@ -5203,8 +5235,17 @@ closure, a message send, and a function of the program that makes such a
 call. An opaque call may write anything, so it is evaluated ahead of every
 later operand that calls anything, reads a module global or a variable
 shared with a closure, or reads memory through a pointer, a field or an
-index. A list with no such pair compiles as written: operands that read
-only plain locals and literals stay inline, beside a call or not. An array
+index. An argument `&w` hands the call `w` by reference, as a pointer to
+it does. A slice read ahead of a call that may store into the place it was
+read from (`h.items[replace(&h)] = v`) holds a reference of its own until
+its statement is done: the element is read from, or written into, the
+buffer that was read, which the store cannot free under it (#4055). A view
+of C memory (`p as T[]`) holds no count, and the program keeps that memory
+alive: `(w.data as int[])[grow(&w)] = v` writes into the block `w.data`
+named before `grow` ran, so a `grow` that frees that block wants the call
+in a statement of its own first. A list with no such pair compiles as
+written: operands that read only plain locals and literals stay inline,
+beside a call or not. An array
 literal stored into an array that already exists is evaluated whole before
 it is stored:
 
