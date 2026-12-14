@@ -5678,6 +5678,34 @@ ASTNode* parse_panic_statement(Parser* parser) {
     return panic_node;
 }
 
+/* A name given twice among the children of kind `kind` of `owner`: two
+ * parameters of a function, two fields of a message, two `state`s of an
+ * actor. Nothing in Aether refused one; the generated C did, where the C
+ * compiler named a line of generated C ("redefinition of parameter",
+ * "duplicate member"). The repeat gets E0400 at its own place, naming the
+ * first. Compared pairwise: a function's parameters, a message's fields and
+ * an actor's states are few. */
+static void report_repeated_member_names(Parser* parser, const ASTNode* owner,
+                                         ASTNodeType kind, const char* what,
+                                         const char* owner_word) {
+    if (parser->suppress_errors || !owner || !owner->value) return;
+    for (int i = 0; i < owner->child_count; i++) {
+        const ASTNode* d = owner->children[i];
+        if (!d || d->type != kind || !d->value) continue;
+        for (int j = 0; j < i; j++) {
+            const ASTNode* f = owner->children[j];
+            if (!f || f->type != kind || !f->value || strcmp(f->value, d->value) != 0) continue;
+            char msg[768];   /* three names of at most 200 bytes and the text */
+            snprintf(msg, sizeof msg,
+                     "'%.200s' is declared twice as a %s of %s '%.200s': here, and at "
+                     "line %d, column %d. Rename or remove one",
+                     d->value, what, owner_word, owner->value, f->line, f->column);
+            aether_error_with_code(msg, d->line, d->column, AETHER_ERR_REDEFINITION);
+            break;
+        }
+    }
+}
+
 // Actor V2 - Message Definition Parsing
 // Syntax: message MessageName { field1: type1, field2: type2 }
 /* #385: `protocol Name { from -> Message -> to ... }`, one transition per
@@ -5751,6 +5779,7 @@ ASTNode* parse_message_definition(Parser* parser) {
         }
     }
     
+    report_repeated_member_names(parser, msg_def, AST_MESSAGE_FIELD, "field", "message");
     return msg_def;
 }
 
@@ -6457,6 +6486,7 @@ ASTNode* parse_actor_definition(Parser* parser) {
         if (parser->current_token == body_start) advance_token(parser);
     }
 
+    report_repeated_member_names(parser, actor, AST_STATE_DECLARATION, "state", "actor");
     return actor;
 }
 
@@ -7252,6 +7282,7 @@ ASTNode* parse_function_definition(Parser* parser) {
         } while (match_token(parser, TOKEN_COMMA));
 
         expect_token(parser, TOKEN_RIGHT_PAREN);
+        report_repeated_member_names(parser, func, AST_PATTERN_VARIABLE, "parameter", "function");
     }
     
     // Check for guard clause: when condition
@@ -9696,17 +9727,50 @@ static void apply_import_hiding(ASTNode* program) {
     }
 }
 
-/* A `const` or `var` name declared twice at the top of one file (#3708).
- * Nothing diagnosed it: in a module the merge kept the first declaration
- * and dropped the second without a word, so every use read a value its
- * author had replaced, and in a program both reached the generated C, where
- * only the C compiler objected, naming a line of generated C. A file is
- * checked once, here, after only the taken arm of every `when` was parsed
- * in, so a name declared once per arm is not a repeat. Sorted, not compared
- * pairwise: a file can declare thousands of names (#2907). */
+/* A name declared twice at the top of one file, where the two cannot both
+ * stand. Nothing diagnosed a repeat but two consts or vars (#3708, which
+ * this extends):
+ *   - Two structs, messages, enums, bitstructs, sum types, distinct types or
+ *     @c_struct overlays of one name compiled, and the second replaced the
+ *     first without a word.
+ *   - Two of a struct, message, actor, enum, bitstruct, sum type, function
+ *     and var of one name each reach C as a type or an identifier of that
+ *     name, so only the C compiler objected ("redefinition of", "redeclared
+ *     as different kind of symbol"), naming a line of generated C. So did an
+ *     `extern type` beside an enum, a bitstruct, a function or a var.
+ *   - In a module the merge kept the first declaration and dropped the
+ *     second, so every use read what its author had replaced.
+ * What stands together is not refused, each pair compiled and ran:
+ *   - Two functions of one name are the clauses of one function, tried in
+ *     order; the checker refuses a clause no call can reach (#4054).
+ *   - A const, a distinct type and a @c_struct overlay make no C name, and
+ *     stand beside a declaration of any other kind: a distinct type and the
+ *     function that makes its values (`type vec2 = distinct f32x4` and
+ *     `fn vec2(x, y)`) is a pattern.
+ *   - An `extern type` is the C type's forward declaration: a struct,
+ *     message, actor or sum type of its name completes it, and a second one
+ *     repeats it.
+ *   - An extern function, and a header's struct (`extern struct N
+ *     @c_import`), declare what C defines: an Aether function of an
+ *     extern's name is renamed off the C symbol (#1366,
+ *     rename_extern_colliding_functions). A plain or @packed extern struct
+ *     is defined in the C, and counts as a struct. A protocol's name has its
+ *     own check (the checker's E0600), and so does a `cfn` type's.
+ *
+ * A file is checked once, here, after only the taken arm of every `when` was
+ * parsed in, so a name declared once per arm is not a repeat. Sorted, not
+ * compared pairwise across the file: a file can declare thousands of names
+ * (#2907). Within one name every pair is compared, so a const, a struct and
+ * a function of one name still have the struct and the function refused. */
+typedef enum {
+    TL_NONE, TL_CONST, TL_VAR, TL_FUNCTION, TL_STRUCT, TL_MESSAGE, TL_ACTOR,
+    TL_ENUM, TL_BITSTRUCT, TL_SUM, TL_DISTINCT, TL_C_STRUCT, TL_EXTERN_TYPE
+} TopLevelKind;
+
 typedef struct {
     const char* name;
     const ASTNode* node;
+    TopLevelKind kind;
 } TopLevelName;
 
 static int top_level_name_cmp(const void* a, const void* b) {
@@ -9718,25 +9782,92 @@ static int top_level_name_cmp(const void* a, const void* b) {
     return (x->node->column > y->node->column) - (x->node->column < y->node->column);
 }
 
-static const char* top_level_word(const ASTNode* n) {
-    return n->annotation && strcmp(n->annotation, "global_var") == 0 ? "var" : "const";
+/* The declaration a top-level node is: the node, or what `export` exports. */
+static const ASTNode* top_level_decl(const ASTNode* n) {
+    if (n && n->type == AST_EXPORT_STATEMENT && n->child_count > 0) return n->children[0];
+    return n;
+}
+
+static int annotation_is(const ASTNode* n, const char* a) {
+    return n->annotation && strcmp(n->annotation, a) == 0;
+}
+
+/* What a top-level declaration declares, TL_NONE for a node this check does
+ * not count. */
+static TopLevelKind top_level_kind(const ASTNode* n) {
+    if (!n || !n->value) return TL_NONE;
+    switch (n->type) {
+    case AST_CONST_DECLARATION: return annotation_is(n, "global_var") ? TL_VAR : TL_CONST;
+    case AST_FUNCTION_DEFINITION: return TL_FUNCTION;
+    case AST_STRUCT_DEFINITION:
+        if (annotation_is(n, "extern_opaque")) return TL_EXTERN_TYPE;
+        /* A header's struct (`extern struct N @c_import`) emits no C of
+         * its own; a plain or @packed extern struct is defined in the C as
+         * a struct is. */
+        if (n->annotation && strncmp(n->annotation, "extern_c_import", 15) == 0) return TL_NONE;
+        return TL_STRUCT;
+    case AST_C_STRUCT_DEF: return TL_C_STRUCT;
+    case AST_MESSAGE_DEFINITION: return TL_MESSAGE;
+    case AST_ACTOR_DEFINITION: return TL_ACTOR;
+    case AST_ENUM_DEFINITION: return TL_ENUM;
+    case AST_SUM_TYPE_DEF: return TL_SUM;
+    case AST_DISTINCT_TYPE_DEF: return TL_DISTINCT;
+    case AST_BITSTRUCT_DEFINITION: return TL_BITSTRUCT;
+    default: return TL_NONE;
+    }
+}
+
+static const char* top_level_word(TopLevelKind k, const ASTNode* n) {
+    switch (k) {
+    case TL_CONST: return "const";
+    case TL_VAR: return "var";
+    case TL_FUNCTION: return "function";
+    case TL_STRUCT: return n->annotation && strncmp(n->annotation, "extern", 6) == 0
+                           ? "extern struct" : "struct";
+    case TL_MESSAGE: return "message";
+    case TL_ACTOR: return "actor";
+    case TL_ENUM: return "enum";
+    case TL_BITSTRUCT: return "bitstruct";
+    case TL_SUM:
+    case TL_DISTINCT: return "type";
+    case TL_C_STRUCT: return "@c_struct";
+    case TL_EXTERN_TYPE: return "extern type";
+    default: return "?";
+    }
+}
+
+/* A kind that reaches C as a type or an identifier of the declaration's own
+ * name. */
+static int top_level_names_c(TopLevelKind k) {
+    return k == TL_STRUCT || k == TL_MESSAGE || k == TL_ACTOR || k == TL_ENUM ||
+           k == TL_BITSTRUCT || k == TL_SUM || k == TL_FUNCTION || k == TL_VAR;
+}
+
+/* Can declarations of kinds `a` and `b` not both stand under one name? */
+static int top_level_kinds_clash(TopLevelKind a, TopLevelKind b) {
+    if ((a == TL_CONST || a == TL_VAR) && (b == TL_CONST || b == TL_VAR)) return 1;
+    if (a == b) return a != TL_FUNCTION && a != TL_EXTERN_TYPE;
+    if (top_level_names_c(a) && top_level_names_c(b)) return 1;
+    if (a == TL_EXTERN_TYPE || b == TL_EXTERN_TYPE) {
+        TopLevelKind o = a == TL_EXTERN_TYPE ? b : a;
+        return o == TL_ENUM || o == TL_BITSTRUCT || o == TL_FUNCTION || o == TL_VAR;
+    }
+    return 0;
 }
 
 static void report_repeated_top_level_names(Parser* parser, ASTNode* program) {
     if (parser->suppress_errors) return;
     int n = 0;
-    for (int i = 0; i < program->child_count; i++) {
-        const ASTNode* c = program->children[i];
-        if (c && c->type == AST_CONST_DECLARATION && c->value) n++;
-    }
+    for (int i = 0; i < program->child_count; i++)
+        if (top_level_kind(top_level_decl(program->children[i])) != TL_NONE) n++;
     if (n < 2) return;
     TopLevelName* names = malloc((size_t)n * sizeof *names);
     if (!names) return;
     int k = 0;
     for (int i = 0; i < program->child_count; i++) {
-        const ASTNode* c = program->children[i];
-        if (c && c->type == AST_CONST_DECLARATION && c->value)
-            names[k++] = (TopLevelName){ c->value, c };
+        const ASTNode* c = top_level_decl(program->children[i]);
+        TopLevelKind kind = top_level_kind(c);
+        if (kind != TL_NONE) names[k++] = (TopLevelName){ c->value, c, kind };
     }
     qsort(names, (size_t)n, sizeof *names, top_level_name_cmp);
     int first = 0;
@@ -9745,14 +9876,19 @@ static void report_repeated_top_level_names(Parser* parser, ASTNode* program) {
             first = i;
             continue;
         }
+        /* The first declaration of the name this one cannot stand beside. */
+        int j = first;
+        while (j < i && !top_level_kinds_clash(names[j].kind, names[i].kind)) j++;
+        if (j == i) continue;
         const ASTNode* d = names[i].node;
-        const ASTNode* f = names[first].node;
+        const ASTNode* f = names[j].node;
         char msg[1024];   /* four names of at most 200 bytes and the text */
         snprintf(msg, sizeof msg,
                  "'%.200s' is declared twice at the top of this file: `%s %.200s` here, "
                  "and `%s %.200s` at line %d. Rename or remove one; a second declaration "
                  "does not replace the first",
-                 d->value, top_level_word(d), d->value, top_level_word(f), f->value, f->line);
+                 d->value, top_level_word(names[i].kind, d), d->value,
+                 top_level_word(names[j].kind, f), f->value, f->line);
         aether_error_with_code(msg, d->line, d->column, AETHER_ERR_REDEFINITION);
     }
     free(names);

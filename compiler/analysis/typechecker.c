@@ -8815,6 +8815,56 @@ static void declare_down_message(ASTNode* program) {
     tc_names_inserted(program, def, 0);   /* #3835 */
 }
 
+/* Does clause `fn` of a function take every call: no guard, and no pattern
+ * that tests its argument (a literal other than `_`, a list pattern, a
+ * struct pattern with a literal field)? The dispatcher's own test
+ * (codegen_func.c, emit_clause_dispatch), which emits nothing for the
+ * clauses after such a one. */
+static int clause_takes_every_call(const ASTNode* fn) {
+    for (int i = 0; i < fn->child_count; i++) {
+        const ASTNode* c = fn->children[i];
+        if (!c) continue;
+        if (c->type == AST_GUARD_CLAUSE && c->child_count > 0) return 0;
+        if (c->type == AST_PATTERN_LIST || c->type == AST_PATTERN_CONS) return 0;
+        if (c->type == AST_PATTERN_STRUCT && ast_struct_pattern_tests(c)) return 0;
+        if (c->type == AST_PATTERN_LITERAL && c->value && strcmp(c->value, "_") != 0) return 0;
+    }
+    return 1;
+}
+
+/* #4054: the clauses of a function are tried in order, and the first whose
+ * patterns and guard match runs. A clause after one that takes every call
+ * can never run, and nothing said so: a second `pick(x: int)` below a first
+ * was dead code, every call ran the first, while the checker typed the calls
+ * by the second. Each such clause is refused, naming the clause that takes
+ * its calls. Grouped by name as the dispatcher groups them (the program
+ * index, codegen.c). */
+static void reject_unreachable_clauses(ASTNode* program) {
+    StrMap every;   /* name -> the first clause of it that takes every call */
+    strmap_init(&every);
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* fn = program->children[i];
+        if (!fn || !fn->value ||
+            (fn->type != AST_FUNCTION_DEFINITION && fn->type != AST_BUILDER_FUNCTION))
+            continue;
+        const ASTNode* first = (const ASTNode*)strmap_get(&every, fn->value);
+        if (first) {
+            const char* msg = aether_internf(
+                "this clause of '%s' can never run: the clause of '%s' at line %d has no "
+                "pattern or guard, so it takes every call. A second definition does not "
+                "replace the first",
+                fn->value, first->value, first->line);
+            type_error_code_hint(msg,
+                                 "rename one, or narrow the earlier clause with a pattern or a "
+                                 "`when` guard",
+                                 fn->line, fn->column, AETHER_ERR_REDEFINITION);
+        } else if (clause_takes_every_call(fn)) {
+            strmap_put(&every, fn->value, fn);
+        }
+    }
+    strmap_free(&every);
+}
+
 static int typecheck_program_checked(ASTNode* program);
 
 /* #3835: the program's name index lives while the program is checked; a
@@ -8861,6 +8911,7 @@ static int typecheck_program_checked(ASTNode* program) {
     warning_count = 0;
     namespace_count = 0;  // Reset imported namespaces
     declare_down_message(program);   // #2974, counted with this check's errors
+    reject_unreachable_clauses(program);   /* #4054, counted the same way */
     user_explicit_namespace_count = 0;  // Reset user-explicit namespaces (issue #243)
     // (#878: per-module selective-import filter removed — nothing to reset)
 
