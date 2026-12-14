@@ -405,11 +405,28 @@ typedef struct {
 static AETHER_TLS OverflowBuf tls_overflow[MAX_CORES + 1]; // +1 for main-thread slot
 static AETHER_TLS int tls_overflow_any = 0; // fast gate: any pending at all?
 
-// Global atomic counter: total entries across all threads' overflow buffers.
-// Incremented in overflow_append, decremented in overflow_flush.
-// Allows count_pending_messages (called from main thread) to detect messages
-// that are still queued in scheduler threads' TLS overflow buffers.
+// The entries in every thread's overflow buffers, for count_pending_messages
+// (called from main thread) to see messages still queued in them. A core's
+// scheduler thread counts its own on its Scheduler (overflow_held), through
+// t_overflow_held, with a plain load and store: it is that counter's one
+// writer, as its buffers are its own. Any other thread (main, a C thread
+// sending in a batch) counts on the shared g_overflow_total with an atomic
+// add. One global locked add on every append and every flush was 10% of a
+// fan-in's producer time, every producer core on one line (#3876). Not
+// keyed by current_core_id: aether_core_id_set gives any thread a core id,
+// and two threads counting on one core's word with plain stores would lose
+// counts.
 static atomic_int g_overflow_total = 0;
+static AETHER_TLS atomic_int* t_overflow_held = NULL;
+
+static inline void overflow_count(int n) {
+    atomic_int* held = t_overflow_held;
+    if (likely(held != NULL))
+        atomic_store_explicit(held, atomic_load_explicit(held, memory_order_relaxed) + n,
+                              memory_order_relaxed);
+    else
+        atomic_fetch_add_explicit(&g_overflow_total, n, memory_order_relaxed);
+}
 
 // Idle park bounds (#1517). A core given work directly is signalled and does
 // not wait for these; the ceiling only bounds how long a core that could STEAL
@@ -696,7 +713,7 @@ static void word_wait_init(void) {}
 // Ordering. The wait reads g_quiet_seq, stores g_quiet_armed = 1, fences
 // (seq_cst), counts every core, and sleeps on g_quiet_seq only while it
 // still holds what it read. A poker has made its counts (count_processed's
-// stores, a queue's head, g_overflow_total, control_pending), then fences
+// stores, a queue's head, the overflow counts, control_pending), then fences
 // (seq_cst) and loads g_quiet_armed. Each side stores, fences and loads
 // what the other stored, so by the fences' total order either the wait's
 // count sees the poker's counts, or the poker's load sees the arm, or a 0
@@ -1230,7 +1247,7 @@ AETHER_COLD static void overflow_append(int target, ActorBase* actor, Message ms
     b->msgs[tail]   = msg;
     b->count++;
     tls_overflow_any = 1;
-    atomic_fetch_add_explicit(&g_overflow_total, 1, memory_order_relaxed);
+    overflow_count(1);
 }
 
 // The overflow buffers are this thread's own (thread-local), and they keep
@@ -1264,7 +1281,7 @@ static void overflow_release(Scheduler* sched) {
         b->count = 0;
         b->capacity = 0;
     }
-    if (dropped > 0) atomic_fetch_sub_explicit(&g_overflow_total, dropped, memory_order_relaxed);
+    if (dropped > 0) overflow_count(-dropped);
     tls_overflow_any = 0;
 }
 
@@ -1479,9 +1496,7 @@ static int overflow_flush_ex(int from_core, int own) {
             else if (drained > 0) atomic_store_explicit(&schedulers[t].inbound, 1, memory_order_relaxed);
         }
     }
-    if (flushed > 0) {
-        atomic_fetch_sub_explicit(&g_overflow_total, flushed, memory_order_relaxed);
-    }
+    if (flushed > 0) overflow_count(-flushed);
     if (direct_processed > 0 && from_core >= 0) {
         count_processed((uint64_t)direct_processed);
     }
@@ -3625,6 +3640,10 @@ void* AETHER_HOT scheduler_thread(void* arg) {
     Scheduler* sched = (Scheduler*)arg;
     current_core_id = sched->core_id;
     t_core = sched->core_id;   // its ready list and timer heap are this thread's (#3540)
+    // Its overflow buffers are counted on its own word (#3876), empty now
+    // as its buffers are.
+    atomic_store_explicit(&sched->overflow_held, 0, memory_order_relaxed);
+    t_overflow_held = &sched->overflow_held;
 
     // Initialize thread-local send buffer for this core
     send_buffer_init(sched->core_id);
@@ -4158,12 +4177,13 @@ void* AETHER_HOT scheduler_thread(void* arg) {
 
     // Final flush: drain any remaining overflow entries before thread exits.
     // scheduler_wait waits for count_pending_messages()==0 (which includes
-    // g_overflow_total) before calling scheduler_stop, so normally overflow is
+    // the overflow counts) before calling scheduler_stop, so normally overflow is
     // empty here.  But under extreme contention a late overflow_append could
     // slip in — flush it so no messages are lost.
     overflow_flush(sched->core_id);
     // The buffers are this thread's: they go back with it.
     overflow_release(sched);
+    t_overflow_held = NULL;   // what this thread sends from now on counts shared
 
     // Done reading: this core no longer holds back any free (#2509).
     reclaim_core_offline(sched);
@@ -4270,6 +4290,7 @@ void scheduler_init(int cores) {
         atomic_store(&schedulers[i].runnable, 0);
         atomic_store(&schedulers[i].steal_ask, 0);
         schedulers[i].spin_counted = 0;
+        atomic_store(&schedulers[i].overflow_held, 0);
         atomic_store(&schedulers[i].idle_cycles, 0);
         spinlock_init(&schedulers[i].actor_lock);
         // Looking at no actor (#3718).
@@ -4460,6 +4481,8 @@ static inline int count_pending_messages(void) {
     total_sent += atomic_load_explicit(&main_thread_sent, memory_order_seq_cst);
     // Include messages deferred in scheduler threads' TLS overflow buffers.
     int overflow = atomic_load_explicit(&g_overflow_total, memory_order_relaxed);
+    for (int i = 0; i < num_cores; i++)
+        overflow += atomic_load_explicit(&schedulers[i].overflow_held, memory_order_relaxed);
     if (overflow > 0) total += overflow;
     // sent > processed means messages are in actor mailboxes being processed.
     // This catches the ping-pong case where work-inlined messages bounce between

@@ -551,6 +551,11 @@ typedef struct {
     unsigned out_idle_gen;
     // In g_spinning, the count of cores in their idle spin (#3967). Its own.
     int spin_counted;
+    // The entries in this core's thread's overflow buffers (#3876): written
+    // by that thread alone, with a plain load and store, and summed with
+    // g_overflow_total by count_pending_messages. A global locked add on
+    // every append and flush was 10% of a fan-in's producer time.
+    atomic_int overflow_held;
     struct AetherTimer* timers;       // a min-heap of receive timeout deadlines
     int timer_count;
     int timer_cap;
