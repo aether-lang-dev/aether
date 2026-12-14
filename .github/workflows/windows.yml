@@ -105,7 +105,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Install toolchain
-      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; sudo apt-get update && sudo apt-get install -y gcc make bc curl xz-utils
+      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update && sudo apt-get install -y gcc make bc curl xz-utils
 
     # Restore on every run, save only on a main-merge miss. Zig bundles the
     # mingw-w64 headers + CRT sources, so there is no sysroot to fetch.

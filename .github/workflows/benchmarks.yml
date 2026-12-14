@@ -63,7 +63,7 @@ jobs:
     # gcc and g++ for C, C++ and Aether; GNU time for CPU time and memory.
     - name: Install C, C++ and GNU time
       run: |
-        sudo rm -f /etc/apt/sources.list.d/google-chrome.list; sudo apt-get update
+        sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update
         sudo apt-get install -y gcc g++ make time
 
     - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0

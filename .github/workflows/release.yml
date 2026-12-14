@@ -531,7 +531,7 @@ jobs:
         # below). A release built against the system library put -lfyaml in
         # `ae cflags --libs`, so every program failed to link on a machine
         # without it, hello-world included.
-        sudo rm -f /etc/apt/sources.list.d/google-chrome.list; sudo apt-get update && sudo apt-get install -y gcc make bc python3-pip
+        sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update && sudo apt-get install -y gcc make bc python3-pip
         # The websocket suites check our RFC 6455 implementation against an
         # independent one, and they fail rather than skip on a Linux CI runner
         # because a silent skip would hide the only thing they exist for.
@@ -909,7 +909,7 @@ jobs:
         fetch-tags: true
 
     - name: Setup
-      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; sudo apt-get update && sudo apt-get install -y gcc make bc curl xz-utils
+      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update && sudo apt-get install -y gcc make bc curl xz-utils
 
     # Zig is checksum-pinned by this repo; the FreeBSD base sysroot (headers +
     # libc) comes from the sibling aether-crossbuild repo, which fetches
@@ -1153,7 +1153,7 @@ jobs:
         fetch-tags: true
 
     - name: Setup
-      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; sudo apt-get update && sudo apt-get install -y gcc make bc curl xz-utils file
+      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update && sudo apt-get install -y gcc make bc curl xz-utils file
 
     - name: Locate the Android NDK
       id: ndk
