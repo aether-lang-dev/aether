@@ -14,6 +14,41 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.988.0]
+
+### Fixed
+
+- **A function clause that can never run is a compile error (#4054).** A
+  second `pick(x: int)` below a first compiled, and every call ran the first
+  while the checker typed the calls by the second. Clauses are tried in
+  order, so a clause after one with no pattern or guard is dead; it now gets
+  E0400 naming the clause that takes its calls. Clause sets with patterns
+  and guards compile as before.
+
+- **An index's slice is read before its index, on every C compiler
+  (#4055).** The slice and the index were two arguments of one C call, so
+  `(w.data as int[])[push(&w)] = v` read `w.data` after the push on GCC and
+  before it on Clang. The slice an element read or an assignment's target
+  indexes is now an operand evaluated left to right like any other, an
+  argument `&w` counts as handing `w` by reference, and a slice read ahead
+  of a call that may store into its place holds a reference of its own for
+  the statement, so the store cannot free the buffer under it.
+
+- **Two top-level declarations of one name that cannot both stand are a
+  compile error (#4056, #4057).** Two structs, messages, bitstructs,
+  distinct types or `@c_struct` overlays of one name compiled, the second
+  replacing the first, and two of a struct, message, actor, enum, bitstruct,
+  sum type, function and `var` of one name failed only in the C compiler.
+  Each now gets E0400 at the second declaration, naming the first, as two
+  consts do (#3708). A const, a distinct type with the function that makes
+  its values, an `extern type` with the struct that completes it, and an
+  Aether function named like an extern still compile.
+
+- **A parameter, message field or actor `state` named twice is a compile
+  error (#4058).** Each reached the generated C, where only the C compiler
+  objected ("redefinition of parameter", "duplicate member"). The second now
+  gets E0400 naming the first.
+
 ## [0.987.0]
 
 ### Performance
