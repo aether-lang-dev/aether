@@ -464,6 +464,12 @@ typedef struct {
     // threads count on shared atomic counters (count_sent, count_processed).
     _Atomic uint64_t messages_sent;      // Messages sent FROM this core
     _Atomic uint64_t messages_processed; // Messages processed ON this core
+    // The entries in this core's thread's overflow buffers (#3876), beside
+    // the two counts count_pending_messages reads with it: written by that
+    // thread alone, with a load and a store, and summed with
+    // g_overflow_total. A global locked add on every append and flush was
+    // 10% of a fan-in's producer time.
+    atomic_int overflow_held;
 
     // Taken by every writer of actor_table / actor_count; a line of its own
     // (OptimizedSpinlock is one aligned line).

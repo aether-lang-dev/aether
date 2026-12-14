@@ -45,7 +45,7 @@ jobs:
 
     - name: Install tools
       run: |
-        sudo rm -f /etc/apt/sources.list.d/google-chrome.list; sudo apt-get update
+        sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update
         sudo apt-get install -y gcc make
 
     - name: Check out the merge base

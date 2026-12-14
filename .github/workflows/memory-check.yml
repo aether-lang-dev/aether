@@ -31,7 +31,7 @@ on:
 
 # Cancel a superseded run when a new commit lands on the same PR, as ci.yml
 # and windows.yml already do. Without it, every push to a PR left the previous
-# run's seven jobs testing a commit nobody was on any more, holding runners the
+# run's jobs testing a commit nobody was on any more, holding runners the
 # other workflows were queued for. Keyed by workflow + ref, and NOT applied to
 # main, where each push is a merge worth recording.
 concurrency:
@@ -147,55 +147,36 @@ jobs:
           valgrind-output.txt
           valgrind-report.txt
 
+  # Linux only. The macOS runs of these checks (ASan without LSan, which
+  # macOS lacks, then the C unit tests under UBSan) are steps of ci.yml's
+  # `macOS / GPU, 64-bit, ASan and UBSan` job (#3598): each was a job of
+  # its own on GitHub's 5 macOS runners, of 2 to 5 minutes, queued behind
+  # the suites for one.
   sanitizer-test:
-    name: AddressSanitizer & LeakSanitizer
-    runs-on: ${{ matrix.os }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-26.04, macos-latest]
+    name: AddressSanitizer & LeakSanitizer (ubuntu-26.04)
+    runs-on: ubuntu-26.04
 
     steps:
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Setup GCC
-      if: matrix.os == 'ubuntu-26.04'
       run: |
-        sudo rm -f /etc/apt/sources.list.d/google-chrome.list; sudo apt-get update
+        sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update
         sudo apt-get install -y gcc make
-
-    - name: Setup Clang
-      if: matrix.os == 'macos-latest'
-      run: |
-        brew install llvm
 
     - name: Build with AddressSanitizer
       run: |
         make clean
-        if [ "${{ matrix.os }}" = "ubuntu-26.04" ]; then
-          # Linux supports LeakSanitizer
-          make compiler CFLAGS="-fsanitize=address -fsanitize=leak -fno-omit-frame-pointer -O1 -g" \
+        make compiler CFLAGS="-fsanitize=address -fsanitize=leak -fno-omit-frame-pointer -O1 -g" \
+                      LDFLAGS="-fsanitize=address -fsanitize=leak -pthread -lm"
+        make test-build CFLAGS="-fsanitize=address -fsanitize=leak -fno-omit-frame-pointer -O1 -g" \
                         LDFLAGS="-fsanitize=address -fsanitize=leak -pthread -lm"
-          make test-build CFLAGS="-fsanitize=address -fsanitize=leak -fno-omit-frame-pointer -O1 -g" \
-                          LDFLAGS="-fsanitize=address -fsanitize=leak -pthread -lm"
-        else
-          # macOS doesn't support LeakSanitizer
-          make compiler CFLAGS="-fsanitize=address -fno-omit-frame-pointer -O1 -g" \
-                        LDFLAGS="-fsanitize=address -pthread -lm"
-          make test-build CFLAGS="-fsanitize=address -fno-omit-frame-pointer -O1 -g" \
-                          LDFLAGS="-fsanitize=address -pthread -lm"
-        fi
 
     - name: Run tests with ASAN
       run: |
-        if [ "${{ matrix.os }}" = "ubuntu-26.04" ]; then
-          export ASAN_OPTIONS="detect_leaks=1:halt_on_error=1:abort_on_error=1"
-          export LSAN_OPTIONS="report_objects=1"
-        else
-          export ASAN_OPTIONS="halt_on_error=1:abort_on_error=1"
-        fi
+        export ASAN_OPTIONS="detect_leaks=1:halt_on_error=1:abort_on_error=1"
+        export LSAN_OPTIONS="report_objects=1"
         ./build/test_runner
 
     # The compiler compiling a program, not just the unit tests. Everything
@@ -203,29 +184,7 @@ jobs:
     # nothing checked that, and every program leaked. Linux only: LeakSanitizer
     # is the whole point and macOS has no LSan.
     - name: Compiler leak gate
-      if: matrix.os == 'ubuntu-26.04'
       run: bash tests/scripts/check_compiler_leaks.sh
-
-    # The C unit tests under UBSan, on macOS (Apple clang). On Linux they run
-    # instrumented in ubsan.yml's `make test-ubsan`, with the .ae corpus.
-    # A report stops the runner (-fno-sanitize-recover, and halt_on_error for
-    # a check built recoverable), so it fails the step: this step used to let
-    # UBSan print and go on, and passed whatever it printed.
-    - name: Build with UndefinedBehaviorSanitizer
-      if: matrix.os == 'macos-latest'
-      run: |
-        make clean
-        make compiler CFLAGS="-fsanitize=undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -O1 -g" \
-                      LDFLAGS="-fsanitize=undefined -pthread -lm"
-        make test-build CFLAGS="-fsanitize=undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -O1 -g" \
-                        LDFLAGS="-fsanitize=undefined -pthread -lm"
-
-    - name: Run tests with UBSAN
-      if: matrix.os == 'macos-latest'
-      env:
-        UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-      run: |
-        ./build/test_runner
 
   memory-profiling:
     name: Memory Usage Profiling
@@ -284,27 +243,19 @@ jobs:
           massif.out
           memory-profile.txt
 
+  # Linux only; the macOS run is a step of ci.yml's
+  # `macOS / GPU, 64-bit, ASan and UBSan` job (#3598).
   architecture-tests:
-    name: 64-bit Architecture Tests
-    runs-on: ${{ matrix.os }}
-
-    strategy:
-      matrix:
-        os: [ubuntu-26.04, macos-latest]
+    name: 64-bit Architecture Tests (ubuntu-26.04)
+    runs-on: ubuntu-26.04
 
     steps:
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-    # Linux only, as the setup steps above. The macOS runner already has
-    # clang and make; the brew fallback that ran there installed nothing the
-    # build uses (Homebrew's gcc and make land as gcc-15 and gmake), and its
-    # `brew update` failed the job whenever a tap preinstalled on the runner
-    # could not be fetched (#2895).
     - name: Setup GCC
-      if: matrix.os == 'ubuntu-26.04'
       run: |
-        sudo rm -f /etc/apt/sources.list.d/google-chrome.list; sudo apt-get update
+        sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update
         sudo apt-get install -y gcc make
 
     - name: Verify 64-bit compilation

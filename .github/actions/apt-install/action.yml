@@ -59,7 +59,7 @@ runs:
         # Nothing here installs from the runner's Google Chrome source, whose
         # index is at times inconsistent and fails every apt-get update
         # (see ci.yml).
-        sudo rm -f /etc/apt/sources.list.d/google-chrome.list
+        sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f
         if ls "$HOME"/.cache/aether-apt/*.deb > /dev/null 2>&1; then
           sudo cp "$HOME"/.cache/aether-apt/*.deb /var/cache/apt/archives/
           echo "$(ls "$HOME"/.cache/aether-apt/*.deb | wc -l) cached packages offered to apt"

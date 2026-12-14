@@ -475,7 +475,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Install toolchain
-      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; sudo apt-get update && sudo apt-get install -y gcc make bc curl xz-utils
+      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update && sudo apt-get install -y gcc make bc curl xz-utils
 
     # zig cc bundles no FreeBSD libc, so the base sysroot is what makes the
     # FreeBSD headers visible. Same source as the release leg.
@@ -1093,13 +1093,21 @@ jobs:
         exit $rc
 
   # ============================================================
-  # The GPU tier on macOS: contrib.metal on the runner's Metal device, and
+  # macOS checks short enough to share a runner (#3598): the GPU tier, the
+  # 64-bit build and tests, and the C unit tests under ASan and UBSan. Each
+  # was a job of its own (the last three in memory-check.yml), of 2 to 5
+  # minutes, and each waited for one of the org's 5 macOS runners behind
+  # the 15 to 25 minute suites: 9 macOS jobs a push, now 7. Every step runs
+  # whatever an earlier one did (`!cancelled()`), so a failure in one hides
+  # none of the others, as separate jobs hid none.
+  #
+  # The GPU tier: contrib.metal on the runner's Metal device, and
   # contrib.vulkan through MoltenVK, whose NSView surface is the Apple
   # presentation path. Only these entries run here; the rest of the contrib
   # series is covered on Linux and Windows.
   # ============================================================
   ci-contrib-macos:
-    name: contrib GPU tests (macOS)
+    name: macOS / GPU, 64-bit, ASan and UBSan
     runs-on: macos-latest
 
     # `shell: bash` is what GitHub runs with -o pipefail; the default does
@@ -1152,6 +1160,71 @@ jobs:
             exit 1
           fi
         done
+
+    # The 64-bit build and tests (memory-check.yml's job until #3598). The
+    # runner has clang as gcc and make; nothing to install.
+    - name: Verify 64-bit compilation
+      if: ${{ !cancelled() }}
+      run: |
+        make
+        file build/aetherc | grep "64-bit"
+
+    - name: Run tests on 64-bit
+      if: ${{ !cancelled() }}
+      run: make test
+
+    - name: Check pointer size
+      if: ${{ !cancelled() }}
+      run: |
+        echo "Checking pointer and long size..."
+        echo '#include <stdio.h>' > check_sizes.c
+        echo 'int main() {' >> check_sizes.c
+        echo '  printf("sizeof(void*) = %zu\n", sizeof(void*));' >> check_sizes.c
+        echo '  printf("sizeof(long) = %zu\n", sizeof(long));' >> check_sizes.c
+        echo '  printf("sizeof(size_t) = %zu\n", sizeof(size_t));' >> check_sizes.c
+        echo '  return 0;' >> check_sizes.c
+        echo '}' >> check_sizes.c
+        gcc check_sizes.c -o check_sizes
+        ./check_sizes
+
+    # The C unit tests under ASan (memory-check.yml's job until #3598).
+    # macOS has no LeakSanitizer; Linux runs it, and the compiler leak gate,
+    # in memory-check.yml. Apple clang, which the runner has as gcc: the
+    # `brew install llvm` that came first installed a keg-only llvm, not on
+    # PATH, that no step used (53 s of every run).
+    - name: Build with AddressSanitizer
+      if: ${{ !cancelled() }}
+      run: |
+        make clean
+        make compiler CFLAGS="-fsanitize=address -fno-omit-frame-pointer -O1 -g" \
+                      LDFLAGS="-fsanitize=address -pthread -lm"
+        make test-build CFLAGS="-fsanitize=address -fno-omit-frame-pointer -O1 -g" \
+                        LDFLAGS="-fsanitize=address -pthread -lm"
+
+    - name: Run tests with ASAN
+      if: ${{ !cancelled() }}
+      env:
+        ASAN_OPTIONS: halt_on_error=1:abort_on_error=1
+      run: ./build/test_runner
+
+    # The C unit tests under UBSan, on macOS (Apple clang). On Linux they run
+    # instrumented in ubsan.yml's `make test-ubsan`, with the .ae corpus.
+    # A report stops the runner (-fno-sanitize-recover, and halt_on_error for
+    # a check built recoverable), so it fails the step.
+    - name: Build with UndefinedBehaviorSanitizer
+      if: ${{ !cancelled() }}
+      run: |
+        make clean
+        make compiler CFLAGS="-fsanitize=undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -O1 -g" \
+                      LDFLAGS="-fsanitize=undefined -pthread -lm"
+        make test-build CFLAGS="-fsanitize=undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -O1 -g" \
+                        LDFLAGS="-fsanitize=undefined -pthread -lm"
+
+    - name: Run tests with UBSAN
+      if: ${{ !cancelled() }}
+      env:
+        UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      run: ./build/test_runner
 
   # ============================================================
   # Windows CI — MinGW via MSYS2
@@ -1564,7 +1637,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Install toolchain
-      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; sudo apt-get update && sudo apt-get install -y gcc make bc
+      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update && sudo apt-get install -y gcc make bc
 
     - name: Run cooperative scheduler CI
       run: make ci-coop
@@ -1584,7 +1657,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Install toolchain
-      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; sudo apt-get update && sudo apt-get install -y gcc make bc
+      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update && sudo apt-get install -y gcc make bc
 
     - name: Build without OpenSSL
       run: make -j"$(nproc)" OPENSSL=0
@@ -1685,7 +1758,7 @@ jobs:
         version: 3.1.51
 
     - name: Install native GCC
-      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; sudo apt-get update && sudo apt-get install -y gcc make bc curl xz-utils
+      run: sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update && sudo apt-get install -y gcc make bc curl xz-utils
 
     # Still needed after #1648 wired wasm32-wasi into `ae build`, and worth
     # saying why: `ae build --target=wasm32-wasi --emit=obj` compiles the
@@ -1800,7 +1873,7 @@ jobs:
 
     - name: Install build tools
       run: |
-        sudo rm -f /etc/apt/sources.list.d/google-chrome.list; sudo apt-get update
+        sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update
         sudo apt-get install -y --no-install-recommends gcc make
 
     - name: Pull espressif/idf
