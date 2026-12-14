@@ -340,7 +340,7 @@ PROGS="2765_string_slots 2765_call_temps 2765_operand_order 2765_optionals 2765_
     2866_builder_call_statements 2868_closure_array_envs 2799_const_typed_init
     2799_fdiv_negative_zero 3049_optional_const_named 3062_closure_null
     3064_signed_unsigned_join 3067_closure_null_array 3072_free_view
-    3071_sum_array_literal"
+    3071_sum_array_literal 4055_index_operand_order"
 for issue_prog in $PROGS; do
     prog="${issue_prog#*_}"
     cp "tests/regression/test_issue$issue_prog.ae" "$TMP/$prog.ae"

@@ -1,0 +1,102 @@
+// Regression (#4055): the slice an index reads, and the index, are evaluated
+// left to right, as every other pair of operands is (#2478).
+//
+// The slice and the index were two arguments of one C call
+// (aether_slice_at), whose order C leaves open. In aephysics,
+// `(w.force_bodies.data as int[])[basics.buffer_push(&w.force_bodies)] = i`
+// read `data` after the push on GCC, and before it on Clang, where the push
+// had grown the buffer and freed the block the write landed in. Now the
+// slice is read first on every compiler, and the index after it.
+//
+// A slice read ahead of a call that stores into its place holds a reference
+// of its own until its statement is done (R3), so the write lands in the
+// buffer that was read, alive, and not in one the store has released. A
+// view of C memory (`p as T[]`) holds no count: the program keeps it alive.
+
+extern exit(code: int)
+extern calloc(n: int, size: int) -> ptr
+@extern("free") c_free(p: ptr)
+
+fn check(cond: bool, msg: string) {
+    if !cond {
+        println("FAIL: ${msg}")
+        exit(1)
+    }
+}
+
+// The aephysics shape: a buffer whose `data` a call moves.
+struct Buf {
+    data: ptr
+    count: int
+}
+
+var other: ptr = null
+
+move_data(b: *Buf) -> int {
+    b.data = other
+    i = b.count
+    b.count = i + 1
+    return i
+}
+
+move_data_value(b: *Buf) -> int {
+    b.data = other
+    return 7
+}
+
+// A counted slice in a field, replaced by a call through the struct.
+struct Holder {
+    items: int[]
+}
+
+replace(h: *Holder) -> int {
+    h.items = make([]int, 4)
+    return 1
+}
+
+replace_value(h: *Holder) -> int {
+    h.items = make([]int, 4)
+    return 9
+}
+
+main() {
+    first = calloc(4, 8)
+    other = calloc(4, 8)
+
+    // A store: the slice, then the index call.
+    w = Buf { data: first, count: 0 }
+    (w.data as int[])[move_data(&w)] = 5
+    check((first as int[])[0] == 5, "store: the write lands in the slice read before the call")
+    check((other as int[])[0] == 0, "store: the slice the call moved to is not written")
+
+    // A store of a call's value: the target first, then the value.
+    w.data = first
+    (w.data as int[])[1] = move_data_value(&w)
+    check((first as int[])[1] == 7, "store of a call: the target is read before the call")
+    check((other as int[])[1] == 0, "store of a call: the moved-to slice is not written")
+
+    // A read: the slice, then the index call.
+    (first as int[])[2] = 11
+    (other as int[])[2] = 22
+    w.data = first
+    w.count = 2
+    r = (w.data as int[])[move_data(&w)]
+    check(r == 11, "read: the element comes from the slice read before the call")
+
+    // A counted slice: held while the call replaces it.
+    h = Holder { items: make([]int, 4) }
+    h.items[1] = 3
+    got = h.items[replace(&h)]
+    check(got == 3, "read: the replaced buffer is read, held for the statement")
+    check(h.items[1] == 0, "read: the field holds the new buffer")
+
+    h.items[replace(&h)] = 8
+    check(h.items[1] == 0, "store: the write lands in the buffer read before the call")
+
+    h.items[0] = replace_value(&h)
+    check(h.items[0] == 0, "store of a call: the write lands in the buffer read first")
+
+    c_free(first)
+    c_free(other)
+    println("ok")
+}

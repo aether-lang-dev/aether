@@ -1271,7 +1271,10 @@ static int order_call_runs_closure(ASTNode* call) {
 }
 
 /* The variable an argument hands a call by reference (a pointer, an array
- * or a slice, or a field or element reached from one), or NULL. */
+ * or a slice, or a field or element reached from one, or the address of
+ * one, `&w` or `&w.items`), or NULL. An address was no reference here
+ * (#4055): `move(&w)` wrote `w.data` through its parameter, and nothing
+ * ordered it against a read of `w.data` beside it. */
 static const char* order_ref_arg_root(ASTNode* arg) {
     while (arg && (arg->type == AST_SLICE_FROM_ARRAY || arg->type == AST_SLICE_TO_PTR ||
                    arg->type == AST_NAMED_ARG) &&
@@ -1279,6 +1282,9 @@ static const char* order_ref_arg_root(ASTNode* arg) {
         arg = arg->children[0];
     if (!arg || !arg->node_type ||
         (arg->node_type->kind != TYPE_PTR && arg->node_type->kind != TYPE_ARRAY)) return NULL;
+    if (arg->type == AST_UNARY_EXPRESSION && arg->value && strcmp(arg->value, "&") == 0 &&
+        arg->child_count == 1)
+        return order_lvalue_root(arg->children[0]);
     return order_lvalue_root(arg);
 }
 
@@ -1816,12 +1822,29 @@ static void order_ops_free(OrderOps* o) {
     free(o->hoist);
 }
 
-/* The indexes an assignment's target evaluates before the store, in source
- * order (`a[i][j] = v` reads `i` then `j`), appended to `ops` (#2516). */
+/* Is `base`, indexed, a value the index is evaluated after (#4055): a slice
+ * or a string, read whole before its index, as Aether evaluates operands
+ * left to right? C left it open: the slice and the index were two arguments
+ * of one call (aether_slice_at), and `(w.data as int[])[push(&w)]` read
+ * `w.data` after the push on GCC and before it on Clang. A fixed-size array
+ * is where it lives and no value to read ahead (order_hoistable). */
+static int order_index_base(const ASTNode* base) {
+    return base && base->node_type &&
+           (type_is_slice(base->node_type) || base->node_type->kind == TYPE_STRING);
+}
+
+/* What an assignment's target evaluates before the store, in source order,
+ * appended to `ops`: the slice or string it indexes (#4055), then the
+ * indexes (`a[i][j] = v` reads `i` then `j`, #2516). A fixed-size array or
+ * a field reached on the way is the place itself, not read ahead. */
 static int order_target_operands(ASTNode* lhs, ASTNode** ops, int n, int cap) {
     if (!lhs) return n;
     if (lhs->type == AST_ARRAY_ACCESS && lhs->child_count >= 2) {
-        n = order_target_operands(lhs->children[0], ops, n, cap);
+        if (order_index_base(lhs->children[0])) {
+            if (n < cap) ops[n++] = lhs->children[0];
+        } else {
+            n = order_target_operands(lhs->children[0], ops, n, cap);
+        }
         if (n < cap) ops[n++] = lhs->children[1];
     } else if (lhs->type == AST_MEMBER_ACCESS && lhs->child_count > 0) {
         n = order_target_operands(lhs->children[0], ops, n, cap);
@@ -1832,9 +1855,11 @@ static int order_target_operands(ASTNode* lhs, ASTNode** ops, int n, int cap) {
 /* The operands of a construct whose C spelling leaves their order open: a
  * call's arguments (its receiver among them, a named argument's value in
  * its place), the two sides of a binary operator other than `&&` / `||`
- * (sequenced in C), the indexes of an assignment's target and then its
- * value (`arr[i++] = i` stores at the old `i`, #2516), the field values of
- * a struct literal or a message, and a send's target with its message's
+ * (sequenced in C), the slice or string an assignment's target indexes,
+ * its indexes and then its value (`arr[i++] = i` stores at the old `i`,
+ * #2516; `s[f(&s)] = v` stores into the `s` read before the call, #4055),
+ * an element read's slice or string and its index (#4055), the field values
+ * of a struct literal or a message, and a send's target with its message's
  * fields. 0 for anything else, and for a platform `select`, which emits
  * only the value it picks. */
 static int order_operands(ASTNode* expr, ASTNode** ops, int cap) {
@@ -1879,6 +1904,13 @@ static int order_operands(ASTNode* expr, ASTNode** ops, int cap) {
                 ops[n++] = expr->children[1];
                 return n;
             }
+            ops[0] = expr->children[0];
+            ops[1] = expr->children[1];
+            return 2;
+        case AST_ARRAY_ACCESS:
+            /* #4055: an element read, `s[f()]`: the slice or string, then
+             * the index. */
+            if (expr->child_count < 2 || !order_index_base(expr->children[0])) return 0;
             ops[0] = expr->children[0];
             ops[1] = expr->children[1];
             return 2;
@@ -1972,14 +2004,22 @@ static const char* order_c11_type(ASTNode* op) {
 
 /* Evaluate operand `op` into a fresh temp of sequence `s` and bind it:
  * `_eoN = (op)`, then the separator. */
+/* A string local or parameter read: a later operand may store into it, by
+ * name (`f(s, s = t)`) or through its address (`f(s, g(&s))`, #4055). */
+static int order_string_name_read(const ASTNode* op) {
+    return op && op->type == AST_IDENTIFIER && op->value && op->node_type &&
+           op->node_type->kind == TYPE_STRING;
+}
+
 static void order_hoist_operand(CodeGenerator* gen, TempSeq* s, ASTNode* op) {
     const char* name = cg_internf("_eo%d", g_order_counter++);
-    if (hoist_ready(gen) && string_reads_place(gen, op) &&
+    if (hoist_ready(gen) && (string_reads_place(gen, op) || order_string_name_read(op)) &&
         !module_string_var_read(gen, op)) {   /* #3522: held by its own read */
         /* R3: a string read from a place a later operand can store into
          * holds a reference of its own until its statement is done, so
          * the store cannot free what it reads; a statement run again
-         * releases the one before. */
+         * releases the one before. A local is such a place once a later
+         * operand writes it or hands a call its address (#4055). */
         hoist_declare_null(gen, "const char*", name);
         fprintf(gen->output, "aether_unwind_track_str_place((const void*)&%s, NULL), "
                 "aether_heap_str_free(%s), %s = aether_uniform_heap_str((const char*)(",
@@ -1987,6 +2027,28 @@ static void order_hoist_operand(CodeGenerator* gen, TempSeq* s, ASTNode* op) {
         generate_expression(gen, op);
         fprintf(gen->output, "), 0)");
         push_scoped_temp_free(gen, name);
+        seq_next(gen, s);
+        order_bind(op, name);
+        return;
+    }
+    if (hoist_ready(gen) && op->type != AST_FUNCTION_CALL && type_is_slice(op->node_type) &&
+        !module_slice_var_read(gen, op)) {   /* #3568: held by its own read */
+        /* R3, as for a string above (#4055): a slice read ahead of a later
+         * operand holds a reference of its own until its statement is done.
+         * The later operand may store into the place the slice was read
+         * from (`s[f(&s)] = v`, `g(s, f(&s))`), and the store releases the
+         * buffer it replaces, which the temporary would go on reading or
+         * writing. A view (`p as T[]`) holds no count and takes none. A
+         * call's slice is its statement's already (slice_stmt_temp). */
+        hoist_append_text(gen, cg_internf("AetherSlice %s = {0}; int %s_j = 0; ", name, name));
+        fprintf(gen->output, "(");
+        emit_slice_temp_set_open(gen, name);
+        fprintf(gen->output, "aether_slice_copy(");
+        generate_expression(gen, op);
+        fprintf(gen->output, ")");
+        emit_slice_temp_set_close(gen, name);
+        fprintf(gen->output, ")");
+        push_scoped_slice_free(gen, name);
         seq_next(gen, s);
         order_bind(op, name);
         return;
@@ -2209,6 +2271,12 @@ static int emit_in_operand_order_in(CodeGenerator* gen, ASTNode* expr, ASTNode**
         if (!order_operand_hands_off(gen, plan.parent[k], plan.op[k]) &&
             !order_c11_type(plan.op[k]))
             typed = 0;
+    /* #4055: an element of a slice is a place, a store's target, `&`'s or
+     * `++`'s operand: the sequence gives its address, read through outside
+     * it, so the element stays an lvalue. */
+    int place = expr->type == AST_ARRAY_ACCESS && expr->child_count > 0 &&
+                type_is_slice(expr->children[0]->node_type);
+    if (place) fprintf(gen->output, "(*");
     TempSeq s;
     seq_open_ordered(gen, &s, typed);
     for (int k = 0; k < plan.n; k++) {
@@ -2221,9 +2289,12 @@ static int emit_in_operand_order_in(CodeGenerator* gen, ASTNode* expr, ASTNode**
     free(plan.parent);
     ASTNode* saved_emitting = g_order_emitting;
     g_order_emitting = expr;
+    if (place) fprintf(gen->output, "&(");
     generate_expression(gen, expr);
+    if (place) fprintf(gen->output, ")");
     g_order_emitting = saved_emitting;
     seq_close(gen, &s);
+    if (place) fprintf(gen->output, ")");
     order_prelude_end(saved);
     return 1;
 }
