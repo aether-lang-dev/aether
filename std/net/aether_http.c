@@ -486,8 +486,12 @@ int parse_url(const char* url, char* host, size_t host_size,
         *port = 443;
         *use_tls = 1;
     } else {
-        start = url;
-        *port = 80;
+        /* No scheme is no URL. This used to read as plain HTTP on port 80,
+         * so http.get("api.example.com/token") went out in cleartext with
+         * nothing to say the program had not asked for that; CodeQL's
+         * cpp/non-https-url found the same default in
+         * http_resolve_location. The caller says which it means. */
+        return 0;
     }
 
     /* The authority ends at the path, the query or the fragment, whichever
@@ -4455,7 +4459,10 @@ static HttpResponse* http_request_internal(HttpClientRequest* req) {
     int use_tls;
 
     if (!parse_url_alloc(url, host, sizeof(host), &port, &path, &use_tls)) {
-        response->error = string_new("malformed URL");
+        response->error = string_new(
+            url && strncmp(url, "http://", 7) != 0 && strncmp(url, "https://", 8) != 0
+                ? "URL has no scheme: write https:// (or http://) before the host"
+                : "malformed URL");
         return response;
     }
 
@@ -5448,26 +5455,20 @@ char* http_uri_resolve(const char* base, const char* ref) {
 }
 
 /* The URL a redirect's Location names, resolved against the URL that was
- * asked for (#3552). The base is read the way parse_url reads a request URL:
- * one that starts with neither http:// nor https:// is http, with its
- * authority first. The reference is resolved on the base's parts (RFC 3986
- * 5.2), so the authority keeps its form, brackets of an IPv6 host included:
+ * asked for (#3552). The base is read the way parse_url reads a request URL,
+ * so one that starts with neither http:// nor https:// is refused. The
+ * reference is resolved on the base's parts (RFC 3986 5.2), so the authority keeps its form, brackets of an IPv6 host included:
  * rebuilt from parse_url's host, http://[::1]:8080/a with Location /b went to
  * http://::1:8080/b, which parse_url refuses. And a relative reference
  * replaces the last segment of the base's path, not of its path and query:
  * http://h/a/b?x=/y with Location c went to /a/b?x=/c instead of /a/c. */
 char* http_resolve_location(const char* base_url, const char* location) {
     if (!base_url || !location) return NULL;
-    if (strncmp(base_url, "http://", 7) == 0 || strncmp(base_url, "https://", 8) == 0)
-        return http_uri_resolve_ex(base_url, location, 1);
-    size_t n = strlen(base_url);
-    char* base = (char*)malloc(n + 8);
-    if (!base) return NULL;
-    memcpy(base, "http://", 7);
-    memcpy(base + 7, base_url, n + 1);
-    char* out = http_uri_resolve_ex(base, location, 1);
-    free(base);
-    return out;
+    /* Not given http:// as it once was: that turned a redirect from a
+     * scheme-less base into a cleartext request. */
+    if (strncmp(base_url, "http://", 7) != 0 && strncmp(base_url, "https://", 8) != 0)
+        return NULL;
+    return http_uri_resolve_ex(base_url, location, 1);
 }
 
 /* Strip headers that should not be forwarded across a host change

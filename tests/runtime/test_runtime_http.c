@@ -998,8 +998,10 @@ TEST_CATEGORY(http_uri_resolve_keeps_shapes, TEST_CATEGORY_NETWORK) {
 }
 
 TEST_CATEGORY(http_resolve_location_redirect_rules, TEST_CATEGORY_NETWORK) {
-    /* A base without a scheme is http, as parse_url reads it. */
-    char* got = http_resolve_location("h:8080/a/b", "c");
+    /* A base without a scheme is refused, as parse_url refuses it: giving it
+     * http:// made the redirect a cleartext request nobody asked for. */
+    ASSERT_NULL(http_resolve_location("h:8080/a/b", "c"));
+    char* got = http_resolve_location("http://h:8080/a/b", "c");
     ASSERT_NOT_NULL(got);
     ASSERT_STREQ("http://h:8080/a/c", got);
     free(got);
@@ -1034,7 +1036,7 @@ TEST_CATEGORY(http_resolve_location_redirect_rules, TEST_CATEGORY_NETWORK) {
 TEST_CATEGORY(http_uri_resolve_refuses_a_base_authority_with_a_control_byte, TEST_CATEGORY_NETWORK) {
     ASSERT_NULL(http_uri_resolve("http://a\x01" "b/", "/x"));
     ASSERT_NULL(http_uri_resolve("http://a\rb/p", "q"));
-    ASSERT_NULL(http_resolve_location("a\x7f:80/p", "?y"));
+    ASSERT_NULL(http_resolve_location("http://a\x7f:80/p", "?y"));
     /* The reference's own authority replaces the base's, and is held to the
      * same rule. */
     ASSERT_NULL(http_uri_resolve("http://ok/", "//a\x01" "b/x"));
@@ -1055,6 +1057,14 @@ TEST_CATEGORY(http_url_host_holds_no_control_byte_or_space, TEST_CATEGORY_NETWOR
     ASSERT_EQ(0, parse_url("http://[::1\n]/", host, sizeof host, &port, path, sizeof path, &tls));
     ASSERT_EQ(0, parse_url("http://a\x7f/", host, sizeof host, &port, path, sizeof path, &tls));
     ASSERT_EQ(-1, http_parse_proxy_url("http://pro xy:3128", host, sizeof host, &port));
+    /* No scheme is no URL: it was plain HTTP on port 80, so a host written
+     * without https:// went out in cleartext. */
+    ASSERT_EQ(0, parse_url("example.com/x", host, sizeof host, &port, path, sizeof path, &tls));
+    ASSERT_EQ(0, parse_url("localhost:8080/x", host, sizeof host, &port, path, sizeof path, &tls));
+    ASSERT_EQ(0, parse_url("ftp://example.com/x", host, sizeof host, &port, path, sizeof path, &tls));
+    ASSERT_EQ(1, parse_url("https://example.com/x", host, sizeof host, &port, path, sizeof path, &tls));
+    ASSERT_EQ(443, port);
+    ASSERT_EQ(1, tls);
     /* Hosts as they come, past ASCII included, still parse. */
     ASSERT_EQ(1, parse_url("http://caf\xc3\xa9.example:8080/x", host, sizeof host, &port,
                            path, sizeof path, &tls));
