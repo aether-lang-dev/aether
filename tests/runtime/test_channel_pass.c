@@ -165,19 +165,24 @@ TEST_CATEGORY(channel_pass_relief_short_of_look, TEST_CATEGORY_RUNTIME) {
  * slower sends) let it, and the flooder's sends were local from then on,
  * never through the channel its look at a free slot reads. They went on
  * without bound (2.3 million in the test's seconds), and the shutdown
- * waited for each at 50 us. So the flood waits for a holder on core 1 to
- * send an actor of core 0 one message: core 0 drains nothing while the
- * flooder steps, so the message is on its way until the flood ends, and a
- * core moves no actor while a message it sent is on its way (#3240). And
- * the flooder sends only while the sink is core 1's: what the sink has to
- * take is never more than the channel and its mailbox.
+ * waited for each at 50 us. So the flood waits for the sink to send an
+ * actor of core 0 one message: core 0 drains nothing while the flooder
+ * steps, so the message is on its way until the flood ends, and an actor
+ * does not move while a message it sent is on its way (#3240). The rule is
+ * the actor's own since #3967: a holder, another actor of core 1, sent that
+ * message here before, and it kept only itself on core 1. Under a
+ * sanitizer the sink's channel ran dry for a moment, the sink moved, and
+ * the flood ended within microseconds of its start, between two of the
+ * test's looks at it (#4072). And the flooder sends only while the sink is
+ * core 1's: what the sink has to take is never more than the channel and
+ * its mailbox.
  *
  * "Core 0" and "core 1" are the flooder's core and the other one, placed
  * once the flood's step has begun (#4072). With every actor registered
  * before the start, core 0's first pass could hold two entries or more,
  * and idle core 1 asked it to share (#3967): the flooder, with CP_FLOOD in
  * its mailbox, could move to core 1, and then it spun there for the
- * holder's message, which its own core could not step (the test's 6 s,
+ * sink's message, which its own core could not step (the test's 6 s,
  * flooding never seen). A stepping actor does not move (it holds its step
  * lock), so the rest are placed only then, around the core it steps on.
  * ------------------------------------------------------------------------- */
@@ -204,15 +209,14 @@ enum { CP_FLOOD = 1, CP_WORK = 2, CP_MARK = 3, CP_HOLD = 4 };
 
 typedef struct CpActor {
     AETHER_ACTOR_BASE_FIELDS
-    ActorBase* to;          // a flooder's sink, a holder's actor of core 0
-    struct CpActor* holder; // a flooder's holder
+    ActorBase* to;          // a flooder's sink, a sink's actor of core 0
     LockFreeQueue* ch;      // a flooder's channel: the sink's core's, from its own
     int sink_core;          // the core a flooder's sink was placed on
     int cost_us;            // a sink's time per message
     atomic_int stop;        // a flooder floods until this is set
     atomic_int stepping;    // a flooder is in its flood's step
     atomic_int flooding;    // and has this set while it floods
-    atomic_int held;        // a holder has sent its message to core 0
+    atomic_int held;        // a sink has sent its message to core 0
     atomic_int got;
 } CpActor;
 
@@ -229,14 +233,15 @@ static void cp_step(CpActor* self) {
          * (the consumer gives slots back in parts, so fewer than it has not
          * taken), so none waits in this core's overflow, which goes out only
          * after this step; until told to stop or 10 s. Only once the
-         * holder's message waits in this core's channel, and only while the
+         * sink's message waits in this core's channel, and only while the
          * sink is core 1's (above). The channel and the sink's core are
-         * set before the holder is sent its message, so they are read
-         * after `held`. */
+         * set before the sink is sent CP_HOLD, so they are read after
+         * `held`. */
         uint64_t until = aether_now_ns() + 10000ULL * 1000000ULL;
         atomic_store(&self->stepping, 1);
+        CpActor* sink = (CpActor*)self->to;
         int held;
-        while (!(held = atomic_load(&self->holder->held)) &&
+        while (!(held = atomic_load(&sink->held)) &&
                !atomic_load(&self->stop) && aether_now_ns() < until) {}
         atomic_store(&self->flooding, held);
         LockFreeQueue* ch = self->ch;
@@ -287,16 +292,14 @@ TEST_CATEGORY(channel_pass_reaches_main_channel_under_flood, TEST_CATEGORY_RUNTI
     CpActor* anchor = cp_actor();
     CpActor* sink = cp_actor();
     CpActor* mark = cp_actor();
-    CpActor* holder = cp_actor();
     flooder->to = (ActorBase*)sink;
-    flooder->holder = holder;
-    holder->to = (ActorBase*)anchor;
+    sink->to = (ActorBase*)anchor;
     sink->cost_us = 50;
     scheduler_register_actor((ActorBase*)flooder, 0);
     scheduler_start();
 
     /* The flooder steps; the rest are placed around the core it steps on
-     * (above); the holder sends core 0 its message; the flood begins. */
+     * (above); the sink sends core 0 its message; the flood begins. */
     CpMsg go = { CP_FLOOD, 0 };
     aether_send_message(flooder, &go, sizeof go);
     int stepped = cp_wait(&flooder->stepping, 1, 3000);
@@ -309,12 +312,11 @@ TEST_CATEGORY(channel_pass_reaches_main_channel_under_flood, TEST_CATEGORY_RUNTI
         scheduler_register_actor((ActorBase*)anchor, fc);
         scheduler_register_actor((ActorBase*)sink, oc);
         scheduler_register_actor((ActorBase*)mark, oc);
-        scheduler_register_actor((ActorBase*)holder, oc);
         LockFreeQueue* ch = &schedulers[oc].from_queues[fc];
         flooder->ch = ch;
         flooder->sink_core = oc;
         CpMsg hold = { CP_HOLD, 0 };
-        aether_send_message(holder, &hold, sizeof hold);
+        aether_send_message(sink, &hold, sizeof hold);
         flooding = cp_wait(&flooder->flooding, 1, 3000);
         /* The flood is under way once core 1 has taken from it and the
          * channel still holds more than a pass takes. */
@@ -349,5 +351,4 @@ TEST_CATEGORY(channel_pass_reaches_main_channel_under_flood, TEST_CATEGORY_RUNTI
     free(anchor);
     free(sink);
     free(mark);
-    free(holder);
 }
