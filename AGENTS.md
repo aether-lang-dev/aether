@@ -168,7 +168,7 @@ plays that role), no interfaces.
   (bare, glob-imported or qualified, `k.A`), an enum member (bare or
   qualified), even a variable in scope, all compared by value (strings by
   content). A bare name that names nothing is error E0300, not a
-  catch-all; write `_`. Only list patterns bind (`[h|t]`). In `switch`, a
+  catch-all; write `_`. Only destructuring binds (`[h|t]`, `some(v)`). In `switch`, a
   `case` naming an int `const` or a variable currently fails in the C
   compiler ("case label does not reduce to an integer constant"); use
   `match` there. Arms compare equality only; guards are the escape to
