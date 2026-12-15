@@ -1,0 +1,40 @@
+// Fixture for test_spec_assert_near.sh. Each case below FAILS on purpose
+// except the ones named "passes": the harness reads the failure text,
+// which a passing suite never prints.
+import std.spec
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "near") {
+        spec.it("within tolerance passes") callback {
+            spec.assert_near(300.0004, 300.0, 0.001, "paid")
+            spec.expect_float(2.05).to_be_near(2.0, 0.1)
+        }
+        spec.it("infinity near itself passes") callback {
+            z = 0.0
+            spec.assert_near(1.0 / z, 1.0 / z, 0.0)
+        }
+        spec.it("outside tolerance") callback {
+            spec.assert_near(300.5, 300.0, 0.001, "paid")
+        }
+        spec.it("nan is never near") callback {
+            z = 0.0
+            spec.assert_near(z / z, 1.0, 1000.0)
+        }
+        spec.it("negative tolerance") callback {
+            spec.assert_near(1.0, 1.0, -0.5)
+        }
+        spec.it("fluent outside") callback {
+            spec.expect_float(2.5).to_be_near(2.0, 0.1, "hours")
+        }
+        spec.it("150 grain go in") callback {
+            took = 149
+            spec.assert_eq(took, 150)
+        }
+        spec.it("named message wins") callback {
+            spec.assert_str_eq("a", "b", "taken")
+        }
+    }
+    spec.assert_true(0)
+    return spec.run_summary(fw)
+}

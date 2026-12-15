@@ -29,6 +29,7 @@
     <li><a href="#assert_false">assert_false</a></li>
     <li><a href="#assert_eq">assert_eq</a></li>
     <li><a href="#assert_eq_long">assert_eq_long</a></li>
+    <li><a href="#assert_near">assert_near</a></li>
     <li><a href="#assert_str_eq">assert_str_eq</a></li>
     <li><a href="#assert_str_eq_diff">assert_str_eq_diff</a></li>
     <li><a href="#assert_not_eq">assert_not_eq</a></li>
@@ -42,14 +43,17 @@
     <li><a href="#expect_elapsed_under">expect_elapsed_under</a></li>
     <li><a href="#expect_int">expect_int</a></li>
     <li><a href="#expect_str">expect_str</a></li>
+    <li><a href="#expect_float">expect_float</a></li>
     <li><a href="#not_">not_</a></li>
     <li><a href="#IntSubject">IntSubject</a></li>
     <li><a href="#StrSubject">StrSubject</a></li>
+    <li><a href="#FloatSubject">FloatSubject</a></li>
     <li><a href="#to_equal">to_equal</a></li>
     <li><a href="#to_be_gt">to_be_gt</a></li>
     <li><a href="#to_be_lt">to_be_lt</a></li>
     <li><a href="#to_be_truthy">to_be_truthy</a></li>
     <li><a href="#to_be_falsy">to_be_falsy</a></li>
+    <li><a href="#to_be_near">to_be_near</a></li>
     <li><a href="#to_equal_str">to_equal_str</a></li>
     <li><a href="#to_contain">to_contain</a></li>
     <li><a href="#to_start_with">to_start_with</a></li>
@@ -225,76 +229,82 @@
     <div class="function" id="assert_true" data-name="assert_true">
       <h3 class="function-name">assert_true <span class="kind">fn</span></h3>
       <pre class="usage"><code>assert_true(condition, msg)</code></pre>
-      <p class="signature"><span class="sig-params">condition: int, msg: string</span></p>
+      <p class="signature"><span class="sig-params">condition: int, msg: string = &quot;&quot;</span></p>
     </div>
     <div class="function" id="assert_false" data-name="assert_false">
       <h3 class="function-name">assert_false <span class="kind">fn</span></h3>
       <pre class="usage"><code>assert_false(condition, msg)</code></pre>
-      <p class="signature"><span class="sig-params">condition: int, msg: string</span></p>
+      <p class="signature"><span class="sig-params">condition: int, msg: string = &quot;&quot;</span></p>
     </div>
     <div class="function" id="assert_eq" data-name="assert_eq">
       <h3 class="function-name">assert_eq <span class="kind">fn</span></h3>
       <pre class="usage"><code>assert_eq(actual, expected, msg)</code></pre>
-      <p class="signature"><span class="sig-params">actual: int, expected: int, msg: string</span></p>
+      <p class="signature"><span class="sig-params">actual: int, expected: int, msg: string = &quot;&quot;</span></p>
     </div>
     <div class="function" id="assert_eq_long" data-name="assert_eq_long">
       <h3 class="function-name">assert_eq_long <span class="kind">fn</span></h3>
       <pre class="usage"><code>assert_eq_long(actual, expected, msg)</code></pre>
-      <p class="signature"><span class="sig-params">actual: long, expected: long, msg: string</span></p>
+      <p class="signature"><span class="sig-params">actual: long, expected: long, msg: string = &quot;&quot;</span></p>
       <p class="doc">64-bit sibling of assert_eq. Passing a long to assert_eq narrows it to int at the call boundary, which on a 64-bit-clean value is not merely a wrong comparison — it corrupted the caller badly enough to abort the process on Windows (exit 127) while passing on Linux, where the truncated halves happened to agree. Anything wider than 32 bits — a mem.get_long, a u64 accessor, an IEEE 754 bit pattern — needs this.</p>
+    </div>
+    <div class="function" id="assert_near" data-name="assert_near">
+      <h3 class="function-name">assert_near <span class="kind">fn</span></h3>
+      <pre class="usage"><code>assert_near(actual, expected, tolerance, msg)</code></pre>
+      <p class="signature"><span class="sig-params">actual: float, expected: float, tolerance: float, msg: string = &quot;&quot;</span></p>
+      <p class="doc">Floats compared within a tolerance: money, rates, hours, anything computed rather than counted. `float` is a C double, so this serves f32 values too (they widen at the call). The tolerance is absolute; a negative one is a mistake in the test, reported as such rather than failing every comparison with a puzzling message.</p>
     </div>
     <div class="function" id="assert_str_eq" data-name="assert_str_eq">
       <h3 class="function-name">assert_str_eq <span class="kind">fn</span></h3>
       <pre class="usage"><code>assert_str_eq(actual, expected, msg)</code></pre>
-      <p class="signature"><span class="sig-params">actual: string, expected: string, msg: string</span></p>
+      <p class="signature"><span class="sig-params">actual: string, expected: string, msg: string = &quot;&quot;</span></p>
     </div>
     <div class="function" id="assert_str_eq_diff" data-name="assert_str_eq_diff">
       <h3 class="function-name">assert_str_eq_diff <span class="kind">fn</span></h3>
       <pre class="usage"><code>assert_str_eq_diff(actual, expected, msg)</code></pre>
-      <p class="signature"><span class="sig-params">actual: string, expected: string, msg: string</span></p>
+      <p class="signature"><span class="sig-params">actual: string, expected: string, msg: string = &quot;&quot;</span></p>
       <p class="doc">assert_str_eq_diff(actual, expected, msg) — exact string equality like assert_str_eq, but on mismatch the message shows the two values aligned with a caret under the first differing byte (Jest/Vitest style). Reach for this over assert_str_eq when the strings are long enough that &quot;expected X got Y&quot; buries the actual difference. The caret column is fixed: the value lines are printed as &quot;        actual:   \&quot;&quot; + value whose prefix is 19 chars (8 spaces + 'actual:   &quot;'), so the caret pads to 19 + index. ASCII byte index, not codepoint — fine for the ASCII test output this targets; a multibyte value just points at the first differing byte.</p>
     </div>
     <div class="function" id="assert_not_eq" data-name="assert_not_eq">
       <h3 class="function-name">assert_not_eq <span class="kind">fn</span></h3>
       <pre class="usage"><code>assert_not_eq(actual, expected, msg)</code></pre>
-      <p class="signature"><span class="sig-params">actual: int, expected: int, msg: string</span></p>
+      <p class="signature"><span class="sig-params">actual: int, expected: int, msg: string = &quot;&quot;</span></p>
     </div>
     <div class="function" id="assert_gt" data-name="assert_gt">
       <h3 class="function-name">assert_gt <span class="kind">fn</span></h3>
       <pre class="usage"><code>assert_gt(actual, expected, msg)</code></pre>
-      <p class="signature"><span class="sig-params">actual: int, expected: int, msg: string</span></p>
+      <p class="signature"><span class="sig-params">actual: int, expected: int, msg: string = &quot;&quot;</span></p>
     </div>
     <div class="function" id="assert_contains" data-name="assert_contains">
       <h3 class="function-name">assert_contains <span class="kind">fn</span></h3>
       <pre class="usage"><code>assert_contains(haystack, needle, msg)</code></pre>
-      <p class="signature"><span class="sig-params">haystack: string, needle: string, msg: string</span></p>
+      <p class="signature"><span class="sig-params">haystack: string, needle: string, msg: string = &quot;&quot;</span></p>
     </div>
     <div class="function" id="assert_null" data-name="assert_null">
       <h3 class="function-name">assert_null <span class="kind">fn</span></h3>
       <pre class="usage"><code>assert_null(value, msg)</code></pre>
-      <p class="signature"><span class="sig-params">value: ptr, msg: string</span></p>
+      <p class="signature"><span class="sig-params">value: ptr, msg: string = &quot;&quot;</span></p>
     </div>
     <div class="function" id="assert_not_null" data-name="assert_not_null">
       <h3 class="function-name">assert_not_null <span class="kind">fn</span></h3>
       <pre class="usage"><code>assert_not_null(value, msg)</code></pre>
-      <p class="signature"><span class="sig-params">value: ptr, msg: string</span></p>
+      <p class="signature"><span class="sig-params">value: ptr, msg: string = &quot;&quot;</span></p>
     </div>
     <div class="function" id="assert_err" data-name="assert_err">
       <h3 class="function-name">assert_err <span class="kind">fn</span></h3>
       <pre class="usage"><code>assert_err(err, msg)</code></pre>
-      <p class="signature"><span class="sig-params">err: string, msg: string</span></p>
+      <p class="signature"><span class="sig-params">err: string, msg: string = &quot;&quot;</span></p>
       <p class="doc">The call was expected to fail: `err` must be non-empty.</p>
     </div>
     <div class="function" id="assert_err_contains" data-name="assert_err_contains">
       <h3 class="function-name">assert_err_contains <span class="kind">fn</span></h3>
       <pre class="usage"><code>assert_err_contains(err, needle, msg)</code></pre>
-      <p class="signature"><span class="sig-params">err: string, needle: string, msg: string</span></p>
+      <p class="signature"><span class="sig-params">err: string, needle: string, msg: string = &quot;&quot;</span></p>
       <p class="doc">The call was expected to fail FOR A REASON: `err` must be non-empty and contain `needle`. Substring rather than equality on purpose — a test pins the reason without pinning the exact wording, so rephrasing a message does not break every spec that asserts on it.</p>
     </div>
     <div class="function" id="assert_ok" data-name="assert_ok">
       <h3 class="function-name">assert_ok <span class="kind">fn</span></h3>
       <pre class="usage"><code>assert_ok(err, msg)</code></pre>
-      <p class="signature"><span class="sig-params">err: string, msg: string</span></p>
+      <p class="signature"><span class="sig-params">err: string, msg: string = &quot;&quot;</span></p>
       <p class="doc">The call was expected to succeed: `err` must be empty. Printing the error is the whole point — this is the assertion that tells you WHY something that should have worked did not.</p>
     </div>
     <div class="function" id="expect_elapsed_under" data-name="expect_elapsed_under">
@@ -314,6 +324,11 @@
       <p class="signature"><span class="sig-params">v: string</span></p>
       <p class="doc">expect_str COPIES v into the subject (the chain outlives the call, and a caller temporary would be a use-after-free — valgrind confirms borrowing reads freed memory under current semantics). The copy is REGISTERED on the ambient framework's &quot;str_copies&quot; list so run_summary's teardown releases it: the chain has no terminal hook (every link returns the subject), so end-of-run is the only safe release point. Without an init()'d framework the copy is untracked — same single-framework tradeoff as fail() itself.</p>
     </div>
+    <div class="function" id="expect_float" data-name="expect_float">
+      <h3 class="function-name">expect_float <span class="kind">fn</span></h3>
+      <pre class="usage"><code>expect_float(v) <span class="arrow">-&gt;</span> FloatSubject</code></pre>
+      <p class="signature"><span class="sig-params">v: float</span></p>
+    </div>
     <div class="function" id="not_" data-name="not_">
       <h3 class="function-name">not_ <span class="kind">fn</span></h3>
       <pre class="usage"><code>not_(s) <span class="arrow">-&gt;</span> IntSubject</code></pre>
@@ -327,6 +342,11 @@
     <div class="function" id="StrSubject" data-name="StrSubject">
       <h3 class="function-name">StrSubject <span class="kind">struct</span></h3>
       <pre class="usage"><code>struct StrSubject</code></pre>
+    </div>
+    <div class="function" id="FloatSubject" data-name="FloatSubject">
+      <h3 class="function-name">FloatSubject <span class="kind">struct</span></h3>
+      <pre class="usage"><code>struct FloatSubject</code></pre>
+      <p class="doc">Float subject: the fluent form of assert_near. No not_() for it yet (Aether has no overloading on the receiver's type, so it would need a name of its own); add one when a suite needs &quot;not near&quot;.</p>
     </div>
     <div class="function" id="to_equal" data-name="to_equal">
       <h3 class="function-name">to_equal <span class="kind">fn</span></h3>
@@ -352,6 +372,11 @@
       <h3 class="function-name">to_be_falsy <span class="kind">fn</span></h3>
       <pre class="usage"><code>to_be_falsy(s, msg) <span class="arrow">-&gt;</span> IntSubject</code></pre>
       <p class="signature"><span class="sig-params">s: IntSubject, msg: string = &quot;&quot;</span></p>
+    </div>
+    <div class="function" id="to_be_near" data-name="to_be_near">
+      <h3 class="function-name">to_be_near <span class="kind">fn</span></h3>
+      <pre class="usage"><code>to_be_near(s, want, tolerance, msg) <span class="arrow">-&gt;</span> FloatSubject</code></pre>
+      <p class="signature"><span class="sig-params">s: FloatSubject, want: float, tolerance: float, msg: string = &quot;&quot;</span></p>
     </div>
     <div class="function" id="to_equal_str" data-name="to_equal_str">
       <h3 class="function-name">to_equal_str <span class="kind">fn</span></h3>
