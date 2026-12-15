@@ -216,35 +216,64 @@ if command -v openssl >/dev/null 2>&1 && openssl s_server -help 2>&1 | grep -q -
         sc_env="$2"
         sc_want="$3"
         shift 3
-        SP=""
-        # Port 0: the kernel picks a free port and s_server prints it
-        # ("ACCEPT 0.0.0.0:54321"). A port computed here could be one another
-        # test held on 127.0.0.1, which s_server's wildcard bind (it sets
-        # SO_REUSEADDR) does not refuse on FreeBSD: the client then reached
-        # the other listener and the case failed as "connect failed".
-        for try in 1 2 3 4 5; do
-            openssl s_server -4 -www -accept 0 -naccept 1 "$@" >"$TMP/s.log" 2>&1 </dev/null &
-            spid=$!
-            PIDS="$PIDS $spid"
-            w=0
-            while [ "$w" -lt 100 ] && server_alive "$spid" && ! grep -q ACCEPT "$TMP/s.log" 2>/dev/null; do sleep 0.1; w=$((w + 1)); done
-            if server_alive "$spid" && grep -q ACCEPT "$TMP/s.log" 2>/dev/null; then
-                SP=$(sed -n 's/^ACCEPT .*:\([0-9][0-9]*\)[^0-9]*$/\1/p' "$TMP/s.log" | head -1)
-                [ -n "$SP" ] && [ "$SP" != 0 ] && break
-                SP=""
+        sc_run=0
+        while :; do
+            sc_run=$((sc_run + 1))
+            SP=""
+            # Port 0: the kernel picks a free port and s_server prints it
+            # ("ACCEPT 0.0.0.0:54321"). A port computed here could be one
+            # another test held on 127.0.0.1, which s_server's wildcard bind
+            # (it sets SO_REUSEADDR) does not refuse on FreeBSD: the client
+            # then reached the other listener and the case failed as
+            # "connect failed".
+            for try in 1 2 3 4 5; do
+                openssl s_server -4 -www -accept 0 -naccept 1 "$@" >"$TMP/s.log" 2>&1 </dev/null &
+                spid=$!
+                PIDS="$PIDS $spid"
+                w=0
+                while [ "$w" -lt 100 ] && server_alive "$spid" && ! grep -q ACCEPT "$TMP/s.log" 2>/dev/null; do sleep 0.1; w=$((w + 1)); done
+                if server_alive "$spid" && grep -q ACCEPT "$TMP/s.log" 2>/dev/null; then
+                    SP=$(sed -n 's/^ACCEPT .*:\([0-9][0-9]*\)[^0-9]*$/\1/p' "$TMP/s.log" | head -1)
+                    [ -n "$SP" ] && [ "$SP" != 0 ] && break
+                    SP=""
+                fi
+                kill_server "$spid"
+            done
+            [ -n "$SP" ] || { sed -n '1,8p' "$TMP/s.log"; fail "$sc_name: could not start openssl s_server"; }
+            sc_before=alive
+            server_alive "$spid" || sc_before=gone
+            # shellcheck disable=SC2086
+            got=$(env $sc_env REQUEST=GET PSK_PORT="$SP" "$TMP/pskclient" 2>&1 | tr '\n' '|')
+            sc_after=alive
+            server_alive "$spid" || sc_after=gone
+            n=0
+            while server_alive "$spid" && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+            stop_server "$spid"
+            # shellcheck disable=SC2254
+            case "$got" in
+                $sc_want) break ;;
+            esac
+            # #4061: -naccept 1 ends the server after the one connection it
+            # accepts. Gone before the client ran, or gone just after the
+            # client's connect failed, it accepted a connection that was not
+            # this client's: another test of a parallel sweep dialing a port
+            # it picked. That case runs again on a fresh server. A connect
+            # that failed while the server still listened is a failure.
+            sc_taken=no
+            [ "$sc_before" = gone ] && sc_taken=yes
+            case "$got" in
+                *"connect failed"*) [ "$sc_after" = gone ] && sc_taken=yes ;;
+            esac
+            if [ "$sc_taken" = yes ] && [ "$sc_run" -lt 3 ]; then
+                echo "    again: s_server: $sc_name: the server on port $SP had ended (before the client: $sc_before, after it: $sc_after), taken by another connection"
+                continue
             fi
-            kill_server "$spid"
+            break
         done
-        [ -n "$SP" ] || { sed -n '1,8p' "$TMP/s.log"; fail "$sc_name: could not start openssl s_server"; }
-        # shellcheck disable=SC2086
-        got=$(env $sc_env REQUEST=GET PSK_PORT="$SP" "$TMP/pskclient" 2>&1 | tr '\n' '|')
-        n=0
-        while server_alive "$spid" && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
-        stop_server "$spid"
         # shellcheck disable=SC2254
         case "$got" in
             $sc_want) note ok "s_server: $sc_name" ;;
-            *) note no "s_server: $sc_name" "client said [$got]; server [$(grep -i -E 'error|alert|psk' "$TMP/s.log" | head -3 | tr '\n' '|')]" ;;
+            *) note no "s_server: $sc_name" "client said [$got]; port $SP; server before the client: $sc_before, after it: $sc_after; server [$(grep -i -E 'error|alert|psk|accept' "$TMP/s.log" | head -4 | tr '\n' '|')]" ;;
         esac
     }
     PSK="-nocert -psk $KEY -psk_identity plug-01"
