@@ -14,6 +14,7 @@ main() {
         exit(1)
     }
     req = client.request("GET", "localhost:1/x")
+    defer client.request_free(req)
     _resp, err2 = client.send_request(req)
     if string.contains(err2, "no scheme") == 0 {
         println("FAIL: client.send_request without a scheme: err was '${err2}'")
