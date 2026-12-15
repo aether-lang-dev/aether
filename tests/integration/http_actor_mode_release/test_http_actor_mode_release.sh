@@ -9,10 +9,14 @@
 # and releases the worker when that step has finished the connection.
 #
 # shim.c serves 300 one-request connections, 40 keep-alive connections of
-# five requests and 40 connections that end in an error, then checks that the
-# actor count never rose by more than a handful and came back to where it
-# started, with every released worker freed. Before the fix it ended about
-# 380 actors up.
+# five requests and 40 connections that end in an error, then checks that
+# each session's worker was released once the session was over, that the
+# count came back to where it started, and that every released worker was
+# freed. Before the fix it ended about 380 actors up. The count is read after
+# each session has had up to 3 s for its release, not at the moment the
+# client moves on (#4076): a worker is released when its step has finished
+# the connection, which can come after the client has read its response, and
+# a bound on the count at that moment failed on a slow runner (17 over 16).
 #
 # Then a stop that comes while a worker is in a 400 ms request: the stop
 # must return only once that worker has finished with the server. It

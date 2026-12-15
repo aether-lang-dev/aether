@@ -149,6 +149,22 @@ static void sleep_ms(int ms) {
     nanosleep(&ts, NULL);
 }
 
+/* How many workers are still registered above `base` once the sessions so
+ * far are over, after up to 3 s for their releases: 0 when each was
+ * released. A worker is released when its step has finished the connection,
+ * which can come after the client has read its response and moved on, so
+ * the count at a moment depends on how the cores were scheduled (#4076); it
+ * is read once the release has had its time. */
+static int unreleased_since(int base) {
+    int extra = 0;
+    for (int w = 0; w < 3000; w++) {
+        extra = registered_actors() - base;
+        if (extra <= 0) return 0;
+        sleep_ms(1);
+    }
+    return extra;
+}
+
 int http_actor_release_probe(void) {
     g_server = http_server_create(0);
     if (!g_server) { printf("FAIL: server_create\n"); return 1; }
@@ -169,28 +185,29 @@ int http_actor_release_probe(void) {
 
     int registered_before = registered_actors();
     int live_before = atomic_load(&g_aether_config.actor_count);
-    int max_extra = 0;
+    int unreleased = 0;
     int requests = 0, answered = 0;
 
+    /* Each session's worker is released once the session is over: the
+     * count is back to where it started before the next session begins.
+     * Before #2509 every connection left its worker registered, and the
+     * first session's never went. */
     /* Fresh connections, one request each. */
-    for (int i = 0; i < 300; i++) {
+    for (int i = 0; i < 300 && !unreleased; i++) {
         answered += ping_session(port, 1);
         requests++;
-        int extra = registered_actors() - registered_before;
-        if (extra > max_extra) max_extra = extra;
+        unreleased = unreleased_since(registered_before);
     }
     /* Keep-alive connections: one worker serves several requests. */
-    for (int i = 0; i < 40; i++) {
+    for (int i = 0; i < 40 && !unreleased; i++) {
         answered += ping_session(port, 5);
         requests += 5;
-        int extra = registered_actors() - registered_before;
-        if (extra > max_extra) max_extra = extra;
+        unreleased = unreleased_since(registered_before);
     }
     /* Workers that end on an error. */
-    for (int i = 0; i < 40; i++) {
+    for (int i = 0; i < 40 && !unreleased; i++) {
         error_session(port, i % 2);
-        int extra = registered_actors() - registered_before;
-        if (extra > max_extra) max_extra = extra;
+        unreleased = unreleased_since(registered_before);
     }
 
     /* The last workers finish after their peer saw the close, and a freed
@@ -229,11 +246,11 @@ int http_actor_release_probe(void) {
     http_server_free(g_server);
     g_server = NULL;
 
-    printf("requests=%d answered=%d max_extra_actors=%d extra_registered_after=%d "
+    printf("requests=%d answered=%d unreleased_after_a_session=%d extra_registered_after=%d "
            "extra_live_after=%d released_not_freed=%d silent_closed_at_stop=%d\n",
-           requests, answered, max_extra, registered_after - registered_before,
+           requests, answered, unreleased, registered_after - registered_before,
            live_after - live_before, pending, silent_closed);
-    if (answered == requests && max_extra <= 16 &&
+    if (answered == requests && requests == 500 && unreleased == 0 &&
         registered_after == registered_before && live_after == live_before && pending == 0 &&
         silent_closed) {
         printf("http_actor_mode_release passed\n");
