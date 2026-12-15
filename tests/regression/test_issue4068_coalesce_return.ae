@@ -16,7 +16,7 @@ import std.string
 
 extern exit(code: int)
 
-struct P { n: int  s: string }
+struct P { n: int s: string }
 
 mk(i: int) -> P? {
     if i < 0 { return none }

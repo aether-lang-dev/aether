@@ -19,15 +19,15 @@ import std.string
 
 extern exit(code: int)
 
-struct P { n: int  s: string }
-struct Circle { r: float  tag: string }
-struct Rect { w: float  tag: string }
+struct P { n: int s: string }
+struct Circle { r: float tag: string }
+struct Rect { w: float tag: string }
 type Shape = Circle | Rect
 
 three(i: int) -> (P, string, Shape) {
     return P { n: i, s: string.concat("p-", string.from_int(i)) },
-           string.concat("s-", string.from_int(i)),
-           Circle { r: 1.0, tag: string.concat("c-", string.from_int(i)) }
+    string.concat("s-", string.from_int(i)),
+    Circle { r: 1.0, tag: string.concat("c-", string.from_int(i)) }
 }
 
 // Parts it was given: retained at the return, so the caller's stay whole.
@@ -38,7 +38,7 @@ pass_back(p: P, sh: Shape) -> (P, Shape) {
 maybe(i: int) -> (P?, Shape?) {
     if i < 0 { return none, none }
     return P { n: i, s: string.concat("m-", string.from_int(i)) },
-           Rect { w: 2.0, tag: string.concat("r-", string.from_int(i)) }
+    Rect { w: 2.0, tag: string.concat("r-", string.from_int(i)) }
 }
 
 tag_of(sh: Shape) -> string {
@@ -52,19 +52,19 @@ tag_of(sh: Shape) -> string {
 form(which: int, i: int) -> int {
     match which {
         0 -> { three(i)
-               return 1 }
+            return 1 }
         1 -> { p, s, sh = three(i)
-               return p.n + string.length(s) + string.length(tag_of(sh)) }
+            return p.n + string.length(s) + string.length(tag_of(sh)) }
         2 -> { _, _, _ = three(i)
-               return 1 }
+            return 1 }
         3 -> { let p0 = P { n: i, s: string.concat("a-", string.from_int(i)) }
-               let sh0: Shape = Circle { r: 1.0, tag: string.concat("b-", string.from_int(i)) }
-               q, t = pass_back(p0, sh0)
-               pass_back(p0, sh0)
-               return string.length(q.s) + string.length(tag_of(t)) + string.length(p0.s) }
+            let sh0: Shape = Circle { r: 1.0, tag: string.concat("b-", string.from_int(i)) }
+            q, t = pass_back(p0, sh0)
+            pass_back(p0, sh0)
+            return string.length(q.s) + string.length(tag_of(t)) + string.length(p0.s) }
         4 -> { maybe(i)
-               mp, ms = maybe(i)
-               return mp!.n + string.length(tag_of(ms!)) }
+            mp, ms = maybe(i)
+            return mp!.n + string.length(tag_of(ms!)) }
         _ -> { return 0 }
     }
 }

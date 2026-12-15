@@ -20,10 +20,10 @@ import std.string
 
 extern exit(code: int)
 
-struct P { n: int  s: string }
+struct P { n: int s: string }
 struct Holder { p: P }
-struct Circle { r: float  tag: string }
-struct Rect { w: float  tag: string }
+struct Circle { r: float tag: string }
+struct Rect { w: float tag: string }
 type Shape = Circle | Rect
 
 mk(i: int) -> P? {
@@ -55,33 +55,33 @@ form(which: int, i: int) -> int {
         0 -> { return mk(i)?.n ?? 0 }
         1 -> { return mk(i)!.n }
         2 -> { let s = mk(i)?.s ?? "x"
-               return string.length(s) }
+            return string.length(s) }
         3 -> { let s2: string? = mk(i)?.s
-               return string.length(s2 ?? "") }
+            return string.length(s2 ?? "") }
         4 -> { return use(mk(i) ?? d) + use(mk(-1) ?? d) }
         5 -> { return use(mk(i)!) }
         6 -> { if mk(i)?.n == i { return 1 }
-               return 0 }
+            return 0 }
         7 -> { let h = Holder { p: mk(i) ?? d }
-               return h.p.n }
+            return h.p.n }
         8 -> { let x = mk(i) ?? mkdef(i)
-               let y = mk(-1) ?? mkdef(i)
-               return x.n + y.n + i }
+            let y = mk(-1) ?? mkdef(i)
+            return x.n + y.n + i }
         9 -> { let t = string.concat("${mk(i)?.s ?? "none"}", "")
-               return string.length(t) }
+            return string.length(t) }
         10 -> { mk(i)!
-                return 1 }
+            return 1 }
         11 -> { let sh = mksh(i)!
-                return string.length(tag_of(sh)) }
+            return string.length(tag_of(sh)) }
         12 -> { return string.length(tag_of(mksh(i) ?? Rect { w: 1.0, tag: "r" })) }
         13 -> { let p = mk(i)!
-                let q = mk(-1) ?? d
-                return p.n + q.n }
+            let q = mk(-1) ?? d
+            return p.n + q.n }
         // A place's value is copied: replacing the optional leaves it whole.
         14 -> { let o = mk(i)
-                let q = o ?? d
-                o = mk(i + 1)
-                return string.length(q.s) + o!.n - i }
+            let q = o ?? d
+            o = mk(i + 1)
+            return string.length(q.s) + o!.n - i }
         _ -> { return 0 }
     }
 }
