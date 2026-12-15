@@ -82,7 +82,7 @@ exports(
     it_when, skip_it, skip_all_if,
     before_each, after_each,
     fail, assert_true, assert_false,
-    assert_eq, assert_eq_long,
+    assert_eq, assert_eq_long, assert_near,
     assert_str_eq, assert_str_eq_diff, assert_not_eq, assert_gt,
     assert_contains, assert_null, assert_not_null,
     // Failure-path matchers for the (value, err) convention. assert_true(err
@@ -94,9 +94,9 @@ exports(
     // Fluent assertion facade — subject-first, chainable. expect_int /
     // expect_str start a chain that reads the framework from an ambient
     // cell, so no `fw` leaks into the chain.
-    expect_int, expect_str, not_,
-    IntSubject, StrSubject,
-    to_equal, to_be_gt, to_be_lt, to_be_truthy, to_be_falsy,
+    expect_int, expect_str, expect_float, not_,
+    IntSubject, StrSubject, FloatSubject,
+    to_equal, to_be_gt, to_be_lt, to_be_truthy, to_be_falsy, to_be_near,
     to_equal_str, to_contain, to_start_with,
     // Fluent escape hatch — drop into a one-off predicate mid-chain.
     satisfies, satisfies_str,
@@ -572,21 +572,40 @@ fail(msg: string) {
     }
 }
 
-assert_true(condition: int, msg: string) {
+// _label(msg) — what a flat assertion's failure line starts with. The
+// message is optional: inside an it() the obvious message is the case's
+// own description, and making every call repeat it
+// (`spec.it("150 grain go in") callback { spec.assert_eq(took, 150,
+// "150 grain go in") }`) is what a converted suite ended up doing. An
+// empty message takes the running case's name; outside any case it is
+// "assertion", so the line still says what failed.
+_label(msg: string) -> string {
+    if string.equals(msg, "") == 0 { return msg }
+    if current_fw != null {
+        cur = map.get_raw(current_fw, "current_it")
+        if cur != null {
+            name = map.get_raw(cur, "name")
+            if name != null { return name }
+        }
+    }
+    return "assertion"
+}
+
+assert_true(condition: int, msg: string = "") {
     if condition == 0 {
-        fail("${msg}: expected true")
+        fail("${_label(msg)}: expected true")
     }
 }
 
-assert_false(condition: int, msg: string) {
+assert_false(condition: int, msg: string = "") {
     if condition != 0 {
-        fail("${msg}: expected false")
+        fail("${_label(msg)}: expected false")
     }
 }
 
-assert_eq(actual: int, expected: int, msg: string) {
+assert_eq(actual: int, expected: int, msg: string = "") {
     if actual != expected {
-        fail("${msg}: expected ${expected}, got ${actual}")
+        fail("${_label(msg)}: expected ${expected}, got ${actual}")
     }
 }
 
@@ -596,15 +615,42 @@ assert_eq(actual: int, expected: int, msg: string) {
 // process on Windows (exit 127) while passing on Linux, where the
 // truncated halves happened to agree. Anything wider than 32 bits — a
 // mem.get_long, a u64 accessor, an IEEE 754 bit pattern — needs this.
-assert_eq_long(actual: long, expected: long, msg: string) {
+assert_eq_long(actual: long, expected: long, msg: string = "") {
     if actual != expected {
-        fail("${msg}: expected ${expected}, got ${actual}")
+        fail("${_label(msg)}: expected ${expected}, got ${actual}")
     }
 }
 
-assert_str_eq(actual: string, expected: string, msg: string) {
+// _near(a, e, tol) — 1 when a is within tol of e. Equal values pass
+// first, so an infinity is near itself (inf - inf is NaN). Anything
+// else goes through `diff <= tol`, which is false for a NaN on either
+// side: a NaN is never near anything, the tolerance included.
+_near(actual: float, expected: float, tolerance: float) -> int {
+    if actual == expected { return 1 }
+    diff = actual - expected
+    if diff < 0.0 { diff = 0.0 - diff }
+    if diff <= tolerance { return 1 }
+    return 0
+}
+
+// Floats compared within a tolerance: money, rates, hours, anything
+// computed rather than counted. `float` is a C double, so this serves
+// f32 values too (they widen at the call). The tolerance is absolute;
+// a negative one is a mistake in the test, reported as such rather than
+// failing every comparison with a puzzling message.
+assert_near(actual: float, expected: float, tolerance: float, msg: string = "") {
+    if tolerance < 0.0 {
+        fail("${_label(msg)}: tolerance ${tolerance} is negative")
+        return
+    }
+    if _near(actual, expected, tolerance) == 0 {
+        fail("${_label(msg)}: expected ${expected} (within ${tolerance}), got ${actual}")
+    }
+}
+
+assert_str_eq(actual: string, expected: string, msg: string = "") {
     if string.equals(actual, expected) == 0 {
-        fail("${msg}: expected '${expected}', got '${actual}'")
+        fail("${_label(msg)}: expected '${expected}', got '${actual}'")
     }
 }
 
@@ -641,29 +687,29 @@ _first_diff(a: string, b: string) -> int {
 // pads to 19 + index. ASCII byte index, not codepoint — fine for the
 // ASCII test output this targets; a multibyte value just points at the
 // first differing byte.
-assert_str_eq_diff(actual: string, expected: string, msg: string) {
+assert_str_eq_diff(actual: string, expected: string, msg: string = "") {
     if string.equals(actual, expected) == 0 {
         d = _first_diff(actual, expected)
         caret = string.pad_start("^", 19 + d + 1, 32)
-        fail("${msg}: strings differ at index ${d}\n        expected: \"${expected}\"\n        actual:   \"${actual}\"\n${caret}")
+        fail("${_label(msg)}: strings differ at index ${d}\n        expected: \"${expected}\"\n        actual:   \"${actual}\"\n${caret}")
     }
 }
 
-assert_not_eq(actual: int, expected: int, msg: string) {
+assert_not_eq(actual: int, expected: int, msg: string = "") {
     if actual == expected {
-        fail("${msg}: expected not ${expected}")
+        fail("${_label(msg)}: expected not ${expected}")
     }
 }
 
-assert_gt(actual: int, expected: int, msg: string) {
+assert_gt(actual: int, expected: int, msg: string = "") {
     if actual <= expected {
-        fail("${msg}: expected > ${expected}, got ${actual}")
+        fail("${_label(msg)}: expected > ${expected}, got ${actual}")
     }
 }
 
-assert_contains(haystack: string, needle: string, msg: string) {
+assert_contains(haystack: string, needle: string, msg: string = "") {
     if string.contains(haystack, needle) == 0 {
-        fail("${msg}: '${haystack}' does not contain '${needle}'")
+        fail("${_label(msg)}: '${haystack}' does not contain '${needle}'")
     }
 }
 
@@ -685,9 +731,9 @@ assert_contains(haystack: string, needle: string, msg: string) {
 // ---------------------------------------------------------------------------
 
 // The call was expected to fail: `err` must be non-empty.
-assert_err(err: string, msg: string) {
+assert_err(err: string, msg: string = "") {
     if string.length(err) == 0 {
-        fail("${msg}: expected an error, got success (err was empty)")
+        fail("${_label(msg)}: expected an error, got success (err was empty)")
     }
 }
 
@@ -695,34 +741,34 @@ assert_err(err: string, msg: string) {
 // contain `needle`. Substring rather than equality on purpose — a test pins
 // the reason without pinning the exact wording, so rephrasing a message does
 // not break every spec that asserts on it.
-assert_err_contains(err: string, needle: string, msg: string) {
+assert_err_contains(err: string, needle: string, msg: string = "") {
     if string.length(err) == 0 {
-        fail("${msg}: expected an error containing '${needle}', got success")
+        fail("${_label(msg)}: expected an error containing '${needle}', got success")
         return
     }
     if string.contains(err, needle) == 0 {
-        fail("${msg}: expected the error to contain '${needle}', got '${err}'")
+        fail("${_label(msg)}: expected the error to contain '${needle}', got '${err}'")
     }
 }
 
 // The call was expected to succeed: `err` must be empty. Printing the error
 // is the whole point — this is the assertion that tells you WHY something
 // that should have worked did not.
-assert_ok(err: string, msg: string) {
+assert_ok(err: string, msg: string = "") {
     if string.length(err) != 0 {
-        fail("${msg}: expected success, got error '${err}'")
+        fail("${_label(msg)}: expected success, got error '${err}'")
     }
 }
 
-assert_null(value: ptr, msg: string) {
+assert_null(value: ptr, msg: string = "") {
     if value != 0 {
-        fail("${msg}: expected null")
+        fail("${_label(msg)}: expected null")
     }
 }
 
-assert_not_null(value: ptr, msg: string) {
+assert_not_null(value: ptr, msg: string = "") {
     if value == 0 {
-        fail("${msg}: expected non-null")
+        fail("${_label(msg)}: expected non-null")
     }
 }
 
@@ -879,6 +925,23 @@ to_be_falsy(s: IntSubject, msg: string = "") -> IntSubject {
     ok = 0
     if s.value == 0 { ok = 1 }
     _verdict_int(s, ok, "falsy, got ${s.value}", msg)
+    return s
+}
+
+// Float subject: the fluent form of assert_near. No not_() for it yet
+// (Aether has no overloading on the receiver's type, so it would need a
+// name of its own); add one when a suite needs "not near".
+struct FloatSubject { value: float }
+
+expect_float(v: float) -> FloatSubject { return FloatSubject { value: v } }
+
+to_be_near(s: FloatSubject, want: float, tolerance: float, msg: string = "") -> FloatSubject {
+    w = _why(msg)
+    if tolerance < 0.0 {
+        fail("${w}tolerance ${tolerance} is negative")
+    } else if _near(s.value, want, tolerance) == 0 {
+        fail("${w}expected ${want} (within ${tolerance}), got ${s.value}")
+    }
     return s
 }
 

@@ -70,6 +70,29 @@ at the call boundary is not merely a wrong comparison: it has aborted the
 process on Windows while passing on Linux, where both truncated halves happened
 to agree.
 
+Floats are compared within an absolute tolerance, and the failure says all
+three numbers:
+
+```aether,fragment
+spec.assert_near(paid, 300.0, 0.001, "paid")   // paid: expected 300 (within 0.001), got 300.5
+spec.expect_float(hours).to_be_near(7.5, 0.01)
+```
+
+`float` is a C `double`, so `assert_near` serves `f32` values too. A NaN is
+never near anything, an infinity is near itself, and a negative tolerance is
+reported as a mistake in the test.
+
+The message is optional on every `assert_*`. Left out, the failure line names
+the running case, so a case need not repeat its own description:
+
+```aether,fragment
+spec.it("150 grain go in") callback {
+    spec.assert_eq(took, 150)        // FAIL: 150 grain go in: expected 150, got 149
+}
+```
+
+Give one when a case makes several checks and the line should say which.
+
 For the `(value, err)` convention that runs through `std`, the failure-path
 matchers print the error rather than discarding it:
 
@@ -105,8 +128,8 @@ cannot currently test sandboxed behaviour.
 
 `init`, `describe`, `it`, `it_within`, `it_when`, `skip_it`, `skip_all_if`,
 `before_each`, `after_each`, `fail`, `assert_true`, `assert_false`,
-`assert_eq`, `assert_eq_long`, `assert_str_eq`, `assert_str_eq_diff`,
+`assert_eq`, `assert_eq_long`, `assert_near`, `assert_str_eq`, `assert_str_eq_diff`,
 `assert_not_eq`, `assert_gt`, `assert_contains`, `assert_null`,
 `assert_not_null`, `assert_ok`, `assert_err`, `assert_err_contains`,
-`expect_elapsed_under`, the fluent `expect_int` / `expect_str` facade, and
+`expect_elapsed_under`, the fluent `expect_int` / `expect_str` / `expect_float` facade, and
 `run_summary`.
