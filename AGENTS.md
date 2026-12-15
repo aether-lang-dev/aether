@@ -160,12 +160,19 @@ plays that role), no interfaces.
 - **String/int dispatch → `match`, not an `if` chain.** `match (mode) {
   "check" -> {…} "up" -> {…} _ -> {…} }`, string arms compare by content,
   int arms by value, `_` is the wildcard. Beats a chained `if mode == "…"`
-  and a C-style `switch` (`case V:`, literals, no binding). `match` also
+  and a C-style `switch` (`case V:`, no binding). `match` also
   captures/destructures lists (`[h|t]`); for range/relational branching use
   **guarded function clauses** (`grade(s) when s >= 90 -> "A"` the Erlang-
   style multi-clause form), and an `if`-expression for a value-producing
-  two-way choice. `match`/`switch` arms are literal-only; guards are the
-  escape to conditions. NB: this clause-level `when` (a runtime guard) is a
+  two-way choice. An arm is a value, never a binding: a literal, a `const`
+  (bare, glob-imported or qualified, `k.A`), an enum member (bare or
+  qualified), even a variable in scope, all compared by value (strings by
+  content). A bare name that names nothing is error E0300, not a
+  catch-all; write `_`. Only destructuring binds (`[h|t]`, `some(v)`). In `switch`, a
+  `case` naming an int `const` or a variable currently fails in the C
+  compiler ("case label does not reduce to an integer constant"); use
+  `match` there. Arms compare equality only; guards are the escape to
+  conditions. NB: this clause-level `when` (a runtime guard) is a
   *different* construct from the top-level/statement **compile-time `when`**
   (static-if: `when target.os == "windows" { … } else { … }`, only the
   selected arm is type-checked/emitted, see `docs/when-static-if.md`). Same
