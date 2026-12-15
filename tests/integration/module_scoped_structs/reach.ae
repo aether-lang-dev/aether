@@ -1,0 +1,10 @@
+// rig names Tyre bare and reaches wheel's through axle. The program also
+// imports tread, which has a Tyre of its own; rig never imports tread, so
+// rig's Tyre is still wheel's (#4066).
+import tread
+import rig
+
+main() {
+    println("${tread.grip_of(tread.new_grip(3))}")
+    println("${rig.rig_mu(rig.rig_make(5))}")
+}

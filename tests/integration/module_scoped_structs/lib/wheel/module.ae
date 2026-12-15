@@ -1,0 +1,2 @@
+// The library's own Tyre; rig reaches it only through axle.
+struct Tyre { mu: int }

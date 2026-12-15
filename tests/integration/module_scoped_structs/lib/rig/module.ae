@@ -1,0 +1,5 @@
+// A bare Tyre that no import of rig defines: wheel's, reached through axle.
+import axle
+
+rig_make(m: int) -> Tyre { return Tyre { mu: m } }
+rig_mu(t: Tyre) -> int { return t.mu }
