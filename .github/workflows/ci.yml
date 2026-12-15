@@ -76,8 +76,9 @@ jobs:
   ci:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    # Twice the slowest healthy leg (about 13 min), so a hang outside every
-    # bound costs one cap, not GitHub's 6 hour default (#2772).
+    # Above the slowest healthy leg on a slow runner, so a hang outside every
+    # bound costs one cap, not GitHub's 6 hour default (#2772). A leg that
+    # nears it is split further (the matrix below), not given a higher cap.
     timeout-minutes: 30
 
     strategy:
@@ -113,7 +114,7 @@ jobs:
             apt: "gcc make bc pkg-config libgtk-4-dev"
             install: pip install --retries 10 --timeout 120 --break-system-packages websockets 2>/dev/null || pip install --retries 10 --timeout 120 websockets
 
-          # Two jobs (#3598), as the Intel legs below: one runner ran all of
+          # Two jobs (#3598): one runner ran all of
           # `make ci` in 11 to 13 min on a fast runner and 23 to 29.5 min on
           # a slow one, against the 30 min cap, and a slow runner cancelled
           # a green suite (main at 12a9463f4, PR #3908). The sweep was 23 of
@@ -137,29 +138,45 @@ jobs:
             shard: "2/2"
             target: ci-sweep
 
-          # Two jobs (#2757, #2772): the Intel runner took 13 to 32 min, most
-          # of it the test sweep. Both run `make ci-sweep`, half the sweep
-          # each (tests/scripts/sweep_shard.sh), and [1/2] the C unit tests
-          # too (CI_SWEEP_UNIT). The rest of `make ci` (the doc and suite
-          # checks, examples, the install and archive smoke tests) does not
-          # depend on the architecture, and ARM64 [1/2] runs it on macOS.
-          # A third Intel job would not help: GitHub runs five macOS jobs at
-          # a time, and a push already starts eight.
-          - name: macOS / Clang (x86_64) [1/2]
+          # Three jobs (#2757, #2772, #3598): the Intel runner's speed varies
+          # about twofold, and the test sweep is most of each job. All run
+          # `make ci-sweep`, a third of the sweep each
+          # (tests/scripts/sweep_shard.sh), and [1/3] the C unit tests too
+          # (CI_SWEEP_UNIT). The rest of `make ci` (the doc and suite checks,
+          # examples, the install and archive smoke tests) does not depend on
+          # the architecture, and ARM64 [1/2] runs it on macOS.
+          # Measured as two jobs over the 40 runs before 2026-12-15: [1/2]
+          # passed in 15 to 24 min, [2/2] in 14 to 26 (five at 25), and a
+          # slow runner took [2/2] of PR #4070 past the 30 min cap with
+          # every test so far passing (run 49639418486: 17 min on the first
+          # attempt, past 30 on the rerun, the same work about 1.8 times
+          # slower). A third of the sweep plus the 2 to 4 min build keeps a
+          # slow runner near 20 min. The ninth macOS job does not add a wave:
+          # GitHub runs five macOS jobs at a time, so eight or nine both run
+          # as five and then the rest, and the shorter Intel jobs end sooner.
+          - name: macOS / Clang (x86_64) [1/3]
             os: macos-15-intel
             cc: clang
             harden: "0"
             install: ""
-            shard: "1/2"
+            shard: "1/3"
             target: ci-sweep
             unit: "1"
 
-          - name: macOS / Clang (x86_64) [2/2]
+          - name: macOS / Clang (x86_64) [2/3]
             os: macos-15-intel
             cc: clang
             harden: "0"
             install: ""
-            shard: "2/2"
+            shard: "2/3"
+            target: ci-sweep
+
+          - name: macOS / Clang (x86_64) [3/3]
+            os: macos-15-intel
+            cc: clang
+            harden: "0"
+            install: ""
+            shard: "3/3"
             target: ci-sweep
 
     steps:
