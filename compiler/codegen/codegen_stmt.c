@@ -6753,6 +6753,45 @@ static void collect_value_struct_temps(CodeGenerator* gen, ASTNode* e, int kept,
                                        ASTNode*** nodes, int* count, int* cap);
 static int call_may_hand_back_args(CodeGenerator* gen, ASTNode* call);
 
+/* #4067: the C expression that destroys the statement temporary `name` of
+ * type `t`: a struct's own drop, any other owning composite's generated
+ * one (an optional, a tuple, a sum). */
+static const char* value_temp_drop(CodeGenerator* gen, Type* t, const char* name) {
+    const char* s = struct_owning_strings(gen, t);
+    if (s) return cg_internf("_aether_drop_%s(&%s)", s, name);
+    return cg_internf("%s(&%s)", own_fn(gen, t, "drop"), name);
+}
+
+/* #4067: the optional that a call or an ask hands over and that `x?.f`,
+ * `x!` or `x ?? d` reads, as `e`'s operand `x`, when its payload owns: a
+ * struct, a tuple, a sum. Where the statement keeps only what the operator
+ * reads out of it, it is a temporary of the statement, as the struct a
+ * call returns is under a field read (`mkp().n`). It was held in the
+ * operator's own temporary, which nothing dropped. A `string?` or `fn?`
+ * has rules of its own (#2750, #3078): its payload is handed on. */
+static ASTNode* optional_operand_temp(CodeGenerator* gen, ASTNode* e) {
+    if (!e || e->child_count < 1 ||
+        (e->type != AST_OPTIONAL_CHAIN && e->type != AST_NULL_COALESCE &&
+         e->type != AST_TUPLE_UNWRAP)) return NULL;
+    ASTNode* x = e->children[0];
+    Type* xt = x ? x->node_type : NULL;
+    if (!xt || xt->kind != TYPE_OPTIONAL || !xt->element_type || is_opt_string_type(xt) ||
+        xt->element_type->kind == TYPE_FUNCTION || !struct_value_handed_over(x) ||
+        !own_value_composite(gen, xt)) return NULL;
+    return x;
+}
+
+/* #4067: does a slot that keeps `e`, `x!` or `x ?? d` with a struct result
+ * owning strings, take it by struct_optional_take, moving the payload of a
+ * handed-over `x` in? Then `x` is no temporary there. */
+static int struct_optional_taken(CodeGenerator* gen, ASTNode* e) {
+    return e && (e->type == AST_TUPLE_UNWRAP || e->type == AST_NULL_COALESCE) &&
+           e->node_type && e->node_type->kind == TYPE_STRUCT &&
+           struct_owning_strings(gen, e->node_type);
+}
+
+static void add_value_temp(ASTNode* e, ASTNode*** nodes, int* count, int* cap);
+
 /* The calls in an expression statement whose value is a struct, owning
  * strings, returned by value: temporaries the statement destroys once done
  * (see the expression-statement path). Not into a closure, whose body is
@@ -6771,6 +6810,10 @@ void collect_stmt_struct_temps(CodeGenerator* gen, ASTNode* e,
         }
         (*nodes)[(*count)++] = e;
     }
+    /* #4067: the optional a call hands `?.`, `!` or `??`; the statement keeps
+     * nothing of it. */
+    ASTNode* opt_temp = optional_operand_temp(gen, e);
+    if (opt_temp) add_value_temp(opt_temp, nodes, count, cap);
     /* `xs.push(v)` keeps `v`: the element takes it (emit_value_take moves a
      * call's result in), so a struct a call returns there is the slice's,
      * not the statement's. Collected as a temporary, it was destroyed once
@@ -7003,10 +7046,27 @@ static void collect_value_struct_temps(CodeGenerator* gen, ASTNode* e, int kept,
                     collect_value_struct_temps(gen, e->children[i], i > 0 ? kept : TEMP_FREE,
                                                nodes, count, cap);
                 return;
-            case AST_OR_ELSE: case AST_NULL_COALESCE: case AST_VALUE_CAST:
-                for (int i = 0; i < e->child_count; i++)
+            case AST_TUPLE_UNWRAP: case AST_OR_ELSE: case AST_NULL_COALESCE: case AST_VALUE_CAST: {
+                /* `x!` over an optional is kept as `x ?? d` is; `(v, err)!`
+                 * reads its tuple (below). */
+                if (e->type == AST_TUPLE_UNWRAP &&
+                    (e->child_count < 1 || !e->children[0] || !e->children[0]->node_type ||
+                     e->children[0]->node_type->kind != TYPE_OPTIONAL)) break;
+                /* #4067: what `x!` or `x ?? d` reads out of a call's optional
+                 * is a view of it, unless the slot takes a struct by
+                 * struct_optional_take, which moves the payload out. */
+                ASTNode* opt_temp = kept == TEMP_KEPT && !struct_optional_taken(gen, e)
+                                    ? optional_operand_temp(gen, e) : NULL;
+                for (int i = 0; i < e->child_count; i++) {
+                    if (opt_temp && e->children[i] == opt_temp) {
+                        add_value_temp(opt_temp, nodes, count, cap);
+                        collect_value_struct_temps(gen, opt_temp, TEMP_FREE, nodes, count, cap);
+                        continue;
+                    }
                     collect_value_struct_temps(gen, e->children[i], kept, nodes, count, cap);
+                }
                 return;
+            }
             case AST_STRUCT_LITERAL: case AST_ARRAY_LITERAL:
                 for (int i = 0; i < e->child_count; i++) {
                     ASTNode* c = e->children[i];
@@ -7052,6 +7112,13 @@ static void collect_value_struct_temps(CodeGenerator* gen, ASTNode* e, int kept,
     if (kept == TEMP_FREE && struct_value_handed_over(e) && e->node_type &&
         e->node_type->kind == TYPE_STRUCT && struct_owning_strings(gen, e->node_type))
         add_value_temp(e, nodes, count, cap);
+    /* #4067: the optional a call hands `?.`, `!` or `??` (a field read keeps
+     * a view of it in a kept slot too); not where the value flows on as it
+     * is (TEMP_RAW), as a field read's object is not. */
+    if (kept != TEMP_RAW) {
+        ASTNode* opt_temp = optional_operand_temp(gen, e);
+        if (opt_temp) add_value_temp(opt_temp, nodes, count, cap);
+    }
     for (int i = 0; i < e->child_count; i++) {
         /* #2749: a struct literal a call borrows is a temporary too, and
          * keeps what its fields hold. */
@@ -7151,7 +7218,11 @@ static void temps_open(CodeGenerator* gen, ASTNode** nodes, int count, int line,
         print_indent(gen);
         fprintf(gen->output, "%s %s = {0};\n", get_c_type(nodes[i]->node_type), vt->names[i]);
         int before = gen->defer_count;
-        push_struct_destroy_defer(gen, vt->names[i], nodes[i]->node_type, line, column);
+        Type* tt = nodes[i]->node_type;
+        if (tt && tt->kind == TYPE_STRUCT)
+            push_struct_destroy_defer(gen, vt->names[i], tt, line, column);
+        else   /* #4067: an optional a call hands `?.`, `!` or `??` */
+            push_own_drop(gen, vt->names[i], tt, line, column);
         vt->carriers[i] = gen->defer_count > before ? gen->defer_stack[before] : NULL;
     }
     stmt_struct_temps_get(&vt->outer_nodes, &vt->outer_names, &vt->outer_count);
@@ -7182,8 +7253,8 @@ static void temps_close(CodeGenerator* gen, ValueTemps* vt, int destroy) {
         }
         if (destroy) {
             print_indent(gen);
-            fprintf(gen->output, "_aether_drop_%s(&%s);\n",
-                    struct_owning_strings(gen, vt->nodes[i]->node_type), vt->names[i]);
+            fprintf(gen->output, "%s;\n",
+                    value_temp_drop(gen, vt->nodes[i]->node_type, vt->names[i]));
         }
     }
     while (gen->defer_count > 0 && !gen->defer_stack[gen->defer_count - 1] &&
@@ -7268,8 +7339,7 @@ static void emit_condition(CodeGenerator* gen, ASTNode* cond) {
     stmt_struct_temps_set(outer_nodes, outer_names, outer_count);
     for (int i = 0; i < count; i++) {
         seq_next(gen, &s);
-        fprintf(gen->output, "_aether_drop_%s(&%s)",
-                struct_owning_strings(gen, nodes[i]->node_type), names[i]);
+        fprintf(gen->output, "%s", value_temp_drop(gen, nodes[i]->node_type, names[i]));
     }
     seq_next(gen, &s);
     fprintf(gen->output, "%s", cv);
@@ -7290,14 +7360,52 @@ static void emit_condition(CodeGenerator* gen, ASTNode* cond) {
  * owners of every string: `b = a` freed `a`'s strings twice. */
 int struct_take_shape(ASTNode* e) {
     if (e && e->type == AST_TUPLE_UNWRAP && e->child_count > 0 && e->children[0]) {
-        /* `o!` reads the payload of the optional place `o` (#2921); a
-         * call's `!` hands its value over. */
+        /* `o!` reads the payload of the optional place `o` (#2921). A
+         * call's `!` hands the call's value over, which the slot takes
+         * without a copy (emit_struct_take); a struct it was given before
+         * that went to a slot that never destroyed it (#4067). */
         ASTNode* o = e->children[0];
+        if (o->node_type && o->node_type->kind == TYPE_OPTIONAL) return 1;
         return o->type == AST_IDENTIFIER || o->type == AST_MEMBER_ACCESS ||
                o->type == AST_ARRAY_ACCESS;
     }
+    /* `x ?? d` is taken operand by operand, as an `if` is arm by arm
+     * (emit_struct_take, #4067, #4068). */
     return e && (e->type == AST_IDENTIFIER || e->type == AST_MEMBER_ACCESS ||
-                 e->type == AST_ARRAY_ACCESS || e->type == AST_IF_EXPRESSION);
+                 e->type == AST_ARRAY_ACCESS || e->type == AST_IF_EXPRESSION ||
+                 e->type == AST_NULL_COALESCE);
+}
+
+/* #4067, #4068: `x!` and `x ?? d` over a struct optional `x`, taken by a
+ * slot: the payload a call or an ask hands over is moved in, a place's is
+ * copied, and the default is taken as any value is: the struct counterpart
+ * of `o ?? d` over a `string?` (emit_string_take). Each operand is
+ * evaluated once. */
+static int struct_optional_take(CodeGenerator* gen, ASTNode* e, const char* sname,
+                                const char* target) {
+    int unwrap = e->type == AST_TUPLE_UNWRAP;
+    if ((!unwrap && e->type != AST_NULL_COALESCE) || e->child_count < (unwrap ? 1 : 2)) return 0;
+    ASTNode* x = e->children[0];
+    if (!x || !x->node_type || x->node_type->kind != TYPE_OPTIONAL) return 0;
+    TempSeq s;
+    seq_open(gen, &s);
+    const char* ov = seq_let(gen, &s, get_c_type(x->node_type), "_ae_so");
+    generate_expression(gen, x);
+    seq_next(gen, &s);
+    const char* payload = struct_value_handed_over(x)
+                          ? cg_internf("%s.val", ov)
+                          : cg_internf("_aether_copy_%s(%s.val)", sname, ov);
+    if (unwrap) {
+        fprintf(gen->output, "%s.has ? (void)0 : aether_panic(\"forced_unwrap_none: forced unwrap of `none`\")",
+                ov);
+        seq_next(gen, &s);
+        fprintf(gen->output, "%s", payload);
+    } else {
+        fprintf(gen->output, "%s.has ? %s : ", ov, payload);
+        emit_struct_take(gen, e->children[1], sname, target);
+    }
+    seq_close(gen, &s);
+    return 1;
 }
 
 /* #3958: a struct value handed over to what holds it, which nothing else
@@ -7341,6 +7449,7 @@ void emit_struct_take(CodeGenerator* gen, ASTNode* e, const char* sname,
         generate_expression(gen, e);
         return;
     }
+    if (struct_optional_take(gen, e, sname, target)) return;
     if (e->type == AST_IDENTIFIER && e->value && struct_local_owns(gen, e->value) &&
         !is_promoted_capture(gen, e->value) && !is_env_capture_name(gen, e->value) &&
         !alias_source_must_copy(gen, e->value)) {
@@ -8215,8 +8324,20 @@ static ASTNode* tuple_call_def(CodeGenerator* gen, ASTNode* call) {
     return find_function_definition_by_name(gen->program, codegen_normalise_callee(call->value));
 }
 
+/* Is position `j` of the tuple call `call` an owning part other than a
+ * string, a `string?` or a closure (whose ownership tuple_pos_own reads per
+ * position): a struct, a tuple, an optional, a sum, an array or a slice
+ * that the call hands over (tuple_part_handed_over, as a destructure's `_`
+ * slot reads it)? */
+static int tuple_call_part_composite(CodeGenerator* gen, ASTNode* call, int j) {
+    Type* pt = call->node_type->tuple_types ? call->node_type->tuple_types[j] : NULL;
+    if (!pt || pt->kind == TYPE_STRING || pt->kind == TYPE_FUNCTION || is_opt_string_type(pt))
+        return 0;
+    return own_part_owns(gen, pt) && tuple_part_handed_over(call, 0, j);
+}
+
 /* A tuple call thrown away, `pair(w)` as a statement: does it hand over
- * something at some position (tuple_pos_own)? */
+ * something at some position (tuple_pos_own, tuple_call_part_composite)? */
 static int tuple_call_discard_owns(CodeGenerator* gen, ASTNode* call) {
     if (!call || call->type != AST_FUNCTION_CALL || !call->node_type ||
         call->node_type->kind != TYPE_TUPLE) return 0;
@@ -8224,13 +8345,15 @@ static int tuple_call_discard_owns(CodeGenerator* gen, ASTNode* call) {
     for (int j = 0; j < call->node_type->tuple_count; j++) {
         TuplePosOwn po = tuple_pos_own(gen, call, def, j, 0);
         if (po.is_heap || po.opt_owned || po.closure_owned) return 1;
+        if (tuple_call_part_composite(gen, call, j)) return 1;
     }
     return 0;
 }
 
 /* Each thing it hands over is given back, as `_, _ = pair(w)` gives it
  * back (the destructure's `_` slots). Thrown away bare, its strings
- * leaked. */
+ * leaked; a struct, sum or other owning part still did until each kind
+ * went through own_emit_part as the destructure's `_` does (#4069). */
 static void emit_tuple_call_discard(CodeGenerator* gen, ASTNode* call) {
     static int td_seq = 0;
     const char* td = cg_internf("_ae_td%d", td_seq++);
@@ -8248,6 +8371,12 @@ static void emit_tuple_call_discard(CodeGenerator* gen, ASTNode* call) {
                     td, j, td, j);
         else if (po.closure_owned)
             fprintf(gen->output, " _aether_closure_env_release(%s._%d.env);", td, j);
+        else if (tuple_call_part_composite(gen, call, j)) {
+            fprintf(gen->output, "\n");
+            own_emit_part(gen, call->node_type->tuple_types[j], cg_internf("%s._%d", td, j),
+                          OWN_DROP);
+            print_indent(gen);
+        }
     }
     fprintf(gen->output, " }");
 }
@@ -9252,8 +9381,7 @@ static const char* emit_condition_ahead(CodeGenerator* gen, ASTNode* cond) {
     stmt_struct_temps_set(outer_nodes, outer_names, outer_count);
     for (int i = 0; i < count; i++) {
         print_indent(gen);
-        fprintf(gen->output, "_aether_drop_%s(&%s);\n",
-                struct_owning_strings(gen, nodes[i]->node_type), names[i]);
+        fprintf(gen->output, "%s;\n", value_temp_drop(gen, nodes[i]->node_type, names[i]));
     }
     free(nodes);
     free(names);
@@ -10179,15 +10307,19 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     continue;
                 }
 
-                /* #2921: a struct, tuple or optional position that owns,
-                 * as an array position is: a call's tuple hands the part
-                 * over, a tuple another place holds keeps it and the local
-                 * takes a reference of its own. So does an ask's tuple
-                 * every part, and its status pair the reply, which the
-                 * asker took out of the reply (#3958, tuple_part_handed_over). */
+                /* #2921: a struct, tuple, optional or sum position that
+                 * owns, as an array position is: a call's tuple hands the
+                 * part over, a tuple another place holds keeps it and the
+                 * local takes a reference of its own. So does an ask's
+                 * tuple every part, and its status pair the reply, which
+                 * the asker took out of the reply (#3958,
+                 * tuple_part_handed_over). A sum position was left out when
+                 * sums came to own (#3005, #4069), so the local bound to
+                 * one never gave its variant's strings back. */
                 if (pos_t && var->value && own_type_owns(gen, pos_t) &&
                     (pos_t->kind == TYPE_STRUCT || pos_t->kind == TYPE_TUPLE ||
-                     pos_t->kind == TYPE_OPTIONAL || pos_t->kind == TYPE_FUNCTION) &&
+                     pos_t->kind == TYPE_OPTIONAL || pos_t->kind == TYPE_SUM ||
+                     pos_t->kind == TYPE_FUNCTION) &&
                     !is_promoted_capture(gen, var->value) &&
                     !is_module_global_var(gen, var->value) &&
                     !is_actor_state_var(gen, var->value)) {
@@ -14324,9 +14456,9 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         if (st_count > 0) {
                             stmt_struct_temps_set(st_outer_nodes, st_outer_names, st_outer_count);
                             for (int ti = 0; ti < st_count; ti++) {
-                                fprintf(gen->output, " _aether_drop_%s(&%s);",
-                                        struct_owning_strings(gen, st_nodes[ti]->node_type),
-                                        st_names[ti]);
+                                fprintf(gen->output, " %s;",
+                                        value_temp_drop(gen, st_nodes[ti]->node_type,
+                                                        st_names[ti]));
                             }
                             fprintf(gen->output, " }");
                             free(st_nodes);
