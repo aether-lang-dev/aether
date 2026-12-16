@@ -14,6 +14,12 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.993.0]
+
+### Fixed
+
+- **A store through a slice view with a call on the right no longer warns under clang (#4085).** `(d.images as ptr[])[i] = load()` holds the slice base ahead of the call (#4055). In GNU C that hold was a statement whose value went unused, so clang reported `-Wunused-value`, an error in warnings-as-errors builds (ae3d's macOS legs failed 30 suites on 0.991.0). The hold is now cast to void. gcc never warned, and the store and its ownership are unchanged.
+
 ## [0.992.0]
 
 ### Security
