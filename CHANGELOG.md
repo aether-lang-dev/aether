@@ -14,6 +14,16 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.991.0]
+
+### Added
+
+- **`audio.generator_open`: a source whose frames a closure makes as the mix needs them (#4074).** `fill(st, out, frames)` writes f32 frames into the source's ring in place. It never runs on the mixer's thread (the realtime contract, docs/cross-references/audio.md §6): on a device engine a worker the runtime owns calls it, woken by the mix with one semaphore post (no lock) when the ring is half empty; on a headless engine `render` calls it before each part of the mix, so a test holds it to numbers. A game no longer makes an engine note on its own thread frame by frame, and its margin follows the worker's wake-up rather than its frame time. A generator is a stream in all else: placed, grouped, faded, given a volume, pan and pitch, its ring read by `stream_queued` / `stream_underruns`. `is_generator` tells one apart.
+
+### Changed
+
+- **std.audio volumes are linear gains of 0 or more, so a quiet sound can be amplified (#4077).** `audio.volume`, `audio.group_volume` and both ends of `audio.fade_ms` capped every gain at 1, so a source at a thousandth of full scale could only play that quiet; ae3d's generated car sound needed about 850 and got 1. The cap is gone, as in miniaudio's own volume, FMOD's `setVolume` and Wwise's make-up gain: a negative gain is still 0, and a fade's `from` of -1 still means the current volume. A mix pushed past full scale is held by the limiter (`audio.set_limiter`), not by each source's volume. A program that set a volume over 1 and relied on it playing at 1 now plays louder.
+
 ## [0.990.0]
 
 ### Fixed
