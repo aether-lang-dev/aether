@@ -1197,10 +1197,14 @@ static int audio_is_playing_impl(void* sound) {
 
 /* ---- volume ------------------------------------------------------------ */
 
+/* A volume is a linear gain, 0 or more: over 1 amplifies, as miniaudio's
+ * own volume, FMOD's setVolume and Wwise's make-up gain do (#4077). It was
+ * held at 1, so a quiet source could not be brought up: one at a thousandth
+ * of full scale played that quiet. A mix pushed past full scale is the
+ * limiter's to hold (set_limiter), not each source's. */
 static int audio_set_volume_impl(void* sound, double v) {
     if (!sound) return 0;
     if (v < 0.0) v = 0.0;
-    if (v > 1.0) v = 1.0;
     ma_sound_set_volume(&((AudioSound*)sound)->sound, (float)v);
     return 1;
 }
@@ -1311,10 +1315,10 @@ static int audio_is_looping_impl(void* sound) {
 static int audio_fade_ms_impl(void* sound, double from, double to, int64_t ms) {
     if (!sound) return 0;
     if (ms < 0) { g_audio_err = "audio: fade length must be >= 0"; return 0; }
-    if (from > 1.0) from = 1.0;
+    /* Gains of 0 or more, as a volume is (#4077); a `from` of -1 is the
+     * volume now. */
     if (from < 0.0 && from != -1.0) from = 0.0;
     if (to < 0.0) to = 0.0;
-    if (to > 1.0) to = 1.0;
     ma_sound_set_fade_in_milliseconds(&((AudioSound*)sound)->sound,
                                       (float)from, (float)to, (ma_uint64)ms);
     return 1;
@@ -1344,8 +1348,7 @@ static void audio_group_free_impl(void* group) {
 
 static int audio_group_set_volume_impl(void* group, double v) {
     if (!group) return 0;
-    if (v < 0.0) v = 0.0;
-    if (v > 1.0) v = 1.0;
+    if (v < 0.0) v = 0.0;   // a gain of 0 or more, as a source's (#4077)
     ma_sound_group_set_volume(&((AudioGroup*)group)->group, (float)v);
     return 1;
 }

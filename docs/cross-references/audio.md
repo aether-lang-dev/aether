@@ -219,7 +219,7 @@ src, err  = audio.load("song.mp3")            // decode-capable source (wav+mp3)
 audio.play(src)                               // start / resume
 audio.pause(src)
 audio.seek(src, 90s)                          // Duration in, frames inside
-audio.volume(src, 0.8)                        // 0.0..1.0, ma_sound volume
+audio.volume(src, 0.8)                        // linear gain >= 0, ma_sound volume
 pos  = audio.position(src)                    // Duration: feeds the seek slider
 dur  = audio.duration(src)                    // Duration
 playing = audio.is_playing(src)               // poll from ui.timer (§6)

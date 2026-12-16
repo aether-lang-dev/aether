@@ -3813,7 +3813,7 @@ main() {
     println("duration ${audio.duration_ms(src)} ms")
     println("channels ${audio.channels(src)}, rate ${audio.sample_rate(src)} Hz")
 
-    _v = audio.volume(src, 1.5)                 // clamped to [0, 1]
+    _v = audio.volume(src, 1.5)                 // a linear gain: over 1 amplifies
     println("volume ${audio.get_volume(src)}")
 
     _p = audio.play(src)
@@ -3828,7 +3828,7 @@ main() {
 ```output
 duration 500 ms
 channels 2, rate 8000 Hz
-volume 1
+volume 1.5
 playing true
 after stop: playing false, at 0 ms
 ```
@@ -3837,7 +3837,7 @@ after stop: playing false, at 0 ms
 - `audio.open()` → `bool`, `audio.close()`, `audio.is_null_backend()` → `bool`
 - `audio.load_wav(data, len)` → `ptr!`, `audio.load_pcm(data, len, rate, channels, format)` → `ptr!` - Fallible: handle the error with `or` or `try`; `format` is one of `FORMAT_U8`, `FORMAT_S16`, `FORMAT_S24`, `FORMAT_S32`, `FORMAT_F32`
 - `audio.play(src)` / `pause` / `stop` → `bool`, `audio.is_playing(src)` → `bool` - `stop` also rewinds
-- `audio.volume(src, v)` → `bool` (clamped to 0-1), `audio.get_volume(src)` → `float`
+- `audio.volume(src, v)` → `bool` (a linear gain of 0 or more; over 1 amplifies), `audio.get_volume(src)` → `float`
 - `audio.seek_ms(src, ms)` → `bool`, `position_ms(src)` / `duration_ms(src)` → `long`, `channels(src)` / `sample_rate(src)` → `int`
 - `audio.unload(src)`, `audio.last_error()` → `string`
 
