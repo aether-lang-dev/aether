@@ -14,6 +14,23 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.992.0]
+
+### Security
+
+- **`std.audio`'s vendored stb_vorbis is upstream v1.25, byte for byte.** It
+  was v1.22, which formed a seek pointer before checking it against the
+  stream's length (CodeQL `cpp/pointer-overflow-check`); v1.25 checks the
+  offset first, along with upstream's other fixes since 1.22.
+
+- **A URL with no scheme is refused, not fetched over plain HTTP.**
+  `http.get("example.com/x")`, a `std.http.client` request to
+  `"localhost:8080/x"` and a redirect resolved against a scheme-less base all
+  used to go out as cleartext HTTP on port 80, so a caller who forgot
+  `https://` silently lost TLS. Each now fails with "URL has no scheme: write
+  https:// (or http://) before the host". Flagged by CodeQL's
+  `cpp/non-https-url` on the aether-emitted-c mirror.
+
 ## [0.991.0]
 
 ### Added
