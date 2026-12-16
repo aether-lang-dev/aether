@@ -13,7 +13,8 @@
 // Python's arbitrary-precision int during development, and the full op
 // surface was fuzzed against Python over 414 signed multi-limb cases
 // (incl. the 5-limb / 2-limb division that a first shift-division port
-// looped on).
+// looped on). Karatsuba on unbalanced operands and Toom-3 are checked
+// against closed forms and against each other.
 
 import std.bignum
 import std.bytes
@@ -52,6 +53,47 @@ parse(h: string) -> ptr {
         bignum.free(v)
         return nv
     }
+    return v
+}
+
+// 2^(32*limbs) - 1: every limb 0xFFFFFFFF, the worst case for carries
+ones(limbs: int) -> ptr {
+    one = bignum.from_int(1)
+    t = bignum.shift_left(one, 32 * limbs)
+    r = bignum.subtract(t, one)
+    bignum.free(one); bignum.free(t)
+    return r
+}
+
+// ones(x) * ones(y) without multiply: 2^(32(x+y)) - 2^(32x) - 2^(32y) + 1
+ones_product(x: int, y: int) -> ptr {
+    one = bignum.from_int(1)
+    t = bignum.shift_left(one, 32 * (x + y))
+    tx = bignum.shift_left(one, 32 * x)
+    ty = bignum.shift_left(one, 32 * y)
+    u = bignum.subtract(t, tx)
+    v = bignum.subtract(u, ty)
+    r = bignum.add(v, one)
+    bignum.free(one); bignum.free(t); bignum.free(tx); bignum.free(ty)
+    bignum.free(u); bignum.free(v)
+    return r
+}
+
+// A fixed pseudo-random bignum of `limbs` limbs (an LCG, so every run
+// multiplies the same numbers).
+lcg(limbs: int, seed: long) -> ptr {
+    nb = limbs * 4
+    b = bytes.new(nb)
+    long st = seed * 2862933555777941757 + 3037000493
+    i = 0
+    while i < nb {
+        st = st * 6364136223846793005 + 1442695040888963407
+        long hi = st / 4294967296
+        bytes.set(b, i, hi & 0xFF)
+        i = i + 1
+    }
+    v = bignum.from_bytes_unsigned(b, nb)
+    bytes.free(b)
     return v
 }
 
@@ -143,6 +185,57 @@ main() {
     bignum.free(md)
 
     bignum.free(a); bignum.free(b)
+
+    // ---- Karatsuba on unbalanced operands ----
+    // The split is at half the longer operand, so a shorter one with no
+    // high half left z1 two limbs longer than its value and z2 all zeros;
+    // adding them at full length ran past the result (2048 x 4096 bits
+    // panicked).
+    kx = [64, 41, 50, 40, 100]
+    ky = [128, 100, 128, 1000, 64]
+    ki = 0
+    while ki < 5 {
+        ox = ones(kx[ki])
+        oy = ones(ky[ki])
+        got = bignum.multiply(ox, oy)
+        want = ones_product(kx[ki], ky[ki])
+        if bignum.compare(got, want) != 0 {
+            print("FAIL karatsuba ${kx[ki]} x ${ky[ki]} limbs\n")
+            fails = fails + 1
+        }
+        bignum.free(ox); bignum.free(oy); bignum.free(got); bignum.free(want)
+        ki = ki + 1
+    }
+
+    // ---- Toom-3, from 1500 limbs in the smaller operand ----
+    o1 = ones(1600)
+    o2 = ones(1700)
+    to = bignum.multiply(o1, o2)
+    tw = ones_product(1600, 1700)
+    if bignum.compare(to, tw) != 0 { print("FAIL toom3 all-ones\n"); fails = fails + 1 }
+    bignum.free(o1); bignum.free(o2); bignum.free(to); bignum.free(tw)
+    // the same product by Karatsuba: b cut in two below the threshold,
+    // a * b = (a * b_hi) << 32h + a * b_lo, and by Algorithm D: p / a = b
+    ta0 = lcg(1600, 1)
+    ta = bignum.negate(ta0)
+    tb = lcg(1700, 2)
+    tp = bignum.multiply(ta, tb)
+    h = 850
+    tb_hi = bignum.shift_right(tb, 32 * h)
+    tb_hs = bignum.shift_left(tb_hi, 32 * h)
+    tb_lo = bignum.subtract(tb, tb_hs)
+    k_hi = bignum.multiply(ta, tb_hi)
+    k_his = bignum.shift_left(k_hi, 32 * h)
+    k_lo = bignum.multiply(ta, tb_lo)
+    kp = bignum.add(k_his, k_lo)
+    if bignum.compare(tp, kp) != 0 { print("FAIL toom3 != karatsuba\n"); fails = fails + 1 }
+    tq = bignum.divide(tp, ta)
+    tr = bignum.remainder(tp, ta)
+    if bignum.compare(tq, tb) != 0 || bignum.is_zero(tr) != 1 { print("FAIL toom3 product / a != b\n"); fails = fails + 1 }
+    if bignum.sign(tp) != -1 { print("FAIL toom3 sign\n"); fails = fails + 1 }
+    bignum.free(ta0); bignum.free(ta); bignum.free(tb); bignum.free(tp); bignum.free(tb_hi)
+    bignum.free(tb_hs); bignum.free(tb_lo); bignum.free(k_hi); bignum.free(k_his); bignum.free(k_lo)
+    bignum.free(kp); bignum.free(tq); bignum.free(tr)
 
     if fails == 0 {
         print("PASS: std.bignum mul/div/rem/mod\n")
