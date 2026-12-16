@@ -65,6 +65,13 @@
     <li><a href="#set_limiter">set_limiter</a></li>
     <li><a href="#limiter_off">limiter_off</a></li>
     <li><a href="#limiter_latency_frames">limiter_latency_frames</a></li>
+    <li><a href="#FILTER_OFF">FILTER_OFF</a></li>
+    <li><a href="#FILTER_LOW_PASS">FILTER_LOW_PASS</a></li>
+    <li><a href="#FILTER_HIGH_SHELF">FILTER_HIGH_SHELF</a></li>
+    <li><a href="#filter">filter</a></li>
+    <li><a href="#tap">tap</a></li>
+    <li><a href="#tap_filter">tap_filter</a></li>
+    <li><a href="#is_sounding">is_sounding</a></li>
     <li><a href="#unload">unload</a></li>
   </ul>
   <hr>
@@ -452,6 +459,43 @@
       <h3 class="function-name">limiter_latency_frames <span class="kind">fn</span></h3>
       <pre class="usage"><code>limiter_latency_frames() <span class="arrow">-&gt;</span> int</code></pre>
       <p class="doc">How many frames late the limiter makes the output: 5 ms at the engine's sample rate (240 at 48 kHz) while it is on, 0 while it is off.</p>
+    </div>
+    <div class="function" id="FILTER_OFF" data-name="FILTER_OFF">
+      <h3 class="function-name">FILTER_OFF <span class="kind">const</span></h3>
+      <pre class="usage"><code>FILTER_OFF = 0</code></pre>
+      <p class="doc">The kinds of a filter stage: off, and the RBJ cookbook's low-pass and high-shelf (Robert Bristow-Johnson's &quot;Audio EQ Cookbook&quot;).</p>
+    </div>
+    <div class="function" id="FILTER_LOW_PASS" data-name="FILTER_LOW_PASS">
+      <h3 class="function-name">FILTER_LOW_PASS <span class="kind">const</span></h3>
+      <pre class="usage"><code>FILTER_LOW_PASS = 1</code></pre>
+    </div>
+    <div class="function" id="FILTER_HIGH_SHELF" data-name="FILTER_HIGH_SHELF">
+      <h3 class="function-name">FILTER_HIGH_SHELF <span class="kind">const</span></h3>
+      <pre class="usage"><code>FILTER_HIGH_SHELF = 2</code></pre>
+    </div>
+    <div class="function" id="filter" data-name="filter">
+      <h3 class="function-name">filter <span class="kind">fn</span></h3>
+      <pre class="usage"><code>filter(src, stage, kind, hz, q, gain_db) <span class="arrow">-&gt;</span> bool</code></pre>
+      <p class="signature"><span class="sig-params">src: ptr, stage: int, kind: int, hz: float, q: float, gain_db: float</span></p>
+      <p class="doc">Set stage 0 or 1 of the source's own filter. `hz` is the cutoff or the shelf's corner, in (0, sample_rate / 2); `q` is above 0 (0.7071 is a Butterworth low-pass and a shelf with no bump); `gain_db` is the shelf's gain above `hz`, in [-96, 24] (a low-pass ignores it). FILTER_OFF turns the stage off. Returns false (with `last_error`) on a refused setting.</p>
+    </div>
+    <div class="function" id="tap" data-name="tap">
+      <h3 class="function-name">tap <span class="kind">fn</span></h3>
+      <pre class="usage"><code>tap(src, index, delay_ms, gain, pan) <span class="arrow">-&gt;</span> bool</code></pre>
+      <p class="signature"><span class="sig-params">src: ptr, index: int, delay_ms: float, gain: float, pan: float</span></p>
+      <p class="doc">Set tap 0 to 3: the source's filtered output `delay_ms` later (0 to 2000), times `gain` (any finite number; a negative one inverts it), at `pan` (-1 to 1, equal power, as `pan`). A gain of 0 fades it out and turns it off. The first tap gives the source a delay line of 2 seconds at the engine's rate (384 KB at 48 kHz).</p>
+    </div>
+    <div class="function" id="tap_filter" data-name="tap_filter">
+      <h3 class="function-name">tap_filter <span class="kind">fn</span></h3>
+      <pre class="usage"><code>tap_filter(src, index, kind, hz, q, gain_db) <span class="arrow">-&gt;</span> bool</code></pre>
+      <p class="signature"><span class="sig-params">src: ptr, index: int, kind: int, hz: float, q: float, gain_db: float</span></p>
+      <p class="doc">Set the one filter stage of tap 0 to 3, as `filter` sets a source's (the absorption of the face a reflection comes off).</p>
+    </div>
+    <div class="function" id="is_sounding" data-name="is_sounding">
+      <h3 class="function-name">is_sounding <span class="kind">fn</span></h3>
+      <pre class="usage"><code>is_sounding(src) <span class="arrow">-&gt;</span> bool</code></pre>
+      <p class="signature"><span class="sig-params">src: ptr</span></p>
+      <p class="doc">True while the source plays, or after it stops while its taps drain.</p>
     </div>
     <div class="function" id="unload" data-name="unload">
       <h3 class="function-name">unload <span class="kind">fn</span></h3>
