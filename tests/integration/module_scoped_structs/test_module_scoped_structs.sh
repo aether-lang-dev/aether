@@ -19,7 +19,8 @@
 # Fixtures (lib/): gpu and core each define a different Shader; render names
 # both; twin's Shader is gpu's field for field; shade's Light is named by a
 # quote; dera and derb each @derive(eq) a struct Key; abi is built with
-# --emit=lib.
+# --emit=lib; rig names wheel's Tyre, reached through axle, beside tread's
+# and skid's Tyre (#4066).
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -89,6 +90,17 @@ expect_error mixed.ae mixed.ae:7 \
     "Argument 1 's' of 'core.weight_of': expected *core.Shader, got *gpu.Shader"
 expect_error derive_clash.ae lib/derb/module.ae:3 \
     "@derive on two structs named 'Key' (dera.Key and derb.Key)"
+
+# #4066: a bare name no import of the file defines is the one struct of that
+# name among the modules the file reaches through its imports' imports (rig
+# reaches wheel's Tyre through axle). A module only the program imports
+# (tread), or the program itself, is out of rig's reach, so neither makes
+# rig's Tyre ambiguous. Two reachable definitions still are (rigtwo reaches
+# wheel through axle and skid through brake).
+expect_run reach.ae "3|5"
+expect_run reach_own.ae "own|7"
+expect_error reach_ambiguous.ae lib/rigtwo/module.ae:5 \
+    "struct 'Tyre' is ambiguous here: the modules 'wheel' and 'skid' each define one"
 
 # A quote names a module's struct as written: the same tree, and the same
 # hash, as the program defining the struct itself.

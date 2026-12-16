@@ -57,6 +57,8 @@
     <li><a href="#stream_queued">stream_queued</a></li>
     <li><a href="#stream_capacity">stream_capacity</a></li>
     <li><a href="#stream_underruns">stream_underruns</a></li>
+    <li><a href="#generator_open">generator_open</a></li>
+    <li><a href="#is_generator">is_generator</a></li>
     <li><a href="#render">render</a></li>
     <li><a href="#rendered_peak">rendered_peak</a></li>
     <li><a href="#rendered_sample">rendered_sample</a></li>
@@ -262,13 +264,13 @@
       <h3 class="function-name">volume <span class="kind">fn</span></h3>
       <pre class="usage"><code>volume(src, v) <span class="arrow">-&gt;</span> bool</code></pre>
       <p class="signature"><span class="sig-params">src: ptr, v: float</span></p>
-      <p class="doc">Set the source's volume in [0.0, 1.0] (clamped). Returns true on success.</p>
+      <p class="doc">Set the source's volume: a linear gain, 0.0 or more (a negative one is 0.0). 1.0 plays the source as it is; over 1.0 amplifies, which brings a quiet source up (#4077). A mix pushed past full scale is the limiter's to hold (`set_limiter`). Returns true on success.</p>
     </div>
     <div class="function" id="get_volume" data-name="get_volume">
       <h3 class="function-name">get_volume <span class="kind">fn</span></h3>
       <pre class="usage"><code>get_volume(src) <span class="arrow">-&gt;</span> float</code></pre>
       <p class="signature"><span class="sig-params">src: ptr</span></p>
-      <p class="doc">The source's current volume in [0.0, 1.0].</p>
+      <p class="doc">The source's current volume, 0.0 or more.</p>
     </div>
     <div class="function" id="pan" data-name="pan">
       <h3 class="function-name">pan <span class="kind">fn</span></h3>
@@ -310,7 +312,7 @@
       <h3 class="function-name">fade_ms <span class="kind">fn</span></h3>
       <pre class="usage"><code>fade_ms(src, from, to, ms) <span class="arrow">-&gt;</span> bool</code></pre>
       <p class="signature"><span class="sig-params">src: ptr, from: float, to: float, ms: long</span></p>
-      <p class="doc">Fade the volume from `from` to `to` over `ms` milliseconds, starting now (at the next mixed frame). A `from` of -1.0 means &quot;from wherever the volume is now&quot; — the shape of a fade-out on stop. Returns true on success; a negative `ms` is refused.</p>
+      <p class="doc">Fade the volume from `from` to `to` over `ms` milliseconds, starting now (at the next mixed frame). Both are gains of 0.0 or more, as a volume is, so a fade can go over 1.0. A `from` of -1.0 means &quot;from wherever the volume is now&quot; — the shape of a fade-out on stop. Returns true on success; a negative `ms` is refused.</p>
     </div>
     <div class="function" id="seek_ms" data-name="seek_ms">
       <h3 class="function-name">seek_ms <span class="kind">fn</span></h3>
@@ -361,13 +363,13 @@
       <h3 class="function-name">group_volume <span class="kind">fn</span></h3>
       <pre class="usage"><code>group_volume(group, v) <span class="arrow">-&gt;</span> bool</code></pre>
       <p class="signature"><span class="sig-params">group: ptr, v: float</span></p>
-      <p class="doc">Set the group's volume in [0.0, 1.0] (clamped); it multiplies each member's own volume. Returns true on success.</p>
+      <p class="doc">Set the group's volume, a linear gain of 0.0 or more as a source's is (over 1.0 amplifies); it multiplies each member's own volume. Returns true on success.</p>
     </div>
     <div class="function" id="group_get_volume" data-name="group_get_volume">
       <h3 class="function-name">group_get_volume <span class="kind">fn</span></h3>
       <pre class="usage"><code>group_get_volume(group) <span class="arrow">-&gt;</span> float</code></pre>
       <p class="signature"><span class="sig-params">group: ptr</span></p>
-      <p class="doc">The group's current volume in [0.0, 1.0].</p>
+      <p class="doc">The group's current volume, 0.0 or more.</p>
     </div>
     <div class="function" id="set_group" data-name="set_group">
       <h3 class="function-name">set_group <span class="kind">fn</span></h3>
@@ -404,6 +406,18 @@
       <pre class="usage"><code>stream_underruns(src) <span class="arrow">-&gt;</span> long</code></pre>
       <p class="signature"><span class="sig-params">src: ptr</span></p>
       <p class="doc">Frames of silence the mixer substituted because the ring was empty. A producer keeping up holds this at 0; a headless test can assert it.</p>
+    </div>
+    <div class="function" id="generator_open" data-name="generator_open">
+      <h3 class="function-name">generator_open <span class="kind">fn</span></h3>
+      <pre class="usage"><code>generator_open(sample_rate, channels, fill, `state`) <span class="arrow">-&gt;</span> ptr!</code></pre>
+      <p class="signature"><span class="sig-params">sample_rate: int, channels: int, fill: fn, `state`: ptr</span></p>
+      <p class="doc">Open a GENERATOR (#4074): a source whose frames `fill` makes as the mix needs them. `fill` is a closure `|st: ptr, out: ptr, frames: int| { ... }` that writes `frames` interleaved f32 frames of `channels` channels into `out` (`o = out as f32[]`, then `o[i] = x as f32`); `state` is passed back to it unchanged as `st`, and it borrows both pointers for the call. `fill` never runs on the mixer's thread, which must not wait or allocate (docs/cross-references/audio.md §6). On a device engine it runs on a worker the runtime owns, woken by the mix when the generator's ring (a tenth of a second, at least 4096 frames) is half empty; the frames cross on that ring. On a headless engine `render` calls it on its own thread before each part of the mix, so a test holds it to numbers. So `fill` must not touch the program's state without its own guard: hand it parameters (revs, load) through atomics or a ring of your own. It is a stream in all else: placed, grouped, faded, and given a volume, pan and pitch as any source, `stream_queued` / `stream_capacity` / `stream_underruns` read its ring, and an empty ring plays silence and counts underruns. `fill` may call std.audio; it must not unload its own generator or call `render`, which wait for it. After `close` it is never called again. Returns (src, &quot;&quot;) on success, (null, reason) on failure.</p>
+    </div>
+    <div class="function" id="is_generator" data-name="is_generator">
+      <h3 class="function-name">is_generator <span class="kind">fn</span></h3>
+      <pre class="usage"><code>is_generator(src) <span class="arrow">-&gt;</span> bool</code></pre>
+      <p class="signature"><span class="sig-params">src: ptr</span></p>
+      <p class="doc">True when `src` is a generator.</p>
     </div>
     <div class="function" id="render" data-name="render">
       <h3 class="function-name">render <span class="kind">fn</span></h3>

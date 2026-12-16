@@ -77,7 +77,10 @@ volume. Each source also has a `pan` (equal-power, the Web Audio
 StereoPannerNode law, so the engine can compute its expected numbers from
 the spec), a `pitch` ratio (Doppler, an engine note), `looping` (rain, wind)
 and a `fade_ms`. Sources are routed through **groups** (music, effects,
-ambience, voice) each with a volume of its own.
+ambience, voice) each with a volume of its own. A volume, a group's and a
+fade's ends are linear gains of 0 or more: 1 plays a source as it is, and
+over 1 amplifies, so a quiet source can be brought up (#4077). What keeps a
+loud mix under full scale is the limiter (`set_limiter`), not the volumes.
 
 ```aether,fragment
 import std.audio
@@ -108,6 +111,35 @@ size and needs no separate streaming path. For audio that does not exist yet
 source**: a bounded ring the program `stream_push`es PCM into while it plays.
 An empty ring plays silence and counts an underrun (`stream_underruns`)
 rather than ending the sound.
+
+When the program can make the frames on demand (an engine note from a
+waveguide at the car's revs, wind, any synthesis), `generator_open` makes a
+**generator** (#4074): a stream whose ring a closure fills as the mix needs
+it, so the game's own thread no longer makes the sound frame by frame.
+`fill` never runs on the mixer's thread, which must not wait or allocate
+(docs/cross-references/audio.md §6): on a device engine a worker the runtime
+owns calls it, woken by the mix when the ring is half empty, and on a
+headless engine `render` calls it before each part of the mix, so a test
+holds it to numbers. Its parameters reach it through the program's own
+atomics.
+
+```aether,fragment
+import std.audio
+import std.math
+import std.sync
+
+// rev: an atomic cell the game thread sets; phase: the waveform's state.
+engine, _ = audio.generator_open(48000, 1, |st: ptr, out: ptr, frames: int| {
+    o = out as f32[]
+    hz = (sync.atomic_load(rev) as float) / 60.0 * 4.0   // four cylinders
+    i = 0
+    while i < frames {
+        o[i] = (0.3 * math.sin(next_phase(st, hz))) as f32
+        i = i + 1
+    }
+}, phase)
+_ = audio.play(engine)
+```
 
 ## Holding a mix to numbers
 
@@ -174,5 +206,5 @@ to these numbers on a headless engine.
 `duration_ms`, `channels`, `sample_rate`, `group_new`, `group_free`,
 `group_volume`, `group_get_volume`, `set_group`, `stream_open`,
 `stream_push`, `stream_queued`, `stream_capacity`, `stream_underruns`,
-`render`, `rendered_peak`, `rendered_sample`, `set_limiter`, `limiter_off`,
+`generator_open`, `is_generator`, `render`, `rendered_peak`, `rendered_sample`, `set_limiter`, `limiter_off`,
 `limiter_latency_frames`, `last_error`, and the `FORMAT_*` constants.

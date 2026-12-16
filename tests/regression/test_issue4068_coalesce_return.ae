@@ -1,0 +1,102 @@
+// Regression (#4068): `return x ?? d` of a struct owning strings returned a
+// bit copy of a value the function's own locals held (the optional's
+// payload, or `d`), and the scope exit then destroyed them: the caller read
+// freed strings (heap corruption on Windows, on the first read).
+//
+// R3: a value the function only borrowed is retained at the `return`. `??`
+// is now taken operand by operand, as an `if` is arm by arm: a call's
+// payload moved, a place's copied, the default taken as any value is.
+//
+// The caller reads each result after allocations of the same sizes, which
+// would reuse a freed block. Strings are built from parameters, because
+// string.concat of two literals folds to a literal.
+
+import std.mem
+import std.string
+
+extern exit(code: int)
+
+struct P { n: int s: string }
+
+mk(i: int) -> P? {
+    if i < 0 { return none }
+    return P { n: i, s: string.concat("p-", string.from_int(i)) }
+}
+
+// The default, from a call's none.
+pick(i: int) -> P {
+    let d = P { n: 0, s: string.concat("default-", string.from_int(i)) }
+    return mk(i) ?? d
+}
+
+// A place's optional: its payload, or the default.
+pick_named(i: int) -> P {
+    let d = P { n: 0, s: string.concat("named-", string.from_int(i)) }
+    let o = mk(i)
+    return o ?? d
+}
+
+// A parameter's: retained, so the caller's stays its own.
+pick_param(o: P?, d: P) -> P {
+    return o ?? d
+}
+
+churn(i: int) -> int {
+    let a = string.concat("XXXXXXXXXXXXXXXX", string.from_int(i))
+    let b = string.concat("YYYYYYYYYYYYYYYYYYYY", string.from_int(i))
+    return string.length(a) + string.length(b)
+}
+
+check(got: string, want: string, what: string) -> int {
+    if got != want {
+        println("  FAIL: ${what}: got '${got}', want '${want}'")
+        return 1
+    }
+    return 0
+}
+
+rounds() {
+    let i = 1
+    while i <= 20 {
+        let a = pick(0 - i)
+        let b = pick_named(i)
+        let c = pick_named(0 - i)
+        churn(i)
+        i = i + 1
+    }
+}
+
+main() {
+    let fails = 0
+    let i = 1
+    while i <= 50 {
+        let a = pick(0 - i)
+        churn(i)
+        fails = fails + check(a.s, "default--${i}", "pick(none)")
+        let b = pick_named(i)
+        churn(i)
+        fails = fails + check(b.s, "p-${i}", "pick_named(some)")
+        let c = pick_named(0 - i)
+        churn(i)
+        fails = fails + check(c.s, "named--${i}", "pick_named(none)")
+        let d = P { n: 1, s: string.concat("mine-", string.from_int(i)) }
+        let o = mk(i)
+        let e = pick_param(o, d)
+        let f = pick_param(mk(0 - i), d)
+        churn(i)
+        fails = fails + check(e.s, "p-${i}", "pick_param(some)")
+        fails = fails + check(f.s, "mine-${i}", "pick_param(none)")
+        fails = fails + check(d.s, "mine-${i}", "the caller's default after pick_param")
+        fails = fails + check(o!.s, "p-${i}", "the caller's optional after pick_param")
+        i = i + 1
+    }
+    if mem.heap_in_use_exact() {
+        let grown = mem.steady_growth(|| { rounds() }, 5)
+        if grown != 0 {
+            println("  FAIL: 20 rounds grew the heap by ${grown} bytes in every run")
+            fails = fails + 1
+        }
+    }
+    if fails > 0 { exit(1) }
+    println("ok")
+}

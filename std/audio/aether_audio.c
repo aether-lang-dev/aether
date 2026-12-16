@@ -25,6 +25,10 @@
 #include <math.h>
 #include <stdatomic.h>
 
+/* Gives back the reference to a closure's environment that an `@retain`
+ * parameter handed over (runtime/aether_closure_abi.h). */
+extern void aether_closure_env_free(void* env);
+
 /* WASI has no audio device, and miniaudio's device layer reaches for
  * pthread_attr_setschedparam / sched_get_priority_max to raise its audio
  * thread's priority — none of which wasi-libc declares (#1655). MA_NO_DEVICE_IO
@@ -83,6 +87,12 @@ int aether_audio_stream_capacity(void* s) { (void)s; return 0; }
 int64_t aether_audio_stream_underruns(void* s) { (void)s; return 0; }
 int aether_audio_open_headless(int sr, int ch) { (void)sr; (void)ch; return 0; }
 int aether_audio_is_headless(void) { return 0; }
+void* aether_audio_generator_open(int sr, int ch, AetherAudioFill fill, void* state) {
+    (void)sr; (void)ch; (void)state;
+    if (fill.env) aether_closure_env_free(fill.env);
+    return NULL;
+}
+int aether_audio_is_generator(void* s) { (void)s; return 0; }
 int aether_audio_render(int frames) { (void)frames; return 0; }
 double aether_audio_rendered_peak(int ch) { (void)ch; return 0.0; }
 double aether_audio_rendered_sample(int f, int ch) { (void)f; (void)ch; return 0.0; }
@@ -223,6 +233,17 @@ static void engine_leave(void) {
     if (--g_engine_users == 0) pthread_cond_broadcast(&g_engine_idle);
     engine_unlock();
 }
+
+/* The generator source's part in a render, a close and an unload (#4074;
+ * "generator source", below). */
+struct AudioGen;
+static void gen_fill_pass(int worker);
+static ma_uint32 gen_render_chunk(void);
+static void gen_render_begin(void);
+static void gen_render_end(void);
+static void gen_engine_closing(void);
+static void gen_unregister(struct AudioGen* g);
+static void gen_free(struct AudioGen* g);
 
 /* ---- master limiter (#4020) ---------------------------------------------
  *
@@ -548,6 +569,12 @@ void aether_audio_close(void) {
     if (!g_engine_ready) { engine_unlock(); return; }
     g_engine_closing = 1;
     while (g_engine_users > 0) pthread_cond_wait(&g_engine_idle, &g_engine_lock);
+    /* The generators' worker stops without the lock: a fill in a std.audio
+     * call takes it, and is refused at once (closing). Opens and other
+     * closes wait meanwhile (g_engine_closing). */
+    engine_unlock();
+    gen_engine_closing();
+    engine_lock();
     engine_detach_all_locked();
     if (g_render) {
         aether_caps_free(g_render, g_render_bytes);
@@ -582,8 +609,21 @@ int aether_audio_is_headless(void) {
 }
 
 /* render and the reads of its block run under the lock: the block is one,
- * shared by every thread that renders. */
+ * shared by every thread that renders. A render with generators (#4074)
+ * mixes in chunks of at most half a generator's ring and calls their fills
+ * on this thread before each, with the engine's lock let go (a fill may
+ * call std.audio); g_render_lock keeps the block one render's meanwhile,
+ * and the render's reference keeps a close waiting. */
+static int audio_render_locked(int frames);
+
 int aether_audio_render(int frames) {
+    gen_render_begin();
+    int r = audio_render_locked(frames);
+    gen_render_end();
+    return r;
+}
+
+static int audio_render_locked(int frames) {
     engine_lock();
     if (!g_engine_ready || g_engine_closing || !g_headless) {
         engine_unlock();
@@ -610,11 +650,27 @@ int aether_audio_render(int frames) {
         }
         g_render_cap_frames = (size_t)frames;
     }
-    ma_uint64 read = 0;
-    ma_engine_read_pcm_frames(&g_engine, g_render, (ma_uint64)frames, &read);
-    g_render_frames = (size_t)read;
+    g_engine_users++;   /* a close waits for this render */
+    ma_uint64 done = 0;
+    for (;;) {
+        ma_uint64 want = (ma_uint64)frames - done;
+        engine_unlock();
+        ma_uint32 chunk = gen_render_chunk();
+        if (chunk) {
+            if (want > chunk) want = chunk;
+            gen_fill_pass(0);
+        }
+        engine_lock();
+        if (g_engine_closing) break;
+        ma_uint64 read = 0;
+        ma_engine_read_pcm_frames(&g_engine, g_render + (size_t)done * ch, want, &read);
+        done += read;
+        if (read < want || done >= (ma_uint64)frames) break;
+    }
+    g_render_frames = (size_t)done;
+    if (--g_engine_users == 0) pthread_cond_broadcast(&g_engine_idle);
     engine_unlock();
-    return (int)read;
+    return (int)done;
 }
 
 double aether_audio_rendered_peak(int channel) {
@@ -671,7 +727,12 @@ typedef struct {
     ma_uint32           capacity;
     ma_atomic_uint64    frames_read;   /* real frames delivered to the mixer */
     ma_atomic_uint64    underruns;     /* silent frames substituted */
+    struct AudioGen*    gen;           /* a generator's filler (#4074), else NULL */
 } StreamSource;
+
+/* After the mixer's read of a generator's ring: wake its filler when the
+ * ring is low (the generator section, below). */
+static void gen_after_read(struct AudioGen* g, ma_pcm_rb* rb);
 
 static ma_result stream_read(ma_data_source* ds, void* out, ma_uint64 n, ma_uint64* read) {
     StreamSource* s = (StreamSource*)ds;
@@ -692,6 +753,7 @@ static ma_result stream_read(ma_data_source* ds, void* out, ma_uint64 n, ma_uint
     }
     ma_atomic_uint64_fetch_add(&s->frames_read, done);
     ma_atomic_uint64_fetch_add(&s->underruns, n - done);
+    if (s->gen) gen_after_read(s->gen, &s->rb);
     if (read) *read = n;
     return MA_SUCCESS;
 }
@@ -884,6 +946,10 @@ static ma_uint32 pcm_frame_bytes(int sample_rate, int channels, int format);
  * node detach from the graph first, then the data sources they read, then
  * the bytes those decode. Used by unload and by every failed-load path. */
 static void sound_free(AudioSound* s) {
+    /* A generator's filler first, so no fill writes the ring freed below;
+     * the sound's uninit then ends the mixer's reads, which can wake it. */
+    struct AudioGen* gen = s->have_stream ? s->stream.gen : NULL;
+    if (gen) gen_unregister(gen);
     if (s->have_sound)    ma_sound_uninit(&s->sound);
     if (s->have_pan)      ma_node_uninit(&s->pan, NULL);
     if (s->have_decoder)  ma_decoder_uninit(&s->decoder);
@@ -894,6 +960,7 @@ static void sound_free(AudioSound* s) {
     }
     if (s->data) aether_caps_free(s->data, s->data_len);
     aether_caps_free(s, sizeof(AudioSound));
+    if (gen) gen_free(gen);
 }
 
 
@@ -1093,6 +1160,7 @@ int aether_audio_stream_push(void* sound, const char* data, int length) {
     if (!sound) { g_audio_err = "audio: null source"; return -1; }
     AudioSound* s = (AudioSound*)sound;
     if (!s->have_stream) { g_audio_err = "audio: not a stream source"; return -1; }
+    if (s->stream.gen) { g_audio_err = "audio: a generator's frames come from its fill"; return -1; }
     if (!data || length < 0) { g_audio_err = "audio: empty input"; return -1; }
     StreamSource* st = &s->stream;
     ma_uint32 bpf = ma_get_bytes_per_frame(st->format, st->channels);
@@ -1132,6 +1200,329 @@ int64_t aether_audio_stream_underruns(void* sound) {
     AudioSound* s = (AudioSound*)sound;
     if (!s->have_stream) return 0;
     return (int64_t)ma_atomic_uint64_get(&s->stream.underruns);
+}
+
+/* ---- generator source (#4074) -------------------------------------------
+ *
+ * A source whose frames the program makes as they are needed: an engine
+ * note from a waveguide at the car's revs, wind, anything synthesised. The
+ * program gives a `fill(state, out, frames)` closure that writes `frames`
+ * interleaved f32 frames into `out`.
+ *
+ * It is a stream source (above) with a filler, and keeps the realtime
+ * contract of docs/cross-references/audio.md §6: no Aether frame runs on
+ * the mixer's thread. `fill` runs on a worker the runtime owns, and its
+ * frames cross on the stream's ring, written in place (the ring hands out
+ * its free space, `fill` writes it, nothing is copied). The mixer's read
+ * wakes the worker, without waiting, when the ring falls below half: a
+ * flag the read sets once, then one post of a semaphore, which takes no
+ * lock (sem_post, dispatch_semaphore_signal, ReleaseSemaphore). An empty
+ * ring plays silence and counts underruns, as a stream's does, so the
+ * margin a game needs follows the worker's wake-up, not its frame time.
+ *
+ * On a headless engine there is no worker: render() calls each generator's
+ * `fill` on its own thread between the blocks it mixes, so a test holds a
+ * generator to numbers as it holds every other source.
+ *
+ * `fill` may call std.audio (a volume, a position); it must not unload its
+ * own generator, or render, which wait for it. Its parameters (revs, load)
+ * reach it through the program's own atomics or ring. */
+
+/* The compiler's closure value (_AeClosure, aether_audio.h), passed by
+ * value: a call passes `env` ahead of the declared parameters. */
+typedef AetherAudioFill AudioFill;
+
+typedef struct AudioGen {
+    AudioFill     fill;
+    void*         state;
+    StreamSource* st;
+    ma_uint32     low;        /* below this many queued frames the mixer asks */
+    int           by_worker;  /* fed by the worker (a device) or render (headless) */
+    atomic_int    asked;      /* the mixer asked and the worker has not taken it */
+    int           busy;       /* in a fill: under g_gen_lock */
+    int           dead;       /* its engine closed: never filled again */
+    struct AudioGen* next;    /* the live generators: under g_gen_lock */
+} AudioGen;
+
+/* The ring: a tenth of a second, and never under 4096 frames, so a render
+ * chunk (half of it) stays well over the 512 frames a sound reads ahead. */
+#define GEN_MIN_FRAMES 4096u
+
+static aether_once_t   g_gen_once = AETHER_ONCE_INIT;
+static pthread_mutex_t g_gen_lock;
+static pthread_cond_t  g_gen_idle;    /* broadcast when a fill ends */
+static AudioGen*       g_gens = NULL;
+
+/* render() holds this for its whole length: it lets go of the engine's lock
+ * between chunks to fill, and the block it writes is one for every thread. */
+static pthread_mutex_t g_render_lock;
+
+static void gen_lock(void) {
+    if (aether_once_begin(&g_gen_once)) {
+        pthread_mutex_init(&g_gen_lock, NULL);
+        pthread_cond_init(&g_gen_idle, NULL);
+        pthread_mutex_init(&g_render_lock, NULL);
+        aether_once_done(&g_gen_once);
+    }
+    pthread_mutex_lock(&g_gen_lock);
+}
+
+static void gen_unlock(void) {
+    pthread_mutex_unlock(&g_gen_lock);
+}
+
+static void gen_render_begin(void) {
+    gen_lock();      /* makes the locks once */
+    gen_unlock();
+    pthread_mutex_lock(&g_render_lock);
+}
+
+static void gen_render_end(void) {
+    pthread_mutex_unlock(&g_render_lock);
+}
+
+/* Writes the ring's free space through `fill`: at most two runs, to the
+ * ring's end and then from its start. The caller has marked `g` busy. */
+static void gen_fill(AudioGen* g) {
+    for (int part = 0; part < 2; part++) {
+        ma_uint32 want = g->st->capacity;
+        void* dst = NULL;
+        if (ma_pcm_rb_acquire_write(&g->st->rb, &want, &dst) != MA_SUCCESS || want == 0) return;
+        ((void (*)(void*, void*, void*, int))g->fill.fn)(g->fill.env, g->state, dst, (int)want);
+        ma_pcm_rb_commit_write(&g->st->rb, want);
+    }
+}
+
+/* One pass over the live generators: the worker's (`worker`), those the
+ * mixer asked for; render's, every headless one. Each is filled outside the
+ * lock, one filler at a time; an unload waits for it. */
+static void gen_fill_pass(int worker) {
+    gen_lock();
+    for (AudioGen* g = g_gens; g; g = g->next) {
+        if (g->by_worker != worker || g->dead) continue;
+        if (worker && !atomic_exchange_explicit(&g->asked, 0, memory_order_acq_rel)) continue;
+        while (g->busy) pthread_cond_wait(&g_gen_idle, &g_gen_lock);
+        g->busy = 1;
+        gen_unlock();
+        gen_fill(g);
+        gen_lock();
+        g->busy = 0;
+        pthread_cond_broadcast(&g_gen_idle);
+        /* g is still listed: an unload waits for busy to clear first. */
+    }
+    gen_unlock();
+}
+
+/* The smallest half-ring of the headless generators: the most render mixes
+ * between two fills. 0 when there are none. */
+static ma_uint32 gen_render_chunk(void) {
+    ma_uint32 chunk = 0;
+    gen_lock();
+    for (AudioGen* g = g_gens; g; g = g->next) {
+        if (g->by_worker || g->dead) continue;
+        ma_uint32 half = g->st->capacity / 2;
+        if (chunk == 0 || half < chunk) chunk = half;
+    }
+    gen_unlock();
+    return chunk;
+}
+
+#if AETHER_HAS_THREADS
+
+/* A wake the mixer gives without waiting or locking. */
+#if defined(_WIN32)
+#include <windows.h>
+typedef HANDLE AudioWake;
+static int  wake_init(AudioWake* w) { *w = CreateSemaphoreA(NULL, 0, 0x7FFFFFFF, NULL); return *w != NULL; }
+static void wake_post(AudioWake* w) { ReleaseSemaphore(*w, 1, NULL); }
+static void wake_wait(AudioWake* w) { WaitForSingleObject(*w, INFINITE); }
+#elif defined(__APPLE__)
+#include <dispatch/dispatch.h>
+typedef dispatch_semaphore_t AudioWake;
+static int  wake_init(AudioWake* w) { *w = dispatch_semaphore_create(0); return *w != NULL; }
+static void wake_post(AudioWake* w) { dispatch_semaphore_signal(*w); }
+static void wake_wait(AudioWake* w) { dispatch_semaphore_wait(*w, DISPATCH_TIME_FOREVER); }
+#else
+#include <errno.h>
+#include <semaphore.h>
+typedef sem_t AudioWake;
+static int  wake_init(AudioWake* w) { return sem_init(w, 0, 0) == 0; }
+static void wake_post(AudioWake* w) { sem_post(w); }
+static void wake_wait(AudioWake* w) { while (sem_wait(w) != 0 && errno == EINTR) {} }
+#endif
+
+/* The worker, under g_gen_lock. The wake is made once and kept for the
+ * process: a device's last reads can post it after the worker has stopped,
+ * and a later worker takes those as an empty pass. */
+static AudioWake g_gen_wake;
+static int       g_gen_wake_ready = 0;
+static pthread_t g_gen_thread;
+static int       g_gen_running = 0;
+static int       g_gen_stop = 0;
+
+static void* gen_worker_main(void* arg) {
+    (void)arg;
+    for (;;) {
+        wake_wait(&g_gen_wake);
+        gen_lock();
+        int stop = g_gen_stop;
+        gen_unlock();
+        if (stop) return NULL;
+        gen_fill_pass(1);
+    }
+}
+
+/* Starts the worker if it is not running; under g_gen_lock. */
+static int gen_worker_start_locked(void) {
+    if (g_gen_running) return 1;
+    if (!g_gen_wake_ready) {
+        if (!wake_init(&g_gen_wake)) return 0;
+        g_gen_wake_ready = 1;
+    }
+    g_gen_stop = 0;
+    if (pthread_create(&g_gen_thread, NULL, gen_worker_main, NULL) != 0) return 0;
+    g_gen_running = 1;
+    return 1;
+}
+
+/* Stops the worker, once its pass is over. Called by a close without the
+ * engine's lock: a fill may be in a std.audio call, which a closing engine
+ * refuses at once. */
+static void gen_worker_stop(void) {
+    gen_lock();
+    if (!g_gen_running) { gen_unlock(); return; }
+    g_gen_stop = 1;
+    gen_unlock();
+    wake_post(&g_gen_wake);
+    pthread_join(g_gen_thread, NULL);
+    gen_lock();
+    g_gen_running = 0;
+    g_gen_stop = 0;
+    gen_unlock();
+}
+
+static void gen_after_read(struct AudioGen* g, ma_pcm_rb* rb) {
+    if (g->by_worker && ma_pcm_rb_available_read(rb) < g->low &&
+        !atomic_exchange_explicit(&g->asked, 1, memory_order_acq_rel))
+        wake_post(&g_gen_wake);
+}
+
+#else   /* no threads: generators are headless only */
+
+static void gen_worker_stop(void) { }
+static void gen_after_read(struct AudioGen* g, ma_pcm_rb* rb) { (void)g; (void)rb; }
+
+#endif
+
+/* An engine's close: the worker stops, and no generator made under it is
+ * filled again, even one the program has not unloaded yet (its state may
+ * be gone). Called without the engine's lock (gen_worker_stop). */
+static void gen_engine_closing(void) {
+    gen_worker_stop();
+    gen_lock();
+    for (AudioGen* g = g_gens; g; g = g->next) {
+        while (g->busy) pthread_cond_wait(&g_gen_idle, &g_gen_lock);
+        g->dead = 1;
+    }
+    gen_unlock();
+}
+
+/* Takes `g` off the live list once no fill is in it: none starts after. */
+static void gen_unregister(AudioGen* g) {
+    gen_lock();
+    while (g->busy) pthread_cond_wait(&g_gen_idle, &g_gen_lock);
+    AudioGen** p = &g_gens;
+    while (*p && *p != g) p = &(*p)->next;
+    if (*p) *p = g->next;
+    gen_unlock();
+}
+
+/* Gives back the closure's reference and the generator's memory. */
+static void gen_free(AudioGen* g) {
+    if (g->fill.env) aether_closure_env_free(g->fill.env);
+    aether_caps_free(g, sizeof(AudioGen));
+}
+
+static void* audio_generator_open_impl(int sample_rate, int channels, AudioFill fill,
+                                       void* state) {
+    if (!fill.fn) { g_audio_err = "audio: a generator needs a fill"; return NULL; }
+    if (!pcm_frame_bytes(sample_rate, channels, (int)ma_format_f32)) return NULL;
+    engine_lock();
+    int headless = g_headless;
+    engine_unlock();
+#if !AETHER_HAS_THREADS
+    if (!headless) {
+        g_audio_err = "audio: a generator needs threads, or a headless engine";
+        return NULL;
+    }
+#endif
+    ma_uint64 cap64 = (ma_uint64)sample_rate / 10;
+    ma_uint32 cap = cap64 < GEN_MIN_FRAMES ? GEN_MIN_FRAMES
+                  : cap64 > 0x7FFFFFFFu ? 0x7FFFFFFFu : (ma_uint32)cap64;
+
+    AudioGen* g = (AudioGen*)aether_caps_malloc(sizeof(AudioGen));
+    if (!g) { g_audio_err = "audio: out of memory"; return NULL; }
+    memset(g, 0, sizeof(*g));
+    AudioSound* s = (AudioSound*)audio_stream_open_impl(sample_rate, channels,
+                                                       (int)ma_format_f32, (int)cap);
+    if (!s) { aether_caps_free(g, sizeof(AudioGen)); return NULL; }
+    g->fill = fill;
+    g->state = state;
+    g->st = &s->stream;
+    g->low = s->stream.capacity / 2;
+    g->by_worker = !headless;
+    atomic_init(&g->asked, 0);
+
+    gen_lock();
+#if AETHER_HAS_THREADS
+    if (g->by_worker && !gen_worker_start_locked()) {
+        gen_unlock();
+        g->fill.env = NULL;          /* the caller gives it back */
+        gen_free(g);
+        sound_free(s);
+        g_audio_err = "audio: could not start the generator's worker";
+        return NULL;
+    }
+#endif
+    /* Not playing yet, so no read can see `gen` before it is whole. */
+    s->stream.gen = g;
+    g->next = g_gens;
+    g_gens = g;
+#if AETHER_HAS_THREADS
+    /* Filled before it is played: the worker's first pass. */
+    if (g->by_worker) {
+        atomic_store_explicit(&g->asked, 1, memory_order_release);
+        wake_post(&g_gen_wake);
+    }
+#endif
+    gen_unlock();
+    g_audio_err = "";
+    return s;
+}
+
+/* Hand-written rather than AUDIO_MAKES: the closure's reference is the
+ * generator's once it is made, and given back here on every refusal. */
+void* aether_audio_generator_open(int sample_rate, int channels, AudioFill fill,
+                                  void* state) {
+    if (!engine_enter()) {
+        if (fill.env) aether_closure_env_free(fill.env);
+        return NULL;
+    }
+    void* r = audio_generator_open_impl(sample_rate, channels, fill, state);
+    if (r) {
+        engine_lock();
+        live_sound_link_locked((AudioSound*)r);
+        engine_unlock();
+    } else if (fill.env) {
+        aether_closure_env_free(fill.env);
+    }
+    engine_leave();
+    return r;
+}
+
+int aether_audio_is_generator(void* sound) {
+    if (!sound) return 0;
+    return ((AudioSound*)sound)->stream.gen != NULL;
 }
 
 static void audio_unload_impl(void* sound) {
@@ -1199,10 +1590,14 @@ static int audio_is_playing_impl(void* sound) {
 
 /* ---- volume ------------------------------------------------------------ */
 
+/* A volume is a linear gain, 0 or more: over 1 amplifies, as miniaudio's
+ * own volume, FMOD's setVolume and Wwise's make-up gain do (#4077). It was
+ * held at 1, so a quiet source could not be brought up: one at a thousandth
+ * of full scale played that quiet. A mix pushed past full scale is the
+ * limiter's to hold (set_limiter), not each source's. */
 static int audio_set_volume_impl(void* sound, double v) {
     if (!sound) return 0;
     if (v < 0.0) v = 0.0;
-    if (v > 1.0) v = 1.0;
     ma_sound_set_volume(&((AudioSound*)sound)->sound, (float)v);
     return 1;
 }
@@ -1313,10 +1708,10 @@ static int audio_is_looping_impl(void* sound) {
 static int audio_fade_ms_impl(void* sound, double from, double to, int64_t ms) {
     if (!sound) return 0;
     if (ms < 0) { g_audio_err = "audio: fade length must be >= 0"; return 0; }
-    if (from > 1.0) from = 1.0;
+    /* Gains of 0 or more, as a volume is (#4077); a `from` of -1 is the
+     * volume now. */
     if (from < 0.0 && from != -1.0) from = 0.0;
     if (to < 0.0) to = 0.0;
-    if (to > 1.0) to = 1.0;
     ma_sound_set_fade_in_milliseconds(&((AudioSound*)sound)->sound,
                                       (float)from, (float)to, (ma_uint64)ms);
     return 1;
@@ -1346,8 +1741,7 @@ static void audio_group_free_impl(void* group) {
 
 static int audio_group_set_volume_impl(void* group, double v) {
     if (!group) return 0;
-    if (v < 0.0) v = 0.0;
-    if (v > 1.0) v = 1.0;
+    if (v < 0.0) v = 0.0;   // a gain of 0 or more, as a source's (#4077)
     ma_sound_group_set_volume(&((AudioGroup*)group)->group, (float)v);
     return 1;
 }

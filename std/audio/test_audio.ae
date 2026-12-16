@@ -94,11 +94,11 @@ main() {
     _ = audio.stop(src)
     fails = fails + ck(!audio.is_playing(src) && audio.position_ms(src) == 0, "stop halts + rewinds")
 
-    // ---- volume clamp ----
+    // ---- volume: a linear gain, 0 or more (#4077) ----
     _ = audio.volume(src, 0.5)
     fails = fails + ck(audio.get_volume(src) == 0.5, "volume 0.5")
-    _ = audio.volume(src, 2.0) // clamps to 1.0
-    fails = fails + ck(audio.get_volume(src) == 1.0, "volume clamps high")
+    _ = audio.volume(src, 2.0) // over 1 amplifies
+    fails = fails + ck(audio.get_volume(src) == 2.0, "volume 2 reads back 2")
     _ = audio.volume(src, -1.0) // clamps to 0.0
     fails = fails + ck(audio.get_volume(src) == 0.0, "volume clamps low")
 

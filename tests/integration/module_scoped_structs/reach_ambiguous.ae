@@ -1,0 +1,6 @@
+// rigtwo reaches two modules that define Tyre: still ambiguous there.
+import rigtwo
+
+main() {
+    println("unreachable")
+}

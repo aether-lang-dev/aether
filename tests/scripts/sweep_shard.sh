@@ -14,8 +14,8 @@
 # `make ci` around the sweep, about 13.5 minutes on those runners against a
 # ci-sweep job's 4 minute build, so it takes the smallest share and the three
 # finish together (#3601; ci.yml has the measurements). On
-# macOS x86_64 both run `make ci-sweep`, with 1/2 and 2/2, since the ARM64
-# leg runs the rest of `make ci` on macOS (#2772).
+# macOS x86_64 all three run `make ci-sweep`, with 1/3, 2/3 and 3/3 (#3598),
+# since the ARM64 leg runs the rest of `make ci` on macOS (#2772).
 
 shard="${AE_SWEEP_SHARD:-}"
 [ -n "$shard" ] || exec cat

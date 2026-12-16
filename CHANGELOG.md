@@ -14,6 +14,30 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.991.0]
+
+### Added
+
+- **`audio.generator_open`: a source whose frames a closure makes as the mix needs them (#4074).** `fill(st, out, frames)` writes f32 frames into the source's ring in place. It never runs on the mixer's thread (the realtime contract, docs/cross-references/audio.md §6): on a device engine a worker the runtime owns calls it, woken by the mix with one semaphore post (no lock) when the ring is half empty; on a headless engine `render` calls it before each part of the mix, so a test holds it to numbers. A game no longer makes an engine note on its own thread frame by frame, and its margin follows the worker's wake-up rather than its frame time. A generator is a stream in all else: placed, grouped, faded, given a volume, pan and pitch, its ring read by `stream_queued` / `stream_underruns`. `is_generator` tells one apart.
+
+### Changed
+
+- **std.audio volumes are linear gains of 0 or more, so a quiet sound can be amplified (#4077).** `audio.volume`, `audio.group_volume` and both ends of `audio.fade_ms` capped every gain at 1, so a source at a thousandth of full scale could only play that quiet; ae3d's generated car sound needed about 850 and got 1. The cap is gone, as in miniaudio's own volume, FMOD's `setVolume` and Wwise's make-up gain: a negative gain is still 0, and a fade's `from` of -1 still means the current volume. A mix pushed past full scale is held by the limiter (`audio.set_limiter`), not by each source's volume. A program that set a volume over 1 and relied on it playing at 1 now plays louder.
+
+## [0.990.0]
+
+### Fixed
+
+- **A program can no longer break a library it imports by defining a struct with one of the library's names (#4066).** A bare struct name that none of a module's imports defines used to fall back to every struct of that name in the build, the importing program's included. So `import tread` beside `import rig` made `rig`'s `Tyre`, reached through `axle`, an E0302 ambiguity that pointed into the library. Paddock hit this through aephysics. The fallback now looks only at the modules the file reaches through its own imports' imports, so a library builds the same in every program. Two definitions that the library itself reaches are still reported as ambiguous.
+
+- **An optional struct that a call or an ask returns no longer leaks when a statement reads through it (#4067).** `make()?.n`, `make()!.n`, `make() ?? d` and their tuple and sum forms copied the payload out of a temporary optional and never released the temporary, so every such statement leaked the struct's owned parts (39 bytes a round for one string field). The optional is now a statement temporary like any other handed-over struct value: it is dropped when the statement ends, and a payload that `!` or `??` keeps is moved out of a handed-over optional and copied out of a place, as the ownership model's store rule says.
+
+- **`return x ?? d` with a struct no longer hands back freed memory (#4068).** The payload of an optional local was returned without a reference of its own, so the local's drop at the return freed what the caller received, and the next use crashed or read garbage. `??` and `!` on a struct now take the payload the way a store does: a place is copied, a value handed over is moved, and the default is taken by its own shape.
+
+- **Struct and sum parts of a returned tuple no longer leak when the tuple is discarded or destructured (#4069).** A call statement that drops a tuple released its string parts but not a struct, sum or optional part, and destructuring skipped sum parts, so each call leaked those parts' owned fields. Every owning part of a handed-over tuple is now dropped when it is discarded or bound to `_`, and moved into the name it is destructured into.
+
+- **A bounded `write_all` now stops at a cancel or a deadline even while the peer keeps taking data (#4071).** The send loop checked the cancel handle and the deadline before its first send, then only when a send would block. While every send took some bytes, a tripped cancel went unseen until the data ran out: on macOS, whose loopback can ack tens of MB for a reader that does not read, a write cancelled at 300 ms ended at 1808 ms. Both are now checked before every send, as the receive side checks before every receive.
+
 ## [0.989.0]
 
 ### Added

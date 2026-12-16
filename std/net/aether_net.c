@@ -954,13 +954,22 @@ static void net_nonblock_end(int fd, int saved) {
  * own send timeout keeps its meaning: a period of it in which nothing went
  * ends the send, one in which something did starts another (#3108). A
  * passed deadline or a tripped cancel ends it with sock->stop saying which,
- * checked before the first byte too. Returns the bytes sent, or -1 when
- * nothing was sent and the send failed or stopped. Do not send on the
- * socket from another thread at the same time. */
+ * checked before every send, as the receive side checks before every
+ * receive, not only when a send would block: while each send takes some
+ * bytes (macOS loopback can ack tens of MB for a reader that does not
+ * read), a cancel tripped meanwhile went unseen until the data ran out
+ * (#4071). Returns the
+ * bytes sent, or -1 when nothing was sent and the send failed or stopped.
+ * Do not send on the socket from another thread at the same time. */
+static int net_send_stopped(TcpSocket* sock) {
+    if (sock->cancel && atomic_load(&sock->cancel->tripped)) { sock->stop = TCP_STOP_CANCELLED; return 1; }
+    if (sock->due_ms > 0 && net_mono_ms() >= sock->due_ms) { sock->stop = TCP_STOP_DEADLINE; return 1; }
+    return 0;
+}
+
 static int net_send_bound(TcpSocket* sock, const char* p, int length, int all) {
     sock->send_timed_out = 0;
-    if (sock->cancel && atomic_load(&sock->cancel->tripped)) { sock->stop = TCP_STOP_CANCELLED; return -1; }
-    if (sock->due_ms > 0 && net_mono_ms() >= sock->due_ms) { sock->stop = TCP_STOP_DEADLINE; return -1; }
+    if (net_send_stopped(sock)) return -1;
     long long period = net_sock_timeout_ms(sock->fd, SO_SNDTIMEO);
     long long period_due = 0;
     int progressed = 0;
@@ -972,6 +981,7 @@ static int net_send_bound(TcpSocket* sock, const char* p, int length, int all) {
             sent += n;
             progressed = 1;
             if (!all) break;
+            if (sent < length && net_send_stopped(sock)) break;
             continue;
         }
         if (n < 0 && NET_WOULDBLOCK()) {
