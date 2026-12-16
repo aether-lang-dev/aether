@@ -318,14 +318,13 @@ exports(
 // (`f64splat4`), as `i32splat8` does, since `splat4` is f32x4's.
 //
 // No helper here is a fused multiply-add: `a * b + c` is a multiply, then an
-// add, what scalar double code computes. Whether the C compiler fuses the two
-// is the build's choice, for lanes and scalars alike. A module imported at
-// `@target("avx2")` is AVX2 without FMA, so nothing there can be fused. Where
-// the build itself enables FMA (`-mfma`, `-march=native`), GCC's default
-// `-ffp-contract=fast` may fuse a multiply and an add in lane code and in
-// scalar code, not at the same places: a program that compares lanes with
-// scalar code bit for bit sets `-ffp-contract=off` in its `[build] cflags`
-// (see the README).
+// add, each rounded. Whether the C compiler fuses a multiply and an add in
+// scalar code is the build's choice: GCC's default `-ffp-contract=fast` does
+// where the target has FMA (`-mfma`, `-march=native`), and clang's default
+// `-ffp-contract=on` marks them fusable within one expression, which its
+// optimizer can then evaluate fused on known values with no FMA in the
+// target at all. A program that compares lanes with scalar code bit for bit
+// sets `-ffp-contract=off` in its `[build] cflags` (see the README).
 //
 // `.x`, `.y`, `.z` and `.w` read and write the four lanes. The arithmetic
 // operators work lane by lane, and a scalar beside an f64x4 is splatted.

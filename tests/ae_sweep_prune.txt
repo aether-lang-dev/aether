@@ -98,6 +98,7 @@ tests/integration/cross_module_actor/
 tests/integration/cryptography_random_hex/
 tests/integration/cryptography_sha/
 tests/integration/cryptography_v2/
+tests/integration/default_arg_scope/
 tests/integration/default_arguments/
 tests/integration/defer_conditional_warn/
 tests/integration/derive_eq/

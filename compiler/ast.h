@@ -673,6 +673,15 @@ typedef struct ASTNode {
      * import, from merged ones (#2632). */
     char* origin_module;
 
+    /* #2850: on a call whose named arguments the checker put in parameter
+     * order, the order they are evaluated in, which is the order written:
+     * arg_order[k] is the index among `children` of the k-th argument the
+     * source gives (the defaults it leaves out after them, in parameter
+     * order). arg_order_count is child_count when it was set; NULL and 0
+     * on every other node. */
+    int* arg_order;
+    int arg_order_count;
+
     /* #4083: on a default argument the checker cloned into a call, 1. Its
      * names resolve where the function was declared: in the scope of the
      * file it was written in (origin_module, NULL for the program's own
@@ -682,15 +691,6 @@ typedef struct ASTNode {
      * same. Check state, not parse state: the artifact codec never sees
      * it. */
     int default_arg;
-
-    /* #2850: on a call whose named arguments the checker put in parameter
-     * order, the order they are evaluated in, which is the order written:
-     * arg_order[k] is the index among `children` of the k-th argument the
-     * source gives (the defaults it leaves out after them, in parameter
-     * order). arg_order_count is child_count when it was set; NULL and 0
-     * on every other node. */
-    int* arg_order;
-    int arg_order_count;
 
     /* #3086: on a call the checker typed against an extern, that extern's
      * declaration: a module's own extern is not merged into the program,

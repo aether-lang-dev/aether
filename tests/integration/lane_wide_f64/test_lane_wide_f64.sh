@@ -8,15 +8,16 @@
 #   1. Every operation gives the exact value: -0.0, NaN, min/max's rule (a
 #      NaN or a tie gives `b`), both edges of a slice load, a sum in lane
 #      order, the integer lanes' operators, lane writes, compound assignment.
-#      A joint row computed wide is the scalar row in every lane, bit for bit.
+#      A joint row computed wide is the scalar row in every lane, bit for bit,
+#      with `-ffp-contract=off` (as std/lanes/README.md says), at -O0 and -O2.
 #   2. On x86-64, the generated C with -mavx2 is four-wide in one register
 #      (ymm vmulpd / vsqrtpd), never fused into an FMA (AVX2 has none), and
 #      moves no slice element with vmovapd; without -mavx2 it is two packed
 #      f64x2 halves, its comparison packed (cmppd, never comisd).
-#   3. Where the CPU has AVX2, `[build] cflags = "-mavx2"` prints the same
-#      results, and a module imported at `@target("avx2")`, holding f64x4 in
-#      a struct, computes the same bits as the build's own copy, with its
-#      ymm code inside the copy only.
+#   3. Where the CPU has AVX2, `[build] cflags = "-mavx2 -ffp-contract=off"`
+#      prints the same results, and a module imported at `@target("avx2")`,
+#      holding f64x4 in a struct, computes the same bits as the build's own
+#      copy, with its ymm code inside the copy only.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -170,10 +171,34 @@ scalar 4 of 4"
 
 filter() { grep -v -E "^warning|^ *-->|^ *[0-9]* [|]|^ *[|]|^Type checking|^$"; }
 
-out="$("$AE" run "$tmp/main.ae" 2>&1 | tr -d '\r' | filter)"
+# The last line compares the wide row with scalar code bit for bit, which
+# holds where the C compiler rounds each operation: `-ffp-contract=off`, as
+# std/lanes/README.md tells such a program to set. Clang's default
+# (`-ffp-contract=on`) makes `(bias - j * v) * m + v / m`, one expression in
+# the scalar row, two llvm.fmuladd calls, and at -O2 the optimizer folds
+# them fused on constants even with no FMA in the target: lane 2 of the
+# scalar row then differs in the last bit (macOS clang, #4081). The wide row
+# is separate operations and is never contracted. Run at -O0 (`ae run`) and
+# at -O2 (`ae build`), so the optimizing build is checked on every host.
+mkdir -p "$tmp/base"
+cp "$tmp/main.ae" "$tmp/base/main.ae"
+printf '[package]\nname = "lane_wide_f64"\nversion = "0.1.0"\n\n[build]\ncflags = "-ffp-contract=off"\n' > "$tmp/base/aether.toml"
+out="$(cd "$tmp/base" && "$AE" run main.ae 2>&1 | tr -d '\r' | filter)"
 if [ "$out" != "$expected" ]; then
     echo "  [FAIL] lane_wide_f64: unexpected results"
     printf 'got:\n%s\nwant:\n%s\n' "$out" "$expected" | sed 's/^/        /'
+    fail=1
+fi
+if (cd "$tmp/base" && "$AE" build main.ae -o "$tmp/base/main" >"$tmp/base/build.log" 2>&1); then
+    out_o2="$("$tmp/base/main" 2>&1 | tr -d '\r' | filter)"
+    if [ "$out_o2" != "$expected" ]; then
+        echo "  [FAIL] lane_wide_f64: the optimized build prints different results"
+        printf 'got:\n%s\n' "$out_o2" | sed 's/^/        /'
+        fail=1
+    fi
+else
+    echo "  [FAIL] lane_wide_f64: the optimized build failed:"
+    grep -m5 -iE "error" "$tmp/base/build.log" | sed 's/^/        /'
     fail=1
 fi
 
@@ -330,7 +355,7 @@ C
         if [ "$has_avx2" -eq 1 ]; then
             mkdir -p "$tmp/avx"
             cp "$tmp/main.ae" "$tmp/avx/main.ae"
-            printf '[package]\nname = "lane_wide_f64"\nversion = "0.1.0"\n\n[build]\ncflags = "-mavx2"\n' > "$tmp/avx/aether.toml"
+            printf '[package]\nname = "lane_wide_f64"\nversion = "0.1.0"\n\n[build]\ncflags = "-mavx2 -ffp-contract=off"\n' > "$tmp/avx/aether.toml"
             if (cd "$tmp/avx" && "$AE" build main.ae -o "$tmp/avx/main" >"$tmp/avx/build.log" 2>&1); then
                 out_avx="$("$tmp/avx/main" 2>&1 | tr -d '\r' | filter)"
                 if [ "$out_avx" != "$expected" ]; then
@@ -339,7 +364,7 @@ C
                     fail=1
                 fi
             else
-                echo "  [FAIL] lane_wide_f64: the [build] cflags = \"-mavx2\" build failed:"
+                echo "  [FAIL] lane_wide_f64: the [build] cflags = \"-mavx2 -ffp-contract=off\" build failed:"
                 grep -m5 -iE "error" "$tmp/avx/build.log" | sed 's/^/        /'
                 fail=1
             fi

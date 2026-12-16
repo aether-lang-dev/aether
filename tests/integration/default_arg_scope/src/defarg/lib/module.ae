@@ -3,7 +3,7 @@
 import defarg.unit
 import defarg.other as o
 
-exports (
+exports(
     scaled, aliased, private_default, extern_default, const_default
 )
 

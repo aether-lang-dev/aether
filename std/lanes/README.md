@@ -341,14 +341,21 @@ to `f32x8`, and `lanes.native8()` says which form an `f64x4` has where it
 is called.
 
 **Matching scalar code bit for bit.** No helper here is a fused
-multiply-add: `a * b + c` is a multiply, then an add, what scalar double
-code computes, and an AVX2 build (`-mavx2`, or an `@target("avx2")` copy)
-has no FMA, so nothing is fused there. Where the build itself enables FMA
-(`-mfma`, `-march=native` on a CPU that has it), GCC's default
-`-ffp-contract=fast` may fuse a multiply and an add, in lane code and in
-scalar code alike but not at the same places, so a lane result can differ
-from its scalar twin in the last bit. A program that compares the two
-turns contraction off:
+multiply-add: `a * b + c` is a multiply, then an add, each rounded, and
+lane code is a chain of such helpers. Scalar code is one C expression, and
+whether the C compiler fuses a multiply and an add in it is the build's
+choice:
+
+- GCC's default `-ffp-contract=fast` fuses where the target has FMA
+  (`-mfma`, `-march=native` on a CPU that has it).
+- Clang's default `-ffp-contract=on` marks a multiply and an add in one
+  expression as fusable, and at `-O2` its optimizer can evaluate that fused
+  on known values even where the target has no FMA at all (an AVX2 build
+  included): `(b - j * v) * m + v / m` on constants came out one bit away
+  from the run-time result on macOS clang (#4081).
+
+So a lane result can differ from its scalar twin in the last bit. A program
+that compares the two turns contraction off:
 
 ```toml
 [build]

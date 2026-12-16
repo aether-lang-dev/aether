@@ -125,7 +125,7 @@ static int encode_node(Buf* b, const ASTNode* n, const char* source_file,
                        int depth, const char** err) {
     if (depth > AEA_MAX_DEPTH) { *err = "the AST is deeper than an artifact may hold"; return 0; }
     if (n->is_imported || n->origin_module || n->warned || n->arg_order || n->callee_extern ||
-        n->no_static) {
+        n->no_static || n->default_arg) {
         *err = "the AST has been merged or analysed (not a fresh parse)";
         return 0;
     }
