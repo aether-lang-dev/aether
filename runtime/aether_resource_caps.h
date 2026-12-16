@@ -268,6 +268,12 @@ int aether_caps_thread_owns_slot(void);
  * ending while it is held must not wait for it. */
 void aether_caps_test_hold_folds(int on);
 
+/* Test hook (runtime C tests only, #4087): the slots the last
+ * aether_exec_account_free looked at, its walk of the table and every
+ * entry its takes shifted back. Counted, not timed, so a check that the
+ * free is linear in an account's blocks holds on any host. */
+size_t aether_caps_test_last_free_steps(void);
+
 /* ============================================================
  * Cap-aware allocator wrappers
  * ============================================================
