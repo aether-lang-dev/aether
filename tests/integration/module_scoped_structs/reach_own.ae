@@ -1,0 +1,10 @@
+// The program's own Tyre is not rig's either (#4066).
+import rig
+
+struct Tyre { label: string }
+
+main() {
+    t = Tyre { label: "own" }
+    println(t.label)
+    println("${rig.rig_mu(rig.rig_make(7))}")
+}

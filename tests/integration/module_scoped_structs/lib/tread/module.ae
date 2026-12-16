@@ -1,0 +1,5 @@
+// A program's module with a Tyre of its own; rig never imports it.
+struct Tyre { grip: int }
+
+new_grip(g: int) -> Tyre { return Tyre { grip: g } }
+grip_of(t: Tyre) -> int { return t.grip }

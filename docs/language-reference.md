@@ -4500,6 +4500,16 @@ A struct name resolves where it is written, the way a function's does:
   decides (`import gpu (Shader)`); without one the bare name is an error,
   `struct 'Shader' is ambiguous here: the imported modules 'gpu' and 'core'
   each define one`, and the qualified spelling is the fix.
+- When no import of the file defines it, it is the one struct of that name
+  among the modules the file reaches through its imports' imports: a
+  module that imports `mesh`, which imports `gpu`, may write `Shader` for
+  gpu's. Only what the file reaches counts. A module that only the program
+  (or another library) imports, and the program's own structs, are never
+  candidates, so nothing an importer defines can make a library's bare
+  name ambiguous or change which struct it names. Two reachable
+  definitions are the same ambiguity error, `the modules 'gpu' and 'core'
+  each define one`; importing the one you mean, or naming it qualified, is
+  the fix.
 
 Diagnostics spell a module's struct qualified (`expected *core.Shader, got
 *gpu.Shader`). Two modules defining a struct identically, field for field,

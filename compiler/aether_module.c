@@ -4378,12 +4378,23 @@ static int g_ss_count = 0, g_ss_cap = 0;
 static int g_ss_emit_lib = 0;
 static ASTNode* g_ss_program = NULL;
 
+/* The modules the last file asked about reaches (ss_reach_compute, #4066). */
+static int g_ss_reach_known = 0;
+static AetherModule* g_ss_reach_self = NULL;
+static ASTNode* g_ss_reach_ast = NULL;
+static AetherModule** g_ss_reach = NULL;
+static int g_ss_reach_count = 0, g_ss_reach_cap = 0;
+
 void module_set_emit_lib(int on) { g_ss_emit_lib = on ? 1 : 0; }
 
 static void ss_reset(void) {
     free(g_ss);
     g_ss = NULL;
     g_ss_count = g_ss_cap = 0;
+    free(g_ss_reach);
+    g_ss_reach = NULL;
+    g_ss_reach_count = g_ss_reach_cap = 0;
+    g_ss_reach_known = 0;
 }
 
 static int ss_is_scoped_struct(const ASTNode* d) {
@@ -4524,6 +4535,50 @@ static void ss_cand_add(ScopedStruct*** v, int* n, int* cap, ScopedStruct* s) {
     (*v)[(*n)++] = s;
 }
 
+/* #4066: the modules the file of `sc` reaches through its imports, at any
+ * depth: its own imports, theirs, and so on. A bare struct name that no
+ * direct import defines falls back to these, never to every module of the
+ * build, so an importer's modules cannot make a library's name ambiguous or
+ * change what it names. Consecutive asks come from the same file, so the
+ * last file's set is kept (g_ss_reach*, beside g_ss). */
+
+static void ss_reach_add(AetherModule* m) {
+    if (!m) return;
+    for (int i = 0; i < g_ss_reach_count; i++)
+        if (g_ss_reach[i] == m) return;
+    if (g_ss_reach_count == g_ss_reach_cap) {
+        g_ss_reach_cap = g_ss_reach_cap ? g_ss_reach_cap * 2 : 32;
+        g_ss_reach = aether_xrealloc(g_ss_reach, (size_t)g_ss_reach_cap * sizeof(AetherModule*));
+    }
+    g_ss_reach[g_ss_reach_count++] = m;
+}
+
+static void ss_reach_compute(const SsScope* sc) {
+    if (g_ss_reach_known && g_ss_reach_self == sc->self && g_ss_reach_ast == sc->scope_ast) return;
+    g_ss_reach_known = 1;
+    g_ss_reach_self = sc->self;
+    g_ss_reach_ast = sc->scope_ast;
+    g_ss_reach_count = 0;
+    for (int i = 0; sc->scope_ast && i < sc->scope_ast->child_count; i++) {
+        ASTNode* imp = sc->scope_ast->children[i];
+        if (!imp || imp->type != AST_IMPORT_STATEMENT || !imp->value) continue;
+        if (imp->annotation && strcmp(imp->annotation, "synthetic") == 0) continue;
+        ss_reach_add(module_find(imp->value));
+    }
+    /* Breadth first: the list grows while it is walked. */
+    for (int k = 0; k < g_ss_reach_count; k++) {
+        AetherModule* m = g_ss_reach[k];
+        for (int i = 0; i < m->import_count; i++)
+            if (m->imports[i]) ss_reach_add(module_find(m->imports[i]));
+    }
+}
+
+static int ss_reaches(const AetherModule* m) {
+    for (int i = 0; i < g_ss_reach_count; i++)
+        if (g_ss_reach[i] == m) return 1;
+    return 0;
+}
+
 /* The struct a name written in `sc` resolves to, or NULL when it is no
  * module-scoped struct (then the name is left as written). */
 static ScopedStruct* ss_resolve(const SsScope* sc, const char* name, const char* qualifier,
@@ -4571,12 +4626,17 @@ static ScopedStruct* ss_resolve(const SsScope* sc, const char* name, const char*
     } else if (ncand > 1) {
         ss_report_ambiguous(sc, name, cands, ncand, line, column, 1);
     } else if (!other) {
-        /* None imported: the one struct of that name in the build, as when
-         * struct names were global (a module's body may name a struct of a
-         * module it reaches only transitively). */
+        /* None imported: the one struct of that name among the modules the
+         * file reaches through its imports' imports (a module's body may name
+         * a struct of a module it reaches only transitively). Never a module
+         * the file cannot reach, such as one only its importer imports
+         * (#4066). */
+        int reach_known = 0;
         for (int i = 0; i < g_ss_count; i++) {
             ScopedStruct* s = &g_ss[i];
-            if (strcmp(s->name, name) == 0) ss_cand_add(&cands, &ncand, &cand_cap, s);
+            if (strcmp(s->name, name) != 0 || !s->mod) continue;
+            if (!reach_known) { ss_reach_compute(sc); reach_known = 1; }
+            if (ss_reaches(s->mod)) ss_cand_add(&cands, &ncand, &cand_cap, s);
         }
         if (ncand == 1) found = cands[0];
         else if (ncand > 1) ss_report_ambiguous(sc, name, cands, ncand, line, column, 0);

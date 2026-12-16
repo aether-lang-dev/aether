@@ -1,0 +1,3 @@
+import skid
+
+struct Brake { n: int }

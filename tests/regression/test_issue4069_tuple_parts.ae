@@ -1,0 +1,117 @@
+// Regression (#4069): a call returning a tuple with struct or sum parts
+// leaked them. Thrown away (`three(i)` as a statement), only its string,
+// `string?` and closure parts were given back; destructured, a sum part's
+// local never gave its variant's strings back (sums came to own in #3005,
+// after the destructure's list of owning kinds was written).
+//
+// The callee hands every owning part over (R3: a borrowed part is retained
+// at its `return`), so the caller gives every one back: a thrown-away
+// tuple drops each part as the destructure's `_` does, and a sum part's
+// local owns it as a struct part's does.
+//
+// Values are checked; where the heap count is exact (mem.heap_in_use_exact),
+// a window of rounds grows it by exactly 0 (mem.steady_growth). Strings are
+// built from parameters, because string.concat of two literals folds to a
+// literal.
+
+import std.mem
+import std.string
+
+extern exit(code: int)
+
+struct P { n: int s: string }
+struct Circle { r: float tag: string }
+struct Rect { w: float tag: string }
+type Shape = Circle | Rect
+
+three(i: int) -> (P, string, Shape) {
+    return P { n: i, s: string.concat("p-", string.from_int(i)) },
+    string.concat("s-", string.from_int(i)),
+    Circle { r: 1.0, tag: string.concat("c-", string.from_int(i)) }
+}
+
+// Parts it was given: retained at the return, so the caller's stay whole.
+pass_back(p: P, sh: Shape) -> (P, Shape) {
+    return p, sh
+}
+
+maybe(i: int) -> (P?, Shape?) {
+    if i < 0 { return none, none }
+    return P { n: i, s: string.concat("m-", string.from_int(i)) },
+    Rect { w: 2.0, tag: string.concat("r-", string.from_int(i)) }
+}
+
+tag_of(sh: Shape) -> string {
+    let t = match sh {
+        Circle -> sh.tag
+        Rect -> sh.tag
+    }
+    return t
+}
+
+form(which: int, i: int) -> int {
+    match which {
+        0 -> { three(i)
+            return 1 }
+        1 -> { p, s, sh = three(i)
+            return p.n + string.length(s) + string.length(tag_of(sh)) }
+        2 -> { _, _, _ = three(i)
+            return 1 }
+        3 -> { let p0 = P { n: i, s: string.concat("a-", string.from_int(i)) }
+            let sh0: Shape = Circle { r: 1.0, tag: string.concat("b-", string.from_int(i)) }
+            q, t = pass_back(p0, sh0)
+            pass_back(p0, sh0)
+            return string.length(q.s) + string.length(tag_of(t)) + string.length(p0.s) }
+        4 -> { maybe(i)
+            mp, ms = maybe(i)
+            return mp!.n + string.length(tag_of(ms!)) }
+        _ -> { return 0 }
+    }
+}
+
+want(which: int, i: int) -> int {
+    let digits = string.length(string.from_int(i))
+    match which {
+        0 -> { return 1 }
+        1 -> { return i + 2 * (2 + digits) }
+        2 -> { return 1 }
+        3 -> { return 3 * (2 + digits) }
+        4 -> { return i + 2 + digits }
+        _ -> { return 0 }
+    }
+}
+
+rounds(which: int) {
+    let i = 1
+    while i <= 20 {
+        form(which, i)
+        i = i + 1
+    }
+}
+
+main() {
+    let fails = 0
+    let which = 0
+    while which <= 4 {
+        let i = 1
+        while i <= 120 {
+            let got = form(which, i)
+            if got != want(which, i) {
+                println("  FAIL: form ${which} at ${i}: got ${got}, want ${want(which, i)}")
+                fails = fails + 1
+            }
+            i = i + 1
+        }
+        if mem.heap_in_use_exact() {
+            let w = which
+            let grown = mem.steady_growth(|| { rounds(w) }, 5)
+            if grown != 0 {
+                println("  FAIL: form ${which}: 20 rounds grew the heap by ${grown} bytes in every run")
+                fails = fails + 1
+            }
+        }
+        which = which + 1
+    }
+    if fails > 0 { exit(1) }
+    println("ok")
+}
