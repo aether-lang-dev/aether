@@ -1114,6 +1114,7 @@ ASTNode* create_ast_node(ASTNodeType type, const char* value, int line, int colu
     node->source_name = NULL;
     node->value_len = 0;
     node->origin_module = NULL;
+    node->default_arg = 0;
     node->arg_order = NULL;
     node->arg_order_count = 0;
     node->callee_extern = NULL;
@@ -1193,6 +1194,7 @@ ASTNode* clone_ast_node(ASTNode* node) {
     clone->end_column = node->end_column;
     clone->source_name = node->source_name ? strdup(node->source_name) : NULL;
     clone->origin_module = node->origin_module ? strdup(node->origin_module) : NULL;
+    clone->default_arg = node->default_arg;
     if (node->arg_order && node->arg_order_count > 0) {
         clone->arg_order = malloc(sizeof(int) * (size_t)node->arg_order_count);
         if (!clone->arg_order) {

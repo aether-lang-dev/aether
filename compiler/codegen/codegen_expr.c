@@ -9853,6 +9853,20 @@ static int emit_deep_const(CodeGenerator* gen, ASTNode* e) {
 void generate_expression(CodeGenerator* gen, ASTNode* expr) {
     if (!expr) return;
 
+    /* #4083: a default argument filled into a call is its function's: the
+     * externs it calls and the module globals it reads are those of the
+     * file the function was written in, as in that function's body. */
+    if (expr->default_arg) {
+        const char* was = gen->current_origin_module;
+        const char* in = expr->origin_module;
+        if (!(was == in || (was && in && strcmp(was, in) == 0))) {
+            gen->current_origin_module = in;
+            generate_expression(gen, expr);
+            gen->current_origin_module = was;
+            return;
+        }
+    }
+
     /* #3574: a deep constant initializer, written as its value. */
     if (emit_deep_const(gen, expr)) return;
 

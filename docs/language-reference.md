@@ -1032,10 +1032,13 @@ Rules:
   position after it, or by name.
 - A required parameter the call leaves out is an error, as are an unknown
   name, a parameter given twice and a positional argument after a named one.
-- The default expression is evaluated at the **call site**, not the
-  declaration site. Default expressions cannot reference other
-  parameters of the same function (they are type-checked in the
-  caller's scope, where parameter values are not visible).
+- The default expression is evaluated at the **call site**, each time a
+  call leaves the parameter out, but its names are the declaring
+  function's. They resolve in the file the function is written in: the
+  modules it imports (under their aliases too), and its constants, externs
+  and unexported functions, whatever the caller imports. A default cannot
+  read the function's other parameters or the caller's locals; naming one
+  is an error at the default, in the file that declares it.
 - The default is filled in at type-check time, so code generation sees a
   call with every argument.
 
