@@ -92,11 +92,13 @@ case "$(uname -s)" in
     Darwin)
         mkdir -p "$tmpdir/src" "$mnt"
         echo x > "$tmpdir/src/present.txt"
-        hdiutil create -quiet -srcfolder "$tmpdir/src" -format UDRO -fs HFS+ \
+        # Not -quiet (#4075): it silenced hdiutil's own reason too, and a
+        # failed create on a macOS runner left an empty log.
+        hdiutil create -srcfolder "$tmpdir/src" -format UDRO -fs HFS+ \
             "$tmpdir/ro.dmg" >"$tmpdir/hdi.log" 2>&1 \
-            || fail "hdiutil create failed" "$tmpdir/hdi.log"
-        hdiutil attach -quiet -readonly -nobrowse -mountpoint "$mnt" "$tmpdir/ro.dmg" \
-            >"$tmpdir/hdi.log" 2>&1 || fail "hdiutil attach failed" "$tmpdir/hdi.log"
+            || fail "hdiutil create failed (exit $?)" "$tmpdir/hdi.log"
+        hdiutil attach -readonly -nobrowse -mountpoint "$mnt" "$tmpdir/ro.dmg" \
+            >"$tmpdir/hdi.log" 2>&1 || fail "hdiutil attach failed (exit $?)" "$tmpdir/hdi.log"
         "$tmpdir/erofs" >"$tmpdir/erofs.log" 2>&1
         want="mkdir 0 12 read-only file system
 unlink 0 12 read-only file system"
