@@ -5921,6 +5921,7 @@ static const char* local_zero_init(Type* t, const char* c_type) {
                 return local_zero_init(t->element_type, c_type);
             case TYPE_F32X4: case TYPE_F64X2: case TYPE_I32X4: case TYPE_I64X2:
             case TYPE_I16X8: case TYPE_F32X8: case TYPE_I32X8:
+            case TYPE_F64X4: case TYPE_I64X4:
                 return " = {0}";   /* #2146: a vector, not a scalar 0 */
             case TYPE_PTR: case TYPE_STRING: case TYPE_ACTOR_REF:
                 return " = NULL";
@@ -12171,7 +12172,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                  * typechecker records the target's type on the node for this. */
                 TypeKind tk8 = stmt->node_type ? stmt->node_type->kind : TYPE_UNKNOWN;
                 const char* fn8 = NULL;
-                if ((tk8 == TYPE_F32X8 || tk8 == TYPE_I32X8) && op[0] && op[1] == '=') {
+                if (lane_wide_prefix(tk8) && op[0] && op[1] == '=') {
                     switch (op[0]) {
                         case '+': fn8 = "add"; break;
                         case '-': fn8 = "sub"; break;
@@ -12205,13 +12206,13 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     }
                 }
                 if (fn8) {
-                    const char* pfx = tk8 == TYPE_F32X8 ? "f32x8" : "i32x8";
+                    const char* pfx = lane_wide_prefix(tk8);
                     Type* rt = stmt->children[1]->node_type;
                     fprintf(gen->output, "%s = _ae_%s_%s(%s, ", target, pfx, fn8, target);
                     if (rt && rt->kind == tk8) {
                         generate_expression(gen, stmt->children[1]);
                     } else {
-                        fprintf(gen->output, "_ae_%s_splat((%s)(", pfx, tk8 == TYPE_F32X8 ? "float" : "int");
+                        fprintf(gen->output, "_ae_%s_splat((%s)(", pfx, lane_wide_scalar(tk8));
                         generate_expression(gen, stmt->children[1]);
                         fprintf(gen->output, "))");
                     }

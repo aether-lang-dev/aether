@@ -8853,6 +8853,7 @@ static const struct { TypeKind k; const char* p; const char* v; const char* e; i
         { TYPE_I64X2, "i64x2", "AeI64x2", "int64_t", 64 },
         { TYPE_I16X8, "i16x8", "AeI16x8", "int16_t", 16 },
         { TYPE_I32X8, "i32x8", "AeI32x8", "int32_t", 32 },
+        { TYPE_I64X4, "i64x4", "AeI64x4", "int64_t", 64 },
     };
 
 static int lane_int_index(TypeKind k) {
@@ -8893,8 +8894,10 @@ static void lane_div_operand(CodeGenerator* gen, ASTNode* n, const char* text, i
         fputs(text, gen->output);
     } else if (n->node_type && n->node_type->kind == lane_int_kinds[ki].k) {
         generate_expression(gen, n);
-    } else if (lane_int_kinds[ki].k == TYPE_I32X8) {
-        fprintf(gen->output, "_ae_i32x8_splat((int)(");
+    } else if (lane_wide_prefix(lane_int_kinds[ki].k)) {
+        /* A 256-bit lane value may be two halves (a struct): its splat. */
+        TypeKind wk = lane_int_kinds[ki].k;
+        fprintf(gen->output, "_ae_%s_splat((%s)(", lane_wide_prefix(wk), lane_wide_scalar(wk));
         generate_expression(gen, n);
         fprintf(gen->output, "))");
     } else {
@@ -10984,6 +10987,15 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                         fprintf(gen->output, ", %d)", lane);
                         break;
                     }
+                    if (lane >= 0 && (child->node_type->kind == TYPE_F64X4 ||
+                                      child->node_type->kind == TYPE_I64X4)) {
+                        /* #4081: `v[i]` natively; in halves lanes 0-1 are
+                         * `.lo` and 2-3 `.hi`, an lvalue either way. */
+                        fprintf(gen->output, "_AE_LANE4D(");
+                        generate_expression(gen, child);
+                        fprintf(gen->output, ", %d)", lane);
+                        break;
+                    }
                     if (lane >= 0) {
                         fprintf(gen->output, "(");
                         generate_expression(gen, child);
@@ -11342,12 +11354,13 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                     if (strcmp(expr->value, lane8_ops[k][0]) == 0) lane8_fn = lane8_ops[k][1];
                 Type* lt8 = expr->children[0]->node_type;
                 Type* rt8 = expr->children[1]->node_type;
+                /* #4081: f64x4 and i64x4 too, every 256-bit lane type. */
                 TypeKind vk8 = TYPE_UNKNOWN;
-                if (lt8 && (lt8->kind == TYPE_F32X8 || lt8->kind == TYPE_I32X8)) vk8 = lt8->kind;
-                else if (rt8 && (rt8->kind == TYPE_F32X8 || rt8->kind == TYPE_I32X8)) vk8 = rt8->kind;
+                if (lt8 && lane_wide_prefix(lt8->kind)) vk8 = lt8->kind;
+                else if (rt8 && lane_wide_prefix(rt8->kind)) vk8 = rt8->kind;
                 if (lane8_fn && vk8 != TYPE_UNKNOWN) {
-                    const char* pfx = vk8 == TYPE_F32X8 ? "f32x8" : "i32x8";
-                    const char* scalar_cast = vk8 == TYPE_F32X8 ? "float" : "int";
+                    const char* pfx = lane_wide_prefix(vk8);
+                    const char* scalar_cast = lane_wide_scalar(vk8);
                     fprintf(gen->output, "_ae_%s_%s(", pfx, lane8_fn);
                     for (int k = 0; k < 2; k++) {
                         Type* ot = expr->children[k]->node_type;
@@ -11976,10 +11989,9 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
             /* #2428: `-v` / `~m` on an eight-lane value, through its helper
              * (the halves form is a struct; see the binary case). */
             if (expr->child_count >= 1 && expr->value && expr->children[0]->node_type &&
-                (expr->children[0]->node_type->kind == TYPE_F32X8 ||
-                 expr->children[0]->node_type->kind == TYPE_I32X8) &&
+                lane_wide_prefix(expr->children[0]->node_type->kind) &&
                 (strcmp(expr->value, "-") == 0 || strcmp(expr->value, "~") == 0)) {
-                const char* pfx = expr->children[0]->node_type->kind == TYPE_F32X8 ? "f32x8" : "i32x8";
+                const char* pfx = lane_wide_prefix(expr->children[0]->node_type->kind);
                 fprintf(gen->output, "_ae_%s_%s(", pfx, expr->value[0] == '-' ? "neg" : "not");
                 generate_expression(gen, expr->children[0]);
                 fprintf(gen->output, ")");

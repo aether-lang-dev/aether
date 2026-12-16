@@ -1,0 +1,1 @@
+- **Diagnostics name lane types (#4090).** An error that spelled a lane type, such as one local bound as `f32x4` in one branch and `f32x8` in another, printed `UNKNOWN` for both. It now prints `f32x4`, `f64x2`, `i32x4`, `i64x2`, `i16x8`, `f32x8`, `i32x8`, `f64x4` or `i64x4`, and so does `--emit=lib` signature metadata.

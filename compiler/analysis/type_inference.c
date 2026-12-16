@@ -239,7 +239,8 @@ static Type* infer_from_binary_op_by_kind(Type* left, Type* right, const char* o
 
 static int ti_is_lane_kind(TypeKind k) {
     return k == TYPE_F32X4 || k == TYPE_F64X2 || k == TYPE_I32X4 || k == TYPE_I64X2 ||
-           k == TYPE_I16X8 || k == TYPE_F32X8 || k == TYPE_I32X8;
+           k == TYPE_I16X8 || k == TYPE_F32X8 || k == TYPE_I32X8 ||
+           k == TYPE_F64X4 || k == TYPE_I64X4;
 }
 
 /* #480: the distinct-type rule typechecker.c's infer_binary_type applies (it
@@ -331,12 +332,10 @@ static Type* infer_from_binary_op_by_kind(Type* left, Type* right, const char* o
             left->kind == TYPE_I64X2 || right->kind == TYPE_I64X2 ||
             left->kind == TYPE_I16X8 || right->kind == TYPE_I16X8 ||
             left->kind == TYPE_F32X8 || right->kind == TYPE_F32X8 ||
-            left->kind == TYPE_I32X8 || right->kind == TYPE_I32X8) {
-            TypeKind lane = (left->kind == TYPE_F32X4 || left->kind == TYPE_F64X2 ||
-                             left->kind == TYPE_I32X4 || left->kind == TYPE_I64X2 ||
-                             left->kind == TYPE_I16X8 ||
-                             left->kind == TYPE_F32X8 || left->kind == TYPE_I32X8)
-                            ? left->kind : right->kind;
+            left->kind == TYPE_I32X8 || right->kind == TYPE_I32X8 ||
+            left->kind == TYPE_F64X4 || right->kind == TYPE_F64X4 ||
+            left->kind == TYPE_I64X4 || right->kind == TYPE_I64X4) {
+            TypeKind lane = ti_is_lane_kind(left->kind) ? left->kind : right->kind;
             return create_type(lane);
         }
         if (left->kind == TYPE_LONGDOUBLE || right->kind == TYPE_LONGDOUBLE) {
@@ -428,6 +427,9 @@ static Type* infer_from_binary_op_by_kind(Type* left, Type* right, const char* o
         if (left->kind == TYPE_F32X8 || right->kind == TYPE_F32X8 ||
             left->kind == TYPE_I32X8 || right->kind == TYPE_I32X8)
             return create_type(TYPE_I32X8);   /* eight 32-bit mask lanes */
+        if (left->kind == TYPE_F64X4 || right->kind == TYPE_F64X4 ||
+            left->kind == TYPE_I64X4 || right->kind == TYPE_I64X4)
+            return create_type(TYPE_I64X4);   /* four 64-bit mask lanes */
         return create_type(TYPE_BOOL);
     }
     

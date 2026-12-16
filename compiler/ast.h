@@ -446,7 +446,9 @@ typedef enum {
     TYPE_I64X2,         /* the mask an f64x2 comparison yields (2 x 64-bit) */
     TYPE_I16X8,         /* eight 16-bit integer lanes (#2212, integer kernels) */
     TYPE_F32X8,         /* eight f32 lanes, one AVX register (#2428) */
-    TYPE_I32X8          /* the mask an f32x8 comparison yields (8 x 32-bit) */
+    TYPE_I32X8,         /* the mask an f32x8 comparison yields (8 x 32-bit) */
+    TYPE_F64X4,         /* four double lanes, one AVX register (#4081) */
+    TYPE_I64X4          /* the mask an f64x4 comparison yields (4 x 64-bit) */
 } TypeKind;
 
 typedef struct Type {
@@ -950,6 +952,13 @@ int ast_struct_pattern_tests(const ASTNode* p);
  * (`.z` on an f64x2). One table, so the typechecker and codegen cannot
  * disagree about what `v.z` means. */
 int lane_accessor_index(TypeKind kind, const char* field);
+/* #4081: the 256-bit lane types (f32x8, i32x8, f64x4, i64x4): one AVX
+ * register where the build or a @target("avx2") region gives AVX2, two
+ * 128-bit halves (a struct) elsewhere, so every operation goes through a
+ * helper. Their helpers' prefix (`_ae_<prefix>_add`), and the C scalar a
+ * splat converts a scalar operand to; NULL for any other kind. */
+const char* lane_wide_prefix(TypeKind kind);
+const char* lane_wide_scalar(TypeKind kind);
 
 // ASTNode.annotation is a single string shared by several independent markers
 // (`c_symbol:NAME`, `varargs`, `heap_return`, `c_import`), joined with `;`.

@@ -4,7 +4,8 @@ SIMD lanes: four single-precision values in one register (`f32x4`), two
 double-precision ones (`f64x2`), four 32-bit integers (`i32x4`, which also
 doubles as the mask `select4` takes), eight 16-bit integers (`i16x8`), and
 eight single-precision values (`f32x8`) with their eight-lane mask
-(`i32x8`).
+(`i32x8`), and four double-precision values (`f64x4`) with their mask
+(`i64x4`).
 
 The lane types are language types, so arithmetic and comparison are written
 as ordinary operators and happen lane-wise; this module is what a lane value
@@ -297,6 +298,77 @@ tagged = lanes.from_bits8(lanes.mask8_or(lanes.mask8_and(lanes.bits8(d), lanes.i
 best = lanes.mask8_lane(lanes.bits8(lanes.splat8(lanes.reduce_min8(tagged))), 0) % 128
 ```
 
+## Four double lanes (#4081)
+
+`f64x4` is the `f64x2` surface at twice the width, in the form `f32x8` has:
+one 256-bit register where the build has AVX2 or in a module imported at
+`@target("avx2")`, two `f64x2` halves elsewhere, with the same lane values
+either way. Its names carry the lane type, as `i32splat8` does, since
+`splat4` is `f32x4`'s: `f64x4(a, b, c, d)`, `f64splat4`, `f64load4` /
+`f64store4` (and their `_slice` forms), `f64lane4`, `f64sum4`, `f64min4` /
+`f64max4`, `f64sqrt4`, `f64abs4`, `f64select4`, and `f64lt4` / `f64le4` /
+`f64gt4` / `f64ge4` / `f64eq4`. A comparison yields an `i64x4`, four 64-bit
+lanes all ones or zero, which `i64and4` / `i64or4` / `i64not4` / `i64any4` /
+`i64all4` / `i64lane4` read, and which the integer operators work on as on
+`i32x8`. `.x` to `.w` read and write the four lanes, and a scalar beside an
+`f64x4` is splatted.
+
+```aether,run
+import std.lanes
+
+// One joint row, four joints at a time.
+row(j: f64x4, v: f64x4, m: f64x4, bias: f64x4) -> f64x4 {
+    return (bias - j * v) * m + v / m
+}
+
+main() {
+    j = lanes.f64x4(1.0, 2.0, 3.0, 4.0)
+    v = lanes.f64splat4(0.5)
+    m = lanes.f64x4(2.0, 2.0, 4.0, 4.0)
+    r = row(j, v, m, lanes.f64splat4(1.0))
+    kept = lanes.f64select4(r > 0.0, r, lanes.f64splat4(0.0))
+    println("${r.x} ${r.w} ${lanes.f64sum4(kept)}")
+}
+```
+```output
+1.25 -3.875 1.5
+```
+
+`f64min4` / `f64max4` keep `min2`'s rule (a NaN or a tie gives `b`), and
+`f64sum4` adds lanes 0..3 in order, so both are the same bits in either
+form. The `-O0` rule for GCC on Windows above applies to `f64x4` as it does
+to `f32x8`, and `lanes.native8()` says which form an `f64x4` has where it
+is called.
+
+**Matching scalar code bit for bit.** No helper here is a fused
+multiply-add: `a * b + c` is a multiply, then an add, what scalar double
+code computes, and an AVX2 build (`-mavx2`, or an `@target("avx2")` copy)
+has no FMA, so nothing is fused there. Where the build itself enables FMA
+(`-mfma`, `-march=native` on a CPU that has it), GCC's default
+`-ffp-contract=fast` may fuse a multiply and an add, in lane code and in
+scalar code alike but not at the same places, so a lane result can differ
+from its scalar twin in the last bit. A program that compares the two
+turns contraction off:
+
+```toml
+[build]
+cflags = "-march=native -ffp-contract=off"
+```
+
+Measured on an eight-term polynomial with a clamp, per element, over 64 Ki
+doubles, 400 passes (`-O2`, Windows/MinGW, i7-13700K), with the kernel
+written in the loop:
+
+| build | `f64x2` | `f64x4` |
+|---|---|---|
+| default | 17-18 ms | 16-17 ms |
+| `-mavx2` | 17-18 ms | **8-10 ms** |
+
+A kernel in a function GCC leaves out of line costs more in the two-halves
+form (22 ms against 17 for the `f64x2` one, which it inlined): the halves
+are a 32-byte struct, which the C calling conventions pass and return
+through memory. `f32x8` pays the same.
+
 ## One binary, two widths (#2607)
 
 A build picks one width for `f32x8`: one register under `-mavx2`, which
@@ -337,7 +409,7 @@ it still runs and agrees, and `native8()` is false there.
 ## Requirements
 
 The types lower to the GCC/Clang vector extensions
-(`__attribute__((vector_size(16)))`, and `(32)` for an AVX2 `f32x8`), which
+(`__attribute__((vector_size(16)))`, and `(32)` for an AVX2 `f32x8` or `f64x4`), which
 every compiler the toolchain drives has: gcc, clang and `zig cc` on every target. A compiler without them
 defines `AETHER_HAS_LANES` as 0 and the generated file simply carries no lane
 types; a program that uses one stops there at one `#error` that says so
@@ -356,7 +428,11 @@ Float: `f32x4`, `splat4`, `load4`, `store4`, `lane4`, `sum4`, `min4`, `max4`,
 `mask2_not`, `any2`, `all2`, `mask2_lane`; `f32x8`, `splat8`, `load8`,
 `store8`, `lane8`, `sum8`, `min8`, `max8`, `select8`, `sqrt8`, `abs8`, `lt8`,
 `le8`, `gt8`, `ge8`, `eq8`, `mask8_and`, `mask8_or`, `mask8_not`, `any8`,
-`all8`, `mask8_lane`.
+`all8`, `mask8_lane`; `f64x4`, `f64splat4`, `f64load4`, `f64store4`,
+`f64lane4`, `f64sum4`, `f64min4`, `f64max4`, `f64sqrt4`, `f64abs4`,
+`f64select4`, `f64lt4`, `f64le4`, `f64gt4`, `f64ge4`, `f64eq4`, `i64x4`,
+`i64splat4`, `i64and4`, `i64or4`, `i64not4`, `i64any4`, `i64all4`,
+`i64lane4`.
 
 Moves: `unpacklo4`, `unpackhi4`, `pairs_lo4`, `pairs_hi4`, `unpacklo8`,
 `unpackhi8`, `pairs_lo8`, `pairs_hi8`, `halves_lo8`, `halves_hi8`.
@@ -374,4 +450,5 @@ Integer: `i32x4`, `i32splat`, `i32load`, `i32store`, `i32lane`, `i32sum`,
 
 Slice-checked: `load4_slice`, `store4_slice`, `load2_slice`, `store2_slice`,
 `load8_slice`, `store8_slice`, `i32load_slice`, `i32store_slice`,
-`i16load_slice`, `i16store_slice`, `pack_i16_u8_slice`.
+`i16load_slice`, `i16store_slice`, `pack_i16_u8_slice`, `f64load4_slice`,
+`f64store4_slice`.

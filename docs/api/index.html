@@ -303,8 +303,8 @@
     </a>
     <a href="lanes.html" class="module-card">
       <h3>lanes</h3>
-      <p>std.lanes - SIMD lanes for the f32x4 / f64x2 / i32x4 / f32x8 types (#2146) Import with: import std.lanes The lane types themselves are language types: `f32x4` is four C floats in one register, `f64x2` two doubles, `i32x4` four 32-bit integers and the mask a lane comparison yields.</p>
-      <span class="count">127 exports</span>
+      <p>std.lanes - SIMD lanes for the f32x4 / f64x2 / i32x4 / f32x8 / f64x4 types (#2146) Import with: import std.lanes The lane types themselves are language types: `f32x4` is four C floats in one register, `f64x2` two doubles, `i32x4` four 32-bit integers and the mask a lane comparison yields.</p>
+      <span class="count">153 exports</span>
     </a>
     <a href="language.html" class="module-card">
       <h3>language</h3>
@@ -1872,6 +1872,32 @@
       <li class="function-item" data-name="reduce_max4"><a href="lanes.html#reduce_max4"><span class="fn-name">reduce_max4</span><span class="fn-module">lanes</span></a></li>
       <li class="function-item" data-name="reduce_min8"><a href="lanes.html#reduce_min8"><span class="fn-name">reduce_min8</span><span class="fn-module">lanes</span></a></li>
       <li class="function-item" data-name="reduce_max8"><a href="lanes.html#reduce_max8"><span class="fn-name">reduce_max8</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="f64x4"><a href="lanes.html#f64x4"><span class="fn-name">f64x4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="f64splat4"><a href="lanes.html#f64splat4"><span class="fn-name">f64splat4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="f64load4"><a href="lanes.html#f64load4"><span class="fn-name">f64load4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="f64store4"><a href="lanes.html#f64store4"><span class="fn-name">f64store4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="f64lane4"><a href="lanes.html#f64lane4"><span class="fn-name">f64lane4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="f64sum4"><a href="lanes.html#f64sum4"><span class="fn-name">f64sum4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="f64min4"><a href="lanes.html#f64min4"><span class="fn-name">f64min4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="f64max4"><a href="lanes.html#f64max4"><span class="fn-name">f64max4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="f64sqrt4"><a href="lanes.html#f64sqrt4"><span class="fn-name">f64sqrt4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="f64abs4"><a href="lanes.html#f64abs4"><span class="fn-name">f64abs4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="f64select4"><a href="lanes.html#f64select4"><span class="fn-name">f64select4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="f64lt4"><a href="lanes.html#f64lt4"><span class="fn-name">f64lt4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="f64le4"><a href="lanes.html#f64le4"><span class="fn-name">f64le4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="f64gt4"><a href="lanes.html#f64gt4"><span class="fn-name">f64gt4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="f64ge4"><a href="lanes.html#f64ge4"><span class="fn-name">f64ge4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="f64eq4"><a href="lanes.html#f64eq4"><span class="fn-name">f64eq4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="i64x4"><a href="lanes.html#i64x4"><span class="fn-name">i64x4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="i64splat4"><a href="lanes.html#i64splat4"><span class="fn-name">i64splat4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="i64and4"><a href="lanes.html#i64and4"><span class="fn-name">i64and4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="i64or4"><a href="lanes.html#i64or4"><span class="fn-name">i64or4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="i64not4"><a href="lanes.html#i64not4"><span class="fn-name">i64not4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="i64any4"><a href="lanes.html#i64any4"><span class="fn-name">i64any4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="i64all4"><a href="lanes.html#i64all4"><span class="fn-name">i64all4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="i64lane4"><a href="lanes.html#i64lane4"><span class="fn-name">i64lane4</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="f64load4_slice"><a href="lanes.html#f64load4_slice"><span class="fn-name">f64load4_slice</span><span class="fn-module">lanes</span></a></li>
+      <li class="function-item" data-name="f64store4_slice"><a href="lanes.html#f64store4_slice"><span class="fn-name">f64store4_slice</span><span class="fn-module">lanes</span></a></li>
       <li class="function-item" data-name="native8"><a href="lanes.html#native8"><span class="fn-name">native8</span><span class="fn-module">lanes</span></a></li>
       <li class="function-item" data-name="cpu_has_avx2"><a href="lanes.html#cpu_has_avx2"><span class="fn-name">cpu_has_avx2</span><span class="fn-module">lanes</span></a></li>
       <li class="function-item" data-name="Tag"><a href="language.html#Tag"><span class="fn-name">Tag</span><span class="fn-module">language</span></a></li>

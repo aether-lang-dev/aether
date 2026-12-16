@@ -2153,6 +2153,8 @@ static const char* type_name_of_kind(TypeKind k) {
         case TYPE_I16X8: return "i16x8";
         case TYPE_F32X8: return "f32x8";
         case TYPE_I32X8: return "i32x8";
+        case TYPE_F64X4: return "f64x4";
+        case TYPE_I64X4: return "i64x4";
         default: return "a lane type";
     }
 }
@@ -2180,6 +2182,8 @@ static const char* base_type_name(Type* t) {
         case TYPE_I16X8:    return "i16x8";
         case TYPE_F32X8:    return "f32x8";
         case TYPE_I32X8:    return "i32x8";
+        case TYPE_F64X4:    return "f64x4";
+        case TYPE_I64X4:    return "i64x4";
         case TYPE_BOOL:     return "bool";
         case TYPE_BYTE:     return "byte";
         case TYPE_STRING:   return "string";
@@ -2352,7 +2356,8 @@ static int is_lane_type(TypeKind kind) {
     return kind == TYPE_F32X4 || kind == TYPE_F64X2 ||
            kind == TYPE_I32X4 || kind == TYPE_I64X2 ||
            kind == TYPE_I16X8 ||
-           kind == TYPE_F32X8 || kind == TYPE_I32X8;
+           kind == TYPE_F32X8 || kind == TYPE_I32X8 ||
+           kind == TYPE_F64X4 || kind == TYPE_I64X4;
 }
 
 /* The mask a comparison of this lane type yields: the SAME register width,
@@ -2364,6 +2369,7 @@ static TypeKind lane_mask_kind(TypeKind kind) {
         case TYPE_F64X2: case TYPE_I64X2: return TYPE_I64X2;
         case TYPE_I16X8: return TYPE_I16X8;
         case TYPE_F32X8: case TYPE_I32X8: return TYPE_I32X8;
+        case TYPE_F64X4: case TYPE_I64X4: return TYPE_I64X4;
         default: return TYPE_UNKNOWN;
     }
 }
@@ -2377,6 +2383,8 @@ static TypeKind lane_scalar_kind(TypeKind kind) {
     if (kind == TYPE_I16X8) return TYPE_INT;
     if (kind == TYPE_F32X8) return TYPE_FLOAT32;
     if (kind == TYPE_I32X8) return TYPE_INT;
+    if (kind == TYPE_F64X4) return TYPE_FLOAT;
+    if (kind == TYPE_I64X4) return TYPE_INT64;
     return TYPE_UNKNOWN;
 }
 
