@@ -2039,9 +2039,13 @@ static void order_hoist_operand(CodeGenerator* gen, TempSeq* s, ASTNode* op) {
          * from (`s[f(&s)] = v`, `g(s, f(&s))`), and the store releases the
          * buffer it replaces, which the temporary would go on reading or
          * writing. A view (`p as T[]`) holds no count and takes none. A
-         * call's slice is its statement's already (slice_stmt_temp). */
+         * call's slice is its statement's already (slice_stmt_temp).
+         * The operand is read by its name (order_bind), never as the
+         * sequence's value: void, or under GNU C the statement `( ...,
+         * _eoN);` is an unused value, an error under clang -Werror
+         * (#4085). */
         hoist_append_text(gen, cg_internf("AetherSlice %s = {0}; int %s_j = 0; ", name, name));
-        fprintf(gen->output, "(");
+        fprintf(gen->output, "(void)(");
         emit_slice_temp_set_open(gen, name);
         fprintf(gen->output, "aether_slice_copy(");
         generate_expression(gen, op);

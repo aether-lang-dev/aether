@@ -6,7 +6,9 @@
 # drains a string was cast to void, so `__auto_type _eo0` was declared void
 # and the C did not compile (#2589), and the statement's own drain, finding
 # the flag cleared, left its result as an unused value (#2585, clang
-# -Wunused-value, fatal in a warnings-as-errors build).
+# -Wunused-value, fatal in a warnings-as-errors build). #4085: a store
+# through a slice view of a field with a call on the right held the base
+# ahead of the call, and the hold was left as an unused value too.
 #
 # Builds the generated C with the host C compiler (catches #2589), with
 # clang -Werror=unused-value where clang is installed (catches #2585), and
@@ -59,7 +61,8 @@ if ! ( cd "$TMPDIR" && "$AE" build "$SCRIPT_DIR/probe.ae" -o "$TMPDIR/probe" ) >
 fi
 got="$("$TMPDIR/probe$EXE" 2>&1)"
 want="1 clip walk_01
-state 5 share 0.7"
+state 5 share 0.7
+slot 7"
 if [ "$got" != "$want" ]; then
     echo "  [FAIL] order_hoist_call_statement: expected:"
     echo "$want" | sed 's/^/        /'

@@ -49,4 +49,30 @@ main() {
     println("state ${w.state} share ${w.share}")
     heap.free(w)
     list.free(names)
+
+    // #4085: a store through a slice view of a field, with a call on the
+    // right: the base is held ahead of the call, and its hold was left as
+    // an unused value (clang -Wunused-value).
+    h = Holder { images: c_calloc(4, 4) }
+    put(&h, 1)
+    println("slot ${slot_of(&h, 1)}")
+    c_free(h.images)
 }
+
+@extern("calloc") c_calloc(n: long, size: long) -> ptr
+@extern("free") c_free(p: ptr)
+@extern("abs") c_abs(n: int) -> int
+
+struct Holder {
+    images: ptr
+}
+
+// Opaque to the compiler, so it may store anywhere: the base is held
+// ahead of it.
+made() -> int { return c_abs(-7) }
+
+put(d: *Holder, i: int) {
+    (d.images as int[])[i] = made()
+}
+
+slot_of(d: *Holder, i: int) -> int { return (d.images as int[])[i] }
