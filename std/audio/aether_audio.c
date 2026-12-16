@@ -103,8 +103,10 @@ int aether_audio_limiter_latency_frames(void) { return 0; }
 #else
 
 /* OGG Vorbis (#2364). miniaudio decodes Vorbis through stb_vorbis (vendored
- * beside it, std/audio/stb_vorbis.c, public domain / MIT; miniaudio's own
- * extras/ copy for the same release). stb_vorbis's declarations go in before
+ * beside it, std/audio/stb_vorbis.c, public domain / MIT; upstream
+ * nothings/stb's v1.25, byte for byte, which is newer than miniaudio's
+ * extras/ copy and checks a seek offset against the stream's length rather
+ * than forming the pointer first). stb_vorbis's declarations go in before
  * miniaudio's implementation, which keys its Vorbis decoder on them, and its
  * implementation after, as miniaudio documents. */
 #define STB_VORBIS_HEADER_ONLY

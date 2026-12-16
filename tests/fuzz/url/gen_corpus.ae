@@ -63,7 +63,6 @@ main() {
     // URLs parse_url takes.
     url(dir, "http_plain", "http://example.com/path?x=1")
     url(dir, "https_port", "https://example.com:8443/p")
-    url(dir, "no_scheme", "example.com:81/p")
     url(dir, "query_no_path", "http://h:8080?x=1")
     url(dir, "fragment_only", "http://h#frag")
     url(dir, "ipv6", "http://[::1]/x")
@@ -72,6 +71,7 @@ main() {
     url(dir, "empty_target", "http://h")
 
     // URLs it refuses.
+    url(dir, "no_scheme", "example.com:81/p")
     url(dir, "port_zero", "http://h:0/")
     url(dir, "port_over", "http://h:65536/")
     url(dir, "port_tail", "http://h:80abc/")
@@ -108,7 +108,7 @@ main() {
     loc(dir, "loc_bad_scheme", BASE, "1a:b")
     loc(dir, "loc_mailto", BASE, "mailto:a@b")
     loc(dir, "loc_ipv6_base", "http://[::1]:8080/a", "/b")
-    loc(dir, "loc_no_scheme_base", "h:81/a/b", "c")
+    loc(dir, "loc_no_scheme_base", "h:81/a/b", "c") // refused: the base has no scheme
 
     // Bytes a Location may hold and a request line may not.
     loc(dir, "loc_space", BASE, "/a b?c d#e f")

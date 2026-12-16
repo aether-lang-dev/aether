@@ -8,7 +8,8 @@
  *
  *   U1  parse_url gives the pieces a reading of its contract gives
  *       (aether_http_internal.h, RFC 3986 3.2): http:// is port 80,
- *       https:// is 443 and TLS, no scheme is http; the authority runs to
+ *       https:// is 443 and TLS, and anything else (no scheme, or
+ *       another) is refused, never read as plain HTTP; the authority runs to
  *       the first '/', '?' or '#'; an IPv6 host is bracketed and comes back
  *       bare; a port is 1 to 5 digits naming 1..65535, read exactly; the
  *       target is the path and query, "/" first when the path is empty, the
@@ -67,6 +68,7 @@ static void model_url(const char* url, UrlModel* m) {
     m->port = 80;
     if (strncmp(url, "http://", 7) == 0) s = url + 7;
     else if (strncmp(url, "https://", 8) == 0) { s = url + 8; m->port = 443; m->tls = 1; }
+    else return; /* no scheme is no URL: it would lose TLS unannounced */
     size_t alen = strcspn(s, "/?#");
     const char *h = s, *h_end, *port = NULL;
     size_t port_len = 0;

@@ -1,0 +1,24 @@
+// A URL without http:// or https:// is refused, not sent as plain HTTP.
+// parse_url used to read "example.com/x" as http on port 80, so a host
+// written without its scheme went out in cleartext with nothing to say so
+// (found through CodeQL's cpp/non-https-url on aether-emitted-c). No
+// network: the refusal comes before any dial.
+import std.http
+import std.http.client
+import std.string
+
+main() {
+    _body, err = http.get("example.com/x")
+    if string.contains(err, "no scheme") == 0 {
+        println("FAIL: http.get without a scheme: err was '${err}'")
+        exit(1)
+    }
+    req = client.request("GET", "localhost:1/x")
+    defer client.request_free(req)
+    _resp, err2 = client.send_request(req)
+    if string.contains(err2, "no scheme") == 0 {
+        println("FAIL: client.send_request without a scheme: err was '${err2}'")
+        exit(1)
+    }
+    println("ok")
+}

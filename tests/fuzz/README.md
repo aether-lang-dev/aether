@@ -181,7 +181,8 @@ documented contract, and a failed check `abort()`s naming what disagreed:
   payload when the codings end in chunked and the body frames, and come back
   as they came otherwise (RFC 9112 6.3).
 - **`url`**: a URL, then optionally a NUL and a Location. `parse_url` gives
-  the host, port, target and scheme a reading of its contract gives (the
+  the host, port, target and scheme a reading of its contract gives (a URL
+  without `http://` or `https://` is refused, not read as plain HTTP; the
   authority ends at the first `/`, `?` or `#`; a bracketed IPv6 host comes
   back bare; a port is 1 to 5 digits naming 1..65535; the target keeps the
   query and drops the fragment), and a host never holds a control byte or a
