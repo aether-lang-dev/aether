@@ -112,6 +112,35 @@ source**: a bounded ring the program `stream_push`es PCM into while it plays.
 An empty ring plays silence and counts an underrun (`stream_underruns`)
 rather than ending the sound.
 
+When the program can make the frames on demand (an engine note from a
+waveguide at the car's revs, wind, any synthesis), `generator_open` makes a
+**generator** (#4074): a stream whose ring a closure fills as the mix needs
+it, so the game's own thread no longer makes the sound frame by frame.
+`fill` never runs on the mixer's thread, which must not wait or allocate
+(docs/cross-references/audio.md §6): on a device engine a worker the runtime
+owns calls it, woken by the mix when the ring is half empty, and on a
+headless engine `render` calls it before each part of the mix, so a test
+holds it to numbers. Its parameters reach it through the program's own
+atomics.
+
+```aether,fragment
+import std.audio
+import std.math
+import std.sync
+
+// rev: an atomic cell the game thread sets; phase: the waveform's state.
+engine, _ = audio.generator_open(48000, 1, |st: ptr, out: ptr, frames: int| {
+    o = out as f32[]
+    hz = (sync.atomic_load(rev) as float) / 60.0 * 4.0   // four cylinders
+    i = 0
+    while i < frames {
+        o[i] = (0.3 * math.sin(next_phase(st, hz))) as f32
+        i = i + 1
+    }
+}, phase)
+_ = audio.play(engine)
+```
+
 ## Holding a mix to numbers
 
 `open_headless(rate, channels)` opens an engine with no device and no mixer
@@ -177,5 +206,5 @@ to these numbers on a headless engine.
 `duration_ms`, `channels`, `sample_rate`, `group_new`, `group_free`,
 `group_volume`, `group_get_volume`, `set_group`, `stream_open`,
 `stream_push`, `stream_queued`, `stream_capacity`, `stream_underruns`,
-`render`, `rendered_peak`, `rendered_sample`, `set_limiter`, `limiter_off`,
+`generator_open`, `is_generator`, `render`, `rendered_peak`, `rendered_sample`, `set_limiter`, `limiter_off`,
 `limiter_latency_frames`, `last_error`, and the `FORMAT_*` constants.

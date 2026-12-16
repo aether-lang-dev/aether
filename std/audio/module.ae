@@ -40,6 +40,7 @@ exports(
     channels, sample_rate, played_frames,
     group_new, group_free, group_volume, group_get_volume, set_group,
     stream_open, stream_push, stream_queued, stream_capacity, stream_underruns,
+    generator_open, is_generator,
     render, rendered_peak, rendered_sample,
     set_limiter, limiter_off, limiter_latency_frames,
     unload
@@ -82,6 +83,10 @@ extern aether_audio_stream_push(sound: ptr, data: string, length: int) -> int
 extern aether_audio_stream_queued(sound: ptr) -> int
 extern aether_audio_stream_capacity(sound: ptr) -> int
 extern aether_audio_stream_underruns(sound: ptr) -> long
+// `fill` lowers to the compiler's closure value ({fn, env}); the generator
+// holds its reference until it is unloaded, as std.worker's jobs hold theirs.
+extern aether_audio_generator_open(sample_rate: int, channels: int, fill: @retain fn, `state`: ptr) -> ptr
+extern aether_audio_is_generator(sound: ptr) -> int
 extern aether_audio_open_headless(sample_rate: int, channels: int) -> int
 extern aether_audio_is_headless() -> int
 extern aether_audio_render(frames: int) -> int
@@ -294,6 +299,40 @@ stream_capacity(src: ptr) -> int { return aether_audio_stream_capacity(src) }
 // Frames of silence the mixer substituted because the ring was empty. A
 // producer keeping up holds this at 0; a headless test can assert it.
 stream_underruns(src: ptr) -> long { return aether_audio_stream_underruns(src) }
+
+// Open a GENERATOR (#4074): a source whose frames `fill` makes as the mix
+// needs them. `fill` is a closure `|st: ptr, out: ptr, frames: int| { ... }`
+// that writes `frames` interleaved f32 frames of `channels` channels into
+// `out` (`o = out as f32[]`, then `o[i] = x as f32`); `state` is passed back
+// to it unchanged as `st`, and it borrows both pointers for the call.
+//
+// `fill` never runs on the mixer's thread, which must not wait or allocate
+// (docs/cross-references/audio.md §6). On a device engine it runs on a
+// worker the runtime owns, woken by the mix when the generator's ring (a
+// tenth of a second, at least 4096 frames) is half empty; the frames cross
+// on that ring. On a headless engine `render` calls it on its own thread
+// before each part of the mix, so a test holds it to numbers. So `fill` must
+// not touch the program's state without its own guard: hand it parameters
+// (revs, load) through atomics or a ring of your own.
+//
+// It is a stream in all else: placed, grouped, faded, and given a volume,
+// pan and pitch as any source, `stream_queued` / `stream_capacity` /
+// `stream_underruns` read its ring, and an empty ring plays silence and
+// counts underruns. `fill` may call std.audio; it must not unload its own
+// generator or call `render`, which wait for it. After `close` it is never
+// called again. Returns (src, "") on success, (null, reason) on failure.
+generator_open(sample_rate: int, channels: int, fill: @keep fn, `state`: ptr) -> ptr! {
+    s = aether_audio_generator_open(sample_rate, channels, fill, `state`)
+    if s == null {
+        e = aether_audio_last_error()
+        if e == null { return null, "audio: generator_open failed" }
+        return null, e
+    }
+    return s
+}
+
+// True when `src` is a generator.
+is_generator(src: ptr) -> bool { return aether_audio_is_generator(src) == 1 }
 
 // Release a source. After this the pointer is invalid.
 unload(src: ptr) {

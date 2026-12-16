@@ -169,7 +169,13 @@ Three rules, stated as the module contract:
    primitive the runtime *already ships*
    (`runtime/actors/aether_spsc_queue.h`): Aether fills on a worker cadence,
    the C callback drains, underrun plays silence. No Aether frame ever
-   executes on the realtime thread.
+   executes on the realtime thread. `audio.generator_open` (#4074) is this
+   rule built: the program's `fill` closure runs on a worker the runtime
+   owns (on `render`'s thread for a headless engine) and writes in place
+   into a stream's ring, miniaudio's lock-free `ma_pcm_rb`; the mixer's read
+   wakes the worker with one semaphore post when the ring is half empty,
+   which takes no lock (`sem_post`, `dispatch_semaphore_signal`,
+   `ReleaseSemaphore`).
 
 **Cross-reference, `asks/ui-async-worker-for-blocking-io.md`.** Completion
 *events* (track ended, device lost) are the same worker→main marshalling
