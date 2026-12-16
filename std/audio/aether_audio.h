@@ -103,6 +103,18 @@ int     aether_audio_stream_queued(void* sound);
 int     aether_audio_stream_capacity(void* sound);
 int64_t aether_audio_stream_underruns(void* sound);
 
+/* Generator source (#4074): a stream source whose frames a closure makes,
+ * `fill(state, out, frames)` writing `frames` interleaved f32 frames into
+ * `out`. It runs on a worker the runtime owns (render's thread on a
+ * headless engine), never on the mixer's; the frames cross on the stream's
+ * ring. `fill` is the compiler's closure value, passed by value as std.worker
+ * passes it; the generator holds its reference until it is unloaded. Returns
+ * NULL and sets last_error on a refusal. */
+typedef struct { void (*fn)(void); void* env; } AetherAudioFill;
+void*   aether_audio_generator_open(int sample_rate, int channels, AetherAudioFill fill,
+                                    void* state);
+int     aether_audio_is_generator(void* sound);
+
 /* Headless engine: no device, no mixer thread, nothing advances until
  * render() pulls frames through the mixer. Deterministic — the CI path for
  * holding a mix to numbers. is_null_backend() is also true here. */

@@ -88,6 +88,15 @@ fn test_mono_pan_and_volume() -> int {
     _ = audio.render(1000)
     fails = fails + ck(near(audio.rendered_peak(0), AMP * CENTRE * 0.5, TOL), "volume 0.5 halves the mix")
 
+    // A volume over 1 amplifies (#4077): a quiet source is brought up, as
+    // a linear gain does in miniaudio, FMOD and Wwise. The limiter, not
+    // the volume, is what keeps a loud mix under full scale.
+    _ = audio.volume(src, 4.0)
+    fails = fails + ck(audio.get_volume(src) == 4.0, "volume 4 reads back 4 (got ${audio.get_volume(src)})")
+    _ = audio.render(1000)
+    fails = fails + ck(near(audio.rendered_peak(0), AMP * CENTRE * 4.0, TOL), "volume 4 gives four times the peak (got ${audio.rendered_peak(0)})")
+    _ = audio.volume(src, 1.0)
+
     // Out-of-range reads are 0, not a crash.
     fails = fails + ck(audio.rendered_peak(2) == 0.0, "peak of a missing channel is 0")
     fails = fails + ck(audio.rendered_sample(5000, 0) == 0.0, "sample past the block is 0")
@@ -185,6 +194,17 @@ fn test_fade() -> int {
     _ = audio.render(1000)
     fails = fails + ck(near(audio.rendered_peak(0), 0.0, 0.0001), "after the fade: silence")
 
+    // A fade can end over 1 (#4077): from full level up to 4 over 125 ms,
+    // and the block after it holds at four times the level.
+    fails = fails + ck(audio.fade_ms(src, 1.0, 4.0, 125), "fade up to 4 accepted")
+    _ = audio.render(1000)
+    _ = audio.render(1000)
+    fails = fails + ck(near(audio.rendered_peak(0), AMP * CENTRE * 4.0, TOL), "a fade's end of 4 gives four times the peak (got ${audio.rendered_peak(0)})")
+    // And start over 1: from 4 down to 1, its first frames near 4 times.
+    fails = fails + ck(audio.fade_ms(src, 4.0, 1.0, 125), "fade down from 4 accepted")
+    _ = audio.render(1000)
+    fails = fails + ck(audio.rendered_sample(10, 0) > AMP * CENTRE * 3.6, "a fade's start of 4 starts near four times (got ${audio.rendered_sample(10, 0)})")
+
     audio.unload(src)
     return fails
 }
@@ -195,7 +215,9 @@ fn test_groups() -> int {
     fails = fails + ck(gerr == "", "group_new")
     fails = fails + ck(audio.group_get_volume(g) == 1.0, "group volume defaults to 1.0")
     _ = audio.group_volume(g, 3.0)
-    fails = fails + ck(audio.group_get_volume(g) == 1.0, "group volume clamps high")
+    fails = fails + ck(audio.group_get_volume(g) == 3.0, "group volume 3 reads back 3, a gain over 1 (#4077)")
+    _ = audio.group_volume(g, -2.0)
+    fails = fails + ck(audio.group_get_volume(g) == 0.0, "group volume clamps low")
     _ = audio.group_volume(g, 0.5)
     fails = fails + ck(audio.group_get_volume(g) == 0.5, "group volume reads back")
 
@@ -206,6 +228,9 @@ fn test_groups() -> int {
     fails = fails + ck(audio.set_group(src, g), "set_group")
     _ = audio.render(1000)
     fails = fails + ck(near(audio.rendered_peak(0), AMP * CENTRE * 0.5, TOL), "a group's volume scales its members")
+    _ = audio.group_volume(g, 4.0)
+    _ = audio.render(1000)
+    fails = fails + ck(near(audio.rendered_peak(0), AMP * CENTRE * 4.0, TOL), "a group volume of 4 gives four times the peak (got ${audio.rendered_peak(0)})")
 
     // Back to the output directly: full level again.
     fails = fails + ck(audio.set_group(src, null), "set_group(null) routes to the output")

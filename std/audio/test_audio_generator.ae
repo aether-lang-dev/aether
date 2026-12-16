@@ -1,0 +1,229 @@
+// std.audio generator source (#4074): a source whose frames a closure
+// makes as the mix needs them.
+//
+// The closure never runs on the mixer's thread (docs/cross-references/
+// audio.md §6). On a headless engine `render` calls it on its own thread
+// before each part of the mix, so a generator is held to numbers here as
+// every other source is: a 200 Hz sine made by `fill` must come out of the
+// mix sample for sample as the same sine loaded as a clip does, through
+// every boundary between the parts render mixes and between two renders,
+// with no underrun. (The clip is the reference rather than the sine itself:
+// a sound's processing puts its first frame one frame late in the mix, for
+// a clip as for a generator, and the test holds the generator to the
+// engine, not to a latency written into it.) On a device engine (a
+// real device, or the null backend on a machine with none) a worker the
+// runtime owns fills it, woken by the mix: `fill` is called again and again
+// as the device plays, where the open alone would call it once.
+
+import std.audio
+import std.bytes
+import std.math
+import std.mem
+import std.sync
+
+extern exit(code: int)
+extern malloc(n: int) -> ptr
+extern free(p: ptr)
+
+fn ck(cond: bool, msg: string) -> int {
+    if !cond { println("FAIL: ${msg}"); return 1 }
+    return 0
+}
+
+fn near(a: float, b: float, tol: float) -> bool {
+    d = a - b
+    if d < 0.0 { d = 0.0 - d }
+    return d <= tol
+}
+
+const TWO_PI = 6.283185307179586
+const RATE = 8000
+const FREQ = 200.0
+const AMP = 0.5
+// cos(pi/4): where an equal-power law puts a mono source at pan 0.
+const CENTRE = 0.70710678
+
+// The sine's phase step per frame.
+fn step() -> float {
+    return TWO_PI * FREQ / (RATE as float)
+}
+
+// Frame `k` of the sine as a 16-bit sample, so the clip (16-bit PCM) and
+// the generator (f32, the same value over 32768, which a float holds
+// exactly) carry the same signal.
+fn q(k: long) -> int {
+    return (AMP * 32767.0 * math.sin(step() * (k as float))) as int
+}
+
+// The state `fill` keeps: the next frame's index (a long at 0) and how many
+// times it was called (a long at 8).
+fn sine_fill(st: ptr, out: ptr, frames: int) {
+    o = out as f32[]
+    k = mem.get_long(st, 0)
+    i = 0
+    while i < frames {
+        o[i] = ((q(k + i) as float) / 32768.0) as f32
+        i = i + 1
+    }
+    _ = mem.set_long(st, 0, k + frames)
+    _ = mem.set_long(st, 8, mem.get_long(st, 8) + 1)
+}
+
+// The sine as a clip of 16-bit mono PCM. Returns (bytes, length).
+fn sine_pcm(frames: int) -> (string, int) {
+    total = frames * 2
+    b = bytes.new(total)
+    i = 0
+    while i < frames {
+        bytes.set_le16(b, i * 2, q(i as long) & 65535)
+        i = i + 1
+    }
+    return bytes.finish(b, total), total
+}
+
+// The clip's mix, left channel, frames [0, 6000): rendered in a 5000 and a
+// 1000 as the generator is, kept in `ref` (6000 doubles).
+fn clip_mix(ref: ptr) -> int {
+    fails = 0
+    pcm, n = sine_pcm(8000)
+    clip, err = audio.load_pcm(pcm, n, RATE, 1, audio.FORMAT_S16)
+    fails = fails + ck(err == "", "the reference clip loads (${err})")
+    _ = audio.play(clip)
+    _ = audio.render(5000)
+    k = 0
+    while k < 5000 {
+        _ = mem.set_float64(ref, k * 8, audio.rendered_sample(k, 0))
+        k = k + 1
+    }
+    _ = audio.render(1000)
+    k = 0
+    while k < 1000 {
+        _ = mem.set_float64(ref, (5000 + k) * 8, audio.rendered_sample(k, 0))
+        k = k + 1
+    }
+    audio.unload(clip)
+    return fails
+}
+
+fn test_headless() -> int {
+    fails = 0
+    if !audio.open_headless(RATE, 2) {
+        println("FAIL: open_headless ${audio.last_error()}")
+        return 1
+    }
+    ref = malloc(6000 * 8)
+    fails = fails + clip_mix(ref)
+
+    st = malloc(16)
+    _ = mem.set_long(st, 0, 0)
+    _ = mem.set_long(st, 8, 0)
+    gen, err = audio.generator_open(RATE, 1, | s: ptr, o: ptr, n: int | { sine_fill(s, o, n) }, st)
+    fails = fails + ck(err == "", "generator_open (${err})")
+    fails = fails + ck(audio.is_generator(gen), "is_generator")
+    fails = fails + ck(audio.stream_capacity(gen) >= 4096, "the ring holds at least 4096 frames (got ${audio.stream_capacity(gen)})")
+    fails = fails + ck(mem.get_long(st, 8) == 0, "fill is not called before the mix needs it")
+
+    // 5000 frames: past two of the parts render mixes between fills.
+    _ = audio.play(gen)
+    got = audio.render(5000)
+    fails = fails + ck(got == 5000, "render mixes all 5000 frames (got ${got})")
+    fails = fails + ck(mem.get_long(st, 8) > 0, "render called fill")
+    bad = 0
+    k = 0
+    while k < 5000 {
+        if !near(audio.rendered_sample(k, 0), mem.get_float64(ref, k * 8), 0.000001) { bad = bad + 1 }
+        k = k + 1
+    }
+    fails = fails + ck(bad == 0, "every frame of the mix is the clip's (${bad} differ; frame 2048 ${audio.rendered_sample(2048, 0)} against ${mem.get_float64(ref, 2048 * 8)})")
+    fails = fails + ck(near(audio.rendered_peak(0), AMP * CENTRE, 0.001), "peak is the sine's at pan 0 (got ${audio.rendered_peak(0)})")
+    fails = fails + ck(audio.stream_underruns(gen) == 0, "no underrun (got ${audio.stream_underruns(gen)})")
+
+    // The next render goes on where the last ended.
+    _ = audio.render(1000)
+    bad = 0
+    k = 0
+    while k < 1000 {
+        if !near(audio.rendered_sample(k, 0), mem.get_float64(ref, (5000 + k) * 8), 0.000001) { bad = bad + 1 }
+        k = k + 1
+    }
+    fails = fails + ck(bad == 0, "the second render continues the sine (${bad} differ)")
+
+    // It is a source as any other: a volume scales it.
+    _ = audio.volume(gen, 0.5)
+    _ = audio.render(1000)
+    fails = fails + ck(near(audio.rendered_peak(0), AMP * CENTRE * 0.5, 0.001), "volume 0.5 halves it (got ${audio.rendered_peak(0)})")
+
+    // Its frames come from fill, not from pushes.
+    _, perr = audio.stream_push(gen, "abcd", 4)
+    fails = fails + ck(perr != "", "stream_push to a generator is refused")
+
+    // A bad geometry is refused, with a reason.
+    bad_gen, berr = audio.generator_open(0, 1, | s: ptr, o: ptr, n: int | { sine_fill(s, o, n) }, st)
+    fails = fails + ck(bad_gen == null && berr != "", "a rate of 0 is refused (${berr})")
+
+    // After close, fill is never called again.
+    audio.close()
+    calls = mem.get_long(st, 8)
+    fails = fails + ck(audio.render(1000) == 0, "render after close is refused")
+    fails = fails + ck(mem.get_long(st, 8) == calls, "fill is not called after close")
+    audio.unload(gen)
+    free(st)
+    free(ref)
+    return fails
+}
+
+fn test_device() -> int {
+    fails = 0
+    if !audio.open() {
+        println("  (no device engine here: ${audio.last_error()}; the worker part is skipped)")
+        return 0
+    }
+    st = malloc(16)
+    _ = mem.set_long(st, 0, 0)
+    _ = mem.set_long(st, 8, 0)
+    // Counted in an atomic cell: the worker adds, this thread reads.
+    calls = sync.atomic_new(0)
+    gen, err = audio.generator_open(RATE, 1, | s: ptr, o: ptr, n: int | {
+            sine_fill(s, o, n)
+            _ = sync.atomic_add(calls, 1)
+        }, st)
+    fails = fails + ck(err == "", "generator_open on a device engine (${err})")
+    if gen == null {
+        audio.close()
+        sync.atomic_free(calls)
+        free(st)
+        return fails
+    }
+    _ = audio.volume(gen, 0.0) // silent on a machine with a real device
+    _ = audio.play(gen)
+    // The open's wake fills the ring once; every fill after it is the mix
+    // asking, as the device drains the ring in real time.
+    n = 0 as long
+    waited = 0
+    while waited < 5000 {
+        n = sync.atomic_load(calls)
+        if n >= 3 { break }
+        sleep(20)
+        waited = waited + 20
+    }
+    fails = fails + ck(n >= 3, "the mix woke the worker to fill again: ${n} fills in ${waited} ms")
+    audio.close()
+    // After close no fill comes.
+    after = sync.atomic_load(calls)
+    sleep(100)
+    fails = fails + ck(sync.atomic_load(calls) == after, "no fill after close")
+    audio.unload(gen)
+    sync.atomic_free(calls)
+    free(st)
+    return fails
+}
+
+main() {
+    fails = test_headless()
+    fails = fails + test_device()
+    if fails > 0 {
+        println("audio generator: ${fails} failure(s)")
+        exit(1)
+    }
+    println("PASS: test_audio_generator")
+}
