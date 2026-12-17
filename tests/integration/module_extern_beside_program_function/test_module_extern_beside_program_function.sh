@@ -88,6 +88,34 @@ main() {
 AE
 run_ok std_extern_free "66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0|program 7"
 
+# Ownership checks must also read the module's extern signature.
+cat > "$TMP/main.ae" <<'AE'
+import std.cryptography
+import std.string
+
+free(p: @keep ptr, n: int) -> int {
+    return n
+}
+
+main() {
+    ctx, err = cryptography.digest_new("sha256")
+    if err != "" {
+        panic(err)
+    }
+    ok, update_err = cryptography.digest_update(ctx, string.bytes("abc"))
+    if ok == 0 {
+        panic(update_err)
+    }
+    digest, final_err = cryptography.digest_final_hex(ctx)
+    if final_err != "" {
+        panic(final_err)
+    }
+    println(digest)
+    println("program ${free(null, 7)}")
+}
+AE
+run_ok std_extern_free_ownership "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad|program 7"
+
 if [ "$fails" -ne 0 ]; then
     exit 1
 fi
