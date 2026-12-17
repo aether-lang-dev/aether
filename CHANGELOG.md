@@ -14,6 +14,44 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.994.0]
+
+### Fixed
+
+- **`bignum.multiply` no longer panics on unbalanced operands.** Karatsuba
+  splits at half the longer operand; when the shorter one had no high half,
+  the middle and high partial products were added at their allocated length
+  rather than their value's and ran past the result, so multiplying a
+  2048-bit number by a 4096-bit one panicked with "slice index 192 out of
+  range" (#3933).
+
+- **Ownership checks use the extern a module calls.** When a module's extern
+  shared a name with a function in the importing program, ownership checks
+  could use the program function's parameter modes. This blocked `ae check`
+  on `std.decimal` when cryptography's libc `free` calls picked up the
+  `@keep` parameter of `decimal.free` (#4094).
+
+### Security
+
+- **`bignum.is_probable_prime` no longer calls psi_13 prime.** Its witnesses
+  were the first 13 primes, whatever `rounds` asked for, and a fixed list
+  decides nothing past psi_13 = 3317044064679887385961981, which is
+  1287836182261 x 2575672364521 and passes all 13: it came back prime even at
+  40 rounds, and a composite can be built to pass any fixed set. From 82 bits
+  up each of the `rounds` witnesses is now drawn from the OS CSPRNG, so a
+  composite passes with probability at most `4^-rounds` whoever chose it.
+  Below psi_13 the fixed bases still decide, exactly with all 13 (#3933).
+
+### Performance
+
+- **`bignum.mod_pow` is faster for an even modulus, and `multiply` for very
+  large operands.** An even modulus `q * 2^t` runs Montgomery on `q` and joins
+  the part mod `2^t` by CRT, where it used a division per step: 1.35x at
+  1024 bits and 1.5x at 512, the speed an odd modulus already had. (Barrett
+  reduction, the issue's suggestion, measured slower than the division it
+  would replace.) `multiply` uses Toom-3 from 1500 limbs (48000 bits), about
+  a fifth faster at 3000 to 9000 limbs. Results are unchanged (#3933).
+
 ## [0.993.0]
 
 ### Fixed
