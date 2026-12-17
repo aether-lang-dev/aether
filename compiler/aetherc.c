@@ -94,6 +94,7 @@ static const char* csrc_catalog_path = NULL; // #996 --emit-catalog-json=<path>
  * functions the object keeps with external linkage. */
 static const char* obj_exports_csv = NULL;
 static bool check_only_mode = false;
+static bool bce_lines = false;
 static bool preempt_mode = false;
 // Issue #348 — suppress runtime emission of `requires` / `ensures`
 // contract checks. Default is OFF (contracts checked at runtime).
@@ -1942,8 +1943,8 @@ int compile_source(const char* input_path, const char* output_path) {
         return 0;
     }
 
-    // --check: stop after typecheck + type inference, no codegen
-    if (check_only_mode) {
+    // --bce-lines needs the same lowering decisions as a build.
+    if (check_only_mode && !bce_lines) {
         int warnings = aether_warning_count();
         if (warnings > 0) {
             fprintf(stderr, "OK: %d warning(s)\n", warnings);
@@ -2042,7 +2043,7 @@ int compile_source(const char* input_path, const char* output_path) {
     // Open header file if --emit-header was specified
     FILE* header_output = NULL;
     char* header_path = NULL;
-    if (emit_header_path) {
+    if (emit_header_path && !check_only_mode) {
         if (strcmp(emit_header_path, "auto") == 0) {
             header_path = derive_header_path(output_path);
         } else {
@@ -2091,7 +2092,7 @@ int compile_source(const char* input_path, const char* output_path) {
     // #996 --emit=csrc: open the catalog header if requested. Distinct from the
     // pre-existing --header (header_output) path above.
     FILE* csrc_header = NULL;
-    if (csrc_header_path) {
+    if (csrc_header_path && !check_only_mode) {
         csrc_header = open_output_file(csrc_header_path, "w");
         if (!csrc_header) {
             fprintf(stderr, "Error: cannot open --emit-header path '%s'\n", csrc_header_path);
@@ -2105,7 +2106,7 @@ int compile_source(const char* input_path, const char* output_path) {
     // function-scoped so it outlives the generate_program call below.
     FILE* csrc_catalog = NULL;
     char csrc_cap_buf[64];
-    if (csrc_catalog_path) {
+    if (csrc_catalog_path && !check_only_mode) {
         csrc_catalog = open_output_file(csrc_catalog_path, "w");
         if (!csrc_catalog) {
             fprintf(stderr, "Error: cannot open --emit-catalog-json path '%s'\n", csrc_catalog_path);
@@ -2128,12 +2129,19 @@ int compile_source(const char* input_path, const char* output_path) {
     codegen->lib_id = g_lib_id;
     int errors_before_codegen = aether_error_count();
     phase_mark("analysis");
+    BoundsReport bounds = {0};
+    if (bce_lines) codegen->bounds_report = &bounds;
     generate_program(codegen, program);
     int write_ok = close_generated_file(output, output_path);
     if (!close_generated_file(csrc_header, csrc_header_path))   write_ok = 0;
     if (!close_generated_file(csrc_catalog, csrc_catalog_path)) write_ok = 0;
     if (!close_generated_file(header_output, header_path))      write_ok = 0;
     phase_mark("codegen");
+    if (bce_lines) {
+        if (write_ok && aether_error_count() == errors_before_codegen)
+            codegen_print_bounds(&bounds, stderr);
+        free(bounds.sites);
+    }
     if (!write_ok) {
         /* compile_source reports failure as 0; every caller tests
          * !compile_source(...). Returning 1 here would print the error and
@@ -2497,6 +2505,7 @@ void print_help(const char* program_name) {
     printf("                                   and every other path the C carries (#3890). Repeatable.\n");
     printf("  --dump-ast                       Print AST and exit (no code generation)\n");
     printf("  --diagnose=ownership             Print string-ownership verdicts and exit (no code generation)\n");
+    printf("  --bce-lines                      Report bounds checks by source line on stderr (also with --check)\n");
     printf("  --audit-mem                      List every raw std.mem offset access + implied width, then exit\n");
     printf("  --emit=ast                       Print post-typecheck AST as JSON to stdout and exit (no code generation).\n");
     printf("  --emit=inspect                   Print an operator-facing summary of what the script declares and exit (drives `ae inspect`).\n");
@@ -2694,6 +2703,9 @@ static int aetherc_main(int argc, char *argv[]) {
             arg_offset++;
         } else if (strcmp(argv[arg_offset], "--check") == 0) {
             check_only_mode = true;
+            arg_offset++;
+        } else if (strcmp(argv[arg_offset], "--bce-lines") == 0) {
+            bce_lines = true;
             arg_offset++;
         } else if (strcmp(argv[arg_offset], "--preempt") == 0) {
             preempt_mode = true;
@@ -3062,9 +3074,14 @@ static int aetherc_main(int argc, char *argv[]) {
         return 0;
     }
 
-    // --check: type-check only, no output file needed
+    // Reporting checks discard the generated C, as --emit=layout does.
     if (check_only_mode) {
-        if (!compile_source(argv[arg_offset], "/dev/null")) {
+#ifdef _WIN32
+        const char* null_out = "NUL";
+#else
+        const char* null_out = "/dev/null";
+#endif
+        if (!compile_source(argv[arg_offset], null_out)) {
             return 1;
         }
         return 0;

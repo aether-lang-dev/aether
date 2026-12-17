@@ -6910,6 +6910,102 @@ static const char* slice_elem_c_type(const Type* t) {
            ? get_c_type(t->element_type) : "char";
 }
 
+/* --bce-lines records each lowering, then folds copies of the same
+ * source operation (notably the general and unbounded-view bodies). */
+enum BoundsDecision {
+    BOUNDS_ELIDED = 1,
+    BOUNDS_VIEW = 2,
+    BOUNDS_RAW = 4,
+    BOUNDS_KEPT = 8,
+    BOUNDS_RAW_RANGE = 16
+};
+
+typedef struct BoundsSite {
+    const char* file;
+    const char* origin;
+    int line, column;
+    const char* kind;
+    unsigned decisions;
+} BoundsSite;
+
+static void record_bounds(CodeGenerator* gen, ASTNode* expr, const char* kind,
+                          enum BoundsDecision decision) {
+    BoundsReport* report = gen->bounds_report;
+    if (!report) return;
+    if (report->count == report->capacity) {
+        report->capacity = report->capacity ? report->capacity * 2 : 64;
+        report->sites = aether_xrealloc(report->sites, report->capacity * sizeof(BoundsSite));
+    }
+    const char* path = expr->source_file ? expr->source_file : gen->source_file;
+    BoundsSite* site = &report->sites[report->count++];
+    /* A temporary AST may disappear before the report is printed. */
+    site->origin = cg_internf("%s", path ? path : "?");
+    site->file = codegen_output_path(site->origin);
+    site->line = expr->line;
+    site->column = expr->column;
+    site->kind = kind;
+    site->decisions = decision;
+}
+
+static int compare_bounds_sites(const void* left, const void* right) {
+    const BoundsSite* a = left;
+    const BoundsSite* b = right;
+    int order = strcmp(a->file, b->file);
+    if (order) return order;
+    if (a->line != b->line) return a->line < b->line ? -1 : 1;
+    if (a->column != b->column) return a->column < b->column ? -1 : 1;
+    order = strcmp(a->kind, b->kind);
+    return order ? order : strcmp(a->origin, b->origin);
+}
+
+static const char* bounds_reason(const BoundsSite* site) {
+    if (site->decisions & BOUNDS_RAW_RANGE)
+        return "numeric range checked, source extent unknown";
+    if (site->decisions & BOUNDS_KEPT) {
+        if (site->decisions & BOUNDS_VIEW)
+            return "general body keeps a check, unbounded-view body has no bound";
+        if (strcmp(site->kind, "slice range") == 0) return "range not proven";
+        return "index range not proven";
+    }
+    if (site->decisions & BOUNDS_RAW) return "unbounded view, sentinel test emitted";
+    if (site->decisions & BOUNDS_VIEW) return "unbounded view";
+    return NULL;
+}
+
+void codegen_print_bounds(BoundsReport* report, FILE* out) {
+    BoundsSite* sites = report->sites;
+    if (report->count) qsort(sites, report->count, sizeof(*sites), compare_bounds_sites);
+    size_t unique = 0;
+    for (size_t i = 0; i < report->count; i++) {
+        if (unique && compare_bounds_sites(&sites[unique - 1], &sites[i]) == 0)
+            sites[unique - 1].decisions |= sites[i].decisions;
+        else
+            sites[unique++] = sites[i];
+    }
+    size_t kept = 0, elided = 0, unchecked = 0;
+    for (size_t i = 0; i < unique; ) {
+        size_t start = i;
+        size_t line_kept = 0, line_elided = 0, line_unchecked = 0;
+        do {
+            unsigned decisions = sites[i++].decisions;
+            if (decisions & (BOUNDS_KEPT | BOUNDS_RAW_RANGE)) line_kept++;
+            else if (decisions & (BOUNDS_VIEW | BOUNDS_RAW)) line_unchecked++;
+            else line_elided++;
+        } while (i < unique && sites[i].line == sites[start].line &&
+                 strcmp(sites[i].file, sites[start].file) == 0);
+        fprintf(out, "%s:%d  kept=%zu elided=%zu unchecked=%zu\n",
+                sites[start].file, sites[start].line, line_kept, line_elided, line_unchecked);
+        for (size_t j = start; j < i; j++) {
+            const char* reason = bounds_reason(&sites[j]);
+            if (reason) fprintf(out, "  col %d  %s  %s\n", sites[j].column, sites[j].kind, reason);
+        }
+        kept += line_kept;
+        elided += line_elided;
+        unchecked += line_unchecked;
+    }
+    fprintf(out, "bce: kept=%zu elided=%zu unchecked=%zu\n", kept, elided, unchecked);
+}
+
 /* The source path a bounds-check failure names, as a C string literal
  * (#2305), and the one a call through the empty closure names (#3091).
  * A path is written into generated C, so it is escaped like any string: a
@@ -6972,8 +7068,14 @@ static void generate_step_operand(CodeGenerator* gen, ASTNode* expr) {
     int store = step && t && t->type == AST_ARRAY_ACCESS && t->child_count > 0 &&
                 t->children[0] && type_is_slice(t->children[0]->node_type);
     int saved = gen->generating_lvalue;
+    /* Fixed arrays have the same lowering for reads and writes. Track
+     * the operand for the report without changing lvalue generation. */
+    BoundsReport* report = gen->bounds_report;
+    const ASTNode* previous = report ? report->step_target : NULL;
+    if (report && step) report->step_target = t;
     if (store) gen->generating_lvalue = 1;
     generate_expression(gen, t);
+    if (report) report->step_target = previous;
     gen->generating_lvalue = saved;
 }
 
@@ -11128,6 +11230,10 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 if (lend) fprintf(gen->output, ")");
                 break;
             }
+            if (gen->bounds_report)
+                record_bounds(gen, expr, "slice range",
+                              base->type == AST_PTR_AS_ARRAY_CAST || expr_is_c_view_of_slice(gen, base)
+                              ? BOUNDS_RAW_RANGE : BOUNDS_KEPT);
             fprintf(gen->output, hi ? "aether_slice_sub(" : "aether_slice_from(");
             generate_expression_as_slice(gen, base);
             fprintf(gen->output, ", (int64_t)(");
@@ -14404,7 +14510,13 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                         for (int k = 0; k < gen->slice_view_count; k++)
                             if (strcmp(gen->slice_view_names[k], base->value) == 0) view = 1;
                     }
-                    if (view) {
+                    int proven = codegen_index_proven(gen, expr);
+                    if (gen->bounds_report) {
+                        int raw = base->type == AST_PTR_AS_ARRAY_CAST || expr_is_c_view_of_slice(gen, base);
+                        record_bounds(gen, expr, gen->generating_lvalue ? "slice write" : "slice read",
+                                      proven ? BOUNDS_ELIDED : view ? BOUNDS_VIEW : raw ? BOUNDS_RAW : BOUNDS_KEPT);
+                    }
+                    if (view || proven) {
                         fprintf(gen->output, "(*(%s*)aether_slice_view_at%s(", elem,
                                 gen->generating_lvalue ? "_w" : "");
                         int saved = gen->generating_lvalue;
@@ -14442,6 +14554,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 /* #3479: a read of a string's byte, checked and unsigned
                  * (a store through `s[i]` is refused by the checker). */
                 if (str_base && !gen->generating_lvalue) {
+                    record_bounds(gen, expr, "string read", BOUNDS_KEPT);
                     fprintf(gen->output, "_aether_str_at(");
                     generate_expression(gen, base);
                     fprintf(gen->output, ", (int64_t)(");
@@ -14458,8 +14571,14 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                  * evaluated once. A literal index the checker has seen in
                  * range needs no test. */
                 int sized = base && type_is_sized_array(base->node_type) &&
+                            !codegen_index_proven(gen, expr) &&
                             !index_literal_within(expr->children[1],
                                                   base->node_type->array_size);
+                if (gen->bounds_report && base && type_is_sized_array(base->node_type)) {
+                    int write = gen->generating_lvalue || gen->bounds_report->step_target == expr;
+                    record_bounds(gen, expr, write ? "array write" : "array read",
+                                  sized ? BOUNDS_KEPT : BOUNDS_ELIDED);
+                }
                 if (str_base) fprintf(gen->output, "_aether_safe_str(");
                 /* `[10, 20, 30][i]`: a literal indexed in place is the
                  * statement's temporary, as one passed as an argument is,

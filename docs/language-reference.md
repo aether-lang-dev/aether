@@ -5559,6 +5559,54 @@ Use `ae check file.ae` to see warnings without compiling. It skips codegen and l
 
 ---
 
+### Bounds checks by source line
+
+Use `ae check --bce-lines kernel.ae` to see where Aether emits bounds checks.
+This option runs C generation and discards the C. Use `ae build --bce-lines`
+to get the report while building. The build bypasses the binary cache so
+the report reflects this compilation. Both commands and `aetherc --bce-lines`
+write the report to stderr. Kept checks are informational.
+
+Each row counts accesses on one source line, including those in imported
+bodies that reach C generation. The columns below identify the accesses
+that kept a check or used an unbounded view.
+
+```text
+kernel.ae:7  kept=2 elided=1 unchecked=0
+  col 20  slice read  general body keeps a check, unbounded-view body has no bound
+  col 27  string read  index range not proven
+```
+
+- **kept** counts a bounds predicate in any generated copy. A sub-slice
+  range counts once. A compound assignment may generate both a checked
+  read and a checked write at the same column.
+- **elided** counts indices Aether proved in range, such as `a[1]` on
+  an `int[4]`.
+- **unchecked** identifies unbounded accesses such as `(p as int[])[i]`.
+  A slice helper can still test the length sentinel. A local with an
+  unknown bound uses the general checked path and counts as kept.
+
+The report describes Aether's C output before the C compiler optimizes it.
+Explicit guards, read-only checks and checks inside foreign code are
+outside the counts.
+
+For a loop such as `for i in 0..xs.len { total = total + xs[i] }`,
+Aether can omit the index check. It also recognizes a saved local length
+and a `while i < limit` loop with a nonnegative integer initializer just
+before it and `i = i + 1` as its final statement. On a fixed array it
+can prove constant offsets such as `words[i - 16]` when the loop starts
+at 16 and stops within the array.
+
+A two-sided guard such as `if i >= 0 && i < xs.len { return xs[i] }`
+can prove the same fact. A direct return can use a preceding guard that
+returns on failure or an enforced entry contract. Disabling contracts
+with `--no-contracts` also disables proofs that depend on them.
+
+These proofs cover simple blocks at function scope. A second slice needs
+its own bound. Rebinding the slice, exposing the index's address or
+changing the saved length can prevent the proof. A store still checks
+the read-only flag even when its index is proven.
+
 ### Unreachable Match Arm [W1004]
 
 `match` tries its arms in source order, so an arm that an earlier arm
