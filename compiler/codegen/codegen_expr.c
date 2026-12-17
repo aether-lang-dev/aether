@@ -6921,6 +6921,7 @@ enum BoundsDecision {
 };
 
 typedef struct BoundsSite {
+    const ASTNode* owner;
     const char* file;
     const char* origin;
     int line, column;
@@ -6939,6 +6940,7 @@ static void record_bounds(CodeGenerator* gen, ASTNode* expr, const char* kind,
     const char* path = expr->source_file ? expr->source_file : gen->source_file;
     BoundsSite* site = &report->sites[report->count++];
     /* A temporary AST may disappear before the report is printed. */
+    site->owner = gen->current_function;
     site->origin = cg_internf("%s", path ? path : "?");
     site->file = codegen_output_path(site->origin);
     site->line = expr->line;
@@ -6970,6 +6972,159 @@ static const char* bounds_reason(const BoundsSite* site) {
     if (site->decisions & BOUNDS_RAW) return "unbounded view, sentinel test emitted";
     if (site->decisions & BOUNDS_VIEW) return "unbounded view";
     return NULL;
+}
+
+static int checkfree_root(ASTNode* fn) {
+    return fn && (fn->type == AST_FUNCTION_DEFINITION || fn->type == AST_BUILDER_FUNCTION) &&
+           annotation_has_marker(fn->annotation, "checkfree");
+}
+
+int codegen_has_checkfree(ASTNode* program) {
+    for (int i = 0; i < program->child_count; i++)
+        if (checkfree_root(program->children[i])) return 1;
+    return 0;
+}
+
+/* Breadth-first, in source order. Each body has one shortest path from
+ * this root, even across recursive calls and multiple dispatch clauses. */
+typedef struct {
+    ASTNode* program;
+    ASTNode* root;
+    const char* input;
+    int no_contracts;
+    StrMap paths;
+    ASTNode** queue;
+    size_t count, capacity;
+} CheckfreeWalk;
+
+static const char* body_key(const ASTNode* fn) {
+    return cg_internf("%p", (const void*)fn);
+}
+
+static void checkfree_enqueue(CheckfreeWalk* w, ASTNode* fn, const char* path) {
+    if (strmap_has(&w->paths, body_key(fn))) return;
+    const DefClauses* clauses = fn_def_clause_set(w->program, fn);
+    for (int i = 0; i < (clauses ? clauses->count : 1); i++) {
+        ASTNode* body = clauses ? clauses->nodes[i] : fn;
+        strmap_put(&w->paths, body_key(body), (void*)path);
+        if (w->count == w->capacity) {
+            w->capacity = w->capacity ? 2 * w->capacity : 16;
+            w->queue = aether_xrealloc(w->queue, w->capacity * sizeof(*w->queue));
+        }
+        w->queue[w->count++] = body;
+    }
+}
+
+static void checkfree_error(CheckfreeWalk* w, const char* path, const char* file,
+                            int line, int col, const char* reason) {
+    const char *old_file, *old_source;
+    aether_error_get_source(&old_file, &old_source);
+    if (!file) file = w->input;
+    aether_error_set_source(file, old_file && !strcmp(old_file, file) ? old_source : NULL);
+    const char* root_file = w->root->source_file ? w->root->source_file : w->input;
+    const char* mark = strstr(w->root->annotation, "checkfree;line=");
+    int at = mark ? atoi(mark + strlen("checkfree;line=")) : w->root->line;
+    aether_error_full(cg_internf("@checkfree: %s", reason), line, col,
+                      "use --bce-lines to inspect bounds checks in this compilation",
+                      cg_internf("@checkfree on %s:%d, call chain: %s",
+                                 codegen_output_path(root_file), at, path),
+                      AETHER_ERR_INVALID_OPERAND);
+    aether_error_set_source(old_file, old_source);
+}
+
+/* Follow a local closure only when it has a single direct binding and
+ * every use of the name is a call. Reject shadowing, mutation and escape. */
+static int closure_name_stable(ASTNode* n, ASTNode* decl, const char* name) {
+    if (!n) return 1;
+    if (n != decl && n->value && !strcmp(n->value, name)) return 0;
+    int first = n->type == AST_FUNCTION_CALL && n->value && !strcmp(n->value, "call") &&
+                n->child_count && n->children[0] && n->children[0]->type == AST_IDENTIFIER;
+    for (int i = first; i < n->child_count; i++)
+        if (!closure_name_stable(n->children[i], decl, name)) return 0;
+    return 1;
+}
+
+static ASTNode* checkfree_closure(ASTNode* fn, ASTNode* call) {
+    if (!call->child_count || !call->children[0]) return NULL;
+    ASTNode* arg = call->children[0];
+    if (arg->type == AST_CLOSURE) return arg;
+    if (arg->type != AST_IDENTIFIER || !arg->value) return NULL;
+    for (int i = 0; i < fn->child_count; i++) {
+        ASTNode* block = fn->children[i];
+        if (!block || block->type != AST_BLOCK) continue;
+        for (int j = 0; j < block->child_count; j++) {
+            ASTNode* d = block->children[j];
+            if (d && d->type == AST_VARIABLE_DECLARATION && d->value &&
+                !strcmp(d->value, arg->value) && d->child_count == 1 &&
+                d->children[0] && d->children[0]->type == AST_CLOSURE &&
+                closure_name_stable(fn, d, d->value))
+                return d->children[0];
+        }
+    }
+    return NULL;
+}
+
+static void checkfree_calls(CheckfreeWalk* w, ASTNode* fn, ASTNode* n, const char* path) {
+    if (!n || (n != fn && n->type == AST_CLOSURE)) return;
+    if (w->no_contracts && (n->type == AST_REQUIRES_CLAUSE || n->type == AST_ENSURES_CLAUSE))
+        return;
+    if (n->type == AST_FUNCTION_CALL) {
+        const char* name = n->value ? n->value : "<indirect>";
+        ASTNode* target = !strcmp(name, "call") ? checkfree_closure(fn, n)
+                                                : typecheck_direct_callee(w->program, fn, n);
+        if (target) {
+            const char* label = target->type == AST_CLOSURE ?
+                cg_internf("closure at line %d", target->line) : target->value;
+            checkfree_enqueue(w, target, cg_internf("%s -> %s", path, label));
+        } else {
+            checkfree_error(w, path, n->source_file, n->line, n->column,
+                            cg_internf("cannot verify call to '%s' without a known Aether body", name));
+        }
+    }
+    for (int i = 0; i < n->child_count; i++)
+        checkfree_calls(w, fn, n->children[i], path);
+}
+
+void codegen_verify_checkfree(ASTNode* program, BoundsReport* report, const char* input,
+                              int no_contracts) {
+    if (report->count)
+        qsort(report->sites, report->count, sizeof(BoundsSite), compare_bounds_sites);
+    StrMap roots;
+    strmap_init(&roots);
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* root = program->children[i];
+        if (!checkfree_root(root) || strmap_has(&roots, root->value)) continue;
+        strmap_put(&roots, root->value, NULL);
+        CheckfreeWalk w = {.program = program, .root = root, .input = input,
+                           .no_contracts = no_contracts};
+        strmap_init(&w.paths);
+        checkfree_enqueue(&w, root, root->value);
+        for (size_t j = 0; j < w.count; j++) {
+            ASTNode* fn = w.queue[j];
+            checkfree_calls(&w, fn, fn, strmap_get(&w.paths, body_key(fn)));
+        }
+        /* Combine only copies reachable from this root. A closure made
+         * here but never invoked has its own owner and no call edge. */
+        for (size_t j = 0; j < report->count; ) {
+            BoundsSite site = report->sites[j];
+            site.decisions = 0;
+            const char* path = NULL;
+            do {
+                BoundsSite* copy = &report->sites[j++];
+                const char* via = strmap_get(&w.paths, body_key(copy->owner));
+                if (via && copy->decisions != BOUNDS_ELIDED) {
+                    path = via;
+                    site.decisions |= copy->decisions;
+                }
+            } while (j < report->count && !compare_bounds_sites(&site, &report->sites[j]));
+            if (path)
+                checkfree_error(&w, path, site.origin, site.line, site.column,
+                                cg_internf("%s: %s", site.kind, bounds_reason(&site)));
+        }
+        free(w.queue);
+        strmap_free(&w.paths);
+    }
+    strmap_free(&roots);
 }
 
 void codegen_print_bounds(BoundsReport* report, FILE* out) {

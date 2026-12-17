@@ -1943,8 +1943,9 @@ int compile_source(const char* input_path, const char* output_path) {
         return 0;
     }
 
-    // --bce-lines needs the same lowering decisions as a build.
-    if (check_only_mode && !bce_lines) {
+    // Both bounds consumers need the same lowering decisions as a build.
+    int checkfree = codegen_has_checkfree(program);
+    if (check_only_mode && !bce_lines && !checkfree) {
         int warnings = aether_warning_count();
         if (warnings > 0) {
             fprintf(stderr, "OK: %d warning(s)\n", warnings);
@@ -2130,18 +2131,19 @@ int compile_source(const char* input_path, const char* output_path) {
     int errors_before_codegen = aether_error_count();
     phase_mark("analysis");
     BoundsReport bounds = {0};
-    if (bce_lines) codegen->bounds_report = &bounds;
+    if (bce_lines || checkfree) codegen->bounds_report = &bounds;
     generate_program(codegen, program);
     int write_ok = close_generated_file(output, output_path);
     if (!close_generated_file(csrc_header, csrc_header_path))   write_ok = 0;
     if (!close_generated_file(csrc_catalog, csrc_catalog_path)) write_ok = 0;
     if (!close_generated_file(header_output, header_path))      write_ok = 0;
     phase_mark("codegen");
-    if (bce_lines) {
-        if (write_ok && aether_error_count() == errors_before_codegen)
-            codegen_print_bounds(&bounds, stderr);
-        free(bounds.sites);
+    if (write_ok && aether_error_count() == errors_before_codegen) {
+        // Printing coalesces copies in place. Verify individual bodies first.
+        if (checkfree) codegen_verify_checkfree(program, &bounds, input_path, no_contracts_mode);
+        if (bce_lines) codegen_print_bounds(&bounds, stderr);
     }
+    free(bounds.sites);
     if (!write_ok) {
         /* compile_source reports failure as 0; every caller tests
          * !compile_source(...). Returning 1 here would print the error and

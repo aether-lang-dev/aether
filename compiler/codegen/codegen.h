@@ -830,6 +830,8 @@ typedef struct BoundsReport {
 } BoundsReport;
 
 int codegen_index_proven(CodeGenerator* gen, ASTNode* access);
+int codegen_has_checkfree(ASTNode* program);
+void codegen_verify_checkfree(ASTNode* program, BoundsReport* report, const char* input, int no_contracts);
 void codegen_print_bounds(BoundsReport* report, FILE* out);
 void print_expression(CodeGenerator* gen, ASTNode* expr);
 const char* get_c_type(Type* type);
