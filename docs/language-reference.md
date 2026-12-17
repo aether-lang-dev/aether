@@ -5602,10 +5602,39 @@ can prove the same fact. A direct return can use a preceding guard that
 returns on failure or an enforced entry contract. Disabling contracts
 with `--no-contracts` also disables proofs that depend on them.
 
-These proofs cover simple blocks at function scope. A second slice needs
-its own bound. Rebinding the slice, exposing the index's address or
-changing the saved length can prevent the proof. A store still checks
-the read-only flag even when its index is proven.
+Nested loops can combine bounds. For example, when `row` runs from 0
+through 18 and `k` from 0 through 36, `row * 37 + k` fits an `int[703]`.
+For a fixed array, a loop starting at 0 with `i < 24` and `i += 4`
+last visits 20, so offsets 0 through 3 all fit an `int[24]`. Changing
+the extent and limit to 22 leaves a partial final group, so the compiler
+keeps the check for `i + 3`.
+
+For a slice, divide its length by a positive literal to visit complete
+groups. This example ignores a trailing element and sums three pairs.
+
+```aether,run
+@checkfree
+sum_pairs(xs: int[]) -> int {
+    total = 0
+    for i in 0..xs.len / 2 {
+        for lane in 0..2 {
+            total = total + xs[2 * i + lane]
+        }
+    }
+    return total
+}
+
+main() { println(sum_pairs([1, 2, 3, 4, 5, 6, 7])) }
+```
+```output
+21
+```
+
+The compiler checks for overflow in intermediate index calculations and
+in the final loop increment. A second slice needs its own bound. Rebinding
+the slice, exposing the index's address or changing the saved length can
+prevent the proof. A store still checks the read-only flag even when its
+index is proven.
 
 ### Requiring a check-free function
 
