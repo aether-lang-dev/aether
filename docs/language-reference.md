@@ -5607,6 +5607,45 @@ its own bound. Rebinding the slice, exposing the index's address or
 changing the saved length can prevent the proof. A store still checks
 the read-only flag even when its index is proven.
 
+### Requiring a check-free function
+
+Put `@checkfree` before a function definition to make both `ae check` and
+`ae build` fail if Aether keeps a bounds check in that function or a
+synchronous callee. Helpers need no annotation. The verifier checks all
+clauses, including guards, and all emitted versions of the function.
+
+```aether,run
+@checkfree
+sum(xs: int[]) -> long {
+    long total = 0
+    for i in 0..xs.len {
+        total = total + xs[i]
+    }
+    return total
+}
+
+main() {
+    println(sum([1, 2, 3]))
+}
+```
+```output
+6
+```
+
+Changing `xs[i]` to `xs[i + 1]` loses the upper bound. The diagnostic points
+to the access and gives the call chain from the annotated function. Use
+`ae check --bce-lines` to see all the decisions for that compilation.
+
+A raw view with no known extent also fails verification. Calls to externs,
+binary imports, builtins without an inspectable Aether body and unresolved
+function values fail at the call site. A closure can be checked when called
+directly or through a single local binding used only for calls. Creating a
+closure alone does not run its body. Deferred calls count.
+
+This guarantee covers Aether's bounds checks during C generation. Explicit
+guards, read-only checks, contracts and other branches can remain. For
+cryptographic code, continue to test constant-time behaviour separately.
+
 ### Unreachable Match Arm [W1004]
 
 `match` tries its arms in source order, so an arm that an earlier arm

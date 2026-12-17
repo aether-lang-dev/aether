@@ -4,3 +4,6 @@
   The report goes to stderr and is also available directly from `aetherc`.
   Aether now omits proven checks in simple integer loops and guarded
   accesses, including fixed-array offsets in the SHA-2 message schedule.
+  Add `@checkfree` to a function to reject surviving bounds checks and
+  unchecked indexing there and in its synchronous callees. Both `ae check`
+  and `ae build` report the call chain and reject calls they cannot verify.

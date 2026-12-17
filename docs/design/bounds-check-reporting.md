@@ -1,6 +1,9 @@
 # Bounds-check reporting and `@checkfree`
 
-The implementation covers the [line report](../language-reference.md#bounds-checks-by-source-line) and an initial set of integer range proofs. The annotation is proposed.
+The implementation covers the [line report](../language-reference.md#bounds-checks-by-source-line) and an initial set of integer range proofs. Both `ae check` and `ae build` now enforce [`@checkfree`](../language-reference.md#requiring-a-check-free-function).
+The verifier follows direct calls and simple local closure bindings.
+It rejects calls it cannot resolve to an Aether source body, including
+runtime builtins. The pilot sites below are candidates for adoption.
 
 ## What the report measures
 
