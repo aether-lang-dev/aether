@@ -92,9 +92,25 @@ the quotient per step, with no allocation inside the loop. They used to work
 a bit at a time, allocating as they went, which made a P-521 signature check
 take seconds; it takes about 60 ms now (#2595).
 
+`multiply` is Karatsuba from 40 limbs in the smaller operand and Toom-3 from
+1500 (48000 bits). `mod_pow` reduces by Montgomery for an odd modulus; for an
+even one, `q * 2^t`, it runs Montgomery on `q` and joins the part mod `2^t`
+by CRT. Every one of these gives the same integer as the schoolbook path.
+
+## Primality
+
+`is_probable_prime(n, rounds)` is Miller-Rabin. Up to 81 bits (below
+psi_13 = 3317044064679887385961981) its witnesses are the first `rounds` of
+the primes 2 to 41, and with all 13 the answer is exact. From 82 bits a fixed
+list proves nothing, since a composite can be built to pass it (psi_13 itself
+passes all 13), so each of the `rounds` witnesses is drawn at random from the
+OS CSPRNG. A composite then passes with probability at most `4^-rounds`, even
+one chosen to fool the test: 64 rounds bound it by 2^-128.
+
 ## Exports
 
 `from_int`, `from_bytes`, `from_bytes_unsigned`, `to_bytes`,
 `to_bytes_unsigned`, `to_hex`, `to_decimal`, `from_decimal`, `compare`, `is_zero`, `sign`, `bit_length`,
 `add`, `subtract`, `multiply`, `divide`, `mod`, `mod_pow`, `mod_inverse`,
-`gcd`, `shift_left`, `shift_right`, and the bitwise operations.
+`gcd`, `is_probable_prime`, `shift_left`, `shift_right`, and the bitwise
+operations.

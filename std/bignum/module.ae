@@ -23,15 +23,15 @@
 // negate/abs/shift + bit_length + multiply + divide/remainder/mod + mod_pow
 // + gcd + mod_inverse + is_probable_prime. The arithmetic uses textbook
 // algorithms chosen for verifiability (Knuth's Algorithm D for division,
-// fixed-base Miller-Rabin). Two BC-style fast paths are layered on top WITHOUT
-// changing any observable result: (1) Karatsuba multiply for large
-// operands (>= karatsuba_threshold() limbs in the smaller operand), with the
-// schoolbook multiply as the sub-threshold base case and fallback; and
-// (2) Montgomery-form square-and-multiply in mod_pow when the modulus is
-// odd (the RSA/DH hot path), falling back to the schoolbook
-// square-and-multiply for even moduli and degenerate cases. Both are pure
-// speed paths gated on size/parity; every result is byte-identical to the
-// slow path.
+// Miller-Rabin for primality: the 13 fixed bases that decide it exactly
+// below psi_13 ~ 3.3e24, random witnesses from the OS CSPRNG above). Fast
+// paths are layered on top WITHOUT changing any observable result:
+// (1) multiply is schoolbook below karatsuba_threshold() limbs in the
+// smaller operand, Karatsuba above it and Toom-3 above toom3_threshold();
+// (2) mod_pow reduces by Montgomery when the modulus is odd (the RSA/DH hot
+// path), and for an even modulus q * 2^t runs Montgomery on q and joins it
+// by CRT to the part mod 2^t. All are pure speed paths gated on
+// size/parity; every result is byte-identical to the slow path.
 //
 // A bignum is an opaque `ptr` to a heap-allocated BN struct. Operations
 // return NEW bignums and never mutate their inputs. There is no GC;
@@ -41,6 +41,7 @@ import std.bits
 import std.strbuilder
 import std.bytes
 import std.string
+import std.cryptography
 
 exports(
     from_bytes, from_bytes_unsigned, to_bytes, to_bytes_unsigned,
@@ -854,20 +855,31 @@ le_karatsuba(x: int[], xn: int, y: int[], yn: int) -> int[] {
     le_sub_into(z1, z1len, z0, xl_len + yl_len)
     le_sub_into(z1, z1len, z2, xh_len + yh_len)
 
-    // result = z0 + z1*B^half + z2*B^(2*half)
+    // result = z0 + z1*B^half + z2*B^(2*half). Each part is added up to its
+    // top non-zero limb only: the split is at half the LONGER operand, so
+    // when the shorter one has no high half, z1's array is two limbs longer
+    // than its value and z2's is all zeros, and adding them at full length
+    // would run past the end of res (2048 x 4096-bit operands panicked).
+    // The values themselves always fit in xn + yn limbs.
     reslen = xn + yn
     res = make([]int, reslen) // zero
-    // add z0
-    le_add_into(res, reslen, z0, xl_len + yl_len, 0)
-    // add z1 shifted by half
-    le_add_into(res, reslen, z1, z1len, half)
-    // add z2 shifted by 2*half
-    le_add_into(res, reslen, z2, xh_len + yh_len, 2 * half)
+    le_add_into(res, reslen, z0, le_sig_len(z0, xl_len + yl_len), 0)
+    le_add_into(res, reslen, z1, le_sig_len(z1, z1len), half)
+    le_add_into(res, reslen, z2, le_sig_len(z2, xh_len + yh_len), 2 * half)
 
     free(xl); free(xh); free(yl); free(yh)
     free(sx); free(sy)
     free(z0); free(z1); free(z2)
     return res
+}
+
+// The number of limbs of LE array a[0..n) up to its top non-zero one.
+le_sig_len(a: int[], n: int) -> int {
+    k = n
+    while k > 0 && (a[k - 1] & 0xFFFFFFFF) == 0 {
+        k = k - 1
+    }
+    return k
 }
 
 // Karatsuba helper that tolerates zero-length operands (high halves can be
@@ -914,6 +926,113 @@ le_sub_into(dst: int[], dlen: int, src: int[], slen: int) {
     }
 }
 
+// ---- Toom-3 (Toom-Cook 3-way) multiply (internal) ----
+//
+// Above toom3_threshold() limbs in the smaller operand, each operand is cut
+// into three pieces of k limbs, x = x2*B^(2k) + x1*B^k + x0 (B = 2^32), and
+// the product polynomial r(z) of degree 4 is found from its values at 0, 1,
+// -1, -2 and infinity: five products of about a third the size, against
+// Karatsuba's three of half. The interpolation is Bodrato's sequence
+// (Bodrato & Zanoni, "Integer and Polynomial Multiplication: Towards
+// Optimal Toom-Cook Matrices", 2007), whose divisions by 2 and by 3 are all
+// exact. The points make intermediates negative, so this layer works in
+// signed bignums with the module's own add / subtract / shift / divide, not
+// in the unsigned limb arrays Karatsuba uses; the five products go back
+// through multiply(), which picks Toom-3, Karatsuba or schoolbook by size.
+// The product is the same integer either way.
+//
+// Threshold: 1500 limbs (48000 bits). Measured against Karatsuba alone, the
+// signed-bignum glue costs about what the fifth fewer limb products save up
+// to ~1200 limbs; from 1500 Toom-3 is ahead, by about a fifth at 3000 to
+// 9000 limbs.
+toom3_threshold() -> int {
+    return 1500
+}
+
+// |x| cut at k-limb boundaries: (x0, x1, x2), each non-negative.
+toom3_split(x: ptr, k: int) -> (ptr, ptr, ptr) {
+    ax = abs(x)
+    x0 = low_bits(ax, 32 * k)
+    hi = shift_right(ax, 32 * k)
+    x1 = low_bits(hi, 32 * k)
+    x2 = shift_right(ax, 64 * k)
+    free(ax); free(hi)
+    return x0, x1, x2
+}
+
+// The pieces' values at 1, -1 and -2 (at 0 and infinity they are x0, x2).
+toom3_eval(x0: ptr, x1: ptr, x2: ptr) -> (ptr, ptr, ptr) {
+    p = add(x0, x2)
+    v1 = add(p, x1)
+    vm1 = subtract(p, x1)
+    t = add(vm1, x2)
+    t2 = shift_left(t, 1)
+    vm2 = subtract(t2, x0)
+    free(p); free(t); free(t2)
+    return v1, vm1, vm2
+}
+
+toom3_multiply(a: ptr, b: ptr) -> ptr {
+    ba = a as *BN
+    bb = b as *BN
+    nmax = ba.len
+    if bb.len > nmax {
+        nmax = bb.len
+    }
+    k = (nmax + 2) / 3
+    a0, a1, a2 = toom3_split(a, k)
+    b0, b1, b2 = toom3_split(b, k)
+    a_1, a_m1, a_m2 = toom3_eval(a0, a1, a2)
+    b_1, b_m1, b_m2 = toom3_eval(b0, b1, b2)
+    r0 = multiply(a0, b0)
+    r1v = multiply(a_1, b_1)
+    rm1 = multiply(a_m1, b_m1)
+    rm2 = multiply(a_m2, b_m2)
+    r4 = multiply(a2, b2)
+    free(a0); free(a1); free(a2); free(b0); free(b1); free(b2)
+    free(a_1); free(a_m1); free(a_m2); free(b_1); free(b_m1); free(b_m2)
+
+    // Bodrato's interpolation: r(z) = r0 + r1 z + r2 z^2 + r3 z^3 + r4 z^4.
+    three = from_int(3)
+    d1 = subtract(rm2, r1v)
+    r3 = divide(d1, three) // (r(-2) - r(1)) / 3
+    d2 = subtract(r1v, rm1)
+    r1 = shift_right(d2, 1) // (r(1) - r(-1)) / 2
+    r2 = subtract(rm1, r0) // r(-1) - r(0)
+    d3 = subtract(r2, r3)
+    h3 = shift_right(d3, 1)
+    r4x2 = shift_left(r4, 1)
+    r3b = add(h3, r4x2) // (r2 - r3) / 2 + 2 r(inf)
+    s2 = add(r2, r1)
+    r2b = subtract(s2, r4) // r2 + r1 - r(inf)
+    r1b = subtract(r1, r3b) // r1 - r3
+    free(three); free(d1); free(r3); free(d2); free(r1); free(r2); free(d3)
+    free(h3); free(r4x2); free(s2); free(r1v); free(rm1); free(rm2)
+
+    // r0 + r1 B^k + r2 B^2k + r3 B^3k + r4 B^4k, by Horner in B^k
+    acc = shift_left(r4, 32 * k)
+    t = add(acc, r3b)
+    free(acc)
+    acc = shift_left(t, 32 * k)
+    free(t)
+    t = add(acc, r2b)
+    free(acc)
+    acc = shift_left(t, 32 * k)
+    free(t)
+    t = add(acc, r1b)
+    free(acc)
+    acc = shift_left(t, 32 * k)
+    free(t)
+    res = add(acc, r0)
+    free(acc); free(r0); free(r1b); free(r2b); free(r3b); free(r4)
+    if ba.sign != bb.sign {
+        neg = negate(res)
+        free(res)
+        return neg
+    }
+    return res
+}
+
 multiply(a: ptr, b: ptr) -> ptr {
     ba = a as *BN
     bb = b as *BN
@@ -927,11 +1046,15 @@ multiply(a: ptr, b: ptr) -> ptr {
     if ba.sign != bb.sign {
         rsign = -1
     }
-    // Karatsuba fast-path for large operands; schoolbook otherwise. Both
-    // compute the identical product; this is purely a speed split.
+    // Toom-3 for very large operands, Karatsuba for large, schoolbook
+    // otherwise. All compute the identical product; this is purely a speed
+    // split.
     nmin = ba.len
     if bb.len < nmin {
         nmin = bb.len
+    }
+    if nmin >= toom3_threshold() {
+        return toom3_multiply(a, b)
     }
     if nmin >= karatsuba_threshold() {
         xle = le_from_mag(ba.mag, ba.len)
@@ -1182,12 +1305,9 @@ mod(a: ptr, b: ptr) -> ptr {
 
 // ---- modular exponentiation / gcd / inverse / primality ----
 //
-// These build on multiply + mod (and Algorithm D underneath). BC's
-// ModPow uses Barrett / Montgomery reduction and its primality test uses
-// Montgomery-form Miller-Rabin; we use the textbook square-and-multiply +
-// extended-Euclid + plain Miller-Rabin instead — same results, no extern
-// crypto, and obviously correct against an arbitrary-precision oracle. The
-// constant-time / Montgomery fast paths are a later optimization slice.
+// These build on multiply + mod (and Algorithm D underneath): square-and-
+// multiply with Montgomery reduction (odd modulus) or Montgomery plus CRT
+// (even), extended Euclid, and Miller-Rabin. None of it is constant-time.
 
 // ---- Montgomery reduction (internal, odd-modulus mod_pow fast path) ----
 //
@@ -1378,6 +1498,102 @@ mod_pow_monty(base: ptr, exp: ptr, m: ptr) -> ptr {
     return result
 }
 
+// ---- even-modulus mod_pow (internal): Montgomery on the odd part + CRT ----
+//
+// An even m is q * 2^t with q odd. base^exp mod q goes through Montgomery
+// (mod_pow_monty), and base^exp mod 2^t needs no division at all: every
+// reduction mod 2^t keeps the low t bits. The two meet by Garner's CRT step,
+//     r = x1 + q * ((x2 - x1) * q^(-1) mod 2^t),
+// which is in [0, m) and agrees with x1 mod q and with x2 mod 2^t, so it is
+// the one remainder mod() would give. (A plain Barrett reduction, BC's
+// choice here, measured slower than Algorithm D in this module at every
+// size from 512 bits up: it spends two full multiplications on each
+// reduction where Algorithm D spends one pass.)
+
+// The low t bits of a non-negative n: n mod 2^t.
+low_bits(n: ptr, t: int) -> ptr {
+    bn = n as *BN
+    if bn.sign == 0 {
+        return bn_zero()
+    }
+    nl = (t + 31) / 32
+    take = nl
+    if bn.len < take {
+        take = bn.len
+    }
+    mag = make([]int, take)
+    i = 0
+    while i < take {
+        mag[i] = bn.mag[bn.len - take + i]
+        i = i + 1
+    }
+    rem = t % 32
+    if rem != 0 && take == nl {
+        long mask = (1 << rem) - 1
+        mag[0] = (mag[0] & mask)
+    }
+    return bn_from_mag_checked(1, mag, take)
+}
+
+// base^exp mod 2^t for t >= 1, base and exp positive.
+mod_pow_2t(base: ptr, exp: ptr, t: int) -> ptr {
+    b = low_bits(base, t)
+    acc = from_int(1)
+    be = exp as *BN
+    i = mag_bit_length(be.mag, be.len) - 1
+    while i >= 0 {
+        sq = multiply(acc, acc)
+        free(acc)
+        acc = low_bits(sq, t)
+        free(sq)
+        if mag_test_bit(be.mag, be.len, i) == 1 {
+            pr = multiply(acc, b)
+            free(acc)
+            acc = low_bits(pr, t)
+            free(pr)
+        }
+        i = i - 1
+    }
+    free(b)
+    return acc
+}
+
+// mod_pow for an EVEN modulus m > 1, base and exp positive. Internal;
+// mod_pow checks the preconditions.
+mod_pow_even(base: ptr, exp: ptr, m: ptr) -> ptr {
+    bm = m as *BN
+    t = 0
+    while mag_test_bit(bm.mag, bm.len, t) == 0 {
+        t = t + 1
+    }
+    // base mod m, in [0, m): non-negative, and congruent to base mod 2^t
+    // and mod q alike
+    bpos = mod(base, m)
+    if is_zero(bpos) == 1 {
+        return bpos
+    }
+    q = shift_right(m, t)
+    x2 = mod_pow_2t(bpos, exp, t)
+    one = from_int(1)
+    if compare(q, one) == 0 {
+        // m is a power of two
+        free(one); free(q); free(bpos)
+        return x2
+    }
+    x1 = mod_pow_monty(bpos, exp, q)
+    two_t = shift_left(one, t)
+    qinv = mod_inverse(q, two_t) // q is odd, so the inverse exists
+    diff = subtract(x2, x1)
+    dm = mod(diff, two_t)
+    hq = multiply(dm, qinv)
+    h = low_bits(hq, t)
+    qh = multiply(q, h)
+    r = add(x1, qh)
+    free(one); free(q); free(bpos); free(x1); free(x2); free(two_t); free(qinv)
+    free(diff); free(dm); free(hq); free(h); free(qh)
+    return r
+}
+
 // modular exponentiation: base^exp mod m (exp >= 0, m > 0). Square-and-
 // multiply, MSB-to-LSB. Matches BC ModPow for non-negative exponents.
 mod_pow(base: ptr, exp: ptr, m: ptr) -> ptr {
@@ -1402,40 +1618,14 @@ mod_pow(base: ptr, exp: ptr, m: ptr) -> ptr {
         free(one)
         return bn_zero()
     }
-    // Fast path: ODD modulus -> Montgomery reduction (RSA/DH hot path).
-    // Odd iff the least-significant bit of m is set (BE: last limb bit 0).
-    // Even moduli (and the degenerate handled cases above) fall through to
-    // the schoolbook square-and-multiply, which is unconditionally correct.
+    // ODD modulus -> Montgomery reduction (the RSA/DH hot path); EVEN ->
+    // Montgomery on the odd part, joined by CRT to the part mod 2^t. Both
+    // give the remainder the schoolbook square-and-multiply would.
+    free(one)
     if mag_test_bit(bm.mag, bm.len, 0) == 1 {
-        free(one)
         return mod_pow_monty(base, exp, m)
     }
-    // square-and-multiply over the exponent's magnitude bits, MSB->LSB.
-    // acc starts at 1; base_mod = base mod m handles base >= m / negative base.
-    nbits = mag_bit_length(be.mag, be.len)
-    i = nbits - 1
-    acc = from_int(1)
-    base_mod = mod(base, m)
-    while i >= 0 {
-        // acc = acc^2 mod m
-        sq = multiply(acc, acc)
-        sqm = mod(sq, m)
-        free(sq)
-        free(acc)
-        acc = sqm
-        if mag_test_bit(be.mag, be.len, i) == 1 {
-            // acc = acc * base_mod mod m
-            pr = multiply(acc, base_mod)
-            prm = mod(pr, m)
-            free(pr)
-            free(acc)
-            acc = prm
-        }
-        i = i - 1
-    }
-    free(base_mod)
-    free(one)
-    return acc
+    return mod_pow_even(base, exp, m)
 }
 
 // gcd(|a|, |b|) via Euclid (BC Gcd). Always non-negative.
@@ -1520,13 +1710,73 @@ mod_inverse(a: ptr, m: ptr) -> ptr {
     return old_s
 }
 
-// The deterministic Miller-Rabin witnesses: the first 13 primes.
+// The deterministic Miller-Rabin witnesses: the first 13 primes. Together
+// they decide primality exactly for every n below psi_13 =
+// 3317044064679887385961981 (Sorenson & Webster, 2015), the least composite
+// that passes all thirteen.
 const MR_BASES: int[13] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41]
 
-// Miller-Rabin primality test with a fixed set of small witness bases.
-// `rounds` caps how many bases to try (the fixed list is deterministic for
-// all n < 3.317e24 with the first 13 primes; beyond that it is a strong
-// probable-prime test). Returns 1 for probable prime, 0 for composite.
+// psi_13 has 82 bits, so a candidate of at most 81 bits is below it.
+const MR_FIXED_MAX_BITS: int = 81
+
+// One Miller-Rabin round: does the witness `a` (2 <= a <= n-2) leave odd
+// n = d * 2^s + 1 a strong probable prime? 1 if it does, 0 if `a` proves
+// n composite.
+mr_round(a: ptr, d: ptr, s: int, n: ptr, nm1: ptr, one: ptr) -> int {
+    x = mod_pow(a, d, n)
+    passes = 0
+    if compare(x, one) == 0 {
+        passes = 1
+    }
+    if compare(x, nm1) == 0 {
+        passes = 1
+    }
+    // x = x^2 mod n up to s-1 times; passes if it reaches n-1
+    rr = 1
+    while passes == 0 && rr < s {
+        sq = multiply(x, x)
+        x2 = mod(sq, n)
+        free(sq)
+        free(x)
+        x = x2
+        if compare(x, nm1) == 0 {
+            passes = 1
+        }
+        rr = rr + 1
+    }
+    free(x)
+    return passes
+}
+
+// A witness drawn uniformly from [2, n-2] (n > 4) with the OS CSPRNG:
+// 64 more random bits than n has, reduced mod n-3, leave a bias below
+// 2^-64. A test that cannot draw its witnesses panics rather than fall
+// back to ones an adversary could have chosen its composite against.
+mr_random_witness(n: ptr, nm3: ptr) -> ptr {
+    nbytes = (bit_length(n) + 7) / 8 + 8
+    buf, err = cryptography.random_buffer(nbytes)
+    if err != "" {
+        panic("bignum.is_probable_prime: no random witness: ${err}")
+    }
+    r = from_bytes_unsigned(buf, nbytes)
+    bytes.free(buf)
+    w = mod(r, nm3)
+    two = from_int(2)
+    a = add(w, two)
+    free(r); free(w); free(two)
+    return a
+}
+
+// Miller-Rabin primality test. Returns 1 for (probable) prime, 0 for
+// composite.
+//
+// Below psi_13 (n of at most 81 bits) the witnesses are the first `rounds`
+// of the 13 fixed primes, and with all 13 (rounds >= 13) the answer is
+// exact. From 82 bits up a fixed list proves nothing: psi_13 itself passes
+// all 13, and a composite can be built to pass any fixed set. There each of
+// `rounds` witnesses is drawn at random from [2, n-2], and a composite
+// survives a round with probability at most 1/4, so at most 4^-rounds in
+// all, whoever chose n: 64 rounds bound it by 2^-128.
 is_probable_prime(n: ptr, rounds: int) -> int {
     bn = n as *BN
     if bn.sign <= 0 {
@@ -1565,55 +1815,31 @@ is_probable_prime(n: ptr, rounds: int) -> int {
         bd = d as *BN
         s = s + 1
     }
-    nbases = MR_BASES.len
     limit = rounds
-    if limit > nbases { limit = nbases }
     if limit < 1 { limit = 1 }
     result = 1
-    bi = 0
-    while bi < limit {
-        a = from_int(MR_BASES[bi])
-        // skip bases >= n-1 (only relevant for tiny n, already handled above)
-        if compare(a, nm1) >= 0 {
+    if bit_length(n) <= MR_FIXED_MAX_BITS {
+        if limit > MR_BASES.len { limit = MR_BASES.len }
+        bi = 0
+        while result == 1 && bi < limit {
+            a = from_int(MR_BASES[bi])
+            // a base >= n-1 says nothing (only for tiny n)
+            if compare(a, nm1) < 0 {
+                result = mr_round(a, d, s, n, nm1, one)
+            }
             free(a)
             bi = bi + 1
-        } else {
-            // x = a^d mod n
-            x = mod_pow(a, d, n)
-            // if x == 1 or x == n-1, this base passes
-            passes = 0
-            if compare(x, one) == 0 {
-                passes = 1
-            }
-            if compare(x, nm1) == 0 {
-                passes = 1
-            }
-            if passes == 0 {
-                // repeat s-1 times: x = x^2 mod n; pass if x == n-1
-                rr = 1
-                while rr < s {
-                    sq = multiply(x, x)
-                    x2 = mod(sq, n)
-                    free(sq)
-                    free(x)
-                    x = x2
-                    if compare(x, nm1) == 0 {
-                        passes = 1
-                        rr = s // break
-                    } else {
-                        rr = rr + 1
-                    }
-                }
-            }
-            free(x)
-            free(a)
-            if passes == 0 {
-                result = 0
-                bi = limit // composite — stop
-            } else {
-                bi = bi + 1
-            }
         }
+    } else {
+        nm3 = subtract(nm1, two)
+        ri = 0
+        while result == 1 && ri < limit {
+            a = mr_random_witness(n, nm3)
+            result = mr_round(a, d, s, n, nm1, one)
+            free(a)
+            ri = ri + 1
+        }
+        free(nm3)
     }
     free(one); free(two); free(three); free(nm1); free(d)
     return result

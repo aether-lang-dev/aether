@@ -12055,16 +12055,15 @@ static ASTNode* call_extern_decl(ASTNode* program, const char* name) {
     return tc_first_extern(program, name, strchr(name, '.') ? dotted_as_c_name(name) : NULL);
 }
 
-/* The declaration a call is checked against: an Aether function, or an
- * extern. NULL for a call through a value or a builtin. #3086: an extern a
- * module keeps to itself (std.list's `list_add_raw`, a bare `extern`) is
- * not merged into the program, so it is the declaration the call was typed
- * against (callee_extern), the module's own. */
+/* Use the extern recorded by type checking before looking up the name in
+ * the merged program. A module's private extern may share a name with a
+ * program function that the module cannot see. */
 static ASTNode* call_callee_decl(ASTNode* program, ASTNode* call) {
     if (!program || !call || !call->value) return NULL;
+    if (call->callee_extern) return call->callee_extern;
     ASTNode* def = effect_resolve_callee(program, call->value);
     if (def) return def;
-    return call->callee_extern ? call->callee_extern : call_extern_decl(program, call->value);
+    return call_extern_decl(program, call->value);
 }
 
 /* The parameter of `decl` that argument `i` of `call` fills, or NULL. */
@@ -12131,7 +12130,7 @@ ASTNode* tc_call_aether_param(ASTNode* program, ASTNode* call, int i, int* keep)
     if (keep) *keep = 0;
     if (!call || call->type != AST_FUNCTION_CALL || !call->value || call_value_type(call))
         return NULL;
-    ASTNode* def = effect_resolve_callee(program, call->value);
+    ASTNode* def = call_callee_decl(program, call);
     if (!def || def->type == AST_EXTERN_FUNCTION) return NULL;
     ASTNode* p = call_param_of(def, call, i);
     if (p && keep) *keep = is_keep_param(p);
