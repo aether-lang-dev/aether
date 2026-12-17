@@ -106,6 +106,7 @@ typedef struct {
     /* Optional --bce-lines collector, owned by the compiler driver. */
     struct BoundsReport* bounds_report;
     const struct IndexRange* index_range;
+    ASTNode* range_block;  // lexical parent for adjacent while initializers
     const char* fn_cname_override;
     const char** slice_view_dispatch;
     int slice_view_dispatch_count;
