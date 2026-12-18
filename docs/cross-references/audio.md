@@ -177,6 +177,28 @@ Three rules, stated as the module contract:
    which takes no lock (`sem_post`, `dispatch_semaphore_signal`,
    `ReleaseSemaphore`).
 
+**Settings that are more than one number** (#4082). A source's filter
+stages and taps are a set of coefficients the mixer must take whole: half
+of a new low-pass with half of the old one is an unstable filter. They
+cross on a triple buffer, not a lock. The program writes a whole set into
+its back slot and swaps it with the middle one, marked new, in one atomic
+exchange; the mixer, at the start of a block, swaps the middle slot with
+its front one only when it is marked new, and glides from where it is to
+the set it took. Neither side ever waits on the other, and the mixer
+always holds a whole set, the newest one. The delay line the first tap
+needs is allocated by the program's call and published with release
+order before the set that turns the tap on, so the mixer never allocates.
+
+**When a source falls silent.** miniaudio processes a node with any input
+attached on every block, even after its sound stops or ends: the input bus
+reports the frames it asked for and fills what nothing gave with silence.
+The taps' tail rests on that: after `stop`, the source's node still runs
+and drains its delay line into the mix, and `is_sounding` reads a flag the
+mixer sets at the end of each block, while the last frame it wrote that
+was not silence is still within the longest delay. A node with nothing to
+drain and nothing ringing in its filters is handed a silent block and
+writes zeros without working a frame.
+
 **Cross-reference, `asks/ui-async-worker-for-blocking-io.md`.** Completion
 *events* (track ended, device lost) are the same worker→main marshalling
 problem that ask exists to solve for HTTP: a result produced off the UI thread

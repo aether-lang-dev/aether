@@ -1,0 +1,7 @@
+exports(
+    seven
+)
+
+seven() -> int {
+    return 7
+}

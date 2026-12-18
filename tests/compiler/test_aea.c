@@ -445,7 +445,13 @@ TEST_CATEGORY(aea_codec_covers_every_ast_field, TEST_CATEGORY_COMPILER) {
      * `value_len`. The sweep after type checking sets it (0 after a
      * parse), so like `callee_extern` the codec does not carry it and
      * refuses an AST that has it; neither the wire format nor
-     * AEA_FORMAT_VERSION changed. */
+     * AEA_FORMAT_VERSION changed.
+     *
+     * ASTNode kept its 152 bytes with `default_arg` (#4083), set on a
+     * default argument the checker clones into a call, in the padding
+     * after `arg_order_count`. It is check state (0 after a parse), so the
+     * codec does not carry it and refuses an AST that has it; neither the
+     * wire format nor AEA_FORMAT_VERSION changed. */
     if (sizeof(void*) == 8 && sizeof(int) == 4) {
         ASSERT_EQ(152, (int)sizeof(ASTNode));
         ASSERT_EQ(152, (int)sizeof(Type));

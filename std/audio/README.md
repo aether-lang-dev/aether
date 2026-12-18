@@ -197,6 +197,82 @@ _ = audio.set_limiter(-0.3, 50.0)   // ceiling -0.3 dBFS, 50 ms release
 returns false with `last_error`. `std/audio/test_audio_limiter.ae` holds it
 to these numbers on a headless engine.
 
+## A source's acoustics: filters and delayed taps
+
+What a game needs to place a sound in a scene, per source, mixed on the
+engine's own thread (#4082):
+
+- **Two filter stages** on the source itself, for air absorption by
+  distance, fitted onto a low-pass and a high-shelf.
+- **Up to four taps**: copies of the filtered source heard later, each with
+  a gain, a pan and a filter of its own. One tap is one first reflection
+  off a large face of the scene, as an image source: delayed by the extra
+  path over the speed of sound, filtered by what the face absorbs.
+
+```aether,fragment
+// Air absorption 40 m away: highs drop, a little low-pass on top.
+_ = audio.filter(src, 0, audio.FILTER_HIGH_SHELF, 4000.0, 0.7071, -9.0)
+_ = audio.filter(src, 1, audio.FILTER_LOW_PASS, 12000.0, 0.7071, 0.0)
+
+// A wall 17 m further along the reflected path: 50 ms later, from the left,
+// at half the level, its highs absorbed.
+_ = audio.tap(src, 0, 50.0, 0.5, -0.8)
+_ = audio.tap_filter(src, 0, audio.FILTER_LOW_PASS, 3000.0, 0.7071, 0.0)
+```
+
+`filter(src, stage, kind, hz, q, gain_db)` sets stage 0 or 1:
+`FILTER_LOW_PASS`, `FILTER_HIGH_SHELF` (`gain_db` in [-96, 24] above `hz`) or
+`FILTER_OFF`. `hz` is in (0, sample_rate / 2) and `q` above 0 (0.7071 is a
+Butterworth low-pass and a shelf with no bump). `tap(src, index, delay_ms,
+gain, pan)` sets tap 0 to 3: `delay_ms` in [0, 2000], any finite `gain` (a
+negative one inverts the copy; 0 fades it out and turns it off), `pan` in
+[-1, 1] with the equal-power law of `pan`. `tap_filter` sets a tap's one
+stage as `filter` sets a source's. A refused setting returns false with
+`last_error`.
+
+- **Every setting glides** to its new value over 50 ms on the mixer's
+  side, so a source moved every frame changes smoothly. A tap's delay moved
+  each frame moves at a steady speed, which is the Doppler shift of a
+  moving image source. A silent tap (gain 0 now) takes a new delay at once.
+- **The filters are the RBJ cookbook's magnitudes** (Robert
+  Bristow-Johnson's "Audio EQ Cookbook"), computed as a linear trapezoidal
+  state-variable filter (Andrew Simper, Cytomic). It has the same response
+  as the cookbook's biquad, and its coefficients can glide without the
+  biquad's overshoot: swept from 8 kHz to 300 Hz in one step, a low-pass
+  moves its output no more from one sample to the next than the filtered
+  sine does (the biquad, gliding the same way, rang to 1.6 times that).
+- **A tap reads the source after its volume, fade and filter stages**, as
+  one channel (a stereo source's mean), and is summed with the source into
+  its group. A delay that is a whole number of frames is exact; between
+  frames it is read with a cubic (Catmull-Rom) interpolation.
+- **The tail.** After `stop`, a pause or the source's end, its taps keep
+  sounding until the longest delay has drained. `is_sounding(src)` stays
+  true until then, while `is_playing` says false as before. `unload` ends
+  it at once. A source with filters and no taps is silent within one mixer
+  block of its stop.
+- **Off is exact.** A source never given a filter or a tap mixes exactly as
+  it did before #4082, and so does one whose filters and taps were all
+  turned off again: it runs the same code.
+- **Memory.** The first tap gives the source a 2 s delay line at the
+  engine's rate, 384 KB at 48 kHz, freed by `unload`. Filters alone take
+  3.4 KB.
+- **Threads.** A setting reaches the mixer through a triple buffer: the
+  call never waits on the mix, and the mix never waits on a call.
+
+Cost per source per frame on the mixer's thread, 32 mono sources at 48 kHz
+for 10 s on a headless engine (`-O2`, Windows/MinGW, i7-13700K, best of
+three):
+
+| Source | ns per frame |
+| --- | --- |
+| plain | 4.1 |
+| two filter stages | 9.0 |
+| two filter stages and four filtered taps | 39 |
+
+`std/audio/test_audio_fx.ae` holds all of this to numbers: the RBJ
+magnitudes at four frequencies, the exact and fractional delays, the
+glides, the tail and off being exact.
+
 ## Exports
 
 `open`, `open_headless`, `close`, `is_null_backend`, `is_headless`,
@@ -206,5 +282,7 @@ to these numbers on a headless engine.
 `duration_ms`, `channels`, `sample_rate`, `group_new`, `group_free`,
 `group_volume`, `group_get_volume`, `set_group`, `stream_open`,
 `stream_push`, `stream_queued`, `stream_capacity`, `stream_underruns`,
-`generator_open`, `is_generator`, `render`, `rendered_peak`, `rendered_sample`, `set_limiter`, `limiter_off`,
-`limiter_latency_frames`, `last_error`, and the `FORMAT_*` constants.
+`generator_open`, `is_generator`, `render`, `rendered_peak`,
+`rendered_sample`, `set_limiter`, `limiter_off`, `limiter_latency_frames`,
+`filter`, `tap`, `tap_filter`, `is_sounding`, `last_error`, and the
+`FORMAT_*` and `FILTER_*` constants.

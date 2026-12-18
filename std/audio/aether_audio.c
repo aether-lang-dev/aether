@@ -20,6 +20,7 @@
 #include "../../runtime/utils/aether_thread.h"
 #include "../../runtime/utils/aether_once.h"
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -99,6 +100,16 @@ double aether_audio_rendered_sample(int f, int ch) { (void)f; (void)ch; return 0
 int aether_audio_set_limiter(double c, double r) { (void)c; (void)r; return 0; }
 int aether_audio_limiter_off(void) { return 0; }
 int aether_audio_limiter_latency_frames(void) { return 0; }
+int aether_audio_filter(void* s, int st, int k, double hz, double q, double g) {
+    (void)s; (void)st; (void)k; (void)hz; (void)q; (void)g; return 0;
+}
+int aether_audio_tap(void* s, int i, double d, double g, double p) {
+    (void)s; (void)i; (void)d; (void)g; (void)p; return 0;
+}
+int aether_audio_tap_filter(void* s, int i, int k, double hz, double q, double g) {
+    (void)s; (void)i; (void)k; (void)hz; (void)q; (void)g; return 0;
+}
+int aether_audio_is_sounding(void* s) { (void)s; return 0; }
 
 #else
 
@@ -797,22 +808,334 @@ static const ma_data_source_vtable g_stream_vtable = {
  * existing stereo playback is unchanged. `pan` is read atomically: the
  * setter runs on the program's thread, this on the mixer's. Non-stereo
  * engine layouts pass through untouched. */
+/* ---- per-source filter and delayed taps (#4082) -------------------------
+ *
+ * Two biquad stages on a source's output, and up to four taps: copies of
+ * that filtered output read later from a delay line of the source's own,
+ * each scaled, filtered by one stage of its own and panned, then summed with
+ * the source into its group. A game does its acoustics with them: air
+ * absorption fitted onto the stages by distance (ISO 9613-1), first
+ * reflections as image sources, one tap each, delayed by the extra path over
+ * the speed of sound.
+ *
+ * They run in the pan node, on the mixer's thread, and keep the realtime
+ * contract of docs/cross-references/audio.md §6. A setting crosses as data:
+ * the program's call computes the stage's coefficients and writes the whole
+ * set into a triple buffer (three slots and one atomic index, wait-free on
+ * both sides, so the mixer never waits on a writer and never reads a set
+ * half-written); the mixer takes the newest set at the start of a block and
+ * glides to it.
+ *
+ * A glide is linear, per frame, over FX_GLIDE_MS, and a new setting restarts
+ * it from where the value is. 50 ms is longer than a game frame down to
+ * 20 frames a second: a program that moves a tap's delay every frame keeps
+ * it moving at a steady speed (the steady pitch shift of a moving image
+ * source) instead of stepping and resting, which warbles. Coefficients
+ * glide too. A stage is Andrew Simper's linear trapezoidal state variable
+ * filter (Cytomic, "SvfLinearTrapOptimised2"): the same bilinear transform
+ * of the same analog prototypes as the RBJ cookbook, so the same response,
+ * but with integrator states that stay continuous while its coefficients
+ * move. A direct-form biquad does not: gliding its coefficients from an
+ * 8 kHz low-pass to a 300 Hz one passes through sets that ring, and a 1 kHz
+ * sine through it stepped 1.6 times further between two samples than the
+ * sine itself. A tap that is silent (its gain 0 now) takes a new delay at
+ * once, so a tap moved to another face fades out, moves, and fades in.
+ *
+ * The delay line is mono (the source's one channel, or the mean of its
+ * channels) and is read between samples with a 4-point cubic (Catmull-Rom),
+ * exact at a whole number of frames, linear for a delay under 2 frames.
+ * It holds FX_MAX_DELAY_MS at the engine's rate and is made at the source's
+ * first tap.
+ *
+ * The tail. miniaudio processes a node with an input attached every block,
+ * whether or not its input gave frames: ma_node_input_bus_read_pcm_frames
+ * silences what its attachments did not give and reports the whole block
+ * read. So after a stop, a pause or the source's end the pan node still
+ * runs, on silence, and the taps drain on their own; nothing has to keep
+ * the node alive. is_sounding is true while they do (the source's last
+ * sound is less than the longest delay behind, or a tap's filter still
+ * rings); the source's own clock and its is_playing are not touched.
+ * unload ends the tail at once. Once drained, a block of silence in costs a
+ * scan for a nonzero sample and nothing else.
+ *
+ * Off is exact. Until a source's first filter or tap, its node runs the
+ * plain pan below, untouched, and with every stage and tap off again it
+ * runs the same code; the graph is never changed. */
+#define FX_STAGES          2
+#define FX_TAPS            4
+#define FX_KIND_OFF        0
+#define FX_KIND_LOW_PASS   1
+#define FX_KIND_HIGH_SHELF 2
+#define FX_MAX_DELAY_MS    2000.0
+#define FX_GLIDE_MS        50.0
+#define FX_DIRTY           4      /* in the triple buffer's index: a new set */
+
+/* A stage's coefficients: a1 a2 a3 run the filter, m0 m1 m2 mix its input,
+ * band-pass and low-pass into the output. The identity's mix is 1 0 0. */
+typedef struct { double c[6]; } Svf;
+
+static const Svf g_svf_identity = { { 0.0, 0.0, 0.0, 1.0, 0.0, 0.0 } };
+
+typedef struct {
+    int kind;
+    Svf sv;         /* the identity when off */
+} FxStageSet;
+
+typedef struct {
+    double     delay;     /* frames */
+    double     gain;      /* 0: off */
+    double     gl, gr;    /* the pan's gains, mono law */
+    FxStageSet filter;
+} FxTapSet;
+
+typedef struct {
+    FxStageSet stage[FX_STAGES];
+    FxTapSet   tap[FX_TAPS];
+} FxSet;
+
+/* A biquad stage on the mixer's side: its coefficients now, where they
+ * glide to, the step per frame, and its state per channel. */
+typedef struct {
+    double c[6], to[6], dc[6];
+    ma_uint32 left;      /* frames of glide left */
+    int on;              /* runs */
+    int off_after;       /* the glide is to the identity: stop at its end */
+} StageRun;
+
+typedef struct { double ic1, ic2; } SvfState;
+
+typedef struct {
+    double v[4], to[4], dv[4];   /* delay (frames), gain, gl, gr */
+    ma_uint32 left;
+    int on;
+    StageRun f;
+    SvfState  fs;
+} TapRun;
+
+typedef struct SourceFx {
+    /* The program's side, under g_engine_lock: every setting as last made,
+     * and the slot it writes next. */
+    FxSet      want;
+    int        back;
+    /* The triple buffer. */
+    FxSet      slot[3];
+    atomic_int mid;              /* the middle slot, | FX_DIRTY when new */
+    /* The mixer's side. */
+    int        front;
+    ma_uint32  ch;
+    ma_uint32  glide;            /* frames */
+    double     rate;
+    StageRun   stage[FX_STAGES];
+    TapRun     tap[FX_TAPS];
+    SvfState*   st;               /* stage s, channel c: st[s * ch + c] */
+    int        any_on;           /* a stage or a tap runs */
+    /* The delay line, made by the first tap: `len` and the zeroed line are
+     * written before line_pub is published (release); the mixer loads it
+     * once (acquire) into `line`, its own. */
+    _Atomic(float*) line_pub;
+    float*     line;
+    ma_uint32  len, w;
+    ma_uint64  quiet;            /* frames since the last nonzero one written */
+    int        line_live;        /* written by the last block */
+    atomic_int sounding;         /* the taps are draining */
+    size_t     bytes, line_bytes;
+} SourceFx;
+
+/* The RBJ cookbook's low-pass and high-shelf (Robert Bristow-Johnson,
+ * "Cookbook formulae for audio EQ biquad filter coefficients") in Simper's
+ * form: g = tan(pi hz / rate) (times sqrt(A) for the shelf), k = 1 / Q,
+ * A = 10^(gain_db / 40). The same transfer function as the cookbook's
+ * biquad, which std/audio/test_audio_fx.ae holds it to. */
+static Svf svf_design(int kind, double hz, double q, double gain_db, double rate) {
+    Svf v = g_svf_identity;
+    double k = 1.0 / q;
+    double g = tan(MA_PI_D * hz / rate);
+    double m0, m1, m2;
+    if (kind == FX_KIND_LOW_PASS) {
+        m0 = 0.0; m1 = 0.0; m2 = 1.0;
+    } else if (kind == FX_KIND_HIGH_SHELF) {
+        double A = pow(10.0, gain_db / 40.0);
+        g *= sqrt(A);
+        m0 = A * A;
+        m1 = k * (1.0 - A) * A;
+        m2 = 1.0 - A * A;
+    } else {
+        return v;
+    }
+    double a1 = 1.0 / (1.0 + g * (g + k));
+    v.c[0] = a1;
+    v.c[1] = g * a1;
+    v.c[2] = g * g * a1;
+    v.c[3] = m0; v.c[4] = m1; v.c[5] = m2;
+    return v;
+}
+
+static inline double svf_run(const double* c, SvfState* s, double v0) {
+    double v3 = v0 - s->ic2;
+    double v1 = c[0] * s->ic1 + c[1] * v3;
+    double v2 = s->ic2 + c[1] * s->ic1 + c[2] * v3;
+    s->ic1 = 2.0 * v1 - s->ic1;
+    s->ic2 = 2.0 * v2 - s->ic2;
+    return c[3] * v0 + c[4] * v1 + c[5] * v2;
+}
+
+/* Below 1e-30 (-600 dB) a state is 0: a decaying filter fed silence would
+ * otherwise reach the subnormals, which x86 runs many times slower. Once a
+ * block; no audio filter falls past 2e-308 from 1e-30 in one. */
+static inline void svf_flush(SvfState* s) {
+    if (fabs(s->ic1) < 1e-30) s->ic1 = 0.0;
+    if (fabs(s->ic2) < 1e-30) s->ic2 = 0.0;
+}
+
+/* A stage takes a new setting, its state cleared by the caller when it
+ * was off. A source's stage fades in from its input (the filter's own a1 to
+ * a3, the identity's mix) and out to it (the mix back to 1 0 0); a tap's
+ * starts at its setting, as its gain fades in. */
+static int stage_retarget(StageRun* r, const FxStageSet* t, ma_uint32 G, int fade_in) {
+    double to[6];
+    int was_on = r->on;
+    if (t->kind == FX_KIND_OFF) {
+        if (!r->on) return 0;
+        memcpy(to, r->to, sizeof to);
+        to[3] = 1.0; to[4] = 0.0; to[5] = 0.0;
+        r->off_after = 1;
+    } else {
+        memcpy(to, t->sv.c, sizeof to);
+        if (!r->on) {
+            r->on = 1;
+            memcpy(r->c, to, sizeof r->c);
+            if (fade_in) { r->c[3] = 1.0; r->c[4] = 0.0; r->c[5] = 0.0; }
+        }
+        r->off_after = 0;
+    }
+    for (int k = 0; k < 6; k++) {
+        r->to[k] = to[k];
+        r->dc[k] = (to[k] - r->c[k]) / (double)G;
+    }
+    r->left = G;
+    return !was_on;
+}
+
+/* One frame of a stage's glide; 1 when it has just turned off. */
+static inline int stage_step(StageRun* r) {
+    if (!r->left) return 0;
+    for (int k = 0; k < 6; k++) r->c[k] += r->dc[k];
+    if (--r->left == 0) {
+        memcpy(r->c, r->to, sizeof r->c);
+        if (r->off_after) { r->on = 0; r->off_after = 0; return 1; }
+    }
+    return 0;
+}
+
+/* The mixer takes the newest set, if there is one, and starts gliding. */
+static void fx_take(SourceFx* fx) {
+    if (!(atomic_load_explicit(&fx->mid, memory_order_relaxed) & FX_DIRTY)) return;
+    fx->front = atomic_exchange_explicit(&fx->mid, fx->front, memory_order_acq_rel) & 3;
+    const FxSet* t = &fx->slot[fx->front];
+    ma_uint32 G = fx->glide;
+    for (int s = 0; s < FX_STAGES; s++) {
+        if (stage_retarget(&fx->stage[s], &t->stage[s], G, 1))
+            memset(fx->st + (size_t)s * fx->ch, 0, fx->ch * sizeof(SvfState));
+    }
+    for (int k = 0; k < FX_TAPS; k++) {
+        TapRun* r = &fx->tap[k];
+        const FxTapSet* ts = &t->tap[k];
+        if (!r->on && ts->gain == 0.0) continue;
+        if (!r->on) {
+            r->on = 1;
+            r->v[0] = ts->delay;
+            r->v[1] = 0.0;
+            r->v[2] = ts->gl;
+            r->v[3] = ts->gr;
+            r->f.on = 0;
+            r->f.left = 0;
+            memset(&r->fs, 0, sizeof r->fs);
+        }
+        if (r->v[1] == 0.0) r->v[0] = ts->delay;   /* silent: moves at once */
+        double to[4] = { ts->delay, ts->gain, ts->gl, ts->gr };
+        for (int j = 0; j < 4; j++) {
+            r->to[j] = to[j];
+            r->dv[j] = (to[j] - r->v[j]) / (double)G;
+        }
+        r->left = G;
+        if (stage_retarget(&r->f, &ts->filter, G, 0))
+            memset(&r->fs, 0, sizeof r->fs);
+    }
+    int any = 0;
+    for (int s = 0; s < FX_STAGES; s++) any |= fx->stage[s].on;
+    for (int k = 0; k < FX_TAPS; k++) any |= fx->tap[k].on;
+    fx->any_on = any;
+}
+
+/* The delay line at `d` frames before the frame just written. A delay is at
+ * most len - 4 frames, so the read is less than one length behind the
+ * write: one add wraps it (no division per tap per frame). */
+static inline double line_read(const SourceFx* fx, double d) {
+    double pos = (double)fx->w - d;
+    /* floor without a libm call (x86-64 has no rounding instruction before
+     * SSE4.1): the cast truncates toward 0, one lower below it. Exact, as
+     * |pos| is far under 2^53. */
+    long long i0 = (long long)pos;
+    if ((double)i0 > pos) i0--;
+    double fr = pos - (double)i0;
+    ma_uint32 len = fx->len;
+    ma_uint32 i = (ma_uint32)(i0 < 0 ? i0 + (long long)len : i0);
+    double x0 = fx->line[i];
+    if (fr == 0.0) return x0;
+    double x1 = fx->line[i + 1 == len ? 0 : i + 1];
+    if (d < 2.0) return x0 + fr * (x1 - x0);
+    double xm = fx->line[i == 0 ? len - 1 : i - 1];
+    double x2 = fx->line[i + 2 >= len ? i + 2 - len : i + 2];
+    double c1 = 0.5 * (x1 - xm);
+    double c2 = xm - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
+    double c3 = 0.5 * (x2 - xm) + 1.5 * (x0 - x1);
+    return ((c3 * fr + c2) * fr + c1) * fr + x0;
+}
+
 typedef struct {
     ma_node_base    base;
     ma_atomic_float pan;
     int             mono;     /* the source is 1-channel (upmixed L == R) */
+    _Atomic(SourceFx*) fx;    /* made by the first filter or tap */
 } PanNode;
+
+static void pan_plain(PanNode* p, const float* src, float* dst, ma_uint32 n, ma_uint32 ch);
+static void pan_fx(PanNode* p, SourceFx* fx, const float* src, float* dst, ma_uint32 n,
+                   ma_uint32 ch);
 
 static void pan_process(ma_node* node, const float** in, ma_uint32* in_count,
                         float** out, ma_uint32* out_count) {
     PanNode* p = (PanNode*)node;
     ma_uint32 n = *out_count;
     ma_uint32 ch = ma_node_get_output_channels(node, 0);
-    const float* src = in[0];
-    float* dst = out[0];
+    SourceFx* fx = atomic_load_explicit(&p->fx, memory_order_acquire);
+    if (fx) {
+        /* After the take: a tap it turns on was published after its line. */
+        fx_take(fx);
+        if (!fx->line) fx->line = atomic_load_explicit(&fx->line_pub, memory_order_acquire);
+        if (fx->any_on || atomic_load_explicit(&fx->sounding, memory_order_relaxed)) {
+            /* A line the plain path left unwritten holds what played
+             * before it: the taps start from silence instead. */
+            if (fx->line && !fx->line_live) {
+                memset(fx->line, 0, (size_t)fx->len * sizeof(float));
+                fx->quiet = UINT64_MAX;
+            }
+            fx->line_live = 1;
+            pan_fx(p, fx, in[0], out[0], n, ch);
+            *in_count = n;
+            return;
+        }
+        fx->line_live = 0;
+    }
+    pan_plain(p, in[0], out[0], n, ch);
+    *in_count = n;
+}
+
+/* The pan as it was before #4082: what a source with no filter or tap on
+ * runs, unchanged. */
+static void pan_plain(PanNode* p, const float* src, float* dst, ma_uint32 n, ma_uint32 ch) {
     if (ch != 2) {
         ma_copy_pcm_frames(dst, src, n, ma_format_f32, ch);
-        *in_count = n;
         return;
     }
     float pan = ma_atomic_float_get(&p->pan);
@@ -841,7 +1164,191 @@ static void pan_process(ma_node* node, const float** in, ma_uint32* in_count,
             dst[i * 2 + 1] = r + l * gr;
         }
     }
-    *in_count = n;
+}
+
+/* A block of silence into a source whose taps have drained and whose
+ * filters hold nothing comes out as silence: no frame is worked. Glides
+ * that are under way end at their targets (nothing is heard either way),
+ * so a tap faded to 0 turns off. 1 when the block was this. */
+static int fx_silent_block(SourceFx* fx, const float* src, float* dst, ma_uint32 n,
+                           ma_uint32 ch) {
+    if (atomic_load_explicit(&fx->sounding, memory_order_relaxed)) return 0;
+    size_t total = (size_t)n * ch;
+    for (size_t i = 0; i < total; i++) if (src[i] != 0.0f) return 0;
+    for (int s = 0; s < FX_STAGES; s++) {
+        if (!fx->stage[s].on) continue;
+        for (ma_uint32 c = 0; c < ch; c++) {
+            const SvfState* st = fx->st + (size_t)s * ch + c;
+            if (st->ic1 != 0.0 || st->ic2 != 0.0) return 0;
+        }
+    }
+    for (int k = 0; k < FX_TAPS; k++) {
+        const TapRun* r = &fx->tap[k];
+        if (r->on && r->f.on && (r->fs.ic1 != 0.0 || r->fs.ic2 != 0.0)) return 0;
+    }
+    memset(dst, 0, total * sizeof(float));
+    int any = 0;
+    for (int s = 0; s < FX_STAGES; s++) {
+        StageRun* r = &fx->stage[s];
+        if (r->left) {
+            memcpy(r->c, r->to, sizeof r->c);
+            r->left = 0;
+            if (r->off_after) { r->on = 0; r->off_after = 0; }
+        }
+        any |= r->on;
+    }
+    for (int k = 0; k < FX_TAPS; k++) {
+        TapRun* r = &fx->tap[k];
+        if (!r->on) continue;
+        if (r->f.left) {
+            memcpy(r->f.c, r->f.to, sizeof r->f.c);
+            r->f.left = 0;
+            if (r->f.off_after) { r->f.on = 0; r->f.off_after = 0; }
+        }
+        if (r->left) {
+            memcpy(r->v, r->to, sizeof r->v);
+            r->left = 0;
+            if (r->v[1] == 0.0) { r->on = 0; r->f.on = 0; continue; }
+        }
+        any = 1;
+    }
+    fx->any_on = any;
+    return 1;
+}
+
+/* The pan with the stages and taps: the stages filter into `dst`, the
+ * filtered frame goes into the delay line, the pan's law (the same
+ * arithmetic as pan_plain) is applied to it in place, and each tap adds its
+ * copy. Frame by frame, so a tap of under one frame reads the frame just
+ * written. */
+static void pan_fx(PanNode* p, SourceFx* fx, const float* src, float* dst, ma_uint32 n,
+                   ma_uint32 ch) {
+    if (fx_silent_block(fx, src, dst, n, ch)) return;
+    float pan = ma_atomic_float_get(&p->pan);
+    int mono = p->mono && ch == 2;
+    float gl = 1.0f, gr = 1.0f;
+    if (ch == 2) {
+        double x = p->mono ? (pan + 1.0) * 0.5 : pan <= 0.0f ? pan + 1.0 : (double)pan;
+        gl = (float)cos(x * MA_PI_D / 2.0);
+        gr = (float)sin(x * MA_PI_D / 2.0);
+    }
+    /* The longest delay this block can reach, for the tail. */
+    double maxd = 0.0;
+    int taps_on = 0;
+    for (int k = 0; k < FX_TAPS; k++) {
+        TapRun* r = &fx->tap[k];
+        if (!r->on) continue;
+        taps_on = 1;
+        double d = r->v[0] > r->to[0] ? r->v[0] : r->to[0];
+        if (d > maxd) maxd = d;
+    }
+    for (ma_uint32 i = 0; i < n; i++) {
+        const float* fi = src + (size_t)i * ch;
+        float* fo = dst + (size_t)i * ch;
+
+        /* The source's stages. A mono source upmixed to stereo has L == R:
+         * one channel is filtered and copied. */
+        ma_uint32 fch = mono ? 1 : ch;
+        for (ma_uint32 c = 0; c < fch; c++) {
+            double x = fi[c];
+            for (int s = 0; s < FX_STAGES; s++) {
+                if (fx->stage[s].on) x = svf_run(fx->stage[s].c, fx->st + (size_t)s * ch + c, x);
+            }
+            fo[c] = (float)x;
+        }
+        if (mono) fo[1] = fo[0];
+        for (int s = 0; s < FX_STAGES; s++) {
+            if (stage_step(&fx->stage[s]))
+                memset(fx->st + (size_t)s * ch, 0, ch * sizeof(SvfState));
+        }
+
+        /* Into the delay line: the source's one channel, or the mean. */
+        if (fx->line) {
+            float m;
+            if (mono || ch == 1) {
+                m = fo[0];
+            } else {
+                double sum = 0.0;
+                for (ma_uint32 c = 0; c < ch; c++) sum += fo[c];
+                m = (float)(sum / (double)ch);
+            }
+            fx->w = fx->w + 1 == fx->len ? 0 : fx->w + 1;
+            fx->line[fx->w] = m;
+            if (m != 0.0f) fx->quiet = 0;
+            else if (fx->quiet < UINT64_MAX) fx->quiet++;
+        }
+
+        /* The pan, in place. */
+        if (ch == 2) {
+            if (p->mono) {
+                float m = fo[0];
+                fo[0] = m * gl;
+                fo[1] = m * gr;
+            } else if (pan <= 0.0f) {
+                float l = fo[0], r = fo[1];
+                fo[0] = l + r * gl;
+                fo[1] = r * gr;
+            } else {
+                float l = fo[0], r = fo[1];
+                fo[0] = l * gl;
+                fo[1] = r + l * gr;
+            }
+        }
+
+        /* The taps. */
+        if (!taps_on) continue;
+        for (int k = 0; k < FX_TAPS; k++) {
+            TapRun* r = &fx->tap[k];
+            if (!r->on) continue;
+            double y = line_read(fx, r->v[0]);
+            if (r->f.on) y = svf_run(r->f.c, &r->fs, y);
+            y *= r->v[1];
+            if (ch == 2) {
+                fo[0] += (float)(y * r->v[2]);
+                fo[1] += (float)(y * r->v[3]);
+            } else {
+                for (ma_uint32 c = 0; c < ch; c++) fo[c] += (float)y;
+            }
+            if (stage_step(&r->f)) memset(&r->fs, 0, sizeof r->fs);
+            if (r->left) {
+                for (int j = 0; j < 4; j++) r->v[j] += r->dv[j];
+                if (--r->left == 0) {
+                    memcpy(r->v, r->to, sizeof r->v);
+                    if (r->v[1] == 0.0) {   /* faded out: off */
+                        r->on = 0;
+                        r->f.on = 0;
+                        r->f.left = 0;
+                        memset(&r->fs, 0, sizeof r->fs);
+                    }
+                }
+            }
+        }
+    }
+
+    /* Flush what is near 0, then: is anything still on, and are the taps
+     * still draining? They are while the last nonzero frame written is
+     * within the longest delay (and the 2 frames the cubic reads past it),
+     * or while a tap's filter still rings. */
+    int any = 0;
+    for (int s = 0; s < FX_STAGES; s++) {
+        if (!fx->stage[s].on) continue;
+        any = 1;
+        for (ma_uint32 c = 0; c < ch; c++) svf_flush(fx->st + (size_t)s * ch + c);
+    }
+    int ringing = 0, taps = 0;
+    for (int k = 0; k < FX_TAPS; k++) {
+        TapRun* r = &fx->tap[k];
+        if (!r->on) continue;
+        any = 1;
+        taps = 1;
+        if (r->f.on) {
+            svf_flush(&r->fs);
+            if (r->fs.ic1 != 0.0 || r->fs.ic2 != 0.0) ringing = 1;
+        }
+    }
+    fx->any_on = any;
+    int draining = taps && ((double)fx->quiet <= maxd + 3.0 || ringing);
+    atomic_store_explicit(&fx->sounding, draining, memory_order_relaxed);
 }
 static const ma_node_vtable g_pan_vtable = { pan_process, NULL, 1, 1, 0 };
 
@@ -952,6 +1459,14 @@ static void sound_free(AudioSound* s) {
     if (gen) gen_unregister(gen);
     if (s->have_sound)    ma_sound_uninit(&s->sound);
     if (s->have_pan)      ma_node_uninit(&s->pan, NULL);
+    /* The nodes are out of the graph: no block reads the filter or the
+     * line from here on. */
+    SourceFx* fx = atomic_load_explicit(&s->pan.fx, memory_order_acquire);
+    if (fx) {
+        float* line = atomic_load_explicit(&fx->line_pub, memory_order_acquire);
+        if (line) aether_caps_free(line, fx->line_bytes);
+        aether_caps_free(fx, fx->bytes);
+    }
     if (s->have_decoder)  ma_decoder_uninit(&s->decoder);
     if (s->have_buffer)   ma_audio_buffer_uninit(&s->buffer);
     if (s->have_stream) {
@@ -996,6 +1511,7 @@ static int sound_attach(AudioSound* s, ma_data_source* ds) {
     ma_data_source_get_data_format(ds, NULL, &src_ch, NULL, NULL, 0);
     s->pan.mono = (src_ch == 1);
     ma_atomic_float_set(&s->pan.pan, 0.0f);
+    atomic_store_explicit(&s->pan.fx, NULL, memory_order_relaxed);
 
     ma_uint32 ch = ma_engine_get_channels(&g_engine);
     ma_node_config nc = ma_node_config_init();
@@ -1717,6 +2233,172 @@ static int audio_fade_ms_impl(void* sound, double from, double to, int64_t ms) {
     return 1;
 }
 
+/* ---- filter and taps (#4082; the design is at "per-source filter and
+ * delayed taps", above) --------------------------------------------------- */
+
+/* A stage's setting from its arguments, or 0 with last_error. */
+static int fx_stage_make(FxStageSet* out, double rate, int kind, double hz, double q,
+                         double gain_db) {
+    if (kind == FX_KIND_OFF) {
+        out->kind = FX_KIND_OFF;
+        out->sv = g_svf_identity;
+        return 1;
+    }
+    if (kind != FX_KIND_LOW_PASS && kind != FX_KIND_HIGH_SHELF) {
+        g_audio_err = "audio: unknown filter kind (0 off, 1 low-pass, 2 high-shelf)";
+        return 0;
+    }
+    if (!(hz > 0.0 && hz < rate / 2.0)) {
+        g_audio_err = "audio: filter frequency must be in (0, sample_rate / 2)";
+        return 0;
+    }
+    if (!(q > 0.0 && isfinite(q))) {
+        g_audio_err = "audio: filter q must be > 0";
+        return 0;
+    }
+    if (kind == FX_KIND_HIGH_SHELF && !(gain_db >= -96.0 && gain_db <= 24.0)) {
+        g_audio_err = "audio: shelf gain must be in [-96, 24] dB";
+        return 0;
+    }
+    out->kind = kind;
+    out->sv = svf_design(kind, hz, q, gain_db, rate);
+    return 1;
+}
+
+/* The source's SourceFx, made by its first filter or tap; the lock held. */
+static SourceFx* fx_get_locked(AudioSound* s) {
+    SourceFx* fx = atomic_load_explicit(&s->pan.fx, memory_order_relaxed);
+    if (fx) return fx;
+    ma_uint32 ch = ma_engine_get_channels(&g_engine);
+    size_t bytes = sizeof(SourceFx) + (size_t)FX_STAGES * ch * sizeof(SvfState);
+    fx = (SourceFx*)aether_caps_malloc(bytes);
+    if (!fx) { g_audio_err = "audio: out of memory"; return NULL; }
+    memset(fx, 0, bytes);
+    fx->bytes = bytes;
+    fx->ch = ch;
+    fx->rate = (double)ma_engine_get_sample_rate(&g_engine);
+    double g = floor(fx->rate * FX_GLIDE_MS / 1000.0 + 0.5);
+    fx->glide = g < 1.0 ? 1u : (ma_uint32)g;
+    fx->st = (SvfState*)(fx + 1);   /* SourceFx is 8-aligned, so is its size */
+    for (int k = 0; k < FX_STAGES; k++) {
+        fx->want.stage[k].kind = FX_KIND_OFF;
+        fx->want.stage[k].sv = g_svf_identity;
+    }
+    for (int k = 0; k < FX_TAPS; k++) {
+        fx->want.tap[k].filter.kind = FX_KIND_OFF;
+        fx->want.tap[k].filter.sv = g_svf_identity;
+    }
+    for (int k = 0; k < 3; k++) fx->slot[k] = fx->want;
+    fx->back = 0;
+    fx->front = 1;
+    atomic_init(&fx->mid, 2);
+    atomic_init(&fx->sounding, 0);
+    atomic_init(&fx->line_pub, (float*)NULL);
+    fx->quiet = UINT64_MAX;
+    atomic_store_explicit(&s->pan.fx, fx, memory_order_release);
+    return fx;
+}
+
+/* Every setting as it now stands, to the mixer: the back slot is written
+ * whole, then swapped for the middle one with the new-set mark. */
+static void fx_publish_locked(SourceFx* fx) {
+    fx->slot[fx->back] = fx->want;
+    fx->back = atomic_exchange_explicit(&fx->mid, fx->back | FX_DIRTY,
+                                        memory_order_acq_rel) & 3;
+}
+
+/* The delay line, made by the source's first tap; the lock held, before
+ * the tap is published. */
+static int fx_line_locked(SourceFx* fx) {
+    if (atomic_load_explicit(&fx->line_pub, memory_order_relaxed)) return 1;
+    ma_uint32 len = (ma_uint32)ceil(fx->rate * FX_MAX_DELAY_MS / 1000.0) + 4u;
+    size_t lb = (size_t)len * sizeof(float);
+    float* line = (float*)aether_caps_malloc(lb);
+    if (!line) { g_audio_err = "audio: out of memory"; return 0; }
+    memset(line, 0, lb);
+    fx->len = len;
+    fx->line_bytes = lb;
+    atomic_store_explicit(&fx->line_pub, line, memory_order_release);
+    return 1;
+}
+
+static int audio_filter_impl(void* sound, int stage, int kind, double hz, double q,
+                             double gain_db) {
+    if (!sound) return 0;
+    AudioSound* s = (AudioSound*)sound;
+    if (stage < 0 || stage >= FX_STAGES) { g_audio_err = "audio: filter stage must be 0 or 1"; return 0; }
+    FxStageSet set;
+    if (!fx_stage_make(&set, (double)ma_engine_get_sample_rate(&g_engine), kind, hz, q, gain_db))
+        return 0;
+    engine_lock();
+    SourceFx* fx = atomic_load_explicit(&s->pan.fx, memory_order_relaxed);
+    if (!fx && kind == FX_KIND_OFF) { engine_unlock(); g_audio_err = ""; return 1; }
+    if (!fx) fx = fx_get_locked(s);
+    if (!fx) { engine_unlock(); return 0; }
+    fx->want.stage[stage] = set;
+    fx_publish_locked(fx);
+    engine_unlock();
+    g_audio_err = "";
+    return 1;
+}
+
+static int audio_tap_impl(void* sound, int index, double delay_ms, double gain, double pan) {
+    if (!sound) return 0;
+    AudioSound* s = (AudioSound*)sound;
+    if (index < 0 || index >= FX_TAPS) { g_audio_err = "audio: tap index must be 0 to 3"; return 0; }
+    if (!(delay_ms >= 0.0 && delay_ms <= FX_MAX_DELAY_MS)) {
+        g_audio_err = "audio: tap delay must be in [0, 2000] ms";
+        return 0;
+    }
+    if (!isfinite(gain)) { g_audio_err = "audio: tap gain must be a finite number"; return 0; }
+    if (!isfinite(pan))  { g_audio_err = "audio: tap pan must be a finite number"; return 0; }
+    if (pan < -1.0) pan = -1.0;
+    if (pan > 1.0) pan = 1.0;
+    engine_lock();
+    SourceFx* fx = atomic_load_explicit(&s->pan.fx, memory_order_relaxed);
+    if (!fx && gain == 0.0) { engine_unlock(); g_audio_err = ""; return 1; }
+    if (!fx) fx = fx_get_locked(s);
+    if (!fx || (gain != 0.0 && !fx_line_locked(fx))) { engine_unlock(); return 0; }
+    FxTapSet* t = &fx->want.tap[index];
+    double x = (pan + 1.0) * 0.5;
+    t->delay = delay_ms * fx->rate / 1000.0;
+    t->gain = gain;
+    t->gl = cos(x * MA_PI_D / 2.0);
+    t->gr = sin(x * MA_PI_D / 2.0);
+    fx_publish_locked(fx);
+    engine_unlock();
+    g_audio_err = "";
+    return 1;
+}
+
+static int audio_tap_filter_impl(void* sound, int index, int kind, double hz, double q,
+                                 double gain_db) {
+    if (!sound) return 0;
+    AudioSound* s = (AudioSound*)sound;
+    if (index < 0 || index >= FX_TAPS) { g_audio_err = "audio: tap index must be 0 to 3"; return 0; }
+    FxStageSet set;
+    if (!fx_stage_make(&set, (double)ma_engine_get_sample_rate(&g_engine), kind, hz, q, gain_db))
+        return 0;
+    engine_lock();
+    SourceFx* fx = atomic_load_explicit(&s->pan.fx, memory_order_relaxed);
+    if (!fx && kind == FX_KIND_OFF) { engine_unlock(); g_audio_err = ""; return 1; }
+    if (!fx) fx = fx_get_locked(s);
+    if (!fx) { engine_unlock(); return 0; }
+    fx->want.tap[index].filter = set;
+    fx_publish_locked(fx);
+    engine_unlock();
+    g_audio_err = "";
+    return 1;
+}
+
+static int audio_is_sounding_impl(void* sound) {
+    if (!sound) return 0;
+    AudioSound* s = (AudioSound*)sound;
+    if (ma_sound_is_playing(&s->sound)) return 1;
+    SourceFx* fx = atomic_load_explicit(&s->pan.fx, memory_order_acquire);
+    return fx && atomic_load_explicit(&fx->sounding, memory_order_relaxed) ? 1 : 0;
+}
+
 /* ---- groups ------------------------------------------------------------ */
 
 static void* audio_group_new_impl(void) {
@@ -1838,6 +2520,15 @@ AUDIO_ON(int,     0,    set_looping, (void* sound, int on), (sound, on), sound, 
 AUDIO_ON(int,     0,    is_looping, (void* sound), (sound), sound, NULL)
 AUDIO_ON(int,     0,    fade_ms, (void* sound, double from, double to, int64_t ms),
          (sound, from, to, ms), sound, NULL)
+AUDIO_ON(int,     0,    filter, (void* sound, int stage, int kind, double hz, double q,
+                                 double gain_db),
+         (sound, stage, kind, hz, q, gain_db), sound, NULL)
+AUDIO_ON(int,     0,    tap, (void* sound, int index, double delay_ms, double gain, double pan),
+         (sound, index, delay_ms, gain, pan), sound, NULL)
+AUDIO_ON(int,     0,    tap_filter, (void* sound, int index, int kind, double hz, double q,
+                                     double gain_db),
+         (sound, index, kind, hz, q, gain_db), sound, NULL)
+AUDIO_ON(int,     0,    is_sounding, (void* sound), (sound), sound, NULL)
 AUDIO_MAKES(group, NULL, group_new, (void), ())
 AUDIO_ON(int,     0,    group_set_volume, (void* group, double v), (group, v), NULL, group)
 AUDIO_ON(double,  0.0,  group_get_volume, (void* group), (group), NULL, group)

@@ -43,6 +43,8 @@ exports(
     generator_open, is_generator,
     render, rendered_peak, rendered_sample,
     set_limiter, limiter_off, limiter_latency_frames,
+    FILTER_OFF, FILTER_LOW_PASS, FILTER_HIGH_SHELF,
+    filter, tap, tap_filter, is_sounding,
     unload
 )
 
@@ -95,6 +97,10 @@ extern aether_audio_rendered_sample(frame: int, channel: int) -> float
 extern aether_audio_set_limiter(ceiling_db: float, release_ms: float) -> int
 extern aether_audio_limiter_off() -> int
 extern aether_audio_limiter_latency_frames() -> int
+extern aether_audio_filter(sound: ptr, stage: int, kind: int, hz: float, q: float, gain_db: float) -> int
+extern aether_audio_tap(sound: ptr, index: int, delay_ms: float, gain: float, pan: float) -> int
+extern aether_audio_tap_filter(sound: ptr, index: int, kind: int, hz: float, q: float, gain_db: float) -> int
+extern aether_audio_is_sounding(sound: ptr) -> int
 
 // ---- engine lifecycle ----
 
@@ -421,6 +427,62 @@ fade_ms(src: ptr, from: float, to: float, ms: long) -> bool {
 // and in source frames regardless of pitch. Under `open_headless` this is
 // exactly what `render` pulled, which lets a test hold playback to a number.
 played_frames(src: ptr) -> long { return aether_audio_played_frames(src) }
+
+// ---- filter and delayed taps (#4082) ----
+//
+// What a game needs to do its acoustics on a source: two filter stages on
+// the source itself (air absorption by distance, fitted onto a low-pass
+// and a high-shelf), and up to four taps, copies of the filtered source
+// heard later, each with a gain, a pan and a filter of its own (the first
+// reflections off a scene's large faces, as image sources, one tap each,
+// delayed by the extra path over the speed of sound). A tap reads the
+// source after its volume, fade and filter stages, and is summed with it
+// into its group.
+//
+// Every setting glides to its new value over 50 ms on the mixer's side, so
+// a source moved every frame changes smoothly: a tap's delay moved each
+// frame moves at a steady speed, which is the Doppler shift of a moving
+// image source. A silent tap (gain 0 now) takes a new delay at once.
+//
+// After `stop`, a pause or the source's end, its taps keep sounding until
+// the longest delay has drained: `is_sounding` stays true until then,
+// while `is_playing` says false as before. `unload` ends it at once.
+//
+// All off by default: a source never given a filter or a tap mixes
+// exactly as it did. See std/audio/README.md for the forms and the numbers.
+
+// The kinds of a filter stage: off, and the RBJ cookbook's low-pass and
+// high-shelf (Robert Bristow-Johnson's "Audio EQ Cookbook").
+const FILTER_OFF = 0
+const FILTER_LOW_PASS = 1
+const FILTER_HIGH_SHELF = 2
+
+// Set stage 0 or 1 of the source's own filter. `hz` is the cutoff or the
+// shelf's corner, in (0, sample_rate / 2); `q` is above 0 (0.7071 is a
+// Butterworth low-pass and a shelf with no bump); `gain_db` is the shelf's
+// gain above `hz`, in [-96, 24] (a low-pass ignores it). FILTER_OFF turns
+// the stage off. Returns false (with `last_error`) on a refused setting.
+filter(src: ptr, stage: int, kind: int, hz: float, q: float, gain_db: float) -> bool {
+    return aether_audio_filter(src, stage, kind, hz, q, gain_db) == 1
+}
+
+// Set tap 0 to 3: the source's filtered output `delay_ms` later (0 to
+// 2000), times `gain` (any finite number; a negative one inverts it), at
+// `pan` (-1 to 1, equal power, as `pan`). A gain of 0 fades it out and
+// turns it off. The first tap gives the source a delay line of 2 seconds
+// at the engine's rate (384 KB at 48 kHz).
+tap(src: ptr, index: int, delay_ms: float, gain: float, pan: float) -> bool {
+    return aether_audio_tap(src, index, delay_ms, gain, pan) == 1
+}
+
+// Set the one filter stage of tap 0 to 3, as `filter` sets a source's (the
+// absorption of the face a reflection comes off).
+tap_filter(src: ptr, index: int, kind: int, hz: float, q: float, gain_db: float) -> bool {
+    return aether_audio_tap_filter(src, index, kind, hz, q, gain_db) == 1
+}
+
+// True while the source plays, or after it stops while its taps drain.
+is_sounding(src: ptr) -> bool { return aether_audio_is_sounding(src) == 1 }
 
 // ---- groups / buses ----
 

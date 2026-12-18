@@ -623,8 +623,9 @@ static int slot_put(const void* p, AetherExecAccount* a) {
 }
 
 /* Under the lock: the slot of `p` emptied (the probe chain after it shifted
- * back), and the account it named returned. */
-static AetherExecAccount* slot_take(const void* p) {
+ * back), and the account it named returned. `walked`, when given, counts
+ * the slots the shift looked at (own_free's work, #4087). */
+static inline AetherExecAccount* slot_take_counted(const void* p, size_t* walked) {
     if (!g_slot_cap) return NULL;
     size_t s = slot_of(p, g_slot_cap);
     while (g_slots[s].p && g_slots[s].p != p) s = (s + 1) & (g_slot_cap - 1);
@@ -634,6 +635,7 @@ static AetherExecAccount* slot_take(const void* p) {
     if (--g_slot_used == 0 && g_filter_set > ACCT_FILTER_BITS / 8) filter_clear();
     size_t hole = s;
     for (size_t j = (s + 1) & (g_slot_cap - 1); g_slots[j].p; j = (j + 1) & (g_slot_cap - 1)) {
+        if (walked) (*walked)++;
         size_t home = slot_of(g_slots[j].p, g_slot_cap);
         /* Moves back when its home is not in (hole, j] cyclically. */
         int stays = hole <= j ? (home > hole && home <= j) : (home > hole || home <= j);
@@ -644,6 +646,20 @@ static AetherExecAccount* slot_take(const void* p) {
         }
     }
     return a;
+}
+
+static AetherExecAccount* slot_take(const void* p) {
+    return slot_take_counted(p, NULL);
+}
+
+/* #4087: the slots the last account free looked at, under the lock. */
+static size_t g_last_free_steps = 0;
+
+size_t aether_caps_test_last_free_steps(void) {
+    acct_lock();
+    size_t n = g_last_free_steps;
+    acct_unlock();
+    return n;
 }
 
 /* Under the lock: `bytes` charged to `a` and its ancestors, or to none of
@@ -1012,8 +1028,12 @@ static void own_free(AetherExecAccount* a) {
      * into the hole, so the slot is looked at again until it holds none of
      * its blocks. An entry shifted to a slot already passed comes from the
      * wrapped end of a chain, passed too, so it is none of them either. */
-    for (size_t i = 0; g_live_count > 0 && i < g_slot_cap; i++)
-        while (g_slots[i].p && g_slots[i].a == a) (void)slot_take(g_slots[i].p);
+    size_t steps = 0;
+    for (size_t i = 0; g_live_count > 0 && i < g_slot_cap; i++) {
+        steps++;
+        while (g_slots[i].p && g_slots[i].a == a) (void)slot_take_counted(g_slots[i].p, &steps);
+    }
+    g_last_free_steps = steps;
     if (g_live_count == 0) {   /* every block left was its: the table goes */
         free(g_slots);
         g_slots = NULL;

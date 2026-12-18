@@ -279,14 +279,19 @@ TEST_CATEGORY(accounts_active_time_many_nested, TEST_CATEGORY_RUNTIME) {
     ASSERT_EQ(AETHER_OK, outcome);
     ASSERT_EQ(EA_DEEP, charged);
 }
-/* #3410: freeing an account of 4n blocks takes about four times as long as
- * one of n, not sixteen. The best of five runs of each, with another
- * account live, so the table outlives the free. */
-static double ea_free_ms(int n) {
+/* #3410: freeing an account of 4n blocks takes about four times the work
+ * of one of n, not sixteen. Counted, not timed (#4087): the slots the free
+ * looked at, its walk of the table and every entry its takes shifted back
+ * (aether_caps_test_last_free_steps). A shared runner's CPU clock gave a
+ * linear free 10.2 times the time for 4 times the blocks; the count is the
+ * same on any host. The time is printed beside it. With another account
+ * live, so the table outlives the free. */
+static size_t ea_free_steps(int n, double* ms) {
+    size_t steps = 0;
     double best = 1e18;
     AetherExecAccount* keep = ea_new(0, 0, AETHER_DEADLINE_ELAPSED, NULL);
     void** blocks = (void**)malloc(sizeof(void*) * (size_t)n);
-    for (int run = 0; run < 5; run++) {
+    for (int run = 0; run < 3; run++) {
         AetherExecAccount* a = ea_new(0, 0, AETHER_DEADLINE_ELAPSED, NULL);
         aether_exec_use(a, NULL);
         for (int i = 0; i < n; i++) blocks[i] = aether_caps_malloc(32);
@@ -295,19 +300,27 @@ static double ea_free_ms(int n) {
         aether_exec_account_free(a);
         double t = ea_cpu_ms() - t0;
         if (t < best) best = t;
+        size_t s = aether_caps_test_last_free_steps();
+        if (s > steps) steps = s;
         for (int i = 0; i < n; i++) aether_caps_free(blocks[i], 32);
     }
     aether_exec_account_free(keep);
     free(blocks);
-    return best;
+    *ms = best;
+    return steps;
 }
 
 TEST_CATEGORY(accounts_free_is_linear_in_its_blocks, TEST_CATEGORY_RUNTIME) {
-    double small = ea_free_ms(10000);
-    double large = ea_free_ms(40000);
-    if (small < 0.05) small = 0.05;   /* below the timer's grain both are fast */
-    fprintf(stderr, "    account_free: 10000 blocks %.2f ms, 40000 blocks %.2f ms\n", small, large);
-    ASSERT_TRUE(large < small * 8.0 || large < 2.0);
+    double small_ms = 0, large_ms = 0;
+    size_t small = ea_free_steps(10000, &small_ms);
+    size_t large = ea_free_steps(40000, &large_ms);
+    fprintf(stderr, "    account_free: 10000 blocks %zu steps %.2f ms, 40000 blocks %zu steps %.2f ms\n",
+            small, small_ms, large, large_ms);
+    /* The walk covers the table, at least twice the blocks (slot_put). */
+    ASSERT_TRUE(small >= 20000);
+    ASSERT_TRUE(large >= 80000);
+    /* Linear is about 4; a free that rescans per block is about 16. */
+    ASSERT_TRUE((double)large < (double)small * 6.0);
 }
 
 

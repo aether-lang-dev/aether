@@ -1,0 +1,14 @@
+import defarg.lib
+
+main() {
+    // Locals named as the defaults' names: none of them is what a
+    // default reads.
+    BASE = 99
+    half = 1000
+    println("scaled ${lib.scaled(2.0)}")
+    println("aliased ${lib.aliased(1)}")
+    println("private ${lib.private_default(1)}")
+    println("extern ${lib.extern_default(1)}")
+    println("const ${lib.const_default(1)} local ${BASE} ${half}")
+    println("explicit ${lib.scaled(2.0, 3.0)} ${lib.const_default(1, 2)}")
+}

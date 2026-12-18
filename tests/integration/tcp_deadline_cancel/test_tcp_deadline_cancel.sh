@@ -37,13 +37,19 @@ case "$broken_demo:$(uname -s)" in
     0:*|*:MINGW*|*:MSYS*|*:CYGWIN*) ;;
     *)
         BROKEN_CANCELLER=1 RACE_ROUNDS=400 "$TMP/deadline" >"$TMP/broken" 2>&1
-        # The broken canceller's close lands on a decoy either once it is
-        # connected (its write or read is disturbed) or while it is still
-        # dialling, when the number is already the decoy's and the dial
-        # fails ("decoy dial: [connect failed]"). Both are the check
-        # catching it; which one a run hits is timing, and a loaded host
-        # hits the second.
-        if grep -q -E '^FAIL expiry and cancel racing close.*(a decoy was disturbed|decoy dial: )' "$TMP/broken"; then
+        # The broken canceller closes a number the owner has given up, and
+        # the close lands on whatever took that number next. The peer runs
+        # in this process, so that is any descriptor it or the test holds: a
+        # decoy, connected ("a decoy was disturbed") or still dialling
+        # ("decoy dial: "); the peer's end of a connection, whose thread then
+        # closes its number a second time, onto a later socket; or the next
+        # round's own socket mid-connect, whose getsockopt then fails
+        # ("round N: dial: connection failed", #4088). Which one a run hits
+        # is timing. The plain run above passed every round with the same
+        # program and the same peer, and the race loop stops at the first
+        # thing wrong, so any failure of the race check here is the stray
+        # close caught.
+        if grep -q -E '^FAIL expiry and cancel racing close, [0-9]+ rounds: .*: round [0-9]+: ' "$TMP/broken"; then
             echo "    ok: a canceller that closes by number is caught ($(grep -c . "$TMP/broken") lines)"
         else
             echo "    FAIL: the race check did not catch a canceller that closes by number"

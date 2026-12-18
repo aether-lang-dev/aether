@@ -80,6 +80,8 @@ const char* quote_type_name(Type* t) {
         case TYPE_I16X8: return "i16x8";
         case TYPE_F32X8: return "f32x8";
         case TYPE_I32X8: return "i32x8";
+        case TYPE_F64X4: return "f64x4";
+        case TYPE_I64X4: return "i64x4";
         /* The struct as written: a module's struct is emitted as
          * `<ns>_<Name>`, and a tree spells it `Name`, so its hash and what
          * a back end writes from it do not depend on the C name. */

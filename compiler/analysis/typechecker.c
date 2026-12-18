@@ -1418,6 +1418,38 @@ Symbol* lookup_qualified_symbol(SymbolTable* table, const char* qualified_name) 
  * node's source_file; the reporter reads the module file for its snippet. */
 static const char* g_tc_file = NULL;
 
+/* #4083: a default argument cloned into a call (ASTNode.default_arg) is
+ * checked in the scope its function's body is checked in: the file scope,
+ * resolving `ns.name` against the imports of the module the function was
+ * written in (merged_from), with none of the caller's locals. A diagnostic
+ * in it names the file it was written in, at its own line. The node being
+ * checked there, so the check entered from default_arg_scope_enter does
+ * not enter again. */
+static ASTNode* g_tc_default_in_scope = NULL;
+
+typedef struct {
+    SymbolTable* scope;
+    ASTNode* was_in_scope;
+    const char* was_file;
+} DefaultArgScope;
+
+static DefaultArgScope default_arg_scope_enter(ASTNode* expr, SymbolTable* table) {
+    DefaultArgScope d = { NULL, g_tc_default_in_scope, g_tc_file };
+    SymbolTable* root = table;
+    while (root && root->parent) root = root->parent;
+    d.scope = create_symbol_table(root);
+    d.scope->merged_from = expr->origin_module;
+    g_tc_default_in_scope = expr;
+    if (expr->source_file) g_tc_file = expr->source_file;
+    return d;
+}
+
+static void default_arg_scope_leave(DefaultArgScope* d) {
+    free_symbol_table(d->scope);
+    g_tc_default_in_scope = d->was_in_scope;
+    g_tc_file = d->was_file;
+}
+
 static void tc_report(const char* message, int line, int column, AetherErrorCode code) {
     AetherError e = { g_tc_file, NULL, line, column, message, NULL, NULL, code };
     aether_error_report(&e);
@@ -2121,6 +2153,8 @@ static const char* type_name_of_kind(TypeKind k) {
         case TYPE_I16X8: return "i16x8";
         case TYPE_F32X8: return "f32x8";
         case TYPE_I32X8: return "i32x8";
+        case TYPE_F64X4: return "f64x4";
+        case TYPE_I64X4: return "i64x4";
         default: return "a lane type";
     }
 }
@@ -2148,6 +2182,8 @@ static const char* base_type_name(Type* t) {
         case TYPE_I16X8:    return "i16x8";
         case TYPE_F32X8:    return "f32x8";
         case TYPE_I32X8:    return "i32x8";
+        case TYPE_F64X4:    return "f64x4";
+        case TYPE_I64X4:    return "i64x4";
         case TYPE_BOOL:     return "bool";
         case TYPE_BYTE:     return "byte";
         case TYPE_STRING:   return "string";
@@ -2320,7 +2356,8 @@ static int is_lane_type(TypeKind kind) {
     return kind == TYPE_F32X4 || kind == TYPE_F64X2 ||
            kind == TYPE_I32X4 || kind == TYPE_I64X2 ||
            kind == TYPE_I16X8 ||
-           kind == TYPE_F32X8 || kind == TYPE_I32X8;
+           kind == TYPE_F32X8 || kind == TYPE_I32X8 ||
+           kind == TYPE_F64X4 || kind == TYPE_I64X4;
 }
 
 /* The mask a comparison of this lane type yields: the SAME register width,
@@ -2332,6 +2369,7 @@ static TypeKind lane_mask_kind(TypeKind kind) {
         case TYPE_F64X2: case TYPE_I64X2: return TYPE_I64X2;
         case TYPE_I16X8: return TYPE_I16X8;
         case TYPE_F32X8: case TYPE_I32X8: return TYPE_I32X8;
+        case TYPE_F64X4: case TYPE_I64X4: return TYPE_I64X4;
         default: return TYPE_UNKNOWN;
     }
 }
@@ -2345,6 +2383,8 @@ static TypeKind lane_scalar_kind(TypeKind kind) {
     if (kind == TYPE_I16X8) return TYPE_INT;
     if (kind == TYPE_F32X8) return TYPE_FLOAT32;
     if (kind == TYPE_I32X8) return TYPE_INT;
+    if (kind == TYPE_F64X4) return TYPE_FLOAT;
+    if (kind == TYPE_I64X4) return TYPE_INT64;
     return TYPE_UNKNOWN;
 }
 
@@ -5553,6 +5593,12 @@ static int resolve_builtin_card(ASTNode* call, SymbolTable* table) {
 // Type inference functions
 Type* infer_type(ASTNode* expr, SymbolTable* table) {
     if (!expr) return NULL;
+    if (expr->default_arg && expr != g_tc_default_in_scope) {
+        DefaultArgScope d = default_arg_scope_enter(expr, table);
+        Type* t = infer_type(expr, d.scope);
+        default_arg_scope_leave(&d);
+        return t;
+    }
 
     switch (expr->type) {
         case AST_LITERAL:
@@ -19480,6 +19526,12 @@ static int resolve_purity_query_name(ASTNode* q, SymbolTable* table) {
 
 int typecheck_expression(ASTNode* expr, SymbolTable* table) {
     if (!expr) return 0;
+    if (expr->default_arg && expr != g_tc_default_in_scope) {
+        DefaultArgScope d = default_arg_scope_enter(expr, table);
+        int ok = typecheck_expression(expr, d.scope);
+        default_arg_scope_leave(&d);
+        return ok;
+    }
 
     switch (expr->type) {
         case AST_BINARY_EXPRESSION:
@@ -19865,6 +19917,13 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                     error_msg = aether_internf("Undefined variable '%s'", expr->value ? expr->value : "?");
                     /* #2614: `low` of a `low.CONST` this scope cannot see. */
                     const char* hint = missing_import_hint(expr->value, table);
+                    /* #4083: a default argument sees what its function's
+                     * file sees, not the function's parameters and not
+                     * the caller's locals. */
+                    if (!hint && g_tc_default_in_scope)
+                        hint = "a default argument cannot read the function's other "
+                               "parameters (or the caller's locals): it is filled in at "
+                               "each call from what the function's file can see";
                     if (hint) {
                         type_error_code_hint(error_msg, hint, expr->line, expr->column,
                                              AETHER_ERR_UNDEFINED_VAR);
@@ -25105,6 +25164,13 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                 // the clone so they capture the caller's location
                 // rather than the function definition's. Closes #265.
                 rewrite_caller_site_intrinsics(default_clone, call);
+                /* #4083: the default's names are the declaring
+                 * function's, resolved in its file's scope wherever it
+                 * is filled in (default_arg_scope). */
+                default_clone->default_arg = 1;
+                free(default_clone->origin_module);
+                default_clone->origin_module = symbol->node->origin_module
+                    ? strdup(symbol->node->origin_module) : NULL;
                 add_child(call, default_clone);
                 param_idx++;
             }
