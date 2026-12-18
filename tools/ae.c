@@ -13668,9 +13668,23 @@ static int cmd_init(int argc, char** argv) {
         fclose(f);
     }
 
-    // tests/
+    // tests/main_test.ae
     snprintf(path, sizeof(path), "%s/tests", name);
     mkdirs(path);
+    snprintf(path, sizeof(path), "%s/tests/main_test.ae", name);
+    f = fopen(path, "wb");
+    if (!f) { fprintf(stderr, "Error: Could not create %s\n", path); return 1; }
+    fputs("import std.spec\n\n"
+          "main() {\n"
+          "    fw = spec.init()\n\n"
+          "    spec.describe(fw, \"addition\") {\n"
+          "        spec.it(\"adds two numbers\") callback {\n"
+          "            spec.assert_eq(2 + 3, 5, \"2 + 3\")\n"
+          "        }\n"
+          "    }\n\n"
+          "    return spec.run_summary(fw)\n"
+          "}\n", f);
+    fclose(f);
 
     // README.md
     snprintf(path, sizeof(path), "%s/README.md", name);
@@ -13693,7 +13707,7 @@ static int cmd_init(int argc, char** argv) {
 
     printf("  Created %s/aether.toml\n", name);
     printf("  Created %s/src/main.ae\n", name);
-    printf("  Created %s/tests/\n", name);
+    printf("  Created %s/tests/main_test.ae\n", name);
     printf("  Created %s/README.md\n", name);
     printf("  Created %s/.gitignore\n\n", name);
     printf("Get started:\n");
