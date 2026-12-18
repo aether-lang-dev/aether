@@ -162,6 +162,8 @@ These live in their own repositories, release on their own, and use Aether the w
   - **[Voxael](https://github.com/paul-hammant/voxael/tree/port/aether-voxel)** is an isometric sandbox ported from Quickshell/QML to Aether. It uses Aether UI and ae3d's CPU renderer.
   - **[Low Water](https://github.com/paul-hammant/low-wataer/tree/aether-fork/ae)** is Anthony Green's first-person shooter, ported from Common Lisp to Aether. ae3d draws its sectors with Vulkan or OpenGL, and Aether UI gives the window, menus and HUD, so AetherUIDriver can play it the way a player sees it.
   - **[Amberwick Farm](https://github.com/paul-hammant/amberwick-farm-game)** is a port of Code Bear's three.js farm game to ae3d.
+  - **[Prop Flight](https://github.com/paul-hammant/flightsim-ported-to-aether)** is Harry Herbig's three.js flight simulator, ported to ae3d, on Vulkan or OpenGL.
+  - **[21 Qwen4 games](https://github.com/paul-hammant/21-games-ported-to-aether)** are Code Bear's 21 three.js browser games, each ported to ae3d as a native program sharing one kit of modules.
 
 A change that is not a compiler, runtime or standard library concern may belong in one of them.
 
