@@ -30,4 +30,13 @@ if [ "$out" != "Hello from starter!" ]; then
     echo "  [FAIL] ae_init_starter: ae run printed [$out], expected [Hello from starter!]"
     sed 's/^/    /' "$TMPDIR/run.log" | head -8; exit 1
 fi
+if ! "$AE" test >"$TMPDIR/test.log" 2>&1 ||
+   ! grep -q '^[[:space:]]*1 passed, 0 failed, 1 total[[:space:]]*$' "$TMPDIR/test.log"; then
+    echo "  [FAIL] ae_init_starter: expected one passing starter test"
+    sed 's/^/    /' "$TMPDIR/test.log" | head -8; exit 1
+fi
+if ! "$AE" fmt --check tests/main_test.ae >"$TMPDIR/fmt.log" 2>&1; then
+    echo "  [FAIL] ae_init_starter: tests/main_test.ae is not in the formatter's layout"
+    sed 's/^/    /' "$TMPDIR/fmt.log" | head -8; exit 1
+fi
 echo "  [PASS] ae_init_starter"
