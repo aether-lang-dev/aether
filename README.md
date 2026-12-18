@@ -85,7 +85,7 @@ cd hello
 ae run
 ```
 
-`ae init` writes a project (`aether.toml`, `src/main.ae`, `tests/`), and `ae run` builds and runs it. `ae run file.ae` runs a single file. `ae help` lists every command: `build`, `test`, `fmt`, `check`, `add` for packages, `repl`, and `upgrade` / `install` / `use` for versions ([the `ae` command](docs/getting-started.md#the-ae-command)).
+`ae init` writes a project (`aether.toml`, `src/main.ae`, a first test in `tests/main_test.ae`), `ae run` builds and runs it, and `ae test` runs the test. `ae run file.ae` runs a single file. `ae help` lists every command: `build`, `test`, `fmt`, `check`, `add` for packages, `repl`, and `upgrade` / `install` / `use` for versions ([the `ae` command](docs/getting-started.md#the-ae-command)).
 
 For VS Code and Cursor, `editor/vscode/install.sh` adds syntax highlighting and a theme ([editor setup](docs/getting-started.md#editor-setup)).
 
