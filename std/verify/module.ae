@@ -1,0 +1,360 @@
+// std.verify - a checked reader for byte images the program does not trust.
+//
+// For bytes from outside the program: a file another party wrote, a
+// peer's wire message, a cached serialization. Every read is
+// bounds-checked, a count read from the image is checked against what
+// remains, and offsets back into the image are checked against the
+// element starts the walk marked. The first failure is recorded with its
+// offset and later operations do nothing; done() says whether the whole
+// walk passed. The intended use is to walk the whole image first and
+// build a value only when done() is true; that order is the caller's to
+// keep, the module does not enforce it. It checks structure, not
+// integrity: edited payload bytes are still well formed, so use a
+// checksum if you need tamper detection.
+//
+// API shape:
+//   - Raw externs (aether_verify_*) are internal: every operation a
+//     caller uses has a thin Aether wrapper below, under its short name.
+//   - Every read and check records the first failure in the verifier
+//     and freezes the offset there; done() resolves the pending links
+//     and is true when nothing failed. Build values only after that,
+//     and do not judge a read by its value: a failed read returns 0.
+//   - open / open_bytes are the fallible pair: (verifier, "") or
+//     (null, error). Everything after that records into the verifier
+//     instead of returning an error tuple.
+//
+// Import with: import std.verify
+
+import std.bytes
+
+exports(
+    open, open_bytes, free,
+    failed, done, error,
+    pos, remaining, at_end, seek, skip,
+    read_u8, read_be_u16, read_be_u32, read_be_u64,
+    read_le_u16, read_le_u32, read_le_u64,
+    read_uleb, read_sleb, read_view,
+    expect_u8, read_u8_range, reject,
+    declared, within, expect_end,
+    mark, link, link_or_null
+)
+
+// ---- Raw externs (std/verify/aether_verify.c) ----
+
+// Open a verifier over `len` bytes at `data`. NULL when len is negative,
+// when data is null with a positive len, or on allocation failure. The
+// verifier BORROWS `data`: the image must outlive it, unmodified.
+extern aether_verify_open_raw(data: ptr, len: int) -> ptr
+
+// Free the verifier, its lazily-allocated link-target bitmap and its
+// pending-link table. Does NOT free the borrowed image. Idempotent on
+// null.
+extern aether_verify_free(v: @frees ptr)
+
+// The reads: each returns the value read (a u32/u64 as its bit pattern)
+// or 0 / null on failure, recording the failure and freezing the offset.
+extern aether_verify_read_u8(v: ptr) -> int
+extern aether_verify_read_be_u16(v: ptr) -> int
+extern aether_verify_read_be_u32(v: ptr) -> int
+extern aether_verify_read_be_u64(v: ptr) -> long
+extern aether_verify_read_le_u16(v: ptr) -> int
+extern aether_verify_read_le_u32(v: ptr) -> int
+extern aether_verify_read_le_u64(v: ptr) -> long
+
+// Canonical varints only: the shortest encoding for the value, at most
+// 10 bytes, at most 64 bits. Records "unterminated", "more than 10
+// bytes", "exceeds 64 bits" or "non-shortest encoding" otherwise.
+extern aether_verify_read_uleb(v: ptr) -> long
+extern aether_verify_read_sleb(v: ptr) -> long
+
+// The next `n` bytes as a borrowed view, advancing past them without
+// copying. Null (failure recorded) when n is negative or fewer than n
+// remain.
+extern aether_verify_read_view(v: ptr, n: long) -> ptr
+
+// The checks: each returns 1 on success and 0 with the failure recorded
+// otherwise (declared returns n or 0). A failed operation leaves the
+// offset frozen where it was.
+extern aether_verify_expect_u8(v: ptr, want: int) -> int
+extern aether_verify_read_u8_range(v: ptr, lo: int, hi: int) -> int
+extern aether_verify_reject(v: ptr, msg: string) -> int
+extern aether_verify_declared(v: ptr, n: long, unit: long) -> long
+extern aether_verify_within(v: ptr, off: long, n: long) -> int
+extern aether_verify_skip(v: ptr, n: long) -> int
+extern aether_verify_seek(v: ptr, pos: long) -> int
+extern aether_verify_expect_end(v: ptr) -> int
+extern aether_verify_at_end(v: ptr) -> int
+
+// The marks and links: the walk marks every legal link target (an
+// element start) as it goes; a link field is queued and resolved when
+// done() runs, so a link may point forward.
+extern aether_verify_mark(v: ptr, off: long) -> int
+extern aether_verify_link(v: ptr, off: long) -> int
+extern aether_verify_link_or_null(v: ptr, off: long) -> int
+
+// The verdict and the accessors.
+extern aether_verify_failed(v: ptr) -> int
+extern aether_verify_done(v: ptr) -> int
+extern aether_verify_error(v: ptr) -> string
+extern aether_verify_pos(v: ptr) -> long
+extern aether_verify_remaining(v: ptr) -> long
+
+// ---- Open and free ----
+
+// Open a verifier over the first `len` bytes at `data`. Returns
+// (verifier, "") on success, (null, error) on a negative len, a null
+// data with a positive len, or allocation failure. The verifier borrows
+// `data`: keep the image alive, unmodified, until the verifier is
+// freed.
+open(data: ptr, len: int) -> {
+    if len < 0 {
+        return null, "image length cannot be negative"
+    }
+    if data == null && len > 0 {
+        return null, "image is null with a positive length"
+    }
+    v = aether_verify_open_raw(data, len)
+    if v == null {
+        return null, "allocation failed"
+    }
+    return v, ""
+}
+
+// Open a verifier over a whole std.bytes buffer. Returns (verifier, "")
+// or (null, error). The verifier borrows the buffer's memory: keep the
+// buffer alive — and stop writing to it — until the verifier is freed.
+open_bytes(b: ptr) -> {
+    if b == null {
+        return null, "null bytes"
+    }
+    d = bytes.data(b)
+    n = bytes.length(b)
+    v, e = open(d, n)
+    return v, e
+}
+
+// Free the verifier itself (and its link tables). Does NOT free the
+// borrowed image or bytes buffer; free those separately, after.
+free(v: @frees ptr) {
+    aether_verify_free(v)
+}
+
+// ---- Verdict and accessors ----
+
+// true when any read or check has failed so far — the cheap early
+// bail: check this before using a wire count as a loop bound. true for
+// a null verifier: there is nothing to verify.
+failed(v: ptr) -> bool {
+    return aether_verify_failed(v) == 1
+}
+
+// The verdict: resolve every pending link against the marked element
+// starts and return true when the image is fully verified, false
+// otherwise (error() names the first failure). Idempotent, and marks or
+// links added after a successful done() are seen by the next call; a
+// false done() freezes the verifier like any other failure — for a
+// corrected image, open a fresh one. Build values only after this is
+// true.
+done(v: ptr) -> bool {
+    return aether_verify_done(v) == 1
+}
+
+// The first failure recorded for this image, naming the offset that
+// broke it, or "" when nothing has failed. A copy: it outlives the
+// verifier.
+error(v: ptr) -> string {
+    return aether_verify_error(v)
+}
+
+// The current read offset into the image. 0 for a null verifier.
+pos(v: ptr) -> long {
+    return aether_verify_pos(v)
+}
+
+// Bytes left to read: the image length minus the offset. 0 for a null
+// verifier.
+remaining(v: ptr) -> long {
+    return aether_verify_remaining(v)
+}
+
+// true when the read offset is at the image's end — a pure query;
+// expect_end records a failure when it is not.
+at_end(v: ptr) -> bool {
+    return aether_verify_at_end(v) == 1
+}
+
+// ---- Reads ----
+//
+// Every read returns the value read or 0 (null for read_view) on
+// failure, recording the failure and freezing the offset at the byte
+// that broke it. A failed read is indistinguishable from a zero value,
+// so ask failed() or done() and do not judge by the value.
+
+// Read one byte (0..255), advancing by 1. Records "read u8 at offset
+// N: only M bytes remain" at EOF.
+read_u8(v: ptr) -> int {
+    return aether_verify_read_u8(v)
+}
+
+// Read a big-endian 16-bit value (as an int bit pattern), advancing by
+// 2. Records on a short read.
+read_be_u16(v: ptr) -> int {
+    return aether_verify_read_be_u16(v)
+}
+
+// Read a big-endian 32-bit value (as an int bit pattern; the top bit
+// becomes the sign bit — use std.bits for the unsigned interpretation),
+// advancing by 4. Records on a short read.
+read_be_u32(v: ptr) -> int {
+    return aether_verify_read_be_u32(v)
+}
+
+// Read a big-endian 64-bit value as its bit pattern, advancing by 8.
+// Records on a short read.
+read_be_u64(v: ptr) -> long {
+    return aether_verify_read_be_u64(v)
+}
+
+// Read a little-endian 16-bit value (as an int bit pattern), advancing
+// by 2. Records on a short read.
+read_le_u16(v: ptr) -> int {
+    return aether_verify_read_le_u16(v)
+}
+
+// Read a little-endian 32-bit value (as an int bit pattern), advancing
+// by 4. Records on a short read.
+read_le_u32(v: ptr) -> int {
+    return aether_verify_read_le_u32(v)
+}
+
+// Read a little-endian 64-bit value as its bit pattern, advancing by 8.
+// Records on a short read.
+read_le_u64(v: ptr) -> long {
+    return aether_verify_read_le_u64(v)
+}
+
+// Read a ULEB128 varint, canonical encodings only: the shortest encoding
+// for the value, at most 10 bytes, at most 64 bits. Returns the value's
+// bit pattern as a long — 2^63 and up come back negative, so compare or
+// convert through std.bits when the unsigned shape matters. Records
+// "unterminated", "more than 10 bytes", "exceeds 64 bits" or
+// "non-shortest encoding" otherwise.
+read_uleb(v: ptr) -> long {
+    return aether_verify_read_uleb(v)
+}
+
+// Read an SLEB128 varint, canonical by the same rules; the value is
+// signed. Zigzag-encoded fields (protobuf sint, self-relative offset
+// pools) decode as `bits.lsr64(u, 1) ^ (0 - (u & 1))` on the read_uleb
+// result.
+read_sleb(v: ptr) -> long {
+    return aether_verify_read_sleb(v)
+}
+
+// The next `n` bytes as a borrowed view, advancing past them without
+// copying. Null with the failure recorded when n is negative or fewer
+// than n bytes remain. The view is valid until the image is.
+read_view(v: ptr, n: long) -> ptr {
+    return aether_verify_read_view(v, n)
+}
+
+// ---- Checks ----
+
+// Read one byte and require it to equal `want` (0..255): the framing
+// and tag check. Returns true on a match; a mismatch records "expected
+// tag W at offset P: found B" and freezes at the bad byte. A `want`
+// outside 0..255 is itself a recorded failure.
+expect_u8(v: ptr, want: int) -> bool {
+    return aether_verify_expect_u8(v, want) == 1
+}
+
+// Read one byte and require lo <= b <= hi (with 0 <= lo <= hi <= 255):
+// "every tag is in range". Returns the byte, or 0 with the failure
+// recorded.
+read_u8_range(v: ptr, lo: int, hi: int) -> int {
+    return aether_verify_read_u8_range(v, lo, hi)
+}
+
+// Record a failure of a format rule no primitive names — a semantic
+// refusal: an invalid UTF-8 payload, a magic the caller compared by
+// hand. The message is recorded at the current offset; the first
+// failure wins and later rejects are no-ops. Returns true when this
+// reject was the recorded one.
+reject(v: ptr, msg: string) -> bool {
+    return aether_verify_reject(v, msg) == 1
+}
+
+// The declared length is acceptable: n * unit bytes (an element count
+// times its element size, or a byte count for unit 1) must fit in what
+// remains, checked overflow-safe so a hostile count can neither wrap
+// the arithmetic nor ask for the allocation. Returns n on success, 0
+// with the failure recorded otherwise. Gate wire counts with this before
+// using them as a loop bound, and bail on failed() when it records.
+declared(v: ptr, n: long, unit: long) -> long {
+    return aether_verify_declared(v, n, unit)
+}
+
+// Claim the range [off, off+n) lies within the image, checked
+// overflow-safe (each bound against the length; the sum never
+// computed). A pure check: the offset does not move. For the absolute
+// offsets a format's own fields name. Returns true when the range lies
+// within the image, false with the failure recorded otherwise.
+within(v: ptr, off: long, n: long) -> bool {
+    return aether_verify_within(v, off, n) == 1
+}
+
+// Advance by `n` bytes, overflow-safe: a recorded failure when n is
+// negative or more than remain, with the offset frozen. Returns true
+// when the advance happened, false with the failure recorded otherwise.
+skip(v: ptr, n: long) -> bool {
+    return aether_verify_skip(v, n) == 1
+}
+
+// Move the read offset to `pos`, which must be within [0, len].
+// Returns true when the offset moved, false with a recorded failure
+// (offset frozen) otherwise.
+seek(v: ptr, pos: long) -> bool {
+    return aether_verify_seek(v, pos) == 1
+}
+
+// Require the walk to end exactly at the image's end: framing
+// completeness, catching truncation and trailing garbage alike. Returns
+// true on an exact end, false with "N trailing bytes" recorded
+// otherwise.
+expect_end(v: ptr) -> bool {
+    return aether_verify_expect_end(v) == 1
+}
+
+// ---- Marks and links ----
+//
+// The link discipline for images whose fields name offsets into the
+// image itself: an element pool, a tree's child pointers, a table of
+// records. The walk marks every legal target — an element start — as it
+// goes; a link field is queued and resolved when done() runs, so a link
+// may point forward, to an element the walk has not reached yet. The
+// mark bitmap is one bit per image byte, allocated on the first mark:
+// an image with no links pays nothing.
+
+// Register `off` as a legal link target (an element start). Returns
+// true when the target was marked, false with a recorded failure when
+// off is outside [0, len).
+mark(v: ptr, off: long) -> bool {
+    return aether_verify_mark(v, off) == 1
+}
+
+// Queue a pending link: `off` must be a marked element start, checked
+// when done() runs. 0 is an offset like any other here: it passes only
+// when offset 0 is marked — use link_or_null where 0 means null. The
+// offset the link was queued at is what error() names.
+// Returns true when the link was queued (the verdict is done()'s).
+link(v: ptr, off: long) -> bool {
+    return aether_verify_link(v, off) == 1
+}
+
+// link() where the field is optional: 0 is null and passes without a
+// mark; any other value must be a marked element start at done().
+// Returns true when the link was queued or null-verified, false with
+// the failure recorded otherwise.
+link_or_null(v: ptr, off: long) -> bool {
+    return aether_verify_link_or_null(v, off) == 1
+}

@@ -376,6 +376,17 @@ plays that role), no interfaces.
   path access is Phase 2. Don't hand-roll a Mustache or own-syntax
   templater unless you have a specific reason, this is the supported
   path.
+- **Reading an untrusted byte image: `std.verify` exists, and is new.**
+  A checked reader for bytes from the other side (a foreign file, a
+  peer's wire message): bounds-checked reads, `declared(n, unit)` to
+  check a wire count before it bounds a loop, `mark` and `link` to check
+  offsets into the image, and `done()` as the one verdict. Walking the
+  whole image before building from it is a convention the caller keeps.
+  No std reader uses it yet and the API may change, so read
+  `std/verify/README.md` ("Limits") before choosing it; it refuses
+  padded LEB128, for one. `std.bytes.cursor` remains the reader for
+  trusted buffers. Never change vendored code (the SQLite amalgamation,
+  libfyaml, PCRE2, utf8proc) to adopt it.
 - **HTTP client lives in two tiers, server in one.** `import
   std.http` gives v1 client one-liners (`http.get(url) -> (body,
   err)`, `http.post`, `http.put`, `http.delete`) plus the entire

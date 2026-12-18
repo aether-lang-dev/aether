@@ -1,0 +1,658 @@
+// std.verify unit tests — co-located with the module (#1584).
+//
+// The subject is a verifier for untrusted byte images, so the suite is
+// shaped like an attacker: a well-formed image of the mini "NPI1" node
+// pool format (magic, uleb count, 10-byte nodes whose u32le fields are
+// offsets into the image), then the ways a bad file can break it that we thought of —
+// truncated, extended, wrong magic, count bomb, count whose product
+// overflows, non-shortest varints, tags out of range, links that point
+// nowhere, offsets past the end. The last describe runs random images
+// through a generic walker and holds the module to its consistency
+// contract: the verdict agrees with the error, and nothing crashes.
+
+import std.spec
+import std.verify
+import std.bytes
+
+extern exit(code: int)
+
+// A bytes handle over `vals`, length published. The caller keeps it
+// alive until the verifier built from it is freed.
+fn image(vals: int[]) -> ptr {
+    b = bytes.new(vals.len)
+    i = 0
+    while i < vals.len {
+        bytes.set(b, i, vals[i])
+        i = i + 1
+    }
+    bytes.set_length(b, vals.len)
+    return b
+}
+
+// Encode an NPI1 image: magic "NPI1" (u32be), the node count as one
+// uleb byte, then `nodes` as flat stride-4 records
+// [tag, payload, left, right] with left/right absolute image offsets
+// (0 = null). Each node is 10 bytes: tag u8, payload u8, left u32le,
+// right u32le. Node i starts at 5 + 10*i.
+fn npi(nodes: int[]) -> ptr {
+    n = nodes.len / 4
+    total = 5 + 10 * n
+    out = make([]int, total)
+    out[0] = 0x4E
+    out[1] = 0x50
+    out[2] = 0x49
+    out[3] = 0x31
+    out[4] = n
+    i = 0
+    while i < n {
+        at = 5 + 10 * i
+        out[at] = nodes[4 * i]
+        out[at + 1] = nodes[4 * i + 1]
+        l = nodes[4 * i + 2]
+        r = nodes[4 * i + 3]
+        out[at + 2] = l & 0xFF
+        out[at + 3] = (l >> 8) & 0xFF
+        out[at + 4] = (l >> 16) & 0xFF
+        out[at + 5] = (l >> 24) & 0xFF
+        out[at + 6] = r & 0xFF
+        out[at + 7] = (r >> 8) & 0xFF
+        out[at + 8] = (r >> 16) & 0xFF
+        out[at + 9] = (r >> 24) & 0xFF
+        i = i + 1
+    }
+    return image(out)
+}
+
+// The three-node tree the happy path verifies: a root branch at 5
+// linking forward to leaves at 15 ('A') and 25 ('B').
+const THREE_NODE_NODES: int[] = [2, 0, 15, 25, 1, 65, 0, 0, 1, 66, 0, 0]
+
+// Walk an NPI1 image under the verify discipline: magic, the count
+// gated by declared before it can bound a loop, then count nodes —
+// tag range-checked, start marked, links queued — exact-end framing,
+// and the verdict. Returns done(v); the collected values are only
+// meaningful when it is true.
+fn walk_npi(v: ptr) -> bool {
+    magic = verify.read_be_u32(v)
+    if magic != 0x4E504931 {
+        verify.reject(v, "not an NPI1 image")
+    }
+    count = verify.read_uleb(v)
+    verify.declared(v, count, 10)
+    if verify.failed(v) {
+        return false
+    }
+    i = 0
+    while i < count && !verify.failed(v) {
+        start = verify.pos(v)
+        _tag = verify.read_u8_range(v, 1, 2)
+        _payload = verify.read_u8(v)
+        left = verify.read_le_u32(v)
+        right = verify.read_le_u32(v)
+        verify.mark(v, start)
+        verify.link_or_null(v, left)
+        verify.link_or_null(v, right)
+        i = i + 1
+    }
+    verify.expect_end(v)
+    return verify.done(v)
+}
+
+// A generic walker for the random-image sweep: a uleb count gated by
+// declared, that many bytes, exact end, verdict.
+fn walk_generic(v: ptr) -> bool {
+    count = verify.read_uleb(v)
+    verify.declared(v, count, 1)
+    if verify.failed(v) {
+        return false
+    }
+    i = 0
+    while i < count && !verify.failed(v) {
+        _b = verify.read_u8(v)
+        i = i + 1
+    }
+    verify.expect_end(v)
+    return verify.done(v)
+}
+
+main() {
+    fw = spec.init()
+
+    spec.describe(fw, "std.verify open and free") {
+        spec.it("opens a bytes buffer") callback {
+            b = image([0x01, 0x02, 0x03])
+            v, err = verify.open_bytes(b)
+            spec.assert_ok(err, "open_bytes succeeds")
+            spec.assert_not_null(v, "verifier is live")
+            spec.assert_eq(verify.remaining(v), 3, "remaining is the image length")
+            verify.free(v)
+            bytes.free(b)
+        }
+        spec.it("refuses a null bytes handle") callback {
+            v, err = verify.open_bytes(null)
+            spec.assert_null(v, "no verifier")
+            spec.assert_err(err, "the reason is named")
+            spec.assert_err_contains(err, "null", "null bytes")
+        }
+        spec.it("refuses a negative length") callback {
+            b = image([0x01])
+            v, err = verify.open(bytes.data(b), -1)
+            spec.assert_null(v, "no verifier")
+            spec.assert_err_contains(err, "negative", "negative length")
+            bytes.free(b)
+        }
+        spec.it("refuses null data with a positive length") callback {
+            v, err = verify.open(null, 5)
+            spec.assert_null(v, "no verifier")
+            spec.assert_err_contains(err, "null", "null with positive length")
+        }
+        spec.it("an empty image refuses every read") callback {
+            b = image([])
+            v, err = verify.open_bytes(b)
+            spec.assert_ok(err, "an empty image is still a valid image")
+            got = verify.read_u8(v)
+            spec.assert_eq(got, 0, "the failed read returns zero")
+            spec.assert_true(verify.failed(v), "the failure is recorded")
+            spec.assert_contains(verify.error(v), "only 0 bytes remain", "the reason names the emptiness")
+            verify.free(v)
+            bytes.free(b)
+        }
+        spec.it("free survives null") callback {
+            verify.free(null)
+            spec.assert_true(true, "free(null) is a no-op")
+        }
+    }
+
+    spec.describe(fw, "std.verify framing") {
+        spec.it("accepts a walk that ends exactly at the end") callback {
+            b = npi(THREE_NODE_NODES)
+            v, _e = verify.open_bytes(b)
+            ok = walk_npi(v)
+            spec.assert_true(ok, "the well-formed image verifies")
+            spec.assert_false(verify.failed(v), "nothing failed")
+            spec.assert_str_eq(verify.error(v), "", "no failure is named")
+            verify.free(v)
+            bytes.free(b)
+        }
+        spec.it("refuses truncation before it can ask for an allocation") callback {
+            // 34 of 35 bytes: the declared gate (3 nodes x 10 bytes,
+            // 29 remaining) refuses the count before any read of the
+            // truncated tail — truncation dies at the framing, not
+            // mid-node.
+            b = npi(THREE_NODE_NODES)
+            bytes.set_length(b, 34)
+            v, _e = verify.open_bytes(b)
+            ok = walk_npi(v)
+            spec.assert_false(ok, "the truncated image refuses")
+            spec.assert_contains(verify.error(v), "declared length 3 x 10", "the count gate names the shortfall")
+            verify.free(v)
+            bytes.free(b)
+        }
+        spec.it("a short read names what remained") callback {
+            b = image([0x01, 0x02])
+            v, _e = verify.open_bytes(b)
+            _got = verify.read_be_u32(v)
+            spec.assert_true(verify.failed(v), "the short read fails")
+            spec.assert_contains(verify.error(v), "only 2 bytes remain", "the remainder is named")
+            spec.assert_eq_long(verify.pos(v), 0, "the offset froze at the start of the read")
+            verify.free(v)
+            bytes.free(b)
+        }
+        spec.it("refuses trailing garbage") callback {
+            // The 3-node image plus three junk bytes: the walk consumes
+            // exactly the image, and expect_end refuses the rest.
+            enc = npi(THREE_NODE_NODES)
+            vals = make([]int, 38)
+            i = 0
+            while i < 35 {
+                vals[i] = bytes.get(enc, i)
+                i = i + 1
+            }
+            vals[35] = 0xAA
+            vals[36] = 0xBB
+            vals[37] = 0xCC
+            bytes.free(enc)
+            b = image(vals)
+            v, _e = verify.open_bytes(b)
+            ok = walk_npi(v)
+            spec.assert_false(ok, "the extended image refuses")
+            spec.assert_contains(verify.error(v), "3 trailing bytes of a 38-byte image", "expect_end names the garbage")
+            verify.free(v)
+            bytes.free(b)
+        }
+        spec.it("refuses a wrong magic") callback {
+            b = npi(THREE_NODE_NODES)
+            bytes.set(b, 0, 0x4F)
+            v, _e = verify.open_bytes(b)
+            ok = walk_npi(v)
+            spec.assert_false(ok, "the wrong magic refuses")
+            spec.assert_contains(verify.error(v), "not an NPI1 image", "the reject message is recorded")
+            // The reject names the walk's offset when it fired: the
+            // magic field was already consumed, so that is 4.
+            spec.assert_contains(verify.error(v), "at offset 4", "at the walk's offset")
+            verify.free(v)
+            bytes.free(b)
+        }
+        spec.it("expect_end and at_end agree") callback {
+            b = image([0x01, 0x02, 0x03])
+            v, _e = verify.open_bytes(b)
+            spec.assert_false(verify.at_end(v), "not at the end yet")
+            spec.assert_false(verify.expect_end(v), "expect_end refuses")
+            spec.assert_contains(verify.error(v), "3 trailing bytes", "the count is named")
+            verify.free(v)
+            b2 = image([0x01, 0x02, 0x03])
+            v2, _e2 = verify.open_bytes(b2)
+            _x = verify.skip(v2, 3)
+            spec.assert_true(verify.at_end(v2), "at the end after consuming")
+            spec.assert_true(verify.expect_end(v2), "expect_end accepts")
+            verify.free(v2)
+            bytes.free(b2)
+            bytes.free(b)
+        }
+    }
+
+    spec.describe(fw, "std.verify declared lengths") {
+        spec.it("refuses a count that cannot fit") callback {
+            b = npi([2, 0, 15, 25, 1, 65, 0, 0])
+            // 127 is the largest one-byte uleb: a count of 127 nodes
+            // x 10 bytes cannot fit the 20 bytes that remain. (A byte
+            // >= 0x80 would be a continuation, not the count.)
+            bytes.set(b, 4, 127)
+            v, _e = verify.open_bytes(b)
+            ok = walk_npi(v)
+            spec.assert_false(ok, "the count bomb refuses")
+            spec.assert_contains(verify.error(v), "declared length 127 x 10", "the declared shape is named")
+            verify.free(v)
+            bytes.free(b)
+        }
+        spec.it("refuses a count whose product would overflow") callback {
+            // uleb 2^60 (0x80 x8, 0x10): n * 10 overflows int64, so the
+            // check must be the division form — n > remaining / unit —
+            // and never compute the product.
+            vals = make([]int, 35)
+            vals[0] = 0x4E
+            vals[1] = 0x50
+            vals[2] = 0x49
+            vals[3] = 0x31
+            // The uleb starts at offset 4: eight continuations, then
+            // 0x10 — the canonical 9-byte encoding of 2^60.
+            i = 4
+            while i < 12 {
+                vals[i] = 0x80
+                i = i + 1
+            }
+            vals[12] = 0x10
+            j = 13
+            while j < 35 {
+                vals[j] = 0x41
+                j = j + 1
+            }
+            b = image(vals)
+            v, _e = verify.open_bytes(b)
+            ok = walk_npi(v)
+            spec.assert_false(ok, "the overflowing count refuses")
+            spec.assert_contains(verify.error(v), "declared length 1152921504606846976", "the count is named in full")
+            verify.free(v)
+            bytes.free(b)
+        }
+        spec.it("refuses a negative declared length") callback {
+            b = image([0x01, 0x02])
+            v, _e = verify.open_bytes(b)
+            got = verify.declared(v, -5, 1)
+            spec.assert_eq(got, 0, "zero comes back")
+            spec.assert_contains(verify.error(v), "negative", "the reason is named")
+            verify.free(v)
+            bytes.free(b)
+        }
+        spec.it("accepts a count that fits exactly") callback {
+            b = image([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A])
+            v, _e = verify.open_bytes(b)
+            got = verify.declared(v, 1, 10)
+            spec.assert_eq(got, 1, "the count comes back")
+            spec.assert_false(verify.failed(v), "nothing failed")
+            got2 = verify.declared(v, 1, 10)
+            spec.assert_eq(got2, 1, "a second declaration of the same span")
+            verify.free(v)
+            bytes.free(b)
+        }
+    }
+
+    spec.describe(fw, "std.verify canonical varints") {
+        spec.it("accepts canonical uleb128") callback {
+            b = image([0x00, 0x7F, 0x80, 0x01, 0x80, 0x80, 0x01])
+            v, _e = verify.open_bytes(b)
+            spec.assert_eq_long(verify.read_uleb(v), 0, "zero")
+            spec.assert_eq_long(verify.read_uleb(v), 127, "one byte max")
+            spec.assert_eq_long(verify.read_uleb(v), 128, "two bytes min")
+            spec.assert_eq_long(verify.read_uleb(v), 16384, "three bytes")
+            spec.assert_false(verify.failed(v), "nothing failed")
+            spec.assert_true(verify.done(v), "the image verifies")
+            verify.free(v)
+            bytes.free(b)
+        }
+        spec.it("refuses non-shortest uleb128") callback {
+            b = image([0x80, 0x00])
+            v, _e = verify.open_bytes(b)
+            _got = verify.read_uleb(v)
+            spec.assert_contains(verify.error(v), "non-shortest encoding", "the padded zero is refused")
+            verify.free(v)
+            bytes.free(b)
+            b2 = image([0xFF, 0x00])
+            v2, _e2 = verify.open_bytes(b2)
+            _g2 = verify.read_uleb(v2)
+            spec.assert_contains(verify.error(v2), "non-shortest encoding", "127 padded to two bytes is refused")
+            verify.free(v2)
+            bytes.free(b2)
+        }
+        spec.it("refuses unterminated and overlong uleb128") callback {
+            b = image([0x80, 0x80])
+            v, _e = verify.open_bytes(b)
+            _got = verify.read_uleb(v)
+            spec.assert_contains(verify.error(v), "unterminated", "a continuation at the end is refused")
+            verify.free(v)
+            bytes.free(b)
+            long_vals = make([]int, 12)
+            i = 0
+            while i < 12 {
+                long_vals[i] = 0x80
+                i = i + 1
+            }
+            b2 = image(long_vals)
+            v2, _e2 = verify.open_bytes(b2)
+            _g2 = verify.read_uleb(v2)
+            spec.assert_contains(verify.error(v2), "more than 10 bytes", "an endless varint is refused")
+            verify.free(v2)
+            bytes.free(b2)
+        }
+        spec.it("refuses uleb128 beyond 64 bits") callback {
+            vals = make([]int, 10)
+            i = 0
+            while i < 9 {
+                vals[i] = 0x80
+                i = i + 1
+            }
+            vals[9] = 0x7F
+            b = image(vals)
+            v, _e = verify.open_bytes(b)
+            _got = verify.read_uleb(v)
+            spec.assert_contains(verify.error(v), "exceeds 64 bits", "the wide payload is refused")
+            verify.free(v)
+            bytes.free(b)
+        }
+        spec.it("accepts canonical sleb128") callback {
+            b = image([0x7F, 0x40, 0x80, 0x7F, 0x80, 0x01, 0x00])
+            v, _e = verify.open_bytes(b)
+            spec.assert_eq_long(verify.read_sleb(v), -1, "minus one")
+            spec.assert_eq_long(verify.read_sleb(v), -64, "one byte min")
+            spec.assert_eq_long(verify.read_sleb(v), -128, "two bytes")
+            spec.assert_eq_long(verify.read_sleb(v), 128, "positive two bytes")
+            spec.assert_eq_long(verify.read_sleb(v), 0, "zero")
+            spec.assert_false(verify.failed(v), "nothing failed")
+            verify.free(v)
+            bytes.free(b)
+        }
+        spec.it("accepts the 64-bit extremes of sleb128") callback {
+            // The standard ten-byte forms: the tenth byte carries the sign
+            // bit and its extension, 0x7F for a negative and 0x00 for a
+            // positive.
+            b = image([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x7F,
+                    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00,
+                    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xBF, 0x7F])
+            v, _e = verify.open_bytes(b)
+            max = 9223372036854775807
+            spec.assert_eq_long(verify.read_sleb(v), 0 - max - 1, "the smallest long")
+            spec.assert_eq_long(verify.read_sleb(v), max, "the largest long")
+            spec.assert_eq_long(verify.read_sleb(v), 0 - 4611686018427387904 - 1, "one below -2^62")
+            spec.assert_str_eq(verify.error(v), "", "nothing failed")
+            verify.free(v)
+            bytes.free(b)
+        }
+        spec.it("refuses a sleb128 tenth byte that is not a sign extension") callback {
+            // 0x01 would set bit 63 alone: a negative value whose sign is
+            // not extended through the byte, which no encoder writes.
+            b = image([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01])
+            v, _e = verify.open_bytes(b)
+            _got = verify.read_sleb(v)
+            spec.assert_contains(verify.error(v), "exceeds 64 bits", "the unextended sign is refused")
+            verify.free(v)
+            bytes.free(b)
+            b2 = image([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x3F])
+            v2, _e2 = verify.open_bytes(b2)
+            _g2 = verify.read_sleb(v2)
+            spec.assert_contains(verify.error(v2), "exceeds 64 bits", "a tenth byte with stray bits is refused")
+            verify.free(v2)
+            bytes.free(b2)
+        }
+        spec.it("refuses non-shortest sleb128") callback {
+            b = image([0xFF, 0x7F])
+            v, _e = verify.open_bytes(b)
+            _got = verify.read_sleb(v)
+            spec.assert_contains(verify.error(v), "non-shortest encoding", "padded minus one is refused")
+            verify.free(v)
+            bytes.free(b)
+            b2 = image([0x80, 0x00])
+            v2, _e2 = verify.open_bytes(b2)
+            _g2 = verify.read_sleb(v2)
+            spec.assert_contains(verify.error(v2), "non-shortest encoding", "padded zero is refused")
+            verify.free(v2)
+            bytes.free(b2)
+        }
+        spec.it("u64 reads carry the bit pattern") callback {
+            b = image([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+            v, _e = verify.open_bytes(b)
+            spec.assert_eq_long(verify.read_be_u64(v), -1, "all-ones big-endian")
+            spec.assert_eq_long(verify.read_le_u64(v), 1, "one little-endian")
+            spec.assert_false(verify.failed(v), "nothing failed")
+            verify.free(v)
+            bytes.free(b)
+        }
+    }
+
+    spec.describe(fw, "std.verify tags and rejects") {
+        spec.it("refuses an out-of-range tag") callback {
+            b = npi([9, 0, 0, 0, 1, 65, 0, 0])
+            v, _e = verify.open_bytes(b)
+            ok = walk_npi(v)
+            spec.assert_false(ok, "the bad tag refuses")
+            spec.assert_contains(verify.error(v), "outside 1..2", "the range is named")
+            verify.free(v)
+            bytes.free(b)
+        }
+        spec.it("expect_u8 matches, refuses, and names both tags") callback {
+            b = image([0x42])
+            v, _e = verify.open_bytes(b)
+            spec.assert_true(verify.expect_u8(v, 0x42), "the match passes")
+            spec.assert_true(verify.at_end(v), "the byte was consumed")
+            verify.free(v)
+            v2, _e2 = verify.open_bytes(b)
+            spec.assert_false(verify.expect_u8(v2, 0x43), "the mismatch refuses")
+            spec.assert_contains(verify.error(v2), "expected tag 67", "the wanted tag is named")
+            spec.assert_contains(verify.error(v2), "found 66", "the found tag is named")
+            spec.assert_eq(verify.pos(v2), 0, "the offset froze at the bad byte")
+            verify.free(v2)
+            bytes.free(b)
+        }
+        spec.it("reject records the caller's message at the offset") callback {
+            b = image([0x01, 0x02])
+            v, _e = verify.open_bytes(b)
+            spec.assert_true(verify.reject(v, "bad utf8 payload"), "the reject is recorded")
+            spec.assert_str_eq(verify.error(v), "reject at offset 0: bad utf8 payload", "message and offset")
+            verify.free(v)
+            bytes.free(b)
+        }
+        spec.it("the first failure wins") callback {
+            b = image([0x01])
+            v, _e = verify.open_bytes(b)
+            _a = verify.reject(v, "first")
+            _b2 = verify.reject(v, "second")
+            spec.assert_str_eq(verify.error(v), "reject at offset 0: first", "the first refusal stands")
+            spec.assert_false(verify.done(v), "the verdict is false")
+            verify.free(v)
+            bytes.free(b)
+        }
+    }
+
+    spec.describe(fw, "std.verify offsets") {
+        spec.it("seek refuses out of range and freezes") callback {
+            b = image([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A])
+            v, _e = verify.open_bytes(b)
+            spec.assert_false(verify.seek(v, 11), "past the end refuses")
+            spec.assert_contains(verify.error(v), "outside the 10-byte image", "the bound is named")
+            spec.assert_eq_long(verify.pos(v), 0, "the offset froze")
+            verify.free(v)
+            v2, _e2 = verify.open_bytes(b)
+            spec.assert_true(verify.seek(v2, 10), "the exact end is allowed")
+            spec.assert_eq_long(verify.pos(v2), 10, "moved")
+            spec.assert_false(verify.seek(v2, -1), "negative refuses")
+            verify.free(v2)
+            bytes.free(b)
+        }
+        spec.it("skip is overflow-safe") callback {
+            b = image([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A])
+            v, _e = verify.open_bytes(b)
+            spec.assert_false(verify.skip(v, -1), "negative refuses")
+            spec.assert_contains(verify.error(v), "negative", "the reason is named")
+            verify.free(v)
+            // First failure wins, so the overlong skip gets its own
+            // verifier to name its own reason.
+            v2, _e2 = verify.open_bytes(b)
+            spec.assert_false(verify.skip(v2, 11), "past the end refuses")
+            spec.assert_contains(verify.error(v2), "11 bytes requested, 10 remain", "both counts are named")
+            verify.free(v2)
+            v3, _e3 = verify.open_bytes(b)
+            spec.assert_true(verify.skip(v3, 4), "the legal skip passes")
+            spec.assert_eq_long(verify.pos(v3), 4, "moved")
+            spec.assert_true(verify.skip(v3, 6), "the exact remainder passes")
+            spec.assert_true(verify.at_end(v3), "at the end")
+            verify.free(v3)
+            bytes.free(b)
+        }
+        spec.it("within claims ranges overflow-safe") callback {
+            b = npi(THREE_NODE_NODES)
+            v, _e = verify.open_bytes(b)
+            spec.assert_true(verify.within(v, 5, 30), "the interior range passes")
+            spec.assert_false(verify.within(v, 31, 10), "past the end refuses")
+            spec.assert_contains(verify.error(v), "outside the 35-byte image", "the bound is named")
+            spec.assert_false(verify.within(v, -1, 5), "negative refuses")
+            spec.assert_false(verify.within(v, 0, 100), "longer than the image refuses")
+            spec.assert_false(verify.within(v, 4611686018427387904, 1), "a huge offset refuses without overflowing")
+            verify.free(v)
+            bytes.free(b)
+        }
+        spec.it("read_view borrows and refuses short views") callback {
+            b = npi(THREE_NODE_NODES)
+            v, _e = verify.open_bytes(b)
+            p = verify.read_view(v, 4)
+            spec.assert_not_null(p, "the view is live")
+            spec.assert_eq_long(verify.pos(v), 4, "advanced past the view")
+            spec.assert_null(verify.read_view(v, 100), "the long view refuses")
+            spec.assert_contains(verify.error(v), "only 31 bytes remain", "the remainder is named")
+            verify.free(v)
+            bytes.free(b)
+        }
+    }
+
+    spec.describe(fw, "std.verify marks and links") {
+        spec.it("a strict link to an unmarked offset fails at done") callback {
+            b = npi(THREE_NODE_NODES)
+            v, _e = verify.open_bytes(b)
+            verify.mark(v, 5)
+            verify.mark(v, 15)
+            verify.mark(v, 25)
+            spec.assert_true(verify.link(v, 15), "the link queues")
+            spec.assert_true(verify.link(v, 9999), "the bad link queues too — done() judges")
+            spec.assert_false(verify.done(v), "the verdict refuses")
+            spec.assert_contains(verify.error(v), "9999 is not a marked element start", "the target is named")
+            verify.free(v)
+            bytes.free(b)
+        }
+        spec.it("a zero link fails strict and passes optional") callback {
+            b = image([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A])
+            v, _e = verify.open_bytes(b)
+            verify.link(v, 0)
+            spec.assert_false(verify.done(v), "strict: zero is not a mark")
+            verify.free(v)
+            v2, _e2 = verify.open_bytes(b)
+            spec.assert_true(verify.link_or_null(v2, 0), "optional: zero is null")
+            spec.assert_true(verify.done(v2), "the verdict passes without marks")
+            verify.free(v2)
+            bytes.free(b)
+        }
+        spec.it("marks outside the image are refused") callback {
+            b = npi(THREE_NODE_NODES)
+            v, _e = verify.open_bytes(b)
+            spec.assert_false(verify.mark(v, 9001), "past the end refuses")
+            spec.assert_contains(verify.error(v), "outside the 35-byte image", "the bound is named")
+            verify.free(v)
+            v2, _e2 = verify.open_bytes(b)
+            spec.assert_false(verify.mark(v2, -1), "negative refuses")
+            spec.assert_false(verify.mark(v2, 35), "the end itself is not a start")
+            verify.free(v2)
+            bytes.free(b)
+        }
+        spec.it("done is idempotent and sees marks added after a pass") callback {
+            b = image([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A])
+            v, _e = verify.open_bytes(b)
+            verify.mark(v, 5)
+            verify.link(v, 5)
+            spec.assert_true(verify.done(v), "the marked link passes")
+            verify.link(v, 5)
+            spec.assert_true(verify.done(v), "and passes again — idempotent")
+            verify.free(v)
+            bytes.free(b)
+        }
+        spec.it("a false verdict is final: the failure freezes") callback {
+            b = image([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A])
+            v, _e = verify.open_bytes(b)
+            verify.link(v, 5)
+            spec.assert_false(verify.done(v), "unmarked: refuses")
+            first = verify.error(v)
+            verify.mark(v, 5)
+            spec.assert_false(verify.done(v), "marking afterwards cannot revive it")
+            spec.assert_str_eq(verify.error(v), first, "the first failure stands")
+            verify.free(v)
+            bytes.free(b)
+        }
+    }
+
+    spec.describe(fw, "std.verify verdict consistency") {
+        spec.it("random images never crash and the verdict agrees with the error") callback {
+            long seed = 20261217
+            round = 0
+            while round < 300 {
+                seed = ((seed * 69069) + 1) & 0x7FFFFFFF
+                n = 1 + (seed % 40)
+                vals = make([]int, n)
+                j = 0
+                while j < n {
+                    seed = ((seed * 69069) + 1) & 0x7FFFFFFF
+                    vals[j] = seed % 256
+                    j = j + 1
+                }
+                b = image(vals)
+                v, err = verify.open_bytes(b)
+                if err == "" {
+                    ok = walk_generic(v)
+                    e = verify.error(v)
+                    f = verify.failed(v)
+                    p = verify.pos(v)
+                    spec.assert_true(p >= 0 && p <= n, "the offset never leaves the image")
+                    if ok {
+                        spec.assert_str_eq(e, "", "a passed verdict names no failure")
+                        spec.assert_false(f, "a passed verdict failed nothing")
+                    } else {
+                        spec.assert_err(e, "a refused verdict names its reason")
+                        spec.assert_true(f, "a refused verdict implies failed()")
+                    }
+                    verify.free(v)
+                }
+                bytes.free(b)
+                round = round + 1
+            }
+            spec.assert_true(true, "300 random images, no crash, verdict consistent")
+        }
+    }
+
+    return spec.run_summary(fw)
+}
