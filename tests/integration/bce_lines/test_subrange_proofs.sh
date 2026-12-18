@@ -3,6 +3,7 @@ set -eu
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 compiler="$root/build/aetherc"
 ae="$root/build/ae"
+. "$root/tests/lib/same_bytes.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
@@ -114,7 +115,8 @@ grep -F 'bce: kept=1 elided=1 unchecked=0' report
 grep -q 'aether_slice_view_at(aether_slice_sub(' closed.c
 "$ae" run closed.ae > actual
 printf '%s\n' 12 short > expected
-tr -d '\r' < actual | diff -u expected -
+tr -d '\r' < actual > normalized
+same_bytes expected normalized
 
 sed 's/2\.\.5/2../' closed.ae > open.ae
 "$compiler" --bce-lines open.ae open.c 2> report

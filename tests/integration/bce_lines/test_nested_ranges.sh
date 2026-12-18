@@ -3,6 +3,7 @@ set -eu
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 compiler="$root/build/aetherc"
 ae="$root/build/ae"
+. "$root/tests/lib/same_bytes.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
@@ -80,7 +81,8 @@ if grep -E 'aether_array_index\(|aether_slice_at(_w)?\(' nested.c; then exit 1; 
 grep -q 'aether_slice_view_at_w(xs,' nested.c
 "$ae" run nested.ae > actual
 printf '%s\n' 246753 276 20 21 0 0 21 > expected
-tr -d '\r' <actual | diff -u expected -
+tr -d '\r' < actual > normalized
+same_bytes expected normalized
 
 # Every mutation must lose a proof. Checking the diagnostic also ensures
 # that an unrelated type or syntax error cannot pass the test.

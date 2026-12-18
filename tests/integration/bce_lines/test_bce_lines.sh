@@ -3,6 +3,7 @@ set -eu
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 ae="$root/build/ae"
 compiler="$root/build/aetherc"
+. "$root/tests/lib/same_bytes.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
@@ -40,8 +41,8 @@ grep -F 'bce: kept=8 elided=1 unchecked=1' check.err
 
 "$compiler" kernel.ae plain.c
 "$compiler" --bce-lines kernel.ae reported.c 2> report.err
-cmp plain.c reported.c
-cmp check.err report.err
+same_bytes plain.c reported.c
+same_bytes check.err report.err
 # Warm the binary cache before requesting the report.
 "$ae" build kernel.ae -o kernel
 "$ae" build --bce-lines kernel.ae -o kernel 2> build.err
@@ -204,5 +205,6 @@ stale
 alias
 7
 OUT
-tr -d '\r' < actual | diff -u expected -
+tr -d '\r' < actual > normalized
+same_bytes expected normalized
 echo '  [PASS] bce_lines'

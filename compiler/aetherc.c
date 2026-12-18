@@ -2025,13 +2025,13 @@ int compile_source(const char* input_path, const char* output_path) {
     if (verbose_mode) printf("Step 4: Generating C code...\n");
     /* Read and write, binary: codegen reads a statement it has written back
      * to declare its temporaries ahead of it (#2765), at byte offsets that a
-     * text stream on Windows does not take. A path that cannot be opened so
-     * (a write-only device) is written as before, and codegen keeps its
-     * temporaries in statement expressions there. */
-    FILE *output = open_output_file(output_path, "w+b");
-    if (!output) output = open_output_file(output_path, "w");
+     * text stream on Windows does not take. Reporting and @checkfree need
+     * the same stream under --check. A null device can accept seeks but
+     * discard the bytes that defer thunks and hoisting need to read back. */
+    FILE *output = check_only_mode ? tmpfile() : open_output_file(output_path, "w+b");
+    if (!output && !check_only_mode) output = open_output_file(output_path, "w");
     if (!output) {
-        report_output_open_failure(output_path);
+        report_output_open_failure(check_only_mode ? "temporary C output" : output_path);
         // Cleanup
         module_registry_shutdown();
         free_ast_node(program);
@@ -2133,7 +2133,7 @@ int compile_source(const char* input_path, const char* output_path) {
     BoundsReport bounds = {0};
     if (bce_lines || checkfree) codegen->bounds_report = &bounds;
     generate_program(codegen, program);
-    int write_ok = close_generated_file(output, output_path);
+    int write_ok = close_generated_file(output, check_only_mode ? NULL : output_path);
     if (!close_generated_file(csrc_header, csrc_header_path))   write_ok = 0;
     if (!close_generated_file(csrc_catalog, csrc_catalog_path)) write_ok = 0;
     if (!close_generated_file(header_output, header_path))      write_ok = 0;
@@ -3076,7 +3076,7 @@ static int aetherc_main(int argc, char *argv[]) {
         return 0;
     }
 
-    // Reporting checks discard the generated C, as --emit=layout does.
+    // Reporting checks use a temporary stream for C generation.
     if (check_only_mode) {
 #ifdef _WIN32
         const char* null_out = "NUL";
