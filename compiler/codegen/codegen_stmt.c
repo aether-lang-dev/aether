@@ -10201,11 +10201,47 @@ static int slice_index_proven(const IndexRange* ranges, const IndexRange* r, AST
            range_literal(e->children[1 - pos], &scale) && scale == r->width;
 }
 
+/* Keep the range constructor and its panic point. Prove only the
+ * following subscript, against the shortest possible half-open view. */
+static int subrange_index_proven(const IndexRange* ranges, ASTNode* base, ASTNode* index) {
+    ASTNode* source = base->children[0];
+    int fixed = type_is_sized_array(source->node_type);
+    if (!fixed && !type_is_slice(source->node_type)) return 0;
+    ASTNode* lo = NULL;
+    ASTNode* hi = NULL;
+    if (!strcmp(base->value, "lo..hi")) {
+        lo = base->children[1];
+        hi = base->children[2];
+    } else if (!strcmp(base->value, "lo..")) lo = base->children[1];
+    else if (!strcmp(base->value, "..hi")) hi = base->children[1];
+    else if (strcmp(base->value, "..")) return 0;
+
+    /* A checked explicit upper bound determines the result length even
+     * on a slice parameter. An omitted upper bound needs a known extent. */
+    if (!fixed && !hi) return 0;
+    int extent = fixed ? source->node_type->array_size : INT32_MAX;
+    IndexInterval start = {0, 0}, end = {extent, extent}, offset;
+    if ((lo && !index_interval(ranges, lo, &start)) ||
+        (hi && !index_interval(ranges, hi, &end)) || end.hi > extent ||
+        !index_interval(ranges, index, &offset)) return 0;
+    if (offset.hi < end.lo - start.hi) return 1;
+
+    /* Independent extrema lose the common origin in a[i..i + width].
+     * Both uses of i have a stable binding and the full sum has already
+     * passed the overflow and array extent checks above. */
+    IndexInterval width;
+    return lo && lo->type == AST_IDENTIFIER && range_op(hi, "+") &&
+           range_name(hi->children[0], lo->value) &&
+           index_interval(ranges, hi->children[1], &width) && offset.hi < width.lo;
+}
+
 int codegen_index_proven(CodeGenerator* gen, ASTNode* access) {
     const IndexRange* ranges = gen->index_range;
-    if (!ranges) return 0;
     ASTNode* base = access->children[0];
     ASTNode* index = access->children[1];
+    if (base->type == AST_SLICE_EXPR)
+        return subrange_index_proven(ranges, base, index);
+    if (!ranges) return 0;
     if (type_is_sized_array(base->node_type)) {
         IndexInterval bounds;
         return index_interval(ranges, index, &bounds) && bounds.hi < base->node_type->array_size;

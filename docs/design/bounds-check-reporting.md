@@ -58,13 +58,19 @@ Record the decision at the code that selects the checked or direct path, includi
 
 ## 1b. Prove common ranges
 
-The first pass scopes a fact to a top-level loop or guarded block, or to a direct return after a guard. It recognizes a saved length when the local and its source remain stable. On the SHA-2 module the fixed-array rules account for 16 elisions, and the saved length in `update` accounts for the seventeenth. The next increment carries stable facts into nested blocks. Arbitrary control-flow joins and subrange elimination remain future work.
+The first pass scopes a fact to a top-level loop or guarded block, or to a direct return after a guard. It recognizes a saved length when the local and its source remain stable. On the SHA-2 module the fixed-array rules account for 16 elisions, and the saved length in `update` accounts for the seventeenth. Stable facts carry into nested blocks. Arbitrary control-flow joins and elimination of range construction checks remain future work.
 
 ### Nested and strided loops
 
 For a positive constant step, the last visit is `lo + ((limit - 1 - lo) / step) * step` using integer division on a nonempty range. The final increment must also fit. For fixed arrays, the compiler combines inclusive intervals for addition, subtraction, constant multiplication and remainder by a positive constant. Every intermediate must stay in `0..INT32_MAX` inclusive. A slice bound `i < xs.len / width` proves `xs[i * width + lane]` when the lane stays within the group. The compiler follows the same rules for reads and stores.
 
 The [regression driver](../../tests/integration/bce_lines/test_nested_ranges.sh) checks the real ML-KEM `ZETAS[64 + i]` lookup and the nested SHA-3 permutation. The staged NTT counter and caller-supplied polynomial base remain checked. The driver also tests a bounded version of Ae3d's 19 by 37 input layout. Ae3d's own `tests/test_kernel.ae` exercises nested iteration over fixed arrays, including compiler-generated 64-bit counters. Its raw shader views still have no proven extent.
+
+### Indexing a subrange
+
+For an immediate access such as `a[lo..hi][j]`, the [subrange tests](../../tests/integration/bce_lines/test_subrange_proofs.sh) distinguish the range check from the element check. The constructor still validates the range before returning a view. The element check can disappear when the largest possible nonnegative index is smaller than the minimum upper bound minus the maximum lower bound. For `a[i..i + width][j]`, the same stable `i` occurs twice, so the minimum width suffices once the addition is safe.
+
+A fixed array supplies an omitted upper bound. An explicit upper bound also works on a slice parameter because a successful construction establishes the length. A short input still panics at construction and a store still checks for a read-only view.
 
 Add a conservative proof pass after typing and target selection. Have lowering consume its decisions for both the report and C output. Start with known lengths, dominating local guards and canonical induction variables. Support the ordinary `for i in 0..s.len` and `while i < N` idioms, including the simple constant offsets used by the SHA-2 schedule. A second slice requires its own length fact, even when both accesses use the same index. Subranges need all of `0 <= lo <= hi <= len`. A successful length guard on a slice entails a finite bound only where it excludes the unbounded sentinel under Aether's `.len` semantics.
 

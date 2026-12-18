@@ -6,6 +6,8 @@
   accesses, including fixed-array offsets in the SHA-2 message schedule.
   Nested loops can combine index bounds, step through fixed arrays by a
   positive constant stride and visit complete groups in a slice.
+  Indexing a subrange such as `xs[2..5][i]` can omit the element check
+  when a loop or guard proves the index fits. The range check remains.
   Add `@checkfree` to a function to reject surviving bounds checks and
   unchecked indexing there and in its synchronous callees. Both `ae check`
   and `ae build` report the call chain and reject calls they cannot verify.

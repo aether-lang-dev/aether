@@ -5609,6 +5609,11 @@ last visits 20, so offsets 0 through 3 all fit an `int[24]`. Changing
 the extent and limit to 22 leaves a partial final group, so the compiler
 keeps the check for `i + 3`.
 
+Aether checks the range and the element separately in `xs[2..5][i]`.
+When a guard or loop limits `i` to 0 through 2, only the range check
+remains. A short input still panics at `xs[2..5]`, and the range check
+still prevents the function from satisfying `@checkfree`.
+
 For a slice, divide its length by a positive literal to visit complete
 groups. This example ignores a trailing element and sums three pairs.
 
