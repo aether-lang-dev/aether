@@ -357,6 +357,7 @@ static bool g_shared_runtime = false;
  * The compiler is told (--lib-actors): a program's main() runs the scheduler
  * for them, and a library's catalog passes the fact on to its importers. */
 static bool g_binimport_actors = false;
+static bool g_bce_lines = false;
 static bool g_emit_csrc = false;  // #996 --emit=csrc: emit .c + catalog .h, no gcc
 /* --emit=staticlib: one .a holding the program's objects AND the runtime +
  * stdlib objects, rather than a shared library. iOS is the motivating target:
@@ -893,10 +894,11 @@ void build_aetherc_cmd(char* cmd, size_t cmd_size, const char* input, const char
         snprintf(obj_exports_flag, sizeof(obj_exports_flag), " --obj-exports=%s", g_wasm_exports);
     }
     const char* lib_actors_flag = g_binimport_actors ? " --lib-actors" : "";
-    int w = snprintf(cmd, cmd_size, "\"%s\"%s%s%s%s%s%s%s%s%s%s%s%s%s \"%s\" \"%s\"",
+    int w = snprintf(cmd, cmd_size, "\"%s\"%s%s%s%s%s%s%s%s%s%s%s%s%s%s \"%s\" \"%s\"",
                      tc.compiler, emit_flag, obj_exports_flag, csrc_hdr_flag, csrc_json_flag, with_flag, stub_flags,
                      g_lib_package_flag, g_lib_id_flag, shared_rt_flag,
-                     lib_actors_flag, defines_flags(), lib_flags, deps_flag, input, output);
+                     lib_actors_flag, defines_flags(), lib_flags, deps_flag,
+                     g_bce_lines ? " --bce-lines" : "", input, output);
     free(lib_flags);
     if (w >= (int)cmd_size) cmd_too_long(cmd, cmd_size, w);
 }
@@ -9785,6 +9787,7 @@ static void build_usage(FILE* out) {
     fprintf(out, "  aether.toml.\n");
     fprintf(out, "\nOptions:\n");
     fprintf(out, "  -o <path>          Output path\n");
+    fprintf(out, "  --bce-lines        Report bounds checks by source line on stderr\n");
     fprintf(out, "  --quick            Compile with -O0 -g for faster iteration (default: -O2)\n");
     fprintf(out, "  --profile          Compile with -O2 -g -fno-omit-frame-pointer (for perf/gdb)\n");
     fprintf(out, "  --size             Compile with -Oz -g0 and strip at link, for a shipped\n");
@@ -9902,7 +9905,8 @@ static int print_command_help(const char* cmd) {
         printf("  --shared-runtime         Link against the shared runtime\n");
         printf("  -D NAME                  Declare a build symbol for `when defined(NAME)`\n");
     } else if (strcmp(cmd, "check") == 0) {
-        printf("Usage: ae check [file.ae] [-D NAME]\n");
+        printf("Usage: ae check [file.ae] [-D NAME] [--bce-lines]\n");
+        printf("  --bce-lines reports bounds checks by source line on stderr.\n");
         printf("  Type-check a program without compiling it. With no file, checks the\n");
         printf("  project's src/main.ae.\n");
     } else if (strcmp(cmd, "inspect") == 0) {
@@ -10306,7 +10310,9 @@ static int cmd_check(int argc, char** argv) {
     const char* file = NULL;
 
     for (int i = 0; i < argc; i++) {
-        if (strncmp(argv[i], "-D", 2) == 0) {
+        if (strcmp(argv[i], "--bce-lines") == 0) {
+            g_bce_lines = true;
+        } else if (strncmp(argv[i], "-D", 2) == 0) {
             if (ae_define_arg(argc, argv, &i) < 0) return 1;
         } else if (argv[i][0] != '-') {
             file = argv[i];
@@ -10336,7 +10342,7 @@ static int cmd_check(int argc, char** argv) {
     }
 
     if (!file) {
-        fprintf(stderr, "Usage: ae check <file.ae>\n");
+        fprintf(stderr, "Usage: ae check [--bce-lines] <file.ae>\n");
         return 1;
     }
 
@@ -10354,8 +10360,9 @@ static int cmd_check(int argc, char** argv) {
      * path uses (cc_command_build); one flag per entry sidesteps
      * shell quoting on cmd.exe + MSYS2. Issue #413. */
     char* lib_flags = tc_lib_flags();
-    char* cmd = ae_strdup_printf("\"%s\"%s%s --check \"%s\"",
-                                 tc.compiler, defines_flags(), lib_flags, file);
+    char* cmd = ae_strdup_printf("\"%s\"%s%s --check%s \"%s\"",
+                                 tc.compiler, defines_flags(), lib_flags,
+                                 g_bce_lines ? " --bce-lines" : "", file);
     free(lib_flags);
     if (!cmd) {
         fprintf(stderr, "Error: out of memory building the compiler command.\n");
@@ -12395,6 +12402,8 @@ static int cmd_build(int argc, char** argv) {
     for (int i = 0; i < argc; i++) {
         if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
             output_name = argv[++i];
+        } else if (strcmp(argv[i], "--bce-lines") == 0) {
+            g_bce_lines = true;
         } else if (strcmp(argv[i], "--quick") == 0) {
             quick = true;
         } else if (strcmp(argv[i], "--profile") == 0) {
@@ -13218,7 +13227,7 @@ static int cmd_build(int argc, char** argv) {
     prepare_binary_imports(file);
 
     bool cache_eligible = !is_wasm && !is_cross && g_emit_exe && !g_emit_lib &&
-                          !g_coverage;
+                          !g_coverage && !g_bce_lines;
     char cached_exe[1024] = "";
     unsigned long long cache_key = 0;
     /* Outlives the cache check: the key is computed again once aetherc has

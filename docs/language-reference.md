@@ -5559,6 +5559,127 @@ Use `ae check file.ae` to see warnings without compiling. It skips codegen and l
 
 ---
 
+### Bounds checks by source line
+
+Use `ae check --bce-lines kernel.ae` to see where Aether emits bounds checks.
+This option runs C generation and discards the C. Use `ae build --bce-lines`
+to get the report while building. The build bypasses the binary cache so
+the report reflects this compilation. Both commands and `aetherc --bce-lines`
+write the report to stderr. Kept checks are informational.
+
+Each row counts accesses on one source line, including those in imported
+bodies that reach C generation. The columns below identify the accesses
+that kept a check or used an unbounded view.
+
+```text
+kernel.ae:7  kept=2 elided=1 unchecked=0
+  col 20  slice read  general body keeps a check, unbounded-view body has no bound
+  col 27  string read  index range not proven
+```
+
+- **kept** counts a bounds predicate in any generated copy. A sub-slice
+  range counts once. A compound assignment may generate both a checked
+  read and a checked write at the same column.
+- **elided** counts indices Aether proved in range, such as `a[1]` on
+  an `int[4]`.
+- **unchecked** identifies unbounded accesses such as `(p as int[])[i]`.
+  A slice helper can still test the length sentinel. A local with an
+  unknown bound uses the general checked path and counts as kept.
+
+The report describes Aether's C output before the C compiler optimizes it.
+Explicit guards, read-only checks and checks inside foreign code are
+outside the counts.
+
+For a loop such as `for i in 0..xs.len { total = total + xs[i] }`,
+Aether can omit the index check. It also recognizes a saved local length
+and a `while i < limit` loop with a nonnegative integer initializer just
+before it and `i = i + 1` as its final statement. On a fixed array it
+can prove constant offsets such as `words[i - 16]` when the loop starts
+at 16 and stops within the array.
+
+A two-sided guard such as `if i >= 0 && i < xs.len { return xs[i] }`
+can prove the same fact. A direct return can use a preceding guard that
+returns on failure or an enforced entry contract. Disabling contracts
+with `--no-contracts` also disables proofs that depend on them.
+
+Nested loops can combine bounds. For example, when `row` runs from 0
+through 18 and `k` from 0 through 36, `row * 37 + k` fits an `int[703]`.
+For a fixed array, a loop starting at 0 with `i < 24` and `i += 4`
+last visits 20, so offsets 0 through 3 all fit an `int[24]`. Changing
+the extent and limit to 22 leaves a partial final group, so the compiler
+keeps the check for `i + 3`.
+
+Aether checks the range and the element separately in `xs[2..5][i]`.
+When a guard or loop limits `i` to 0 through 2, only the range check
+remains. A short input still panics at `xs[2..5]`, and the range check
+still prevents the function from satisfying `@checkfree`.
+
+For a slice, divide its length by a positive literal to visit complete
+groups. This example ignores a trailing element and sums three pairs.
+
+```aether,run
+@checkfree
+sum_pairs(xs: int[]) -> int {
+    total = 0
+    for i in 0..xs.len / 2 {
+        for lane in 0..2 {
+            total = total + xs[2 * i + lane]
+        }
+    }
+    return total
+}
+
+main() { println(sum_pairs([1, 2, 3, 4, 5, 6, 7])) }
+```
+```output
+21
+```
+
+The compiler checks for overflow in intermediate index calculations and
+in the final loop increment. A second slice needs its own bound. Rebinding
+the slice, exposing the index's address or changing the saved length can
+prevent the proof. A store still checks the read-only flag even when its
+index is proven.
+
+### Requiring a check-free function
+
+Put `@checkfree` before a function definition to make both `ae check` and
+`ae build` fail if Aether keeps a bounds check in that function or a
+synchronous callee. Helpers need no annotation. The verifier checks all
+clauses, including guards, and all emitted versions of the function.
+
+```aether,run
+@checkfree
+sum(xs: int[]) -> long {
+    long total = 0
+    for i in 0..xs.len {
+        total = total + xs[i]
+    }
+    return total
+}
+
+main() {
+    println(sum([1, 2, 3]))
+}
+```
+```output
+6
+```
+
+Changing `xs[i]` to `xs[i + 1]` loses the upper bound. The diagnostic points
+to the access and gives the call chain from the annotated function. Use
+`ae check --bce-lines` to see all the decisions for that compilation.
+
+A raw view with no known extent also fails verification. Calls to externs,
+binary imports, builtins without an inspectable Aether body and unresolved
+function values fail at the call site. A closure can be checked when called
+directly or through a single local binding used only for calls. Creating a
+closure alone does not run its body. Deferred calls count.
+
+This guarantee covers Aether's bounds checks during C generation. Explicit
+guards, read-only checks, contracts and other branches can remain. For
+cryptographic code, continue to test constant-time behaviour separately.
+
 ### Unreachable Match Arm [W1004]
 
 `match` tries its arms in source order, so an arm that an earlier arm

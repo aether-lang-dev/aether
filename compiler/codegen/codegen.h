@@ -102,6 +102,11 @@ typedef struct {
      * parameters for the test at its entry that calls the view body. */
     const char** slice_view_names;
     int slice_view_count;
+
+    /* Optional --bce-lines collector, owned by the compiler driver. */
+    struct BoundsReport* bounds_report;
+    const struct IndexRange* index_range;
+    ASTNode* range_block;  // lexical parent for adjacent while initializers
     const char* fn_cname_override;
     const char** slice_view_dispatch;
     int slice_view_dispatch_count;
@@ -817,6 +822,18 @@ void codegen_maybe_emit_line(CodeGenerator* gen, const ASTNode* node);
 int codegen_add_file_prefix_map(const char* spec);
 // `path` as the generated C writes it, after --file-prefix-map.
 const char* codegen_output_path(const char* path);
+
+typedef struct BoundsReport {
+    struct BoundsSite* sites;
+    const ASTNode* step_target;
+    size_t count;
+    size_t capacity;
+} BoundsReport;
+
+int codegen_index_proven(CodeGenerator* gen, ASTNode* access);
+int codegen_has_checkfree(ASTNode* program);
+void codegen_verify_checkfree(ASTNode* program, BoundsReport* report, const char* input, int no_contracts);
+void codegen_print_bounds(BoundsReport* report, FILE* out);
 void print_expression(CodeGenerator* gen, ASTNode* expr);
 const char* get_c_type(Type* type);
 

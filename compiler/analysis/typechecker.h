@@ -275,6 +275,9 @@ AeTokenType get_token_type_from_string(const char* str);
 void type_error(const char* message, int line, int column);
 void type_warning(const char* message, int line, int column);
 
+/* Source body for a direct call, using the effect walk's visibility rules. */
+ASTNode* typecheck_direct_callee(ASTNode* program, ASTNode* caller, ASTNode* call);
+
 // #889: emit the DERIVED per-function effect/purity analysis as JSON to `out`.
 // For each top-level user function, reports the whole-program transitive
 // capability reachability (fs/net/os) and purity — computed from the call

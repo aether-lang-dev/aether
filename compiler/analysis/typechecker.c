@@ -14164,6 +14164,12 @@ static ASTNode* effect_resolve_callee_in(ASTNode* program, const ASTNode* caller
     return def;
 }
 
+ASTNode* typecheck_direct_callee(ASTNode* program, ASTNode* caller, ASTNode* call) {
+    if (!call || call->type != AST_FUNCTION_CALL || !call->value || call_through_value(call))
+        return NULL;
+    return effect_resolve_callee_in(program, caller, call->value);
+}
+
 /* Walk `node`; return the first forbidden capability reached (recursing into
  * user-function callees), writing the offending `ns.fn` spelling to `outcall`.
  * `forbid` is the comma list of forbidden caps; `visited` guards recursion. */

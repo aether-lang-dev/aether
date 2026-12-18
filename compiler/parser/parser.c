@@ -9037,13 +9037,15 @@ ASTNode* parse_top_level_decl(Parser* parser) {
                 // call graph and errors if a forbidden capability is reached.
                 if (attr && attr->type == TOKEN_IDENTIFIER && attr->value &&
                     (strcmp(attr->value, "pure") == 0 ||
+                     strcmp(attr->value, "checkfree") == 0 ||
                      strcmp(attr->value, "no_fs") == 0 ||
                      strcmp(attr->value, "no_net") == 0 ||
                      strcmp(attr->value, "no_os") == 0)) {
-                    int no_fs = 0, no_net = 0, no_os = 0;
+                    int no_fs = 0, no_net = 0, no_os = 0, checkfree_line = 0;
                     int want_inline = 0;
                     for (;;) {
                         if (strcmp(attr->value, "pure") == 0) { no_fs = no_net = no_os = 1; }
+                        else if (strcmp(attr->value, "checkfree") == 0) checkfree_line = attr->line;
                         else if (strcmp(attr->value, "no_fs") == 0) no_fs = 1;
                         else if (strcmp(attr->value, "no_net") == 0) no_net = 1;
                         else if (strcmp(attr->value, "no_os") == 0) no_os = 1;
@@ -9057,12 +9059,13 @@ ASTNode* parse_top_level_decl(Parser* parser) {
                             attr = peek_token(parser);
                             if (attr && attr->type == TOKEN_IDENTIFIER && attr->value &&
                                 (strcmp(attr->value, "pure") == 0 ||
+                                 strcmp(attr->value, "checkfree") == 0 ||
                                  strcmp(attr->value, "no_fs") == 0 ||
                                  strcmp(attr->value, "no_net") == 0 ||
                                  strcmp(attr->value, "no_os") == 0)) {
                                 continue;
                             }
-                            parser_error(parser, "effect tags (@pure/@no_fs/@no_net/@no_os) must directly precede the function definition (@inline may stand among them)");
+                            parser_error(parser, "function tags (@checkfree/@pure/@no_fs/@no_net/@no_os) must directly precede the function definition (@inline may stand among them)");
                             return NULL;
                         }
                         break;
@@ -9080,7 +9083,12 @@ ASTNode* parse_top_level_decl(Parser* parser) {
                         if (no_net) strncat(caps, caps[0] ? ",net" : "net", sizeof(caps) - strlen(caps) - 1);
                         if (no_os)  strncat(caps, caps[0] ? ",os"  : "os",  sizeof(caps) - strlen(caps) - 1);
                         char tag[64];
-                        snprintf(tag, sizeof(tag), "effect:%s", caps);
+                        // Keep effect: last, since its verifier reads to the end.
+                        if (checkfree_line)
+                            snprintf(tag, sizeof(tag), "checkfree;line=%d;%s%s", checkfree_line,
+                                     caps[0] ? "effect:" : "", caps);
+                        else
+                            snprintf(tag, sizeof(tag), "effect:%s", caps);
                         fdef->annotation = strdup(tag);
                         if (want_inline) fdef->is_inline = 1;
                     }
@@ -9088,7 +9096,7 @@ ASTNode* parse_top_level_decl(Parser* parser) {
                     break;
                 }
                 if (!attr || attr->type != TOKEN_EXTERN) {
-                    parser_error(parser, "unknown attribute (expected @extern(\"...\"), @c_callback, @derive, @mailbox, @quotable, @inline, or an effect tag @pure/@no_fs/@no_net/@no_os)");
+                    parser_error(parser, "unknown attribute (expected @extern(\"...\"), @c_callback, @derive, @mailbox, @quotable, @inline, or a function tag @checkfree/@pure/@no_fs/@no_net/@no_os)");
                     advance_token(parser);
                     return NULL;
                 }
