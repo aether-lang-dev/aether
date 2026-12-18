@@ -14,6 +14,13 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.996.0]
+
+### Added
+
+- **`ae init` now writes a passing example test.** Run `ae test` in a new
+  project to try it, then edit `tests/main_test.ae` to add your own cases.
+
 ## [0.995.0]
 
 ### Added
