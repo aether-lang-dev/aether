@@ -9940,8 +9940,17 @@ static int range_binds(ASTNode* n, const char* name) {
  * name the function binds itself is refused all the same. */
 static int range_const_expr(CodeGenerator* gen, ASTNode* n) {
     if (!n) return 0;
-    if (n->type == AST_LITERAL)
-        return n->value && strspn(n->value, "0123456789") == strlen(n->value);
+    if (n->type == AST_LITERAL) {
+        /* Decimal, 0x hex or 0b binary integer literals; never a float,
+         * string or character. contract_eval reads all three forms. */
+        const char* v = n->value;
+        if (!v || !*v) return 0;
+        if (v[0] == '0' && (v[1] == 'x' || v[1] == 'X'))
+            return v[2] && strspn(v + 2, "0123456789abcdefABCDEF") == strlen(v + 2);
+        if (v[0] == '0' && (v[1] == 'b' || v[1] == 'B'))
+            return v[2] && strspn(v + 2, "01") == strlen(v + 2);
+        return strspn(v, "0123456789") == strlen(v);
+    }
     if (n->type == AST_IDENTIFIER)
         return n->value && gen->current_function &&
                !range_binds(gen->current_function, n->value) &&
