@@ -14,8 +14,8 @@
 # Asserts:
 #   - behind the latest release: `ae version` names it and points at upgrade
 #   - level with it: silent
-#   - the comparison is numeric, not lexicographic (0.1000.0 is NEWER than
-#     0.627.0, and a string compare says the opposite)
+#   - the comparison is numeric, not lexicographic (0.10000.0 is NEWER than
+#     0.1001.0, and a string compare says the opposite)
 #   - a failed build carries the same hint, on stderr, and prints its
 #     diagnostics exactly once
 #   - `ae run` does the same, since it has its own copy of that path
@@ -71,12 +71,21 @@ seed "$CUR"
 "$AE" version 2>&1 | grep -q "newer release" && fail "level: nudged anyway"
 
 # --- numeric, not lexicographic ------------------------------------------
-# 0.1000.0 is newer than any 0.6xx.0, and strcmp puts '1' below '6'. A string
-# compare passes every case above and fails only this one.
+# Seed a release that is newer as a number but sorts BELOW the current one as
+# a string: a minor of 1 followed by as many zeros as the current minor has
+# digits (0.627.0 -> 0.1000.0, 0.1001.0 -> 0.10000.0). A string compare passes
+# every case above and fails only this one. Derived from $CUR so it cannot go
+# stale as the version grows; when the current minor is itself a power of ten
+# (0.1000.0) no such release exists with major 0, so the case is skipped.
 case "$CUR" in
-  0.*) seed 0.1000.0
-       "$AE" version 2>&1 | grep -q "newer release is available: 0.1000.0" \
-         || fail "0.1000.0 not seen as newer than $CUR (lexicographic compare?)" ;;
+  0.*) NEWER="$(printf '%s\n' "$CUR" | awk -F. '{
+         m = "1"; for (i = 0; i < length($2); i++) m = m "0"
+         s = "0." m ".0"; if (s < $0) print s }')"
+       if [ -n "$NEWER" ]; then
+         seed "$NEWER"
+         "$AE" version 2>&1 | grep -q "newer release is available: $NEWER" \
+           || fail "$NEWER not seen as newer than $CUR (lexicographic compare?)"
+       fi ;;
 esac
 
 # --- a failed build carries the hint, once, on stderr ---------------------
