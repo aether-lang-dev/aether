@@ -5663,8 +5663,13 @@ main() {
 2.500000
 ```
 
-Making the view still checks its range (`0 <= n`), so the function does not
-satisfy `@checkfree`.
+Making a view of a raw pointer checks only `0 <= lo <= hi`, since the
+pointer has no length to check `hi` against. That check is dropped too when
+the compiler can prove it: `lo` and `hi` are constants, a guard bounds `hi`
+itself (`if n < 0 || n >= 1000 { return -1 }`), or a guard `0 <= i < hi`
+shows `hi` is at least 1, as in `at` above, which therefore satisfies
+`@checkfree`. With nothing known of `n`, `(p as T[])[0..n]` keeps its check
+and a negative `n` panics.
 
 Nested loops can combine bounds. For example, when `row` runs from 0
 through 18 and `k` from 0 through 36, `row * 37 + k` fits an `int[703]`.

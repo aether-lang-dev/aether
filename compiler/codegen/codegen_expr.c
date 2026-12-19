@@ -11392,6 +11392,24 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 if (lend) fprintf(gen->output, ")");
                 break;
             }
+            if (codegen_slice_range_proven(gen, expr)) {
+                /* A view of a raw pointer whose 0 <= lo <= hi is proven. */
+                if (gen->bounds_report) record_bounds(gen, expr, "slice range", BOUNDS_ELIDED);
+                fprintf(gen->output, "aether_slice_view_sub(");
+                generate_expression_as_slice(gen, base);
+                fprintf(gen->output, ", (int64_t)(");
+                if (lo) generate_expression(gen, lo); else fprintf(gen->output, "0");
+                fprintf(gen->output, "), ");
+                if (hi) {
+                    fprintf(gen->output, "(uint64_t)(int64_t)(");
+                    generate_expression(gen, hi);
+                    fprintf(gen->output, ")");
+                } else {
+                    fprintf(gen->output, "AETHER_SLICE_UNBOUNDED");
+                }
+                fprintf(gen->output, ", sizeof(%s))", elem);
+                break;
+            }
             if (gen->bounds_report)
                 record_bounds(gen, expr, "slice range",
                               base->type == AST_PTR_AS_ARRAY_CAST || expr_is_c_view_of_slice(gen, base)

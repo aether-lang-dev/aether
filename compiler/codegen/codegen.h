@@ -831,6 +831,7 @@ typedef struct BoundsReport {
 } BoundsReport;
 
 int codegen_index_proven(CodeGenerator* gen, ASTNode* access);
+int codegen_slice_range_proven(CodeGenerator* gen, ASTNode* slice);
 void codegen_function_body(CodeGenerator* gen, ASTNode* fn, ASTNode* body);
 int codegen_has_checkfree(ASTNode* program);
 void codegen_verify_checkfree(ASTNode* program, BoundsReport* report, const char* input, int no_contracts);
