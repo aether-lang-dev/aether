@@ -14,6 +14,35 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1001.0]
+
+### Added
+
+- **`unicode.lower(s)`: lowercasing beyond ASCII.** Unicode's simple
+  lowercase mapping, one code point at a time (`utf8proc_tolower`):
+  `lower("CAFÉ")` is `"café"`, `lower("STRAẞE")` is `"straße"`. No context,
+  locale or one-to-many mapping, so a word-final `Σ` becomes `σ` and `İ`
+  becomes plain `i`; JavaScript's `toLowerCase()` on one character at a time
+  gives the same, `İ` aside. The result is not renormalized: compare
+  `nfc(lower(s))`. `casefold` remains the operation for caseless matching.
+
+### Changed
+
+- **std.unicode is on utf8proc 2.12.0, Unicode 18 (it was 2.9.0, Unicode
+  15.1).** Normalization, case data and grapheme rules now know the letters
+  added in Unicode 16, 17 and 18, which 2.9.0 passed through unchanged, so
+  `std.unicode` agrees with current JavaScript engines (also Unicode 18).
+  `nfc` no longer composes U+11A7 into the Hangul syllable before it
+  (utf8proc 2.11.2: it is not a trailing jamo). `grapheme_len` and
+  `grapheme_substring` follow UAX 29's revised GB9c rule, which joins some
+  Indic consonant clusters that were counted as more than one grapheme. The
+  out-of-bounds reads fixed in 2.11.1 and 2.11.3 needed `UTF8PROC_CHARBOUND`,
+  which std.unicode and contrib.i18n never pass. The vendored files are
+  upstream's apart from the existing Windows static-link block in
+  `utf8proc.h`, carried over; `std/unicode/utf8proc/VERSION` records the
+  release asset's SHA-256. contrib.i18n.collate shares the copy and keeps its UCA
+  15.1.0 table.
+
 ## [0.1000.0]
 
 ### Added
