@@ -5605,9 +5605,10 @@ not the constant.
 A two-sided guard such as `if i >= 0 && i < xs.len { return xs[i] }`
 can prove the same fact. One condition can bound several indexes, in any
 order and beside other tests: `if i >= 0 && i < xs.len && j >= 0 &&
-j < xs.len` proves both `xs[i]` and `xs[j]`. A direct return can use a
-preceding guard that returns on failure, such as `if i < 0 || i >= xs.len
-{ return 0 }`.
+j < xs.len` proves both `xs[i]` and `xs[j]`. A guard that returns on
+failure, such as `if i < 0 || i >= xs.len { return 0 }` at the top level of
+a function body, bounds the statements after it, as long as none of them
+changes the index or the slice.
 
 An enforced `requires` bounds an index for the whole body, as long as the
 body never changes the index or the slice:
@@ -5629,6 +5630,41 @@ main() { println(swap([1, 2, 3], 0, 2)) }
 
 Disabling contracts with `--no-contracts` also disables proofs that
 depend on them.
+
+A view made with an explicit end, `s = (p as T[])[0..n]` or `[..n]`, has
+length `n`, so a guard or loop that bounds an index by that same `n` proves
+`s[i]`. The bound can be a constant (`c = (p as f32[])[0..16]` proves
+`c[15]`), a parameter the function never binds again, or a field of a
+struct-value parameter that nothing in the function writes (`b.count` for
+`b: Floats`, not `*Floats`, where a call could change it). A local is not
+enough: a loop can read it before the statement that binds it runs again.
+The view must be bound once, before the index and in a block around it, and
+used only for indexing and `.len`:
+
+```aether,run
+struct Floats {
+    data: ptr
+    count: int
+}
+
+at(b: Floats, i: int) -> float {
+    if b.data == null || i < 0 || i >= b.count { return 0.0 }
+    s = (b.data as f32[])[0..b.count]
+    return s[i] as float
+}
+
+main() {
+    buf = make([]f32, 4)
+    buf[2] = 2.5 as f32
+    println(at(Floats { data: buf as ptr, count: 4 }, 2))
+}
+```
+```output
+2.500000
+```
+
+Making the view still checks its range (`0 <= n`), so the function does not
+satisfy `@checkfree`.
 
 Nested loops can combine bounds. For example, when `row` runs from 0
 through 18 and `k` from 0 through 36, `row * 37 + k` fits an `int[703]`.

@@ -7068,6 +7068,13 @@ static void checkfree_calls(CheckfreeWalk* w, ASTNode* fn, ASTNode* n, const cha
     if (!n || (n != fn && n->type == AST_CLOSURE)) return;
     if (w->no_contracts && (n->type == AST_REQUIRES_CLAUSE || n->type == AST_ENSURES_CLAUSE))
         return;
+    /* The slice ownership pass's intrinsics (`__slice_copy`, `__slice_drop`,
+     * ...) take and give back references; none indexes, and their operands
+     * are walked below. */
+    if (n->type == AST_FUNCTION_CALL && n->value && !strncmp(n->value, "__slice_", 8)) {
+        for (int i = 0; i < n->child_count; i++) checkfree_calls(w, fn, n->children[i], path);
+        return;
+    }
     if (n->type == AST_FUNCTION_CALL) {
         const char* name = n->value ? n->value : "<indirect>";
         ASTNode* target = !strcmp(name, "call") ? checkfree_closure(fn, n)
