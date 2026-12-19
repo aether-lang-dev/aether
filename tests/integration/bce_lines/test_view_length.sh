@@ -93,10 +93,13 @@ same_bytes expected normalized || { cat normalized; exit 1; }
 
 # Each mutation must cost at least one proof (fewer than 9 elided), and
 # still compile: an unrelated error would show as a failed compile.
-reject() {
-    sed "$1" views.ae > broken.ae
+lost_proof() {
     got=$(elided_in broken.ae)
     [ "${got#* }" -lt 9 ] || { echo "unexpected proof for $1: $got" >&2; exit 1; }
+}
+reject() {
+    sed "$1" views.ae > broken.ae
+    lost_proof "$1"
 }
 # A guard missing a side, or bounding by another count.
 reject 's/ || i < 0 || i >= b.count { return 0.0 }/ || i >= b.count { return 0.0 }/'
@@ -116,7 +119,10 @@ reject 's/    s\[i\] = v as f32/    s = (b.data as f32[])[0..1]; s[i] = v as f32
 # A pointer to the struct: a call could change the count.
 reject 's/^set_count(b: Floats,/set_count(b: *Floats,/; s/println(set_count(b,/println(set_count(\&b,/'
 # A closure could reach the bound.
-reject '0,/    t = 0.0$/s//    t = 0.0; _f = || { return n }/'
+# (awk, not sed: BSD sed has no `0,/re/` first-match address.)
+awk '!done && $0 == "    t = 0.0" { print "    t = 0.0; _f = || { return n }"; done = 1; next } { print }' \
+    views.ae > broken.ae
+lost_proof 'closure capturing n'
 # A guard that does not return.
 reject 's/ || i < 0 || i >= b.count { return 0.0 }/ || i < 0 || i >= b.count { println("x") }/'
 
