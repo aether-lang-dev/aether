@@ -1,5 +1,5 @@
 // std.unicode — Unicode-correct text operations, over the vendored utf8proc
-// (std/unicode/utf8proc, v2.9.0, MIT + Unicode data license).
+// (std/unicode/utf8proc, v2.12.0, Unicode 18, MIT + Unicode data license).
 //
 // std.string is byte-indexed: `substring` and `length` count bytes, which cut
 // multi-byte characters. This module is codepoint- and grapheme-correct, for
@@ -10,6 +10,7 @@
 //
 //   unicode.fold_accents("café")            // "cafe"
 //   unicode.casefold("STRASSE")             // "strasse"  (ß folds to ss too)
+//   unicode.lower("CAFÉ")                   // "café"  (one code point at a time)
 //   unicode.nfc(s) / unicode.nfd(s)         // normalize
 //   unicode.grapheme_len("é")               // 1, even if é is e + U+0301
 //   unicode.grapheme_substring("a👨‍👩‍👧b", 1, 1)  // the family emoji, whole
@@ -22,7 +23,7 @@
 import std.string
 
 exports(
-    nfc, nfd, fold_accents, casefold,
+    nfc, nfd, fold_accents, casefold, lower,
     grapheme_len, grapheme_substring,
     equals_ignore_case, equals_fold_accents
 )
@@ -31,6 +32,7 @@ extern aether_unicode_nfc(input: string) -> string @heap
 extern aether_unicode_nfd(input: string) -> string @heap
 extern aether_unicode_fold_accents(input: string) -> string @heap
 extern aether_unicode_casefold(input: string) -> string @heap
+extern aether_unicode_lower(input: string) -> string @heap
 extern aether_unicode_grapheme_len(input: string) -> int
 extern aether_unicode_grapheme_substring(input: string, start: int, count: int) -> string @heap
 
@@ -44,6 +46,12 @@ fold_accents(s: string) -> string { return aether_unicode_fold_accents(s) }
 // Unicode case folding for caseless comparison (NOT lowercasing): maps e.g.
 // German 'ß' to "ss". Owned string.
 casefold(s: string) -> string { return aether_unicode_casefold(s) }
+
+// Lowercase by Unicode's simple mapping, one code point at a time: "CAFÉ" ->
+// "café", "STRAẞE" -> "straße". No context, locale or one-to-many mapping, so
+// a final 'Σ' is 'σ' and 'İ' is 'i'. Not renormalized: lower, then nfc, to
+// compare. Owned string.
+lower(s: string) -> string { return aether_unicode_lower(s) }
 
 // Number of grapheme clusters (user-perceived characters). A combining
 // sequence (e + U+0301) or an emoji ZWJ sequence counts as one.
