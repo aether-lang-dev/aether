@@ -5597,10 +5597,38 @@ before it and `i = i + 1` as its final statement. On a fixed array it
 can prove constant offsets such as `words[i - 16]` when the loop starts
 at 16 and stops within the array.
 
+A limit or an index can be a `const`, an enum member or arithmetic over
+them and literals: `while i < NMAX` over a `uint32[NMAX]` field is proven,
+and so is `v[NMAX - 1]`. A local or parameter named like the constant is
+not the constant.
+
 A two-sided guard such as `if i >= 0 && i < xs.len { return xs[i] }`
-can prove the same fact. A direct return can use a preceding guard that
-returns on failure or an enforced entry contract. Disabling contracts
-with `--no-contracts` also disables proofs that depend on them.
+can prove the same fact. One condition can bound several indexes, in any
+order and beside other tests: `if i >= 0 && i < xs.len && j >= 0 &&
+j < xs.len` proves both `xs[i]` and `xs[j]`. A direct return can use a
+preceding guard that returns on failure, such as `if i < 0 || i >= xs.len
+{ return 0 }`.
+
+An enforced `requires` bounds an index for the whole body, as long as the
+body never changes the index or the slice:
+
+```aether,run
+@checkfree
+swap(st: int[], a: int, b: int) -> int requires a >= 0 && a < st.len && b >= 0 && b < st.len {
+    t = st[a]
+    st[a] = st[b]
+    st[b] = t
+    return st[a]
+}
+
+main() { println(swap([1, 2, 3], 0, 2)) }
+```
+```output
+3
+```
+
+Disabling contracts with `--no-contracts` also disables proofs that
+depend on them.
 
 Nested loops can combine bounds. For example, when `row` runs from 0
 through 18 and `k` from 0 through 36, `row * 37 + k` fits an `int[703]`.
