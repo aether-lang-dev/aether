@@ -9900,6 +9900,9 @@ typedef struct IndexRange {
     int width;  // for i < slice.len / width
     ASTNode* bound;  // for i < bound, a value fixed in the function (range_bound_expr)
     int reach;       // a guard's i < limit - reach: i + 0..reach are all below the limit
+    int open;        // only i >= lower is known (index_interval refuses it)
+    int minlen;      // a fact on a slice, not an index: slice.len >= upper
+    ASTNode* slice_path;  // in place of slice: a field `b.data` (range_slice_path)
     const struct IndexRange* parent;
 } IndexRange;
 
@@ -10059,10 +10062,57 @@ static Type* range_type(ASTNode* fn, ASTNode* id) {
     return NULL;
 }
 
+static int range_param(ASTNode* fn, const char* name);
+
+/* 1 when the fact bounds the index by a slice's length, named or a field. */
+static int range_on_slice(const IndexRange* r) {
+    return r->slice || r->slice_path;
+}
+
+/* 1 when every use of `path` in `n` indexes it or reads its `.len`. */
+static int range_path_uses(ASTNode* n, ASTNode* path) {
+    if (!n) return 1;
+    for (int i = 0; i < n->child_count; i++) {
+        if (range_same(n->children[i], path) &&
+            !(i == 0 && (n->type == AST_ARRAY_ACCESS ||
+              (n->type == AST_MEMBER_ACCESS && n->value && !strcmp(n->value, "len"))))) return 0;
+        if (!range_path_uses(n->children[i], path)) return 0;
+    }
+    return 1;
+}
+
+/* A slice field reached through struct values from a parameter, `b.data`
+ * for `b: Buf`: the header is part of a copy no call can change, so with
+ * the parameter bound once, no field of it written (an element write,
+ * `b.data[i] = v`, is not a field write) and the path only indexed or
+ * read for `.len`, its length is the same wherever the function reads
+ * it. A field holding an unbounded view reads `.len` as -1, so no index
+ * passes a guard on it. */
+static int range_slice_path(CodeGenerator* gen, ASTNode* e) {
+    ASTNode* fn = gen->current_function;
+    ASTNode* root = range_root(e);
+    if (!fn || !e || e->type != AST_MEMBER_ACCESS || !root ||
+        is_module_global_var(gen, root->value) || !range_param(fn, root->value) ||
+        range_bind_count(fn, root->value) != 1 || range_field_written(fn, root->value) ||
+        !type_is_slice(e->node_type)) return 0;
+    for (ASTNode* n = e; n != root; n = n->children[0]) {
+        ASTNode* c = n->children[0];
+        Type* t = c->node_type && c->node_type->kind != TYPE_UNKNOWN ? c->node_type
+                : c == root ? range_type(fn, c) : NULL;
+        if (!t || t->kind != TYPE_STRUCT) return 0;
+    }
+    return range_path_uses(fn, e);
+}
+
 static int range_length(CodeGenerator* gen, ASTNode* limit, IndexRange* r) {
     if (!limit || limit->type != AST_MEMBER_ACCESS || !limit->value ||
         strcmp(limit->value, "len") || limit->child_count != 1) return 0;
     ASTNode* base = limit->children[0];
+    if (base && base->type == AST_MEMBER_ACCESS &&
+        !annotation_has_marker(limit->annotation, "len64") && range_slice_path(gen, base)) {
+        r->slice_path = base;
+        return 1;
+    }
     if (!base || base->type != AST_IDENTIFIER || !base->value) return 0;
     if (type_is_sized_array(base->node_type)) {
         r->upper = base->node_type->array_size;
@@ -10094,6 +10144,7 @@ static int saved_length(CodeGenerator* gen, ASTNode* block, int pos, ASTNode* bo
         for (int j = i + 1; j < pos; j++)
             if (!range_stable(block->children[j], &snapshot)) return 0;
         r->slice = snapshot.slice;
+        r->slice_path = snapshot.slice_path;
         r->upper = snapshot.upper;
         return 1;
     }
@@ -10263,13 +10314,13 @@ static int range_limit(CodeGenerator* gen, ASTNode* limit, IndexRange* r) {
     int k;
     if (range_op(limit, "/") && range_literal(gen, limit->children[1], &k) && k > 0 &&
         range_length(gen, limit->children[0], r)) {
-        if (r->slice) r->width = k;
+        if (range_on_slice(r)) r->width = k;
         else r->upper /= k;
         return 1;
     }
     if (range_op(limit, "-") && range_literal(gen, limit->children[1], &k)) {
         if (range_length(gen, limit->children[0], r)) {
-            if (r->slice) r->reach = k;
+            if (range_on_slice(r)) r->reach = k;
             else r->upper -= k;
             return 1;
         }
@@ -10307,6 +10358,36 @@ static int range_guard(CodeGenerator* gen, ASTNode* cond, int inverted, IndexRan
             }
         }
     }
+    /* `i >= L` with no upper side: a lower bound alone, which proves
+     * `i % N` in 0..N-1 (range_min). Never an upper bound. */
+    for (int l = 0; l < n && count < max; l++) {
+        ASTNode* lo = terms[l];
+        IndexRange r = {0};
+        if (!range_op(lo, inverted ? "<" : ">=") || !range_index(gen, lo->children[0], &r) ||
+            !range_literal(gen, lo->children[1], &r.lower)) continue;
+        int known = 0;
+        for (int k = 0; k < count && !known; k++) known = !strcmp(rs[k].index, r.index);
+        if (known) continue;
+        r.width = 1;
+        r.open = 1;
+        rs[count++] = r;
+    }
+    /* `xs.len >= N` (or `xs.len > N`; `<` and `<=` rejecting): the slice
+     * holds at least N elements, which proves a constant index below N. */
+    for (int t = 0; t < n && count < max; t++) {
+        ASTNode* c = terms[t];
+        IndexRange r = {0};
+        int more = range_op(c, inverted ? "<=" : ">");
+        if (!more && !range_op(c, inverted ? "<" : ">=")) continue;
+        if (!range_length(gen, c->children[0], &r) || !range_on_slice(&r) ||
+            !range_literal(gen, c->children[1], &r.upper)) continue;
+        if (more && r.upper == INT32_MAX) continue;
+        r.upper += more;
+        r.index = "";
+        r.width = 1;
+        r.minlen = 1;
+        rs[count++] = r;
+    }
     return count;
 }
 
@@ -10331,11 +10412,11 @@ static int range_step(CodeGenerator* gen, ASTNode* step, const char* name) {
  * 0,4,... < 24 ends at 20, so all of i..i+3 fit. */
 static int range_stride(IndexRange* r, int step) {
     if (!step) return 0;
-    int limit = r->slice || r->bound ? INT32_MAX / r->width : r->upper;
+    int limit = range_on_slice(r) || r->bound ? INT32_MAX / r->width : r->upper;
     if (r->lower >= limit) return 0;
     int last = r->lower + ((limit - 1 - r->lower) / step) * step;
     if (last > INT32_MAX - step) return 0;
-    if (!r->slice) r->upper = last + 1;
+    if (!range_on_slice(r)) r->upper = last + 1;
     return 1;
 }
 
@@ -10393,7 +10474,7 @@ static int block_range(CodeGenerator* gen, ASTNode* stmt, ASTNode* body, IndexRa
     } else if (range_op(limit, "/") && !range_literal(gen, limit, &r->upper)) {
         if (!range_literal(gen, limit->children[1], &r->width) || !r->width ||
             !range_length(gen, limit->children[0], r)) return 0;
-        if (!r->slice) r->upper /= r->width;
+        if (!range_on_slice(r)) r->upper /= r->width;
     } else if (!range_literal(gen, limit, &r->upper) && !range_length(gen, limit, r)) return 0;
     if (is_for)
         return range_stride(r, range_step(gen, stmt->children[2], r->index)) && range_stable(body, r);
@@ -10502,6 +10583,8 @@ void codegen_function_body(CodeGenerator* gen, ASTNode* fn, ASTNode* body) {
  * Their product fits in int64_t. Never fold calls or change evaluation. */
 typedef struct { int64_t lo, hi; } IndexInterval;
 
+static int range_min(CodeGenerator* gen, const IndexRange* ranges, ASTNode* e, int64_t* out);
+
 static int index_interval(CodeGenerator* gen, const IndexRange* ranges, ASTNode* e, IndexInterval* out) {
     if (!e || (e->node_type && !range_integer(e->node_type) &&
                e->node_type->kind != TYPE_UNKNOWN)) return 0;
@@ -10513,7 +10596,7 @@ static int index_interval(CodeGenerator* gen, const IndexRange* ranges, ASTNode*
     if (e->type == AST_IDENTIFIER) {
         for (const IndexRange* r = ranges; r; r = r->parent) {
             if (!range_name(e, r->index)) continue;
-            if (r->slice || r->bound || r->lower >= r->upper) return 0;
+            if (range_on_slice(r) || r->bound || r->open || r->lower >= r->upper) return 0;
             out->lo = r->lower;
             out->hi = r->upper - 1;
             return 1;
@@ -10521,6 +10604,23 @@ static int index_interval(CodeGenerator* gen, const IndexRange* ranges, ASTNode*
         return 0;
     }
     if (e->type != AST_BINARY_EXPRESSION || e->child_count != 2) return 0;
+    /* `x & M` with a constant M >= 0 is in 0..M whatever x is (two's
+     * complement), and `x % N` in 0..N-1 for an x known to be >= 0. Only
+     * the result is reasoned about; x is evaluated as written. */
+    int mask;
+    if (range_op(e, "&") && (range_literal(gen, e->children[1], &mask) ||
+                             range_literal(gen, e->children[0], &mask))) {
+        out->lo = 0;
+        out->hi = mask;
+        return 1;
+    }
+    int64_t least;
+    if (range_op(e, "%") && range_literal(gen, e->children[1], &mask) && mask > 0 &&
+        range_min(gen, ranges, e->children[0], &least) && least >= 0) {
+        out->lo = 0;
+        out->hi = mask - 1;
+        return 1;
+    }
     IndexInterval a, b;
     if (!index_interval(gen, ranges, e->children[0], &a) ||
         !index_interval(gen, ranges, e->children[1], &b)) return 0;
@@ -10629,8 +10729,13 @@ int codegen_index_proven(CodeGenerator* gen, ASTNode* access) {
         }
     }
     if (!ranges) return 0;
-    for (const IndexRange* r = ranges; r; r = r->parent)
-        if (range_name(base, r->slice) && slice_index_proven(gen, ranges, r, index)) return 1;
+    for (const IndexRange* r = ranges; r; r = r->parent) {
+        if (!range_name(base, r->slice) && !(r->slice_path && range_same(base, r->slice_path))) continue;
+        if (r->minlen) {
+            IndexInterval at;
+            if (index_interval(gen, ranges, index, &at) && at.hi < r->upper) return 1;
+        } else if (slice_index_proven(gen, ranges, r, index)) return 1;
+    }
     return 0;
 }
 

@@ -5699,6 +5699,36 @@ The start must be a local, a parameter or a field of a struct value, read
 the same both times: a field through a pointer, or a module global, could
 change while the view is made.
 
+A slice field counts as well: in `at(b: Buf, i: int)`, a guard or loop on
+`b.data.len` proves `b.data[i]`, as long as `b` is a struct value (not
+`*Buf`), the function writes no field of `b` (writing an element,
+`b.data[i] = v`, is fine) and uses `b.data` only for indexing and `.len`.
+Passing `b.data` to a call keeps the check.
+
+A minimum length proves constant indexes: after `requires out.len >= 3`, or
+a rejecting `if out.len < 3 { return }`, `out[0]` through `out[2]` need no
+check. A mask with a nonnegative constant, `x & 15`, is always in `0..15`,
+so it proves an index into 16 entries whatever `x` is. `x % 16` is in
+`0..15` only when `x` is known to be at least 0 (`requires x >= 0`, or a
+rejecting `if x < 0 { return }`), since `%` of a negative number is negative.
+
+```aether,run
+const TABLE[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+@checkfree
+digits(out: int[], x: int) -> int
+    requires out.len >= 2 && x >= 0 {
+    out[0] = TABLE[x & 15]
+    out[1] = TABLE[x % 16]
+    return out[0] + out[1]
+}
+
+main() { println(digits(make([]int, 2), 37)) }
+```
+```output
+10
+```
+
 Nested loops can combine bounds. For example, when `row` runs from 0
 through 18 and `k` from 0 through 36, `row * 37 + k` fits an `int[703]`.
 For a fixed array, a loop starting at 0 with `i < 24` and `i += 4`
