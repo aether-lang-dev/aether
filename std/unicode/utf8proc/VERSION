@@ -1,3 +1,6 @@
-utf8proc v2.9.0 (pinned)
-Source: https://github.com/JuliaStrings/utf8proc/releases/tag/v2.9.0
+utf8proc v2.12.0 (pinned)
+Source: https://github.com/JuliaStrings/utf8proc/releases/tag/v2.12.0
+Asset: utf8proc-2.12.0.tar.gz, sha256 a393fbef160835fb315bc3e91ba8d86f7a73a7cec9e6198b6c60b848b498bfeb
+Local change: the AETHER LOCAL PATCH block in utf8proc.h (Windows: link
+statically, there is no utf8proc DLL). Carry it over on an update.
 License: MIT (see LICENSE.md); bundled Unicode data under the Unicode license.

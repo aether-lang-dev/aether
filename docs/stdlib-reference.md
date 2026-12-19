@@ -96,7 +96,7 @@ header comment is the authoritative description.
 | `std.truetype` | TrueType fonts read from their bytes: glyph lookup, metrics, kerning, contours and flattened outlines. | 24 | [guide](../std/truetype/README.md) · [source](../std/truetype/module.ae) |
 | `std.tsid` | TSID: 64-bit time-sortable identifier, Crockford base32. | 1 | [guide](../std/tsid/README.md) · [source](../std/tsid/module.ae) |
 | `std.ulid` | ULID: 128-bit lexicographically sortable identifier. | 1 | [guide](../std/ulid/README.md) · [source](../std/ulid/module.ae) |
-| `std.unicode` | Unicode normalization, case/accent folding and grapheme-aware length/substring (utf8proc). | 8 | [guide](../std/unicode/README.md) · [source](../std/unicode/module.ae) |
+| `std.unicode` | Unicode normalization, lowercasing, case/accent folding and grapheme-aware length/substring (utf8proc). | 9 | [guide](../std/unicode/README.md) · [source](../std/unicode/module.ae) |
 | `std.url` | Percent-encoding and query-string parsing (RFC 3986). | 8 | [guide](../std/url/README.md) · [source](../std/url/module.ae) |
 | `std.uuid` | UUID v4 and v7 (RFC 9562). | 2 | [guide](../std/uuid/README.md) · [source](../std/uuid/module.ae) |
 | `std.verify` | A checked reader for untrusted byte images: bounds-checked reads, declared lengths, shortest-encoding varints, internal links, one verdict. Experimental. | 30 | [guide](../std/verify/README.md) · [source](../std/verify/module.ae) |

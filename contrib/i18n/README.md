@@ -37,6 +37,10 @@ argument is accepted for API stability and future tailoring but currently
 selects DUCET order for every locale. That already matches the large majority of
 real-world ordering expectations across scripts.
 
+The collation table is UCA 15.1.0 while normalization (the shared utf8proc) is
+Unicode 18, so a letter added after Unicode 15.1 is normalized but sorts by its
+code point (UCA's implicit weight), not by a table entry.
+
 ## Layout
 
 ```
@@ -44,7 +48,7 @@ contrib/i18n/
   aether_i18n.c          collation engine (UCA over DUCET + utf8proc NFD)
   collate/module.ae      the `collate` Aether module
   collate/test_collate.ae  regression test (leak-checked)
-  utf8proc/              vendored utf8proc 2.9.0 (MIT), NFD normalization
+  (std/unicode/utf8proc) utf8proc 2.12.0 (MIT, Unicode 18), NFD normalization
     utf8proc.c utf8proc.h utf8proc_data.c LICENSE.md VERSION
   ducet/                 Default Unicode Collation Element Table, UCA 15.1.0
     allkeys.txt          pinned Unicode source (Unicode license, see NOTICE)

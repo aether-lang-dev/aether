@@ -19,6 +19,7 @@
     <li><a href="#nfd">nfd</a></li>
     <li><a href="#fold_accents">fold_accents</a></li>
     <li><a href="#casefold">casefold</a></li>
+    <li><a href="#lower">lower</a></li>
     <li><a href="#grapheme_len">grapheme_len</a></li>
     <li><a href="#grapheme_substring">grapheme_substring</a></li>
     <li><a href="#equals_ignore_case">equals_ignore_case</a></li>
@@ -126,7 +127,7 @@
 <main class="content">
   <div class="module-header">
     <h1>unicode</h1>
-    <p class="module-desc">std.unicode — Unicode-correct text operations, over the vendored utf8proc (std/unicode/utf8proc, v2.9.0, MIT + Unicode data license).</p>
+    <p class="module-desc">std.unicode — Unicode-correct text operations, over the vendored utf8proc (std/unicode/utf8proc, v2.12.0, Unicode 18, MIT + Unicode data license).</p>
     <p class="import-line"><code>import std.unicode</code></p>
   </div>
   <div class="functions" id="functions">
@@ -152,6 +153,12 @@
       <pre class="usage"><code>casefold(s) <span class="arrow">-&gt;</span> string</code></pre>
       <p class="signature"><span class="sig-params">s: string</span></p>
       <p class="doc">Unicode case folding for caseless comparison (NOT lowercasing): maps e.g. German 'ß' to &quot;ss&quot;. Owned string.</p>
+    </div>
+    <div class="function" id="lower" data-name="lower">
+      <h3 class="function-name">lower <span class="kind">fn</span></h3>
+      <pre class="usage"><code>lower(s) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">s: string</span></p>
+      <p class="doc">Lowercase by Unicode's simple mapping, one code point at a time: &quot;CAFÉ&quot; -&gt; &quot;café&quot;, &quot;STRAẞE&quot; -&gt; &quot;straße&quot;. No context, locale or one-to-many mapping, so a final 'Σ' is 'σ' and 'İ' is 'i'. Not renormalized: lower, then nfc, to compare. Owned string.</p>
     </div>
     <div class="function" id="grapheme_len" data-name="grapheme_len">
       <h3 class="function-name">grapheme_len <span class="kind">fn</span></h3>

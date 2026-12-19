@@ -1,6 +1,6 @@
 /* std.unicode — Unicode normalization, case/accent folding, and
  * grapheme-cluster-aware length/substring, over the vendored utf8proc
- * (std/unicode/utf8proc, v2.9.0, MIT).
+ * (std/unicode/utf8proc, v2.12.0, MIT).
  *
  * The byte-indexed operations in std.string cut multi-byte characters; these
  * are codepoint- and grapheme-correct. Returned strings are managed
@@ -14,7 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* A growable byte buffer for map_to_string's invalid-input path. */
+/* A growable byte buffer, for map_to_string's invalid-input path and lower. */
 typedef struct { char* p; size_t n, cap; } map_buf;
 static int map_buf_put(map_buf* b, const void* src, size_t len) {
     if (b->n + len > b->cap) {
@@ -42,7 +42,7 @@ static int map_buf_put(map_buf* b, const void* src, size_t len) {
  * empty result: equals_ignore_case called any two of them equal, and
  * casefold("ABC\xff") lost the "ABC". Valid input takes the single
  * utf8proc_map call it always did. Out of memory still yields "". */
-static void* map_to_string(const char* input, utf8proc_option_t options) {
+static void* map_to_string(const char* input, unsigned int options) {
     if (!input) return string_new_with_length("", 0);
     utf8proc_ssize_t inlen = (utf8proc_ssize_t)strlen(input);
     utf8proc_uint8_t* out = NULL;
@@ -90,11 +90,11 @@ static void* map_to_string(const char* input, utf8proc_option_t options) {
  * versions for the same Unicode data. */
 void* aether_unicode_nfc(const char* input) {
     return map_to_string(input,
-        (utf8proc_option_t)(UTF8PROC_COMPOSE | UTF8PROC_STABLE));
+        UTF8PROC_COMPOSE | UTF8PROC_STABLE);
 }
 void* aether_unicode_nfd(const char* input) {
     return map_to_string(input,
-        (utf8proc_option_t)(UTF8PROC_DECOMPOSE | UTF8PROC_STABLE));
+        UTF8PROC_DECOMPOSE | UTF8PROC_STABLE);
 }
 
 /* Accent folding: decompose, then strip the combining marks. "café" -> "cafe".
@@ -104,16 +104,51 @@ void* aether_unicode_nfd(const char* input) {
  * the Latin text this targets (a base letter with no mark composes to itself),
  * so the output is the accent-free string either way. */
 void* aether_unicode_fold_accents(const char* input) {
-    return map_to_string(input, (utf8proc_option_t)(
-        UTF8PROC_DECOMPOSE | UTF8PROC_STRIPMARK | UTF8PROC_STABLE));
+    return map_to_string(input,
+        UTF8PROC_DECOMPOSE | UTF8PROC_STRIPMARK | UTF8PROC_STABLE);
 }
 
 /* Case folding for case-insensitive comparison. Not the same as lowercasing:
  * casefolding maps e.g. 'ß' -> "ss" and is designed for caseless matching.
  * NFC-composed after folding so equal strings fold to byte-identical results. */
 void* aether_unicode_casefold(const char* input) {
-    return map_to_string(input, (utf8proc_option_t)(
-        UTF8PROC_CASEFOLD | UTF8PROC_COMPOSE | UTF8PROC_STABLE));
+    return map_to_string(input,
+        UTF8PROC_CASEFOLD | UTF8PROC_COMPOSE | UTF8PROC_STABLE);
+}
+
+/* Lowercasing by Unicode's simple lowercase mapping, one code point at a time
+ * (utf8proc_tolower): the field of UnicodeData.txt, nothing from
+ * SpecialCasing.txt. So there is no context (a word-final 'Σ' becomes 'σ', not
+ * 'ς'), no locale (Turkish 'I' is 'i'), and no mapping to more than one code
+ * point ('İ', U+0130, becomes plain 'i'). Each code point maps to one, so the
+ * result is not renormalized: lowering can leave text that NFC would compose
+ * ('T' + U+0308 lowers to 't' + U+0308, which NFC makes 'ẗ'), and a caller who
+ * compares should normalize afterwards. A byte that does not start a valid
+ * sequence is kept as it is, as map_to_string keeps one. */
+void* aether_unicode_lower(const char* input) {
+    if (!input) return string_new_with_length("", 0);
+    utf8proc_ssize_t len = (utf8proc_ssize_t)strlen(input);
+    map_buf b = { NULL, 0, 0 };
+    utf8proc_ssize_t pos = 0;
+    int ok = 1;
+    while (ok && pos < len) {
+        utf8proc_int32_t cp;
+        utf8proc_ssize_t adv = utf8proc_iterate(
+            (const utf8proc_uint8_t*)(input + pos), len - pos, &cp);
+        if (adv <= 0 || cp < 0) {
+            ok = map_buf_put(&b, input + pos, 1);   /* the invalid byte, as is */
+            pos++;
+            continue;
+        }
+        utf8proc_uint8_t enc[4];
+        utf8proc_ssize_t m = utf8proc_encode_char(utf8proc_tolower(cp), enc);
+        ok = m > 0 && map_buf_put(&b, enc, (size_t)m);
+        pos += adv;
+    }
+    void* s = ok ? string_new_with_length(b.p ? b.p : "", b.n)
+                 : string_new_with_length("", 0);
+    free(b.p);
+    return s;
 }
 
 /* The number of grapheme clusters (user-perceived characters) in `input`.

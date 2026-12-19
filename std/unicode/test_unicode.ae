@@ -77,6 +77,26 @@ main() {
     check_int("casefold keeps the valid run before a bad byte", string.length(unicode.casefold(string.concat("ABC", ff))), 4)
     check_int("equals_ignore_case folds around a bad byte", unicode.equals_ignore_case(string.concat("ABC", ff), string.concat("abc", ff)), 1)
 
+    // lower: Unicode's simple lowercase mapping, one code point at a time.
+    check("lower CAFÉ", unicode.lower("CAFÉ"), "café")
+    check("lower ascii and digits", unicode.lower("Mixed Case 42"), "mixed case 42")
+    check("lower capital sharp s", unicode.lower("STRAẞE"), "straße")
+    check("lower final sigma is plain sigma (no context)", unicode.lower("ΟΔΟΣ"), "οδοσ")
+    check("lower dotted capital I is plain i (simple mapping)", unicode.lower("İstanbul"), "istanbul")
+    check("lower leaves uncased text alone", unicode.lower("日本"), "日本")
+    // T + U+0308 lowers to t + U+0308; lower does not renormalize, nfc does.
+    check("lower does not renormalize", unicode.lower("T̈"), "ẗ")
+    check("lower then nfc composes", unicode.nfc(unicode.lower("T̈")), "ẗ")
+    check_int("lower keeps an invalid byte", string.length(unicode.lower(string.concat("AB", ff))), 3)
+    check("lower lowers around an invalid byte", unicode.lower(string.concat(string.concat("A", ff), "B")), string.concat(string.concat("a", ff), "b"))
+
+    // utf8proc 2.12 (Unicode 18). U+1C89 CYRILLIC CAPITAL LETTER TJE is from
+    // Unicode 16, so 2.9 (Unicode 15.1) left it as it was.
+    check("lower knows Unicode 16 letters", unicode.lower("Ᲊ"), "ᲊ")
+    // U+11A7 is not a trailing jamo (those start at U+11A8): before 2.11.2,
+    // NFC composed it into the syllable before it.
+    check_int("nfc leaves U+11A7 beside a syllable", string.length(unicode.nfc("가ᆧ")), 6)
+
     if fails == 0 { println("ALL PASS") }
     else { println("${fails} FAILED"); exit(1) }
 }
