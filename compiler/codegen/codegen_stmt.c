@@ -10550,6 +10550,58 @@ int codegen_index_proven(CodeGenerator* gen, ASTNode* access) {
     return 0;
 }
 
+/* The least value `e` can hold here: a constant or interval, the lower
+ * end of a fact on `e` itself, or one past the lower end of a fact
+ * `i < e` (then e > i >= lower). Every fact's lower end is at least 0. */
+static int range_min(CodeGenerator* gen, const IndexRange* ranges, ASTNode* e, int64_t* out) {
+    IndexInterval in;
+    if (index_interval(gen, ranges, e, &in)) {
+        *out = in.lo;
+        return 1;
+    }
+    if (!e || (e->node_type && !range_integer(e->node_type) &&
+               e->node_type->kind != TYPE_UNKNOWN)) return 0;
+    for (const IndexRange* r = ranges; r; r = r->parent) {
+        if (range_name(e, r->index)) {
+            *out = r->lower;
+            return 1;
+        }
+    }
+    for (const IndexRange* r = ranges; r; r = r->parent) {
+        if (r->bound && range_same(r->bound, e)) {
+            *out = (int64_t)r->lower + 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* `(p as T[])[lo..hi]` (or `[..hi]`, `[lo..]`): a view of a raw pointer
+ * has no extent, so making it checks only lo >= 0 and lo <= hi. 1 when
+ * the facts in force prove both, so the construction needs no test. A
+ * bounded source also checks hi against its length and is never proven
+ * here. */
+int codegen_slice_range_proven(CodeGenerator* gen, ASTNode* slice) {
+    if (!slice || slice->type != AST_SLICE_EXPR || !slice->value || !slice->child_count ||
+        !slice->children[0] || slice->children[0]->type != AST_PTR_AS_ARRAY_CAST) return 0;
+    const IndexRange* ranges = gen->index_range;
+    ASTNode* lo = NULL;
+    ASTNode* hi = NULL;
+    if (!strcmp(slice->value, "lo..hi") && slice->child_count == 3) {
+        lo = slice->children[1];
+        hi = slice->children[2];
+    } else if (!strcmp(slice->value, "lo..") && slice->child_count == 2) {
+        lo = slice->children[1];
+    } else if (!strcmp(slice->value, "..hi") && slice->child_count == 2) {
+        hi = slice->children[1];
+    } else return 0;
+    /* index_interval only answers with lo >= 0. */
+    IndexInterval start = {0, 0};
+    if (lo && !index_interval(gen, ranges, lo, &start)) return 0;
+    int64_t least;
+    return !hi || (range_min(gen, ranges, hi, &least) && least >= start.hi);
+}
+
 void generate_statement(CodeGenerator* gen, ASTNode* stmt) {
     if (!stmt) return;
     const IndexRange* saved_range = gen->index_range;

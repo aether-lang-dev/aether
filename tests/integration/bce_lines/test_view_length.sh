@@ -83,19 +83,20 @@ elided_in() {
         }
         END { printf "%d %d\n", kept, elided }' report
 }
-# Each of the six views is still made with its run-time range check (6 kept);
-# all 9 indexes are proven.
-[ "$(elided_in views.ae)" = "6 9" ] || { echo "got $(elided_in views.ae)"; cat report; exit 1; }
+# All 9 indexes are proven, and 4 of the six views are made with no range
+# check (a guard or a constant shows 0 <= end): sum_n and sum_field know
+# nothing of the count before the view, so those two keep theirs.
+[ "$(elided_in views.ae)" = "2 13" ] || { echo "got $(elided_in views.ae)"; cat report; exit 1; }
 "$ae" run views.ae > actual
 printf '%s\n' 3.000000 0.000000 1 0 11.000000 125.000000 30.000000 7.000000 -1.000000 > expected
 tr -d '\r' < actual > normalized
 same_bytes expected normalized || { cat normalized; exit 1; }
 
-# Each mutation must cost at least one proof (fewer than 9 elided), and
+# Each mutation must cost at least one proof (more than 2 kept), and
 # still compile: an unrelated error would show as a failed compile.
 lost_proof() {
     got=$(elided_in broken.ae)
-    [ "${got#* }" -lt 9 ] || { echo "unexpected proof for $1: $got" >&2; exit 1; }
+    [ "${got% *}" -gt 2 ] || { echo "unexpected proof for $1: $got" >&2; exit 1; }
 }
 reject() {
     sed "$1" views.ae > broken.ae
