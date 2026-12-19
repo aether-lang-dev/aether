@@ -156,7 +156,7 @@ These live in their own repositories, release on their own, and use Aether the w
 
 - **[aether-ui](https://github.com/aether-lang-dev/aether-ui)**: a cross-platform widget toolkit (GTK4 on Linux, AppKit on macOS, Win32 on Windows), with a test server for driving an app headless.
 - **[aeb](https://github.com/aether-lang-dev/aeb)**: a build system for polyglot monorepos. Each module has a small build file in Aether; aeb builds independent modules in parallel and skips work whose inputs have not changed. These four use it to build one Aether core into a shared library, with a thin binding per language around it, in one run:
-  - **[Selaenium](https://github.com/aether-lang-dev/selaenium)** is Selenium WebDriver's core ported to Aether, with bindings for 28 languages.
+  - **[Selaenium](https://github.com/aether-lang-dev/selaenium)** is an unofficial fork of the Selenium team's WebDriver core, ported to Aether, with bindings for 28 languages.
   - **[Servirtium VCR](https://github.com/servirtium/servirtium-vcr)** records and replays HTTP service tests in the Servirtium markdown tape format, the same in every language it binds to.
   - **[HtmlSanitizer](https://github.com/paul-hammant/html-sanitizer)** is Michael Ganss's C# HTML sanitizer ported to Aether, so XSS cleaning is identical in every language that uses it.
   - **[libphonenumber-ae](https://github.com/aether-lang-dev/libphonenumber-ae/tree/reboot)** is Google's libphonenumber with one core, compiled from Google's own metadata, in place of a reimplementation per language.
