@@ -4296,6 +4296,43 @@ static const char* cg_type_source(const Type* t) {
     return r;
 }
 
+/* #4101, #4102: the distinct types a library declares and exports, which
+ * its catalog records (schema 1.14) and its source signatures name. Set by
+ * emit_lib_metadata before the signatures are written. */
+static const char** s_lib_distinct_names = NULL;
+static int s_lib_distinct_count = 0;
+static int s_lib_distinct_named = 0;   /* a source signature named one */
+
+static const char* lib_distinct_name_of(const Type* t, void* ctx) {
+    (void)ctx;
+    if (!t || !t->distinct_name) return NULL;
+    for (int i = 0; i < s_lib_distinct_count; i++) {
+        if (strcmp(s_lib_distinct_names[i], t->distinct_name) == 0) {
+            s_lib_distinct_named = 1;
+            return s_lib_distinct_names[i];
+        }
+    }
+    /* std.quote's Tree (quote_is_tree_type): an export taking one takes a
+     * trailing quote, which its importer can give only through that type. */
+    if (t->kind == TYPE_PTR && strcmp(t->distinct_name, "Tree") == 0) {
+        s_lib_distinct_named = 1;
+        return "quote.Tree";
+    }
+    return NULL;
+}
+
+/* `t` as a catalog source signature spells it: as cg_type_source, except
+ * that a distinct type the library declares, or std.quote's Tree, keeps its
+ * name, so the importer keeps its identity and its cast rules. */
+static const char* cg_type_source_sig(const Type* t) {
+    size_t cap = cg_type_source_bound(t) + 64;
+    char* buf = (char*)aether_xrealloc(NULL, cap);
+    const char* r = type_to_aether_source_named(t, buf, cap, lib_distinct_name_of, NULL)
+                    ? cg_intern(buf) : NULL;
+    free(buf);
+    return r;
+}
+
 /* Build a function's descriptive signature `(type1, type2, ...) -> retType`
  * as a malloc'd string the caller frees. Single source of truth for both the
  * C-literal catalog and the JSON catalog. Each type_to_string result (a
@@ -4787,10 +4824,94 @@ static int lib_default_number(const ASTNode* n, int* is_float, long long* iv, do
  * over number literals, as its value; or `null` for a pointer, a function or
  * an actor reference. NULL for no default, or one an importer could not
  * write (a call, a struct). */
-static char* lib_param_default_source(CodeGenerator* gen, ASTNode* param) {
+/* #4103: a call default (`arg: Point = point(3.0)`) as Aether source, for
+ * the importer's stub to write as the parameter's default: a call to an
+ * export of `fn`'s own module, which the stub declares under the name the
+ * catalog gives it, with arguments that are literals (a number, a negative
+ * one, a bool, a string, `null`) or such calls themselves. NULL for
+ * anything else, which leaves the parameter without a default, as before. */
+static int lib_default_call_put(CodeGenerator* gen, ASTNode* fn, ASTNode* e, CgText* b, int depth) {
+    if (!e || depth > 8) return 0;
+    if (e->type == AST_NULL_LITERAL) { cg_text_put(b, "null"); return 1; }
+    if (e->type == AST_UNARY_EXPRESSION && e->value && strcmp(e->value, "-") == 0 &&
+        e->child_count == 1 && e->children[0] && e->children[0]->type == AST_LITERAL &&
+        e->children[0]->value && e->children[0]->node_type &&
+        e->children[0]->node_type->kind != TYPE_STRING && e->children[0]->value[0] != '-') {
+        cg_text_put(b, "-");
+        cg_text_put(b, e->children[0]->value);
+        return 1;
+    }
+    if (e->type == AST_LITERAL && e->value) {
+        Type* t = e->node_type;
+        if (t && t->kind == TYPE_STRING) {
+            cg_text_put(b, "\"");
+            for (const char* p = e->value; *p; p++) {
+                char one[2] = { *p, 0 };
+                switch (*p) {
+                    case '\n': cg_text_put(b, "\\n"); break;
+                    case '\t': cg_text_put(b, "\\t"); break;
+                    case '\r': cg_text_put(b, "\\r"); break;
+                    case '\\': cg_text_put(b, "\\\\"); break;
+                    case '"': cg_text_put(b, "\\\""); break;
+                    case '$': cg_text_put(b, "\\$"); break;
+                    default: cg_text_put(b, one); break;
+                }
+            }
+            cg_text_put(b, "\"");
+            return 1;
+        }
+        if (t && (t->kind == TYPE_INT || t->kind == TYPE_INT64 || t->kind == TYPE_FLOAT ||
+                  t->kind == TYPE_LONGDOUBLE || t->kind == TYPE_BOOL)) {
+            cg_text_put(b, e->value);
+            return 1;
+        }
+        /* A default's arguments may not have been given a type (none, or
+         * TYPE_UNKNOWN): a number
+         * or a bool is known by its text. Anything else (a string, whose
+         * text alone does not say so) is refused. */
+        if (!t || t->kind == TYPE_UNKNOWN) {
+            if (!strcmp(e->value, "true") || !strcmp(e->value, "false")) {
+                cg_text_put(b, e->value);
+                return 1;
+            }
+            char* end = NULL;
+            (void)strtod(e->value, &end);
+            if (end && end != e->value && *end == '\0' &&
+                strspn(e->value, "0123456789.eExXabcdefABCDEF_+-") == strlen(e->value)) {
+                cg_text_put(b, e->value);
+                return 1;
+            }
+        }
+        return 0;
+    }
+    if (e->type != AST_FUNCTION_CALL || !e->value || !gen->program) return 0;
+    ASTNode* def = find_function_definition_by_name(gen->program, e->value);
+    if (!def || def->type != AST_FUNCTION_DEFINITION) return 0;
+    const char* alias = NULL, *name = NULL, *module = "";
+    const char* falias = NULL, *fname = NULL, *fmodule = "";
+    if (!lib_fn_identity(def, &alias, &name, &module) ||
+        !lib_fn_identity(fn, &falias, &fname, &fmodule) || strcmp(module, fmodule) != 0)
+        return 0;
+    cg_text_put(b, name);
+    cg_text_put(b, "(");
+    for (int i = 0; i < e->child_count; i++) {
+        if (i > 0) cg_text_put(b, ", ");
+        if (!lib_default_call_put(gen, fn, e->children[i], b, depth + 1)) return 0;
+    }
+    cg_text_put(b, ")");
+    return 1;
+}
+
+static char* lib_param_default_source(CodeGenerator* gen, ASTNode* fn, ASTNode* param) {
     if (!param || !annotation_has_marker(param->annotation, "has_default") ||
         param->child_count < 1 || !param->children[0])
         return NULL;
+    if (param->children[0]->type == AST_FUNCTION_CALL) {
+        CgText cb = {NULL, 0, 0};
+        if (lib_default_call_put(gen, fn, param->children[0], &cb, 0)) return cb.s;
+        free(cb.s);
+        return NULL;
+    }
     ASTNode* folded = optimize_constant_folding(
         lib_const_inlined(param->children[0], gen->program, 0));
     char* r = NULL;
@@ -4874,7 +4995,7 @@ static char* fn_source_signature_string(CodeGenerator* gen, ASTNode* fn) {
     lib_fn_signature(gen, fn, &sig, &why);
     int npos = fn_param_count(fn);
     for (int pos = 0; pos < npos; pos++) {
-        const char* ts = cg_type_source(fn_param_type_at(gen, fn, pos));
+        const char* ts = cg_type_source_sig(fn_param_type_at(gen, fn, pos));
         if (!ts) { free(b.s); lib_sig_free(&sig); return NULL; }
         if (pos > 0) cg_text_put(&b, ", ");
         cg_text_put(&b, sig.names[pos]);
@@ -4885,7 +5006,7 @@ static char* fn_source_signature_string(CodeGenerator* gen, ASTNode* fn) {
          * parameter (`density: float = 1.0`), so a call that leaves it out
          * reads as it does against the source: Ae3D's
          * physics.box_collider(o, half, m) was refused as 3 arguments of 5. */
-        char* dflt = lib_param_default_source(gen, fn_param_at(fn, pos));
+        char* dflt = lib_param_default_source(gen, fn, fn_param_at(fn, pos));
         if (dflt) {
             cg_text_put(&b, " = ");
             cg_text_put(&b, dflt);
@@ -4896,7 +5017,7 @@ static char* fn_source_signature_string(CodeGenerator* gen, ASTNode* fn) {
     Type* result = fn_result_type(gen, fn);
     const char* rt = "void";
     if (result) {
-        rt = cg_type_source(result);
+        rt = cg_type_source_sig(result);
         if (!rt) { free(b.s); return NULL; }
     }
     cg_text_put(&b, ") -> ");
@@ -5085,6 +5206,44 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
      * display signature (a typed pointer, a struct, a function pointer, a
      * parameter's `@keep` or `@into`, #3013), so an artifact with none of
      * them stays byte-identical to schema 1.2. */
+    /* #4101, #4102 (schema 1.14): the distinct types the library declares
+     * and exports, recorded by name, base and module, so its importer
+     * declares them and the source signatures below can name them. One of
+     * another module (std.quote's Tree) is not the library's to declare;
+     * `type X = owned ptr drop f` is left out, its drop being more than a
+     * declaration. */
+    int dt_cap = program->child_count + 1;
+    const char** dt_names = (const char**)calloc((size_t)dt_cap, sizeof(char*));
+    const char** dt_bases = (const char**)calloc((size_t)dt_cap, sizeof(char*));
+    const char** dt_modules = (const char**)calloc((size_t)dt_cap, sizeof(char*));
+    int dt_count = 0;
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* d = program->children[i];
+        if (d && d->type == AST_EXPORT_STATEMENT && d->child_count > 0) d = d->children[0];
+        if (!d || d->type != AST_DISTINCT_TYPE_DEF || !d->value || !d->node_type) continue;
+        if (d->annotation && d->annotation[0]) continue;
+        const char* dmod = "";
+        AetherModule* pm = module_lib_package_module_of(d);
+        if (pm) {
+            if (!lib_pkg_exports(pm, d->value)) continue;
+            dmod = pm->name;
+        } else {
+            size_t n = strlen(d->value);
+            if (d->is_imported || n == 0 || d->value[n - 1] == '_') continue;
+        }
+        const char* base = cg_type_source(d->node_type);
+        if (!base) continue;
+        int dup = 0;
+        for (int k = 0; k < dt_count && !dup; k++) dup = strcmp(dt_names[k], d->value) == 0;
+        if (dup) continue;
+        dt_names[dt_count] = d->value;
+        dt_bases[dt_count] = base;
+        dt_modules[dt_count] = dmod;
+        dt_count++;
+    }
+    s_lib_distinct_names = dt_names;
+    s_lib_distinct_count = dt_count;
+    s_lib_distinct_named = 0;
     char** src_sigs = (char**)calloc((size_t)(fn_count > 0 ? fn_count : 1), sizeof(char*));
     int src_sig_needed = struct_count > 0;
     for (int i = 0; i < fn_count; i++) {
@@ -5106,6 +5265,9 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
             }
         }
     }
+    /* A distinct type named only in the source spelling (#4101, #4102). */
+    int distinct_named = s_lib_distinct_named;
+    if (distinct_named) src_sig_needed = 1;
 
     fprintf(gen->output,
         "\n/* --- aether_lib_meta() symbol catalog (issue #403) --- */\n");
@@ -5154,7 +5316,9 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         "    const char* outcome;\n"
         "    int host_abi; const char* runtime_abi; const char* requires;\n"
         "    const char* const* struct_modules; const char* const* struct_names;\n"
-        "    const char* const* closure_factories; };\n\n");
+        "    const char* const* closure_factories;\n"
+        "    int distinct_count; const char* const* distinct_names;\n"
+        "    const char* const* distinct_bases; const char* const* distinct_modules; };\n\n");
 
     fprintf(gen->output,
         "static const struct _AetherLibFn _aether_lib_fns[] = {\n");
@@ -5580,6 +5744,23 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         fprintf(gen->output, "};\n\n");
     }
 
+    /* #4101 (schema 1.14): the distinct type records. */
+    if (dt_count > 0) {
+        const char* const* cols[3] = { dt_names, dt_bases, dt_modules };
+        const char* col_names[3] = { "names", "bases", "modules" };
+        for (int c = 0; c < 3; c++) {
+            fprintf(gen->output, "static const char* const _aether_lib_distinct_%s[] = {\n",
+                    col_names[c]);
+            for (int k = 0; k < dt_count; k++) {
+                fprintf(gen->output, "    ");
+                emit_lib_metadata_c_string_literal(gen->output, cols[c][k]);
+                fprintf(gen->output, ",\n");
+            }
+            fprintf(gen->output, "};\n");
+        }
+        fprintf(gen->output, "\n");
+    }
+
     const char* primary_src = "";
     for (int i = 0; i < fn_count; i++) {
         if (fns[i]->source_file) { primary_src = fns[i]->source_file; break; }
@@ -5698,14 +5879,21 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
     /* "1.13": a builder's record names the factory it makes its config with
      * (closure_factories). An importer that does not know the
      * `builder_factory` duty would hand the builder a map, so it refuses. */
-    const char* schema = factories_any ? "1.13" : struct_modules ? "1.12" : "1.11";
-    char requires[192];
-    snprintf(requires, sizeof(requires), "outcome_check%s%s%s%s%s",
+    /* "1.14": the distinct types a library exports (distinct_names,
+     * distinct_bases, distinct_modules), and source signatures that name
+     * them or std.quote's Tree (#4101, #4102). An importer that does not
+     * know the `distinct_types` duty would meet a type its stub never
+     * declares, so a library whose signatures name one requires it. */
+    const char* schema = (dt_count > 0 || distinct_named) ? "1.14"
+                         : factories_any ? "1.13" : struct_modules ? "1.12" : "1.11";
+    char requires[208];
+    snprintf(requires, sizeof(requires), "outcome_check%s%s%s%s%s%s",
              strings_returned ? ",string_release" : "",
              gen->lib_shared_runtime ? ",shared_runtime,runtime_abi" : "",
              lib_runs_actors ? ",actors" : "",
              struct_modules ? ",module_structs" : "",
-             factories_any ? ",builder_factory" : "");
+             factories_any ? ",builder_factory" : "",
+             distinct_named ? ",distinct_types" : "");
     fprintf(gen->output, "    \"%s\", \"", schema);
     fprintf(gen->output, "%s", AETHER_VERSION);   /* the aetherc that wrote it */
     fprintf(gen->output, "\", ");
@@ -5743,6 +5931,11 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
             struct_modules ? "_aether_lib_struct_modules, _aether_lib_struct_names"
                            : "NULL, NULL",
             factories_any ? "_aether_lib_closure_factories" : "NULL");
+    if (dt_count > 0)
+        fprintf(gen->output, "    , %d, _aether_lib_distinct_names, _aether_lib_distinct_bases,"
+                " _aether_lib_distinct_modules\n", dt_count);
+    else
+        fprintf(gen->output, "    , 0, NULL, NULL, NULL\n");
     fprintf(gen->output, "};\n\n");
 
     /* #996 --emit=csrc: serialize the identical catalog as JSON alongside the
@@ -5803,6 +5996,19 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
             }
         }
         fputs("],\n", j);
+
+        /* distinct types (schema 1.14, #4101), only when there are any */
+        if (dt_count > 0) {
+            fputs("  \"distinct_types\": [", j);
+            for (int k = 0; k < dt_count; k++) {
+                fputs(k ? ",\n    {" : "\n    {", j);
+                fputs("\"name\": ", j); emit_json_string(j, dt_names[k]);
+                fputs(", \"base\": ", j); emit_json_string(j, dt_bases[k]);
+                fputs(", \"module\": ", j); emit_json_string(j, dt_modules[k]);
+                fputs("}", j);
+            }
+            fputs("\n  ],\n", j);
+        }
 
         /* functions */
         fputs("  \"functions\": [", j);
@@ -5946,6 +6152,11 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
     for (int r = 0; r < clo_count; r++) free(rec_sig[r]);
     for (int i = 0; i < fn_count; i++) free(src_sigs[i]);
     free(src_sigs);
+    s_lib_distinct_names = NULL;
+    s_lib_distinct_count = 0;
+    free(dt_names);
+    free(dt_bases);
+    free(dt_modules);
     free(structs);
     free(cfns);
     free(lit_ci); free(cap_arr_id); free(rec_name); free(rec_role);

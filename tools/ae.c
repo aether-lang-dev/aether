@@ -517,6 +517,10 @@ typedef struct {
     const char* const* struct_modules;     /* schema >= 1.12, parallel to structs */
     const char* const* struct_names;       /* schema >= 1.12, parallel to structs */
     const char* const* closure_factories;  /* schema >= 1.13, parallel to closures */
+    int         distinct_count;            /* schema >= 1.14 (#4101): exported distinct types */
+    const char* const* distinct_names;     /* schema >= 1.14 */
+    const char* const* distinct_bases;     /* schema >= 1.14, parallel to distinct_names */
+    const char* const* distinct_modules;   /* schema >= 1.14, parallel to distinct_names */
 } _AeLibInfoMeta;
 
 /* The catalog's schema minor ("1.<minor>"). A reader may touch a field only
@@ -545,9 +549,12 @@ static const char* const k_ae_import_duties[] = {
                          * their own modules, under their source names */
     "builder_factory",  /* 1.13: a builder's config is made with the factory
                          * its record names, not a map */
+    "distinct_types",   /* 1.14: the stub declares the library's distinct
+                         * types, which its source signatures name, and
+                         * imports std.quote for a quote.Tree parameter */
 };
 
-#define AE_CATALOG_MINOR_KNOWN 13
+#define AE_CATALOG_MINOR_KNOWN 14
 
 #if !defined(_WIN32) && !defined(__APPLE__)
 /* An unsigned field of n bytes of an ELF file, in its byte order. */
@@ -8467,6 +8474,18 @@ static int ae_refuse_split_ownership(const _AeLibInfoMeta* m, int minor, const c
  * library). Otherwise only the functions and constants of that module of
  * a package library (#2297); struct records are shared by all its
  * modules and always declared. */
+/* 1 when `sig` names `word` as a whole identifier (`Unit`, not `Units`). */
+static int ae_sig_names_word(const char* sig, const char* word) {
+    if (!sig || !word || !word[0]) return 0;
+    size_t n = strlen(word);
+    for (const char* p = strstr(sig, word); p; p = strstr(p + 1, word)) {
+        int before = p > sig && (isalnum((unsigned char)p[-1]) || p[-1] == '_' || p[-1] == '.');
+        int after = isalnum((unsigned char)p[n]) || p[n] == '_';
+        if (!before && !after) return 1;
+    }
+    return 0;
+}
+
 static int ae_generate_binimport_stub(const char* so_path, const char* module, FILE* out) {
     void* h = ae_lib_open(so_path);
     /* Said, or the import fails as "no module of that name" with the
@@ -8487,10 +8506,19 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
     fprintf(out, "// Synthesized by `ae` from the artifact's aether_lib_meta\n");
     fprintf(out, "// catalog (schema %s). Do not edit; regenerated each build.\n",
             m->schema_version ? m->schema_version : "?");
-    fprintf(out, "import std.map\n\n");
-
+    fprintf(out, "import std.map\n");
     char params[1100], args[600], ret[160];
     int minor = ae_lib_meta_minor(m);
+    /* #4102 (schema >= 1.14): an export taking std.quote's Tree, which a
+     * trailing quote is given as, needs the type in the stub's scope. */
+    for (int i = 0; minor >= 14 && i < m->function_count && m->functions &&
+                    m->source_signatures; i++) {
+        if (module && !(m->function_modules && m->function_modules[i] &&
+                        strcmp(m->function_modules[i], module) == 0)) continue;
+        const char* ss = m->source_signatures[i];
+        if (ss && strstr(ss, "quote.Tree")) { fprintf(out, "import std.quote\n"); break; }
+    }
+    fprintf(out, "\n");
 
     ae_qs_reset();
     int qualified = module && minor >= 12 && m->struct_modules && m->struct_names;
@@ -8564,6 +8592,35 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
         fprintf(out, "}\n");
     }
     if (minor >= 3 && m->struct_count > 0) fprintf(out, "\n");
+
+    /* #4101, #4102 (schema >= 1.14): the distinct types the library
+     * exports, declared as its source declares them, so a program keeps
+     * their identity and cast rules (`7 as Unit`, never an `int` given as
+     * one). In a package library a module's stub declares its own, and any
+     * of another module its exports name. A signature that names
+     * std.quote's Tree has the stub import std.quote. */
+    if (minor >= 14) {
+        int declared = 0;
+        for (int i = 0; i < m->distinct_count && m->distinct_names && m->distinct_bases; i++) {
+            const char* dn = m->distinct_names[i];
+            const char* db = m->distinct_bases[i];
+            if (!dn || !dn[0] || !db || !db[0]) continue;
+            int wanted = 1;
+            if (module) {
+                const char* dm = m->distinct_modules ? m->distinct_modules[i] : NULL;
+                wanted = dm && strcmp(dm, module) == 0;
+                for (int k = 0; !wanted && k < m->function_count && m->source_signatures; k++) {
+                    if (!(m->function_modules && m->function_modules[k] &&
+                          strcmp(m->function_modules[k], module) == 0)) continue;
+                    wanted = ae_sig_names_word(m->source_signatures[k], dn);
+                }
+            }
+            if (!wanted) continue;
+            fprintf(out, "type %s = distinct %s\n", dn, db);
+            declared++;
+        }
+        if (declared) fprintf(out, "\n");
+    }
 
     /* #2931: a string an export returns is handed over (schema >= 1.9). */
     int shared_rt = minor >= 5 && m->runtime && strcmp(m->runtime, "shared") == 0;
@@ -16240,6 +16297,18 @@ static int cmd_lib_info(int argc, char** argv) {
             printf("        @ %s:%d\n",
                    (st->source_file && st->source_file[0]) ? st->source_file : "<unknown>",
                    st->source_line);
+        }
+    }
+
+    /* Distinct type records (schema >= 1.14, #4101). */
+    if (minor >= 14 && m->distinct_count > 0 && m->distinct_names && m->distinct_bases) {
+        printf("\n  Distinct types:\n");
+        for (int i = 0; i < m->distinct_count; i++) {
+            const char* dm = m->distinct_modules ? m->distinct_modules[i] : NULL;
+            printf("  - type %s = distinct %s%s%s\n",
+                   m->distinct_names[i] ? m->distinct_names[i] : "?",
+                   m->distinct_bases[i] ? m->distinct_bases[i] : "?",
+                   (dm && dm[0]) ? "  module: " : "", (dm && dm[0]) ? dm : "");
         }
     }
 

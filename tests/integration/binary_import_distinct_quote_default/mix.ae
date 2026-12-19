@@ -1,0 +1,8 @@
+import sample(Unit, Other)
+
+read_unit(x: Unit) -> int { return x as int }
+
+main() {
+    o = 3 as Other
+    println(read_unit(o))
+}
