@@ -155,7 +155,11 @@ The areas with the most to do are the standard library, the tools (`ae`, the lan
 These live in their own repositories, release on their own, and use Aether the way any outside project does (`import` against an install, `$(ae cflags)` for the link line), so they double as references for building on it:
 
 - **[aether-ui](https://github.com/aether-lang-dev/aether-ui)**: a cross-platform widget toolkit (GTK4 on Linux, AppKit on macOS, Win32 on Windows), with a test server for driving an app headless.
-- **[aeb](https://github.com/aether-lang-dev/aeb)**: a build system for polyglot monorepos. Each module has a small build file in Aether; aeb builds independent modules in parallel and skips work whose inputs have not changed.
+- **[aeb](https://github.com/aether-lang-dev/aeb)**: a build system for polyglot monorepos. Each module has a small build file in Aether; aeb builds independent modules in parallel and skips work whose inputs have not changed. These four use it to build one Aether core into a shared library, with a thin binding per language around it, in one run:
+  - **[Selaenium](https://github.com/aether-lang-dev/selaenium)** is Selenium WebDriver's core ported to Aether, with bindings for 28 languages.
+  - **[Servirtium VCR](https://github.com/servirtium/servirtium-vcr)** records and replays HTTP service tests in the Servirtium markdown tape format, the same in every language it binds to.
+  - **[HtmlSanitizer](https://github.com/paul-hammant/html-sanitizer)** is Michael Ganss's C# HTML sanitizer ported to Aether, so XSS cleaning is identical in every language that uses it.
+  - **[libphonenumber-ae](https://github.com/aether-lang-dev/libphonenumber-ae/tree/reboot)** is Google's libphonenumber with one core, compiled from Google's own metadata, in place of a reimplementation per language.
 - **[aeo](https://github.com/aether-lang-dev/aeo)**: an infrastructure orchestrator. One Aether composition brings up a tree of containers, jails and VMs in dependency order, confines them and tears them down in reverse.
 - **[sae](https://github.com/aether-lang-dev/sae-it-aint-so)**: a browser whose pages are small TypeScript programs, each run on QuickJS with memory and time limits and a grant list. [spraedsheet](https://github.com/aether-lang-dev/spraedsheet) is a spreadsheet built on it.
 - **[ae3d](https://github.com/aether-lang-dev/ae3d)**: a 3D engine for open worlds full of people: crowds, animated characters, physics and a Vulkan renderer, with shaders written in Aether.
