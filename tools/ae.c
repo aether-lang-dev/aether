@@ -8233,6 +8233,46 @@ static const char* ae_result_attr(const char* ret) {
     return "";
 }
 
+/* A tuple result's strings are the library's, handed over (#4100), so each
+ * is declared `string @heap`: as a plain extern's they were borrowed, the
+ * program retained them once more, and the library's reference leaked.
+ * Returns the rewritten type (caller frees), or NULL for no change. */
+static char* ae_heap_tuple(const char* ret) {
+    if (!ret || ret[0] != '(') return NULL;
+    size_t n = strlen(ret);
+    char* out = malloc(n * 2 + 16);
+    if (!out) return NULL;
+    size_t o = 0;
+    int depth = 0, changed = 0;
+    const char* elem = ret + 1;
+    for (const char* p = ret; *p; p++) {
+        if (*p == '(' || *p == '[') depth++;
+        if (*p == ')' || *p == ']') depth--;
+        if (depth == 0 || (depth == 1 && *p == ',')) {
+            /* End of a top-level element: `elem` up to p, trimmed. */
+            const char* a = elem;
+            const char* b = p;
+            while (a < b && *a == ' ') a++;
+            while (b > a && b[-1] == ' ') b--;
+            if (b - a == 6 && strncmp(a, "string", 6) == 0) {
+                memcpy(out + o, " @heap", 6);
+                o += 6;
+                changed = 1;
+            }
+            elem = p + 1;
+        }
+        out[o++] = *p;
+        if (depth == 0) {
+            memcpy(out + o, p + 1, strlen(p + 1));
+            o += strlen(p + 1);
+            break;
+        }
+    }
+    out[o] = 0;
+    if (!changed) { free(out); return NULL; }
+    return out;
+}
+
 /* `check`: the outcome is read after the call (#2956). 0 for a wrapper that
  * is there only because the export has defaults, which an @extern cannot
  * declare. */
@@ -8254,8 +8294,10 @@ static void ae_emit_wrapped_export(FILE* out, const char* csym, const char* name
         fprintf(out, "@extern(\"%s\") __aex_%s(%s)\n", csym, name, ext_params);
         fprintf(out, "%s(%s) {\n    __aex_%s(%s)\n%s}\n", name, params, name, args, after);
     } else {
-        fprintf(out, "@extern(\"%s\") __aex_%s(%s) -> %s%s\n", csym, name, ext_params, ret,
-                ae_result_attr(ret));
+        char* hret = ae_heap_tuple(ret);
+        fprintf(out, "@extern(\"%s\") __aex_%s(%s) -> %s%s\n", csym, name, ext_params,
+                hret ? hret : ret, ae_result_attr(ret));
+        free(hret);
         fprintf(out, "%s(%s) -> %s {\n    _aex_r = __aex_%s(%s)\n%s    return _aex_r\n}\n",
                 name, params, ret, name, args, after);
     }
@@ -8810,9 +8852,12 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
                     const char* ep = ext_sl ? ext_sl : escaped;
                     if (strcmp(rt, "void") == 0)
                         fprintf(out, "@extern(\"%s\") %s(%s)\n", f->c_symbol, f->aether_name, ep);
-                    else
-                        fprintf(out, "@extern(\"%s\") %s(%s) -> %s%s\n",
-                                f->c_symbol, f->aether_name, ep, rt, ae_result_attr(rt));
+                    else {
+                        char* hret = ae_heap_tuple(rt);
+                        fprintf(out, "@extern(\"%s\") %s(%s) -> %s%s\n", f->c_symbol,
+                                f->aether_name, ep, hret ? hret : rt, ae_result_attr(rt));
+                        free(hret);
+                    }
                     free(ext_sl);
                 }
                 free(escaped);
@@ -8828,8 +8873,10 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
         } else if (strcmp(ret, "void") == 0) {
             fprintf(out, "@extern(\"%s\") %s(%s)\n", f->c_symbol, f->aether_name, params);
         } else {
-            fprintf(out, "@extern(\"%s\") %s(%s) -> %s%s\n",
-                    f->c_symbol, f->aether_name, params, ret, ae_result_attr(ret));
+            char* hret = ae_heap_tuple(ret);
+            fprintf(out, "@extern(\"%s\") %s(%s) -> %s%s\n", f->c_symbol, f->aether_name,
+                    params, hret ? hret : ret, ae_result_attr(ret));
+            free(hret);
         }
     }
 
