@@ -9,13 +9,14 @@
 #      NaN or a tie gives `b`), both edges of a slice load, a sum in lane
 #      order, the integer lanes' operators, lane writes, compound assignment.
 #      A joint row computed wide is the scalar row in every lane, bit for bit,
-#      with `-ffp-contract=off` (as std/lanes/README.md says), at -O0 and -O2.
+#      with no flag asked for (#4092 rounds each float operation), at -O0
+#      and -O2.
 #   2. On x86-64, the generated C with -mavx2 is four-wide in one register
 #      (ymm vmulpd / vsqrtpd), never fused into an FMA (AVX2 has none), and
 #      moves no slice element with vmovapd; without -mavx2 it is two packed
 #      f64x2 halves, its comparison packed (cmppd, never comisd).
-#   3. Where the CPU has AVX2, `[build] cflags = "-mavx2 -ffp-contract=off"`
-#      prints the same results, and a module imported at `@target("avx2")`,
+#   3. Where the CPU has AVX2, `[build] cflags = "-mavx2"` prints the same
+#      results, and so does `-mavx2 -mfma` where it has FMA too, and a module imported at `@target("avx2")`,
 #      holding f64x4 in a struct, computes the same bits as the build's own
 #      copy, with its ymm code inside the copy only.
 
@@ -172,17 +173,15 @@ scalar 4 of 4"
 filter() { grep -v -E "^warning|^ *-->|^ *[0-9]* [|]|^ *[|]|^Type checking|^$"; }
 
 # The last line compares the wide row with scalar code bit for bit, which
-# holds where the C compiler rounds each operation: `-ffp-contract=off`, as
-# std/lanes/README.md tells such a program to set. Clang's default
-# (`-ffp-contract=on`) makes `(bias - j * v) * m + v / m`, one expression in
-# the scalar row, two llvm.fmuladd calls, and at -O2 the optimizer folds
-# them fused on constants even with no FMA in the target: lane 2 of the
-# scalar row then differs in the last bit (macOS clang, #4081). The wide row
-# is separate operations and is never contracted. Run at -O0 (`ae run`) and
-# at -O2 (`ae build`), so the optimizing build is checked on every host.
+# holds because each float operation is rounded on its own (#4092). Before
+# it, clang's default `-ffp-contract=on` made `(bias - j * v) * m + v / m`,
+# one expression in the scalar row, two llvm.fmuladd calls, which -O2 folded
+# fused on constants with no FMA in the target: lane 2 was one bit off on
+# macOS clang. The wide row is separate operations, never contracted. Run at
+# -O0 (`ae run`) and at -O2 (`ae build`), so the optimizing build is checked
+# on every host, with no flag of the program's own.
 mkdir -p "$tmp/base"
 cp "$tmp/main.ae" "$tmp/base/main.ae"
-printf '[package]\nname = "lane_wide_f64"\nversion = "0.1.0"\n\n[build]\ncflags = "-ffp-contract=off"\n' > "$tmp/base/aether.toml"
 out="$(cd "$tmp/base" && "$AE" run main.ae 2>&1 | tr -d '\r' | filter)"
 if [ "$out" != "$expected" ]; then
     echo "  [FAIL] lane_wide_f64: unexpected results"
@@ -355,26 +354,44 @@ case "$(uname -m 2>/dev/null)" in
 
         # 3. The aether.toml route and the @target copy, where the CPU runs them.
         cat > "$tmp/probe.c" <<'C'
-int main(void) { __builtin_cpu_init(); return __builtin_cpu_supports("avx2") ? 0 : 1; }
+int main(void) {
+    __builtin_cpu_init();
+    if (!__builtin_cpu_supports("avx2")) return 1;
+    return __builtin_cpu_supports("fma") ? 0 : 2;
+}
 C
         has_avx2=0
-        command -v gcc >/dev/null 2>&1 && gcc -o "$tmp/probe" "$tmp/probe.c" 2>/dev/null && "$tmp/probe" && has_avx2=1
+        has_fma=0
+        if command -v gcc >/dev/null 2>&1 && gcc -o "$tmp/probe" "$tmp/probe.c" 2>/dev/null; then
+            "$tmp/probe"
+            case $? in 0) has_avx2=1; has_fma=1 ;; 2) has_avx2=1 ;; esac
+        fi
         if [ "$has_avx2" -eq 1 ]; then
-            mkdir -p "$tmp/avx"
-            cp "$tmp/main.ae" "$tmp/avx/main.ae"
-            printf '[package]\nname = "lane_wide_f64"\nversion = "0.1.0"\n\n[build]\ncflags = "-mavx2 -ffp-contract=off"\n' > "$tmp/avx/aether.toml"
-            if (cd "$tmp/avx" && "$AE" build main.ae -o "$tmp/avx/main" >"$tmp/avx/build.log" 2>&1); then
-                out_avx="$("$tmp/avx/main" 2>&1 | tr -d '\r' | filter)"
-                if [ "$out_avx" != "$expected" ]; then
-                    echo "  [FAIL] lane_wide_f64: the -mavx2 build prints different results"
-                    printf 'got:\n%s\n' "$out_avx" | sed 's/^/        /'
+            # With FMA in the target the scalar row is where GCC would fuse
+            # (its own default contracts there): the same bits all the same.
+            wide_flags="-mavx2"
+            [ "$has_fma" -eq 1 ] && wide_flags="-mavx2|-mavx2 -mfma"
+            IFS='|'
+            for cf in $wide_flags; do
+                unset IFS
+                rm -rf "$tmp/avx"
+                mkdir -p "$tmp/avx"
+                cp "$tmp/main.ae" "$tmp/avx/main.ae"
+                printf '[package]\nname = "lane_wide_f64"\nversion = "0.1.0"\n\n[build]\ncflags = "%s"\n' "$cf" > "$tmp/avx/aether.toml"
+                if (cd "$tmp/avx" && "$AE" build main.ae -o "$tmp/avx/main" >"$tmp/avx/build.log" 2>&1); then
+                    out_avx="$("$tmp/avx/main" 2>&1 | tr -d '\r' | filter)"
+                    if [ "$out_avx" != "$expected" ]; then
+                        echo "  [FAIL] lane_wide_f64: the $cf build prints different results"
+                        printf 'got:\n%s\n' "$out_avx" | sed 's/^/        /'
+                        fail=1
+                    fi
+                else
+                    echo "  [FAIL] lane_wide_f64: the [build] cflags = \"$cf\" build failed:"
+                    grep -m5 -iE "error" "$tmp/avx/build.log" | sed 's/^/        /'
                     fail=1
                 fi
-            else
-                echo "  [FAIL] lane_wide_f64: the [build] cflags = \"-mavx2 -ffp-contract=off\" build failed:"
-                grep -m5 -iE "error" "$tmp/avx/build.log" | sed 's/^/        /'
-                fail=1
-            fi
+            done
+            unset IFS
             # The @target copy: same bits, AVX2 code (ae build optimizes, so
             # Win64 GCC compiles the copy's 256-bit locals too).
             native=true

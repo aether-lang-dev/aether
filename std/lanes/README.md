@@ -341,26 +341,15 @@ to `f32x8`, and `lanes.native8()` says which form an `f64x4` has where it
 is called.
 
 **Matching scalar code bit for bit.** No helper here is a fused
-multiply-add: `a * b + c` is a multiply, then an add, each rounded, and
-lane code is a chain of such helpers. Scalar code is one C expression, and
-whether the C compiler fuses a multiply and an add in it is the build's
-choice:
-
-- GCC's default `-ffp-contract=fast` fuses where the target has FMA
-  (`-mfma`, `-march=native` on a CPU that has it).
-- Clang's default `-ffp-contract=on` marks a multiply and an add in one
-  expression as fusable, and at `-O2` its optimizer can evaluate that fused
-  on known values even where the target has no FMA at all (an AVX2 build
-  included): `(b - j * v) * m + v / m` on constants came out one bit away
-  from the run-time result on macOS clang (#4081).
-
-So a lane result can differ from its scalar twin in the last bit. A program
-that compares the two turns contraction off:
-
-```toml
-[build]
-cflags = "-march=native -ffp-contract=off"
-```
+multiply-add: `a * b + c` is a multiply, then an add, each rounded. Scalar
+Aether rounds each float operation on its own too (#4092: every build
+compiles the generated C with `-ffp-contract=off`), so a lane result is its
+scalar twin's, bit for bit, under GCC and Clang, at every `-O` level, and
+with `-mfma` or `-march=native` on a CPU that has FMA.
+`tests/integration/lane_wide_f64` holds a joint row computed four wide to
+that, with and without `-mfma`. Where one rounding is wanted, `math.fma`
+asks for it. A build that passes `-ffp-contract=fast` gives that up: the
+compiler may then fuse scalar code and lane code at different places.
 
 Measured on an eight-term polynomial with a clamp, per element, over 64 Ki
 doubles, 400 passes (`-O2`, Windows/MinGW, i7-13700K), with the kernel

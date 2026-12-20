@@ -254,11 +254,9 @@ carry the lane type in their names (`f64splat4`, `f64x4(...)`, `f64load4` /
 `f64store4`, `f64lane4`, `f64sum4`, `f64min4` / `f64max4`, `f64select4`,
 `f64sqrt4`, `f64abs4`, `f64lt4`…`f64eq4`, `i64and4` / `i64or4` / `i64not4`,
 `i64any4` / `i64all4`), since `splat4` is `f32x4`'s. A comparison yields an
-`i64x4`. No helper is a fused multiply-add, while the C compiler may fuse a
-multiply and an add in scalar code (GCC where the target has FMA, clang
-within one expression, on known values even without FMA), so a program
-that compares lane results with scalar ones bit for bit sets
-`-ffp-contract=off` in its `[build] cflags`.
+`i64x4`. No helper is a fused multiply-add, and each float operation is
+rounded on its own (#4092), so a lane computes the bits scalar code does,
+with or without FMA in the target.
 
 See [`std/lanes/README.md`](../std/lanes/README.md) for the full surface and
 the measured speedup.
