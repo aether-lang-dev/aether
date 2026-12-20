@@ -227,6 +227,17 @@ TEST_CATEGORY(abi_catalog_schema_1_15_layout, TEST_CATEGORY_RUNTIME) {
     SAME_MEMBER(AetherLibMeta, Meta_1_15, embedded_modules);
 }
 
+/* v17 (schema "1.16", #4138): the @quotable trees follow. */
+typedef struct {
+    Meta_1_15 base;
+    const char* const* quote_trees;
+} Meta_1_16;
+
+TEST_CATEGORY(abi_catalog_schema_1_16_layout, TEST_CATEGORY_RUNTIME) {
+    ASSERT_TRUE(sizeof(AetherLibMeta) >= sizeof(Meta_1_16));
+    SAME_MEMBER(AetherLibMeta, Meta_1_16, quote_trees);
+}
+
 /* ---- The rendezvous the runtime copies of one process share ---- */
 
 /* Sandbox levels, version 2: version and size first, as every version

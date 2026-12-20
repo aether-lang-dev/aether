@@ -9805,6 +9805,19 @@ static int typecheck_program_checked(ASTNode* program) {
             strcmp(top->annotation, "quotable") == 0)
             quote_register_helper(top);
     }
+    /* #4138: a binary package's @quotable exports, whose trees its stub
+     * carries; registered with them, so a quote's call of one is a
+     * HELPER_CALL as from source. */
+    {
+        const char* file_was = g_tc_file;
+        for (int i = 0; i < program->child_count; i++) {
+            ASTNode* top = program->children[i];
+            if (!top || top->type != AST_CONST_DECLARATION || !top->origin_module) continue;
+            g_tc_file = top->source_file;
+            quote_import_package_tree(program, top, quote_report_error);
+        }
+        g_tc_file = file_was;
+    }
 
     // Second pass: type check all nodes. #3056: a function whose result is
     // inferred from its checked `return` before the first one that calls it.
@@ -9835,6 +9848,7 @@ static int typecheck_program_checked(ASTNode* program) {
      * quote's helpers and final hash. */
     for (int i = 0; i < quote_helper_count(); i++) {
         QHelper* h = quote_helper_at(i);
+        if (h->carried) continue;   /* a package's: it came lowered (#4138) */
         g_tc_file = h->def->source_file;
         global_table->merged_from = h->def->origin_module;
         quote_lower_helper(h, global_table, quote_report_error);

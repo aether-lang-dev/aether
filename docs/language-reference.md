@@ -1186,7 +1186,7 @@ function, whose last parameter is a `quote.Tree` (`import std.quote`),
 receives the block as a tree whose every node carries its checked type, and
 whose captures are the enclosing variables themselves (a change the program
 makes is seen through the tree). Its parameters must have types, and what
-it may contain is a subset of Aether (errors E0800 to E0805 below). A quote
+it may contain is a subset of Aether (errors E0800 to E0806 below). A quote
 may call a `@quotable` function, whose body travels with the tree
 (docs/quote.md, "Helpers").
 
@@ -5407,6 +5407,7 @@ An error stops the build and prints its code, `error[E0301]: ...`, with the sour
 | `E0803` | A quote writing a variable it captures, or taking its address |
 | `E0804` | A `@quotable` function that reaches itself through `@quotable` calls |
 | `E0805` | A `@quotable` function reading a variable outside it |
+| `E0806` | A compiled package's `@quotable` tree that cannot be taken: one this compiler cannot read, or a helper two packages (or a package and the program's source) give different trees ([quote.md](quote.md#helpers-quotable-functions)) |
 | `E0900` | A slice of a function's own storage (an array literal, an array of its own) leaves the function: returned, stored in a module-level `var` or in a field that outlives it, or captured by a closure that does ([Slices](#slices-t)) |
 | `E0901` | A function frees a `string` or `*StringSeq` parameter it only borrows ([String ownership](#string-ownership)), or frees, grows or gives away a slice parameter not declared `@keep` ([Slice ownership](#slice-ownership)) |
 | `E0902` | A function keeps a `ptr` parameter not declared `@keep`, an `@into` parameter reaches anything but the function's result, a call's result that holds a borrowed `ptr` parameter (through an `@into` argument) escapes, `@into` is declared where it cannot apply (not a bare `ptr`, a result that cannot hold a pointer, beside `@keep`, `@retain` or `@noescape`), a `string` is given to a `@keep ptr` or an `@into ptr` without `string.keep` (a `*StringSeq` without `string.seq_retain`), a string C memory viewed as `string[]` would read after its owner frees it (one built in the statement, or any but a pinned literal where the memory outlives the function), or a function with a `@keep` or `@into` parameter goes where a call through it would be checked as borrowing (a bare `fn`, a closure type with a weaker mode, a `ptr`, a typed C function pointer, an `as fn(...)` cast) ([String ownership](#string-ownership)) |

@@ -319,6 +319,15 @@ fxaa(screen: Texture, texel: vec2) -> *GpuShader {
   loads `ae3d.sky`, but its name in the tree, and so the quote's hash, does
   not depend on what else the program imports. A helper in the program's own
   file is named as declared (`luma`).
+- A compiled package's `@quotable` function is a helper too. The library
+  carries its tree and every `@quotable` helper it reaches, so a quote
+  calling it through the binary package gets the same tree, helpers and
+  hash as against the package's source (#4138,
+  [emit-lib.md](emit-lib.md#a-package-as-one-library---package-schema-14)).
+  A tree the compiler cannot read is refused (E0806), and so is a helper
+  name two sources give different trees; a library built before schema
+  1.16 carries no trees, and its functions are plain `CALL`s until it is
+  rebuilt.
 
 ## What a quote may contain, and the errors
 
@@ -347,6 +356,7 @@ error[E0800]: 'defer' can't be quoted
 | E0803 | writing a captured variable, a global among them (`=`, `+=`, `++`), or taking its address | the cell is shared with the program; a quote reads it |
 | E0804 | a `@quotable` function that reaches itself through `@quotable` calls | GLSL and MSL have no recursion |
 | E0805 | a `@quotable` function reading a variable outside it | it is written out as a function of its own; pass the value as a parameter |
+| E0806 | a compiled package's `@quotable` tree this compiler cannot read, or a helper two packages (or a package and the program's source) give different trees | the quote would otherwise get another tree, and another hash, than from source |
 
 A `@quotable` function's body is checked against the same subset, where it
 is defined; its errors say "can't be in a @quotable function".

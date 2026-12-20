@@ -76,6 +76,12 @@ typedef struct QHelper {
     int capcallees;
     int lowered;           /* 1 once lowered, -1 when lowering reported errors */
     int mark;              /* the recursion check's DFS state */
+    /* #4138: a helper a binary package carried, in the form it came in
+     * (quote_export_tree's record of this one helper); NULL for one lowered
+     * from this program's source. Such a helper comes lowered, and `def` is
+     * the package stub's declaration a call names, or NULL for one the
+     * package does not export (reached only through its callers). */
+    const char* carried;
 } QHelper;
 
 typedef struct QuoteInfo {
@@ -125,6 +131,30 @@ QHelper* quote_helper_at(int index);
 int quote_lower_helper(QHelper* h, struct SymbolTable* global, QuoteErrorFn report);
 int quote_check_recursion(QuoteErrorFn report);
 void quote_finish(void);
+
+/* #4138: a @quotable function a binary package exports. A quote in the
+ * importer must get the tree a source build gives it, so the library's
+ * catalog carries each such function's tree with every helper it reaches.
+ *
+ * quote_export_tree: for the definition of a lowered @quotable function, the
+ * text the catalog carries (hex, so it sits in a C or an Aether literal as
+ * it is), malloc'd; NULL for any other function.
+ *
+ * quote_import_package_tree: the package stub `ae` writes declares each
+ * export's tree as `const __aeq_<name> = "<hex>"` beside it. For such a
+ * top-level declaration of `program`, the helpers its tree holds are
+ * registered, the export's own one named by the stub's declaration, so a
+ * quote's call of it is a HELPER_CALL with the same tree, helpers and hash
+ * as from source. Called where the program's own @quotable functions are
+ * registered, with the declaration's file the current one; any other
+ * declaration is left alone. Reports a tree it cannot take (E0806) and
+ * returns how many it reported. */
+char* quote_export_tree(ASTNode* def);
+int quote_import_package_tree(ASTNode* program, ASTNode* decl, QuoteErrorFn report);
+/* Which files are stubs `ae` wrote for a binary import: only a declaration
+ * from one carries a package's tree. A source module's `__aeq_` const is
+ * the program's own, never a tree. With no filter set, none is taken. */
+void quote_set_stub_file_filter(int (*is_stub_file)(const char* path));
 
 /* The name a type is spelled with in the tree: a distinct type's own name
  * ("vec2"), a struct's, a lane type's ("f32x4"), else the scalar's. */
