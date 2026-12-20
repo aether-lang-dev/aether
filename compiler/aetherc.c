@@ -2692,6 +2692,15 @@ static int aetherc_main(int argc, char *argv[]) {
                 return 1;
             }
             arg_offset++;
+        } else if (strncmp(argv[arg_offset], "--target-platform=", 18) == 0) {
+            // `when target.platform`: ios / android where target.os is
+            // darwin / linux. Unknown names are an error, as for the OS.
+            const char* v = argv[arg_offset] + 18;
+            if (!when_set_target_platform(v)) {
+                fprintf(stderr, "error: unknown --target-platform '%s'\n", v);
+                return 1;
+            }
+            arg_offset++;
         } else if (strncmp(argv[arg_offset], "--emit-deps=", 12) == 0) {
             // #1882: record the resolver's dependency manifest for this build
             // (files parsed + paths probed-and-absent) and write it here after

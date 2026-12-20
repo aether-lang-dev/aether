@@ -5129,7 +5129,9 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         ASTNode* child = program->children[i];
         if (child && (child->type == AST_LINK_DIRECTIVE ||
                       child->type == AST_SOURCE_DIRECTIVE ||
-                      child->type == AST_C_INCLUDE_DIRECTIVE)) {
+                      child->type == AST_C_INCLUDE_DIRECTIVE ||
+                      child->type == AST_PKG_CONFIG_DIRECTIVE ||
+                      child->type == AST_CFLAGS_DIRECTIVE)) {
             continue;  /* consumed by the header/link/source emitters */
         }
         if (child && child->type == AST_EXPORTS_LIST) {
@@ -8460,6 +8462,20 @@ static void cg_strset_free(CgStrSet* set) {
  * modules (e.g. std.http and std.cryptography both want -lssl -lcrypto). */
 /* Split `flags` on spaces and add each token to `toks` unless already
  * present. */
+/* A flag whose argument is the next word is kept with it, as one unit:
+ * deduplicated word by word, `-framework AppKit -framework Foundation` lost
+ * its second `-framework`, and the linker took `Foundation` for a file. */
+static int flag_takes_next_word(const char* tok, size_t len) {
+    static const char* const flags[] = {
+        "-framework", "-weak_framework", "-Xlinker", "-Xclang", "-Xpreprocessor",
+        "-include", "-imacros", "-isystem", "-idirafter", "-iquote", "-isysroot",
+        "-arch", "-target", "-x", "-I", "-L", "-D", "-U", "-l", "-u", NULL
+    };
+    for (int i = 0; flags[i]; i++)
+        if (strlen(flags[i]) == len && memcmp(flags[i], tok, len) == 0) return 1;
+    return 0;
+}
+
 static void add_link_tokens(const char* flags, CgStrSet* toks) {
     const char* s = flags;
     while (*s) {
@@ -8467,6 +8483,14 @@ static void add_link_tokens(const char* flags, CgStrSet* toks) {
         if (!*s) break;
         const char* start = s;
         while (*s && *s != ' ') s++;
+        if (flag_takes_next_word(start, (size_t)(s - start))) {
+            const char* arg = s;
+            while (*arg == ' ') arg++;
+            if (*arg) {
+                s = arg;
+                while (*s && *s != ' ') s++;
+            }
+        }
         cg_strset_add(toks, start, (size_t)(s - start));
     }
 }
@@ -8667,6 +8691,69 @@ static void emit_source_requirements(CodeGenerator* gen, ASTNode* program) {
     for (int i = 0; i < paths.count; i++)
         fprintf(gen->output, "// aether-source: %s\n", codegen_output_path(paths.items[i]));   /* #3890 */
     cg_strset_free(&paths);
+}
+
+/* A module's build flags, beside its link and source lines: `@cflags`
+ * tokens and `@pkg_config` packages, from the entry program and every module
+ * of the import closure, so a `when target.os` arm that lost takes its flags
+ * with it. ae (tools/ae.c, get_aether_include_flags and the link readers)
+ * and aeb read these lines:
+ *   // aether-cflags: <tokens>             every @cflags token, once each,
+ *                                          and -D<NAME> for a required
+ *                                          @pkg_config's define:
+ *   // aether-pkg-config: <packages>       required packages, once each
+ *   // aether-pkg-config-optional: <packages> [-D<NAME>]
+ *                                          one line per optional directive:
+ *                                          its packages' flags, and the
+ *                                          define, only when all are found */
+static void emit_module_build_flags(CodeGenerator* gen, ASTNode* program) {
+    CgStrSet cflags = { 0 };
+    CgStrSet pkgs = { 0 };
+    CgStrSet optional = { 0 };
+    int mods = global_module_registry ? global_module_registry->module_count : 0;
+    for (int m = -1; m < mods; m++) {
+        ASTNode* ast = m < 0 ? program
+                             : (global_module_registry->modules[m]
+                                    ? global_module_registry->modules[m]->ast : NULL);
+        if (!ast) continue;
+        for (int i = 0; i < ast->child_count; i++) {
+            ASTNode* c = ast->children[i];
+            if (!c || !c->value) continue;
+            if (c->type == AST_CFLAGS_DIRECTIVE) {
+                add_link_tokens(c->value, &cflags);
+                continue;
+            }
+            if (c->type != AST_PKG_CONFIG_DIRECTIVE) continue;
+            const char* ann = c->annotation ? c->annotation : "";
+            const char* def = strstr(ann, "define=");
+            if (strncmp(ann, "optional", 8) == 0) {
+                const char* line = def ? aether_internf("%s -D%s", c->value, def + 7)
+                                 : aether_internf("%s", c->value);
+                cg_strset_add(&optional, line, strlen(line));
+                continue;
+            }
+            add_link_tokens(c->value, &pkgs);
+            if (def) {
+                const char* d = aether_internf("-D%s", def + 7);
+                cg_strset_add(&cflags, d, strlen(d));
+            }
+        }
+    }
+    if (cflags.count) {
+        fputs("// aether-cflags:", gen->output);
+        for (int i = 0; i < cflags.count; i++) fprintf(gen->output, " %s", cflags.items[i]);
+        fputc('\n', gen->output);
+    }
+    if (pkgs.count) {
+        fputs("// aether-pkg-config:", gen->output);
+        for (int i = 0; i < pkgs.count; i++) fprintf(gen->output, " %s", pkgs.items[i]);
+        fputc('\n', gen->output);
+    }
+    for (int i = 0; i < optional.count; i++)
+        fprintf(gen->output, "// aether-pkg-config-optional: %s\n", optional.items[i]);
+    cg_strset_free(&cflags);
+    cg_strset_free(&pkgs);
+    cg_strset_free(&optional);
 }
 
 /* `// aether-entry: main` when the program defines main(), nothing otherwise.
@@ -10561,6 +10648,7 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     emit_link_requirements(gen, program);
     emit_source_requirements(gen, program);
     emit_c_include_dirs(gen, program);
+    emit_module_build_flags(gen, program);
     emit_entry_point(gen, program);
     // #2292: the entry program's constants get a reserved C name, before any
     // other pass reads or rewrites the names.

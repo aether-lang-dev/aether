@@ -877,7 +877,8 @@ void build_aetherc_cmd(char* cmd, size_t cmd_size, const char* input, const char
     if (cross_target_os_arch(g_build_target, &t_os, &t_arch)) {
         size_t wl = strlen(with_flag);
         snprintf(with_flag + wl, sizeof(with_flag) - wl,
-                 " --target-os=%s --target-arch=%s", t_os, t_arch);
+                 " --target-os=%s --target-arch=%s --target-platform=%s", t_os, t_arch,
+                 cross_target_platform(g_build_target));
     }
 
     /* Emit one `--lib <dir>` per entry rather than a single
@@ -4251,6 +4252,13 @@ static bool token_is_toolchain_managed(const char* tok, size_t len) {
     return token_is_platform_runtime(tok, len);
 }
 
+bool ae_link_token_managed(const char* tok, size_t len) {
+    static const char* const vendored[] = { "-laether_sqlite", "-lsqlite3", "-laether_xmp", "-lxmp" };
+    for (size_t i = 0; i < sizeof(vendored) / sizeof(vendored[0]); i++)
+        if (strlen(vendored[i]) == len && strncmp(vendored[i], tok, len) == 0) return true;
+    return token_is_toolchain_managed(tok, len);
+}
+
 /* NULL when out of memory, after saying so. The string is kept for the
  * process and valid until the next call: it holds the whole line, where a
  * 1 KB line buffer and a 1 KB result dropped the flags past them (#2536). */
@@ -4511,6 +4519,245 @@ static int require_entry_point(const char* c_file, const char* source) {
     return 0;
 }
 
+/* A module's `@cflags` and `@pkg_config` (codegen.c, emit_module_build_flags),
+ * resolved: the compile flags (`*cflags`: the @cflags tokens, then pkg-config
+ * --cflags and each found optional package's define) and the link flags
+ * (`*libs`: pkg-config --libs). Both "" when no module in the closure
+ * declares either, which is the common case, and no pkg-config runs then.
+ *
+ * pkg-config is $PKG_CONFIG when set, else `pkg-config`. A cross build
+ * (--target) runs it only when $PKG_CONFIG is set: the host's would describe
+ * the host's libraries, which is why the toolchain's own cross builds force
+ * their pkg-config features off (docs/build-system.md). So without it a
+ * required package fails the build, and an optional one counts as absent.
+ *
+ * A required package pkg-config cannot find fails the build here, naming
+ * it, rather than as undefined symbols at the link. Computed once per
+ * generated C file. Returns 0 after saying why when the build cannot go on. */
+/* `<pkg> <what> <packages>`, its stdout as one line of words (a heap string
+ * in `*out`, "" when it printed nothing). Returns the exit status, or
+ * AE_SPAWN_FAILED when the program could not be started. */
+static int pkg_config_query(const char* pkg, const char* what, const char* packages, char** out) {
+    *out = NULL;
+    char capture[1024];
+    ae_private_temp_path(capture, sizeof(capture), "pkg-config.out");
+    char* cmd = ae_strdup_printf("%s %s %s", pkg, what, packages);
+    int rc = run_cmd_capture_stdout(cmd, capture);
+    free(cmd);
+    char* text = NULL;
+    FILE* p = fopen(capture, "r");
+    if (p) {
+        char chunk[4096];
+        size_t got;
+        while ((got = fread(chunk, 1, sizeof(chunk), p)) > 0)
+            ae_path_appendf(&text, "%.*s", (int)got, chunk);
+        fclose(p);
+    }
+    remove(capture);
+    if (!text) text = strdup("");
+    if (!text) {
+        fprintf(stderr, "Error: out of memory reading pkg-config's answer\n");
+        exit(1);
+    }
+    /* One line of words: pkg-config ends with a newline (\r\n on Windows). */
+    for (char* q = text; *q; q++)
+        if (*q == '\n' || *q == '\r' || *q == '\t') *q = ' ';
+    size_t n = strlen(text);
+    while (n > 0 && text[n - 1] == ' ') text[--n] = '\0';
+    char* lead = text;
+    while (*lead == ' ') lead++;
+    memmove(text, lead, strlen(lead) + 1);
+    *out = text;
+    return rc;
+}
+
+/* Set while the cache key resolves a program's flags: a failure there costs
+ * the key, and the build that follows says why. */
+static int s_mbf_quiet = 0;
+
+static int module_build_flags(const char* c_file, const char** cflags, const char** libs) {
+    static char* done_for = NULL;
+    static char* s_cflags = NULL;
+    static char* s_libs = NULL;
+    static int s_ok = 1;
+    *cflags = "";
+    *libs = "";
+    if (!c_file) return 1;
+    if (done_for && strcmp(done_for, c_file) == 0) {
+        *cflags = s_cflags ? s_cflags : "";
+        *libs = s_libs ? s_libs : "";
+        return s_ok;
+    }
+    free(done_for);
+    free(s_cflags);
+    free(s_libs);
+    done_for = strdup(c_file);
+    s_cflags = NULL;
+    s_libs = NULL;
+    s_ok = 1;
+    char* cf = NULL;
+    char* lf = NULL;
+    char* required = NULL;
+    char* optional = NULL;   /* one directive a line */
+    FILE* f = fopen(c_file, "r");
+    if (!f) return 1;
+    char* line = NULL;
+    size_t line_cap = 0;
+    int got;
+    while ((got = ae_read_line(f, &line, &line_cap)) > 0) {
+        if (strncmp(line, "//", 2) != 0) break;
+        size_t n = strlen(line);
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r' || line[n - 1] == ' '))
+            line[--n] = '\0';
+        static const char k_cflags[] = "// aether-cflags:";
+        static const char k_req[] = "// aether-pkg-config:";
+        static const char k_opt[] = "// aether-pkg-config-optional:";
+        if (strncmp(line, k_cflags, sizeof(k_cflags) - 1) == 0)
+            ae_path_appendf(&cf, "%s%s", cf ? " " : "", line + sizeof(k_cflags));
+        else if (strncmp(line, k_req, sizeof(k_req) - 1) == 0)
+            ae_path_appendf(&required, "%s%s", required ? " " : "", line + sizeof(k_req));
+        else if (strncmp(line, k_opt, sizeof(k_opt) - 1) == 0)
+            ae_path_appendf(&optional, "%s\n", line + sizeof(k_opt));
+    }
+    free(line);
+    fclose(f);
+    const char* pkg = getenv("PKG_CONFIG");
+    int have_pkg = pkg && pkg[0];
+    if (!have_pkg) pkg = "pkg-config";
+    int cross = g_build_target != NULL && !have_pkg;
+    if (required) {
+        if (cross) {
+            if (!s_mbf_quiet) fprintf(stderr,
+                "Error: @pkg_config(\"%s\") in a cross build (--target=%s): the host's\n"
+                "       pkg-config would give the host's libraries. Set PKG_CONFIG to the\n"
+                "       target's (a pkg-config with PKG_CONFIG_SYSROOT_DIR and\n"
+                "       PKG_CONFIG_LIBDIR set for it).\n", required, g_build_target);
+            s_ok = 0;
+        } else {
+            /* Each package on its own, so the message names the missing one. */
+            char* rest = required;
+            while (s_ok && rest && *rest) {
+                char* sp = strchr(rest, ' ');
+                if (sp) *sp = '\0';
+                char* out = NULL;
+                int rc = pkg_config_query(pkg, "--exists", rest, &out);
+                free(out);
+                if (rc == AE_SPAWN_FAILED) {
+                    if (!s_mbf_quiet) fprintf(stderr, "Error: @pkg_config(\"%s\"): could not run %s. Install pkg-config,\n"
+                                    "       or set PKG_CONFIG to one.\n", rest, pkg);
+                    s_ok = 0;
+                } else if (rc != 0) {
+                    if (!s_mbf_quiet) fprintf(stderr, "Error: @pkg_config: pkg-config finds no package '%s', which a module\n"
+                                    "       this program imports requires. Install its development files,\n"
+                                    "       or add the directory of its %s.pc to PKG_CONFIG_PATH.\n",
+                            rest, rest);
+                    s_ok = 0;
+                }
+                if (sp) *sp = ' ';
+                rest = sp ? sp + 1 : NULL;
+            }
+            char* out = NULL;
+            if (s_ok && pkg_config_query(pkg, "--cflags", required, &out) == 0 && out[0])
+                ae_path_appendf(&cf, "%s%s", cf ? " " : "", out);
+            free(out);
+            out = NULL;
+            if (s_ok && pkg_config_query(pkg, "--libs", required, &out) == 0 && out[0])
+                ae_path_appendf(&lf, "%s%s", lf ? " " : "", out);
+            free(out);
+        }
+    }
+    /* Optional directives: "<packages> [-D<NAME>]", one a line. */
+    for (char* o = optional; s_ok && !cross && o && *o; ) {
+        char* nl = strchr(o, '\n');
+        if (nl) *nl = '\0';
+        char* def = strstr(o, " -D");
+        if (def) *def = '\0';
+        char* out = NULL;
+        if (pkg_config_query(pkg, "--exists", o, &out) == 0) {
+            free(out);
+            out = NULL;
+            if (pkg_config_query(pkg, "--cflags", o, &out) == 0 && out[0])
+                ae_path_appendf(&cf, "%s%s", cf ? " " : "", out);
+            free(out);
+            out = NULL;
+            if (pkg_config_query(pkg, "--libs", o, &out) == 0 && out[0])
+                ae_path_appendf(&lf, "%s%s", lf ? " " : "", out);
+            if (def) ae_path_appendf(&cf, "%s%s", cf ? " " : "", def + 1);
+        }
+        free(out);
+        if (def) *def = ' ';
+        o = nl ? nl + 1 : NULL;
+    }
+    free(required);
+    free(optional);
+    s_cflags = cf;
+    s_libs = lf;
+    *cflags = s_cflags ? s_cflags : "";
+    *libs = s_libs ? s_libs : "";
+    return s_ok;
+}
+
+/* The key part for a program's module flags (compute_cache_key): the flags
+ * the `<depfile>.flags` file's header lines resolve to now, so a package
+ * installed or removed, or another PKG_CONFIG_PATH, makes a new key. -1 when
+ * the last build wrote no such file (no module of the program declared
+ * any), 0 when they cannot be resolved (no key: the build will say why). */
+int ae_module_flags_key(const char* flags_file, unsigned long long* h) {
+    FILE* f = fopen(flags_file, "r");
+    if (!f) return -1;
+    fclose(f);
+    const char* cflags;
+    const char* libs;
+    s_mbf_quiet = 1;
+    int ok = module_build_flags(flags_file, &cflags, &libs);
+    s_mbf_quiet = 0;
+    if (!ok) return 0;
+    unsigned long long x = 14695981039346656037ULL;
+    for (const char* q = cflags; *q; q++) x = (x ^ (unsigned char)*q) * 1099511628211ULL;
+    x = (x ^ '|') * 1099511628211ULL;
+    for (const char* q = libs; *q; q++) x = (x ^ (unsigned char)*q) * 1099511628211ULL;
+    *h = x;
+    return 1;
+}
+
+/* After aetherc, before the publish key: the generated C's module flag lines
+ * into `<depfile>.flags`, which the next key resolves (ae_module_flags_key).
+ * Removed when the program has none, so a key stops paying for them. */
+static void cache_note_module_flags(const char* c_file) {
+    if (!g_emit_deps_path[0]) return;
+    char* path = ae_strdup_printf("%s.flags", g_emit_deps_path);
+    char* text = NULL;
+    FILE* f = fopen(c_file, "r");
+    if (f) {
+        char* line = NULL;
+        size_t cap = 0;
+        while (ae_read_line(f, &line, &cap) > 0 && strncmp(line, "//", 2) == 0) {
+            if (strncmp(line, "// aether-cflags:", 17) == 0 ||
+                strncmp(line, "// aether-pkg-config", 20) == 0)
+                ae_path_appendf(&text, "%s", line);
+        }
+        free(line);
+        fclose(f);
+    }
+    if (text) {
+        FILE* o = fopen(path, "w");
+        if (o) {
+            fputs(text, o);
+            fclose(o);
+        }
+    } else {
+        remove(path);
+    }
+    free(text);
+    free(path);
+}
+
+const char* get_aether_module_libs(const char* c_file) {
+    const char* cflags;
+    const char* libs;
+    return module_build_flags(c_file, &cflags, &libs) ? libs : NULL;
+}
+
 // Read the `// aether-include: <dir>` header lines codegen emits for the
 // modules that declared a `@c_include` (#1986), as `-I"<dir>"` flags. The
 // generated C includes the header by the name the module wrote, so the file
@@ -4554,6 +4801,21 @@ const char* get_aether_include_flags(const char* c_file) {
     if (got < 0) {
         fprintf(stderr, "Error: out of memory reading the @c_include directories in %s\n", c_file);
         return NULL;
+    }
+    /* The modules' @cflags and @pkg_config --cflags ride with the -I flags:
+     * every compile of the generated C, native and cross, takes these. */
+    const char* mod_cflags;
+    const char* mod_libs;
+    if (!module_build_flags(c_file, &mod_cflags, &mod_libs)) return NULL;
+    if (mod_cflags[0]) {
+        size_t m = strlen(mod_cflags);
+        if (!str_buf_grow(&flags, &flags_cap, out + m + 2)) {
+            fprintf(stderr, "Error: out of memory reading the module cflags in %s\n", c_file);
+            return NULL;
+        }
+        if (out) flags[out++] = ' ';
+        memcpy(flags + out, mod_cflags, m + 1);
+        out += m;
     }
     return out ? flags : "";
 }
@@ -7176,6 +7438,18 @@ void build_gcc_cmd(char* cmd, size_t size,
     // closure declares one, which is the common case.
     unsigned required_libs;
     const char* ae_link = get_aether_link_flags(c_file, &required_libs);
+    /* The modules' @pkg_config --libs, after their @link flags. */
+    const char* mod_libs = get_aether_module_libs(c_file);
+    if (!mod_libs) {
+        set_failing_cmd(cmd, size);
+        return;
+    }
+    if (ae_link && mod_libs[0]) {
+        static char* joined = NULL;
+        free(joined);
+        joined = ae_strdup_printf("%s%s%s", ae_link, ae_link[0] ? " " : "", mod_libs);
+        ae_link = joined;
+    }
     // The --extra / extra_sources files, then the C files the modules of the
     // closure ship (`@source`, #2125) from the `// aether-source:` lines.
     const char* ae_sources = get_aether_source_files(c_file);
@@ -10547,6 +10821,7 @@ static int cmd_run(int argc, char** argv) {
      * the recompute succeeds; otherwise keep the original slot. A build that
      * had no key (an incomplete walk, #2538) starts caching here when the
      * depfile gives it one. */
+    cache_note_module_flags(c_file);
     if (g_emit_deps_path[0]) {
         /* The same salt as the lookup (#2500): a bare "run" here dropped the
          * binary-import part, so a program with one published under a key
@@ -13664,6 +13939,7 @@ static int cmd_build(int argc, char** argv) {
      * key left the entry where no build looks it up: the second identical
      * build missed, compiled again and published a second copy, and only
      * the third hit. `ae run` recomputes here too (#1882). */
+    cache_note_module_flags(c_file);
     if (cache_eligible && g_emit_deps_path[0]) {
         /* A build that had no key (an incomplete walk, #2538) starts caching
          * here when the depfile gives it one. */

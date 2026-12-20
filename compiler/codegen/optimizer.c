@@ -7,6 +7,9 @@
 #include <math.h>
 #include <errno.h>
 #include <limits.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 OptimizationStats global_opt_stats = {0, 0, 0, 0, 0};
 
@@ -548,6 +551,7 @@ static int is_constant_condition(ASTNode* node, int* is_truthy) {
 /* Set by when_set_target for a cross build; NULL means the host. */
 static const char* g_when_target_os = NULL;
 static const char* g_when_target_arch = NULL;
+static const char* g_when_target_platform = NULL;
 
 static int name_in(const char* s, const char* const* names) {
     for (int i = 0; names[i]; i++) {
@@ -593,6 +597,39 @@ static const char* target_os_string(void) {
 #endif
 }
 
+/* `target.platform`: the OS a program is built for, with the two that share
+ * another's kernel and C macros told apart: "ios" from "macos" (target.os is
+ * "darwin" for both) and "android" from "linux". Every other platform is its
+ * target.os name. A module whose C differs between them (UIKit and AppKit,
+ * bionic and glibc) chooses its `@source` and `@link` by this. */
+int when_set_target_platform(const char* platform) {
+    static const char* const platforms[] = { "windows", "macos", "ios", "linux", "android",
+                                             "freebsd", "openbsd", "netbsd", "dragonfly",
+                                             "solaris", "wasm", NULL };
+    if (!platform || !name_in(platform, platforms)) return 0;
+    g_when_target_platform = platform;
+    return 1;
+}
+
+static const char* target_platform_string(void) {
+    if (g_when_target_platform) return g_when_target_platform;
+    const char* os = target_os_string();
+    /* A cross build that named only the OS (an older ae, or another driver):
+     * darwin is macOS, and every other OS is its own platform. */
+    if (g_when_target_os) return strcmp(os, "darwin") == 0 ? "macos" : os;
+#if defined(__ANDROID__)
+    return "android";
+#elif defined(__APPLE__)
+#  if TARGET_OS_IPHONE
+    return "ios";
+#  else
+    return "macos";
+#  endif
+#else
+    return os;
+#endif
+}
+
 static const char* target_arch_string(void) {
     if (g_when_target_arch) return g_when_target_arch;
 #if defined(__x86_64__) || defined(_M_X64) || defined(__amd64__)
@@ -616,7 +653,7 @@ static const char* target_arch_string(void) {
 #endif
 }
 
-// If `node` is the compiler-provided `target.os` / `target.arch` member
+// If `node` is the compiler-provided `target.os` / `target.arch` / `target.platform` member
 // access, return its compile-time string value; otherwise NULL.
 static const char* when_target_field_value(ASTNode* node) {
     if (!node || node->type != AST_MEMBER_ACCESS || !node->value) return NULL;
@@ -626,6 +663,7 @@ static const char* when_target_field_value(ASTNode* node) {
     if (strcmp(base->value, "target") != 0) return NULL;
     if (strcmp(node->value, "os") == 0)   return target_os_string();
     if (strcmp(node->value, "arch") == 0) return target_arch_string();
+    if (strcmp(node->value, "platform") == 0) return target_platform_string();
     return NULL;
 }
 
@@ -640,6 +678,7 @@ typedef enum {
 // Supported forms (composed freely with `&&`, `||`, `!`, and parens):
 //   - target.os == "<str>" / target.os != "<str>"
 //   - target.arch == "<str>" / target.arch != "<str>"
+//   - target.platform == "<str>" / target.platform != "<str>"
 //   - "<str>" == "<str>" (and !=) between any two constant strings
 //   - boolean literals `true` / `false`
 //   - a numeric literal (nonzero is true) — lets `when 1 {}` work
@@ -790,7 +829,8 @@ static void resolve_when_in_children(ASTNode* node) {
                     child->source_file, NULL, child->line, child->column,
                     "`when` condition is not a compile-time constant",
                     "use target.os == \"<os>\", target.os != \"<os>\", "
-                    "target.arch == \"<arch>\", a bool literal, or those "
+                    "target.arch == \"<arch>\", target.platform == \"<platform>\", "
+                    "a bool literal, or those "
                     "combined with && / || / !",
                     NULL, AETHER_ERR_TYPE_MISMATCH
                 };
