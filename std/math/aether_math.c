@@ -157,6 +157,11 @@ double math_erfc(double x) {
     return erfc(x);
 }
 
+/* One rounding (#4092): Aether rounds a written a*b+c twice. */
+double math_fma(double a, double b, double c) {
+    return fma(a, b, c);
+}
+
 /* Gamma rises for x > 2 and Gamma(172) = 1.24e309 is past the largest
  * double, so from 172 up the result is +inf (a range error) on every
  * platform. Said here because MinGW-w64's libm returns NaN there instead,

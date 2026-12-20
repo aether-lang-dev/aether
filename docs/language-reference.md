@@ -5555,6 +5555,17 @@ complement wrapping is the specified behaviour of `int`, not an artifact of the
 optimiser: an LCG, a hash, or a checksum written in Aether computes the same
 values on every target.
 
+Floats follow the same rule (#4092). Each operation is rounded on its own, as
+in Rust, Zig and Java: `a * b + c` rounds the product and then the sum, so
+`0.1 * 10.0 + -1.0` is `0` under `ae run` and `ae build`, GCC and Clang alike.
+C allows a compiler to contract the two into one fused multiply-add, and Clang
+does by default (folding it on constants even where the CPU has no FMA), so the
+same command lines carry `-ffp-contract=off`, and the generated C pins it for
+Clang with `#pragma STDC FP_CONTRACT OFF`. The fused result, `5.55e-17` here, is
+`math.fma(0.1, 10.0, -1.0)`: one rounding, asked for where it is wanted. A
+build can opt back into the compiler's fusion with
+`[build] cflags = "-ffp-contract=fast"`, and gives up the guarantee.
+
 Use `ae check file.ae` to see warnings without compiling. It skips codegen and linking, so iteration is much faster than `ae build`. The two run the same checks: every function of every module the file imports is type-checked, whether or not anything calls it (#2613), and each module may only use the modules it imports itself (#2614). `ae check lib/mylib/module.ae` checks one module on its own, under the namespace a build gives it (`mylib`, so its own `mylib.f()` resolves, #2631); building any program that imports it checks it just as strictly.
 
 ---

@@ -35,6 +35,13 @@ The integer rules follow Java's, the same on every target (#3524). Detail:
 Float `%` by zero is NaN, as float `/` by zero is infinity: IEEE 754, not
 undefined in C either, listed here because it is not a panic.
 
+Each float operation is rounded on its own: `a * b + c` is a rounded product,
+then a rounded sum, under every compiler and at every `-O` level. C lets the
+compiler fuse the two into one rounding, and Clang does by default, so generated
+C is compiled with `-ffp-contract=off`
+([build-system.md](build-system.md#float-semantics--ffp-contractoff)).
+`math.fma(a, b, c)` is the fused form, asked for.
+
 ## Memory and bounds
 
 | C undefined behaviour | Aether | Status |

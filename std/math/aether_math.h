@@ -37,6 +37,8 @@ double math_erf(double x);
 double math_erfc(double x);
 double math_tgamma(double x);
 double math_lgamma(double x);
+/* a*b+c rounded once, C99 fma (#4092). */
+double math_fma(double a, double b, double c);
 
 // Single precision (#2151): libm's f functions, f32 in and out.
 float math_sqrt_f32(float x);

@@ -982,6 +982,14 @@ GCC_RELATION_LIMIT := $(shell if $(CC) -dM -E -x c /dev/null 2>/dev/null | grep 
     elif echo 'int ae_relation_probe;' | $(CC) --param relation-block-limit=0 -Werror -x c -fsyntax-only - \
     >/dev/null 2>&1; then echo '--param relation-block-limit=0'; fi)
 CFLAGS += $(GCC_RELATION_LIMIT)
+
+# #4092: each float operation is rounded on its own, in the runtime and std
+# C as in the generated C (tools/ae_internal.h, AETHER_WRAP_CFLAGS). Clang
+# contracts a*b+c by default and GCC's GNU modes do wherever the target has
+# FMA. Where $(CC) takes it: every GCC and Clang the tree builds with does.
+FP_CONTRACT_OFF := $(shell echo 'int ae_fp_probe;' | $(CC) -ffp-contract=off -Werror -x c -fsyntax-only - \
+    >/dev/null 2>&1 && echo '-ffp-contract=off')
+CFLAGS += $(FP_CONTRACT_OFF)
 ifneq ($(FREEBSD),1)
 ifneq ($(WINDOWS),1)
 ifneq ($(PLATFORM),wasm)

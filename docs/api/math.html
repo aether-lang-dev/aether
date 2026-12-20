@@ -43,6 +43,7 @@
     <li><a href="#erfc">erfc</a></li>
     <li><a href="#tgamma">tgamma</a></li>
     <li><a href="#lgamma">lgamma</a></li>
+    <li><a href="#fma">fma</a></li>
     <li><a href="#random_seed">random_seed</a></li>
     <li><a href="#random_int">random_int</a></li>
     <li><a href="#random_float">random_float</a></li>
@@ -314,6 +315,12 @@
       <h3 class="function-name">lgamma <span class="kind">extern</span></h3>
       <pre class="usage"><code>lgamma(x) <span class="arrow">-&gt;</span> float</code></pre>
       <p class="signature"><span class="sig-params">x: float</span></p>
+    </div>
+    <div class="function" id="fma" data-name="fma">
+      <h3 class="function-name">fma <span class="kind">extern</span></h3>
+      <pre class="usage"><code>fma(a, b, c) <span class="arrow">-&gt;</span> float</code></pre>
+      <p class="signature"><span class="sig-params">a: float, b: float, c: float</span></p>
+      <p class="doc">fma(a, b, c) = a * b + c with one rounding, C99's fma (#4092). Written out, `a * b + c` rounds the product and then the sum, on every compiler and at every -O level: Aether does not fuse it. This is the way to ask for the fused result: one instruction where the target has FMA, libm's exact software fma where it has not (correct, and much slower).</p>
     </div>
     <div class="function" id="random_seed" data-name="random_seed">
       <h3 class="function-name">random_seed <span class="kind">extern</span></h3>

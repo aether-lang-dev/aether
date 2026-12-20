@@ -10612,6 +10612,15 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     print_line(gen, "#if defined(__MINGW32__) && !defined(__USE_MINGW_ANSI_STDIO)");
     print_line(gen, "#define __USE_MINGW_ANSI_STDIO 1");
     print_line(gen, "#endif");
+    // #4092: each float operation is rounded on its own. ae compiles with
+    // -ffp-contract=off (tools/ae_internal.h); this pins it for Clang, and
+    // MSVC, in a build that compiles the generated C without ae's flags.
+    // GCC has no such pragma, so there the flag is what pins it.
+    print_line(gen, "#if defined(__clang__)");
+    print_line(gen, "#pragma STDC FP_CONTRACT OFF");
+    print_line(gen, "#elif defined(_MSC_VER)");
+    print_line(gen, "#pragma fp_contract(off)");
+    print_line(gen, "#endif");
 
     // Generate includes for runtime libraries
     print_line(gen, "#include <stdio.h>");
