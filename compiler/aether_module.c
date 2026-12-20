@@ -6047,11 +6047,22 @@ static void prune_collect_calls_in(ASTNode* node, NameSet* seen, NameStack* work
  * `<pkg>` or `<pkg>.<...>` is part of it, so its exported functions and
  * constants get stable `aether_<module>__<name>` wrappers and catalog
  * records instead of being private merged clones. */
+/* #4097: `--lib-package=host,shared` makes the modules of each listed
+ * prefix the library's, so a dependency whose state the library and its
+ * importers share is exported with it. The first names the library: its
+ * symbols (aether_<pkg>_outcome) and module_lib_package(). */
 static char* g_lib_package = NULL;
+static char* g_lib_packages = NULL;   /* the whole list, `,`-separated */
 
 void module_set_lib_package(const char* pkg) {
     free(g_lib_package);
-    g_lib_package = (pkg && *pkg) ? strdup(pkg) : NULL;
+    free(g_lib_packages);
+    g_lib_package = NULL;
+    g_lib_packages = NULL;
+    if (!pkg || !*pkg) return;
+    g_lib_packages = strdup(pkg);
+    const char* comma = strchr(pkg, ',');
+    g_lib_package = comma ? mod_strf("%.*s", (int)(comma - pkg), pkg) : strdup(pkg);
 }
 
 const char* module_lib_package(void) {
@@ -6059,10 +6070,16 @@ const char* module_lib_package(void) {
 }
 
 int module_in_lib_package(const AetherModule* m) {
-    if (!g_lib_package || !m || !m->name) return 0;
-    size_t n = strlen(g_lib_package);
-    return strncmp(m->name, g_lib_package, n) == 0 &&
-           (m->name[n] == '\0' || m->name[n] == '.');
+    if (!g_lib_packages || !m || !m->name) return 0;
+    for (const char* p = g_lib_packages; *p;) {
+        const char* end = strchr(p, ',');
+        size_t n = end ? (size_t)(end - p) : strlen(p);
+        if (n > 0 && strncmp(m->name, p, n) == 0 && (m->name[n] == '\0' || m->name[n] == '.'))
+            return 1;
+        if (!end) break;
+        p = end + 1;
+    }
+    return 0;
 }
 
 /* The package module a merged declaration came from, or NULL. Identified by

@@ -1,0 +1,6 @@
+import sample
+
+main() {
+    xs = [1, 2, 3, 4, 5]
+    println(sample.at(xs, 9))
+}

@@ -20,13 +20,18 @@ takes_closure(cb: fn) {
     return call(cb)
 }
 
-// Tuple return — also unsupported. The codegen used to fall through
-// to int32_t for unknown returns and emit a broken alias whose
-// signature didn't match the function's `_tuple_int_int` body. Now
-// it skips the alias with the same warning shape as the optional
-// case. Closes #277.
+// A tuple of ABI types crosses as its `_tuple_int_int` struct, by value,
+// to an Aether importer (#4100): it gets a stub whose result is that
+// struct. (Before #277 it fell through to an int32_t alias whose signature
+// did not match the function's body.)
 returns_tuple(n: int) -> {
     return n, n + 1
+}
+
+// A tuple holding a type the ABI does not carry (an optional) is still
+// skipped, with a warning (#277).
+returns_odd_tuple(n: int) -> (int?, int) {
+    return (n, n + 1)
 }
 
 // Trailing-underscore convention — file-local helper. Should NOT get

@@ -1276,11 +1276,22 @@ int is_imported_namespace(const char* name) {
  * (#3569). */
 static const char* qualified_c_name(const char* ns, const char* name) {
     if (global_module_registry) {
+        const char* prefixed = aether_internf("%s_%s", ns, name);
         char* c = module_function_c_name_dup(ns, name);
-        if (!c) {
-            const char* prefixed = aether_internf("%s_%s", ns, name);
-            c = module_function_c_name_dup(ns, prefixed);
+        /* #4099: a module with an export list keeps what it leaves out to
+         * itself. `paint.red` names the export `paint_red`, not a private
+         * helper `red` of the module, which the call reached first. Asked
+         * only when the module has a function of the bare name: the export
+         * list is a walk, and most qualified calls never get here. */
+        if (c) {
+            AetherModule* m = module_find_by_namespace(ns);
+            if (m && m->export_count > 0 && !module_is_exported(m, name) &&
+                module_is_exported(m, prefixed)) {
+                free(c);
+                c = NULL;
+            }
         }
+        if (!c) c = module_function_c_name_dup(ns, prefixed);
         if (c) {
             const char* r = aether_intern(c);
             free(c);
@@ -25588,9 +25599,14 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
             /* #1286: a `T[N]` array into a `T[]` parameter becomes a slice; a
              * slice into a `ptr` parameter, or into any parameter of an
              * extern C function, decays to its pointer. */
+            /* #4100: an extern's `@aether T[]` takes the slice itself, as an
+             * Aether function does: a binary package's export, whose
+             * bounds checks need its length. */
+            int aether_slice = param->annotation && strstr(param->annotation, "aether_param") &&
+                               param_type && type_is_slice(param_type);
             if (param_type && !builtin_free)
                 slice_coerce_slot(&call->children[arg_slot], param_type,
-                                  symbol->node->type == AST_EXTERN_FUNCTION);
+                                  symbol->node->type == AST_EXTERN_FUNCTION && !aether_slice);
 
             /* An optional is not unwrapped into the parameter (#3153), when
              * no check above has spoken. An extern's arguments are checked

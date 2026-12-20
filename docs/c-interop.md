@@ -810,6 +810,8 @@ What the receiving side sees for a `string` argument:
 |---|---|---|
 | `s: string` | `foo(aether_string_data(s))` | unwrapped `const char*` (strlen-bounded) |
 | `s: @aether string` | `foo(s)` | AetherString pointer with header, dispatches via `str_len` |
+
+The same holds for a slice. A bare `xs: int[]` parameter of an extern is C's `int*`, the elements alone; `xs: @aether int[]` passes the `AetherSlice` itself, pointer and length, as a call to an Aether function does. That is how the interface `ae` writes for a compiled Aether package declares an export taking a slice (#4100), so the export's bounds checks still see the length. Hand-written C that declares the parameter `AetherSlice` can take one the same way.
 | `s: ptr` | `foo((void*)aether_string_data(s))` | unwrapped characters as a `void*` |
 | `s: @aether ptr` | `foo((void*)(s))` | AetherString pointer as a `void*`; the receiver dispatches with `aether_string_data` / `aether_string_length` |
 

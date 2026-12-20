@@ -1184,8 +1184,12 @@ void generate_extern_declaration(CodeGenerator* gen, ASTNode* ext) {
                         fprintf(gen->output, "%s", get_c_type(param->node_type));
                         break;
                     case TYPE_ARRAY:
-                        /* #1286: C sees `T*`; the call site passes `.ptr`. */
-                        if (type_is_slice(param->node_type) && param->node_type->element_type)
+                        /* #1286: C sees `T*`; the call site passes `.ptr`.
+                         * #4100: `@aether T[]` is the slice itself. */
+                        if (type_is_slice(param->node_type) && param->annotation &&
+                            strstr(param->annotation, "aether_param"))
+                            fprintf(gen->output, "AetherSlice");
+                        else if (type_is_slice(param->node_type) && param->node_type->element_type)
                             fprintf(gen->output, "%s*", get_c_type(param->node_type->element_type));
                         else
                             generate_type(gen, param->node_type);
