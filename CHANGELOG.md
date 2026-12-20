@@ -14,6 +14,12 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1006.0]
+
+### Fixed
+
+- **Each float operation is rounded on its own, under every C compiler and at every -O level; `math.fma` asks for one rounding** (#4092). Clang's default contracted `a * b + c` into a fused multiply-add and folded it at -O2 even without FMA, and GCC contracts wherever the target has FMA, so one program printed `0` for `0.1 * 10.0 + -1.0` under `ae run` and `5.55e-17` under `ae build`. Every compile of generated C (`ae run`, `ae build`, cross, wasm, `ae cflags`) now carries `-ffp-contract=off`, the generated C opens with `#pragma STDC FP_CONTRACT OFF` for Clang (`fp_contract(off)` for MSVC), and the runtime and std C are built with the flag. `math.fma(a, b, c)` is the fused result, asked for; a build that wants the compiler's fusion back passes `-ffp-contract=fast` in its cflags.
+
 ## [0.1005.0]
 
 ### Fixed
