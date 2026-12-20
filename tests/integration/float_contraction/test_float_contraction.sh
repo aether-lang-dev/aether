@@ -62,8 +62,10 @@ case "$(uname -m)" in
 esac
 [ -n "$FMA" ] && check fma "" "$FMA"
 
-# Clang contracts by default: the configuration that disagreed.
-if command -v clang >/dev/null 2>&1; then
+# Clang contracts by default: the configuration that disagreed. Not in a
+# sanitizer sweep (AETHER_SANITIZER, tests/scripts/sanitizer_sweep.sh): its
+# libaether.a is GCC's sanitized build, which clang cannot link.
+if [ -z "$AETHER_SANITIZER" ] && command -v clang >/dev/null 2>&1; then
     check clang clang ""
     [ -n "$FMA" ] && check clang_fma clang "$FMA"
     # Clang's own default put back after ae's flag: the generated C's
