@@ -361,7 +361,20 @@ typedef enum {
     // One `from -> Message -> to` line of a protocol: `value` is the
     // message; children are two AST_IDENTIFIER nodes, the state it is sent
     // in and the state it leads to.
-    AST_PROTOCOL_TRANSITION
+    AST_PROTOCOL_TRANSITION,
+    // Top-level `@pkg_config("gtk4 epoxy")` in a module: packages whose
+    // pkg-config --cflags and --libs the build takes whenever the module is
+    // in the import closure. `value` is the package list as written;
+    // `annotation` is NULL for a required list, or "optional" and/or
+    // "define=NAME" (`@pkg_config("libnotify", optional, define: "NAME")`).
+    // Codegen writes the `// aether-pkg-config:` header lines; ae runs
+    // pkg-config. Appended at the enum END, as the directives above.
+    AST_PKG_CONFIG_DIRECTIVE,
+    // Top-level `@cflags("-fobjc-arc")` in a module: flags the C compile of
+    // the program takes whenever the module is in the closure, as the
+    // `// aether-cflags:` header line. Inside a `when target.os == ...` arm
+    // they are the flags of that target only.
+    AST_CFLAGS_DIRECTIVE
 } ASTNodeType;
 
 typedef enum {

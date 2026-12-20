@@ -1920,6 +1920,8 @@ const char* ast_node_type_to_string(ASTNodeType type) {
         case AST_QUOTE: return "QUOTE";                     // docs/quote.md
         case AST_PROTOCOL_DEFINITION: return "PROTOCOL_DEFINITION";   // #385
         case AST_PROTOCOL_TRANSITION: return "PROTOCOL_TRANSITION";
+        case AST_PKG_CONFIG_DIRECTIVE: return "PKG_CONFIG_DIRECTIVE";
+        case AST_CFLAGS_DIRECTIVE: return "CFLAGS_DIRECTIVE";
         default: return "UNKNOWN";
     }
 }

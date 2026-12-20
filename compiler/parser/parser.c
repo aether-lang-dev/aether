@@ -8799,6 +8799,98 @@ ASTNode* parse_top_level_decl(Parser* parser) {
                     return create_ast_node(AST_SOURCE_DIRECTIVE, path->value,
                                            at_tok->line, at_tok->column);
                 }
+                if (attr && attr->type == TOKEN_IDENTIFIER && attr->value &&
+                    strcmp(attr->value, "pkg_config") == 0) {
+                    /* @pkg_config("gtk4 epoxy") — packages whose pkg-config
+                     * flags the build takes while this module is imported.
+                     * `optional` adds them only where pkg-config finds them;
+                     * `define: "NAME"` adds -DNAME along with them. */
+                    advance_token(parser);  // consume 'pkg_config'
+                    if (!expect_token(parser, TOKEN_LEFT_PAREN)) return NULL;
+                    Token* pk = peek_token(parser);
+                    const char* why = NULL;
+                    if (!pk || pk->type != TOKEN_STRING_LITERAL || !pk->value) {
+                        why = "@pkg_config expects the package names, e.g. @pkg_config(\"gtk4 epoxy\")";
+                    } else {
+                        int names = 0;
+                        for (const char* q = pk->value; *q && !why; q++) {
+                            if (*q == ' ') continue;
+                            if (!(isalnum((unsigned char)*q) || strchr("._+-", *q)))
+                                why = "@pkg_config names packages only, separated by spaces: letters, digits and . _ + - (no version constraints)";
+                            else if (q == pk->value || q[-1] == ' ') names++;
+                        }
+                        if (!why && names == 0)
+                            why = "@pkg_config expects at least one package name";
+                    }
+                    if (why) {
+                        parser_error(parser, why);
+                        return NULL;
+                    }
+                    advance_token(parser);
+                    int optional = 0;
+                    const char* define = NULL;
+                    while (match_token(parser, TOKEN_COMMA)) {
+                        Token* opt = peek_token(parser);
+                        if (opt && opt->type == TOKEN_IDENTIFIER && opt->value &&
+                            strcmp(opt->value, "optional") == 0 && !optional) {
+                            advance_token(parser);
+                            optional = 1;
+                            continue;
+                        }
+                        if (opt && opt->type == TOKEN_IDENTIFIER && opt->value &&
+                            strcmp(opt->value, "define") == 0 && !define) {
+                            advance_token(parser);
+                            if (!expect_token(parser, TOKEN_COLON)) return NULL;
+                            Token* d = peek_token(parser);
+                            int ok = d && d->type == TOKEN_STRING_LITERAL && d->value &&
+                                     (isalpha((unsigned char)d->value[0]) || d->value[0] == '_');
+                            for (const char* q = ok ? d->value : ""; *q && ok; q++)
+                                ok = isalnum((unsigned char)*q) || *q == '_';
+                            if (!ok) {
+                                parser_error(parser, "@pkg_config's define: names one C macro, e.g. define: \"HAVE_LIBNOTIFY\"");
+                                return NULL;
+                            }
+                            advance_token(parser);
+                            define = d->value;
+                            continue;
+                        }
+                        parser_error(parser, "@pkg_config takes `optional` and `define: \"NAME\"` after the packages, each once");
+                        return NULL;
+                    }
+                    if (!expect_token(parser, TOKEN_RIGHT_PAREN)) return NULL;
+                    ASTNode* pc = create_ast_node(AST_PKG_CONFIG_DIRECTIVE, pk->value,
+                                                  at_tok->line, at_tok->column);
+                    if (optional || define) {
+                        char ann[256];
+                        snprintf(ann, sizeof(ann), "%s%s%s%s", optional ? "optional" : "",
+                                 optional && define ? " " : "", define ? "define=" : "",
+                                 define ? define : "");
+                        pc->annotation = strdup(ann);
+                    }
+                    return pc;
+                }
+                if (attr && attr->type == TOKEN_IDENTIFIER && attr->value &&
+                    strcmp(attr->value, "cflags") == 0) {
+                    /* @cflags("-fobjc-arc") — C compiler flags the program's
+                     * compile takes while this module is imported. Space-
+                     * separated tokens, no quoting: ae puts them on a
+                     * command line and aeb reads the same header. */
+                    advance_token(parser);  // consume 'cflags'
+                    if (!expect_token(parser, TOKEN_LEFT_PAREN)) return NULL;
+                    Token* fl = peek_token(parser);
+                    int ok = fl && fl->type == TOKEN_STRING_LITERAL && fl->value &&
+                             strspn(fl->value, " ") < strlen(fl->value);
+                    for (const char* q = ok ? fl->value : ""; *q && ok; q++)
+                        ok = !strchr("\"'`$;|&<>\\\n\r\t", *q);
+                    if (!ok) {
+                        parser_error(parser, "@cflags expects C compiler flags separated by spaces, e.g. @cflags(\"-fobjc-arc\"); quotes and shell characters are not taken");
+                        return NULL;
+                    }
+                    advance_token(parser);
+                    if (!expect_token(parser, TOKEN_RIGHT_PAREN)) return NULL;
+                    return create_ast_node(AST_CFLAGS_DIRECTIVE, fl->value,
+                                           at_tok->line, at_tok->column);
+                }
                                 if (attr && attr->type == TOKEN_IDENTIFIER && attr->value &&
                     strcmp(attr->value, "c_struct") == 0) {
                     advance_token(parser);  // consume 'c_struct'

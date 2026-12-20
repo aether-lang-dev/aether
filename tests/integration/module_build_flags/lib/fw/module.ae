@@ -1,0 +1,5 @@
+// Flags whose argument is the next word stay with it when deduplicated.
+exports(one)
+@link("-framework AppKit -framework Foundation")
+@cflags("-include stdio.h -include stdlib.h")
+one() -> int { return 1 }

@@ -304,7 +304,10 @@ int cross_target_os_arch(const char* t, const char** os, const char** arch) {
     if (!strcmp(t, "wasm")) { *os = "wasm"; *arch = "wasm"; return 1; }
     const char* z = cross_target_to_zig(t);
     if (!z) return 0;
-    if (!strncmp(z, "aarch64", 7))          *arch = "aarch64";
+    /* The iOS triples are clang's (cross_ios_triple), which spell it arm64:
+     * without that name an iOS build passed no target, and `when` saw the
+     * host. */
+    if (!strncmp(z, "aarch64", 7) || !strncmp(z, "arm64", 5)) *arch = "aarch64";
     else if (!strncmp(z, "x86_64", 6))      *arch = "x86_64";
     else if (!strncmp(z, "riscv64", 7))     *arch = "riscv64";
     else if (!strncmp(z, "loongarch64", 11)) *arch = "loongarch64";
@@ -317,6 +320,19 @@ int cross_target_os_arch(const char* t, const char** os, const char** arch) {
     else if (strstr(z, "wasi") || strstr(z, "wasm")) *os = "wasm";
     else return 0;
     return 1;
+}
+
+/* `when target.platform` for a cross target: target.os, with iOS told from
+ * macOS and Android from Linux. Mac Catalyst is "ios": a UIKit app, which is
+ * what Apple's TargetConditionals say too (TARGET_OS_IOS). NULL where
+ * cross_target_os_arch knows no OS. */
+const char* cross_target_platform(const char* t) {
+    const char* os = NULL;
+    const char* arch = NULL;
+    if (!cross_target_os_arch(t, &os, &arch)) return NULL;
+    if (strstr(t, "android")) return "android";
+    if (!strcmp(os, "darwin")) return strstr(t, "ios") ? "ios" : "macos";
+    return os;
 }
 
 const char* cross_apple_sdk(const char* triple) {
@@ -1963,6 +1979,44 @@ int run_cross_build(const char* c_file, const char* out_file,
             snprintf(objlist + obj_pos, objlist_cap - obj_pos, "%s", add);
             obj_pos += strlen(add);
             free(xmp_list);
+        }
+
+        /* The modules' own @link flags and their @pkg_config --libs. A
+         * cross link took none of them: `@link("-framework UIKit")` in a
+         * `when target.platform == "ios"` arm was dropped, and the link
+         * failed on the framework's symbols, or passed without a library
+         * the program needs. The toolchain's own libraries (the tier-2 and
+         * vendored ones decided above, -lm, -ldl, -lpthread) stay theirs. */
+        {
+            char* link_hdr = NULL;
+            if (cross_read_aether_link_raw(c_file, &link_hdr) < 0) break;
+            const char* mod_libs = get_aether_module_libs(c_file);
+            if (!mod_libs) { free(link_hdr); break; }
+            size_t cl = strlen(crossbuild_libs);
+            int fits = 1;
+            for (const char* t = link_hdr ? link_hdr : ""; *t && fits; ) {
+                while (*t == ' ') t++;
+                if (!*t) break;
+                const char* st = t;
+                while (*t && *t != ' ') t++;
+                size_t tl = (size_t)(t - st);
+                if (ae_link_token_managed(st, tl)) continue;
+                int w2 = snprintf(crossbuild_libs + cl, sizeof(crossbuild_libs) - cl, " %.*s",
+                                  (int)tl, st);
+                if (w2 < 0 || (size_t)w2 >= sizeof(crossbuild_libs) - cl) fits = 0;
+                else cl += (size_t)w2;
+            }
+            if (fits && mod_libs[0]) {
+                int w2 = snprintf(crossbuild_libs + cl, sizeof(crossbuild_libs) - cl, " %s",
+                                  mod_libs);
+                if (w2 < 0 || (size_t)w2 >= sizeof(crossbuild_libs) - cl) fits = 0;
+            }
+            free(link_hdr);
+            if (!fits) {
+                fprintf(stderr, "Error: the modules' @link and @pkg_config flags do not fit the "
+                                "cross link line (%zu bytes).\n", sizeof(crossbuild_libs));
+                break;
+            }
         }
 
         /* Clear any stale output so the FreeBSD "output exists == linked"

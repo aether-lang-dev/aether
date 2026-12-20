@@ -364,6 +364,14 @@ void cache_depfile_path(const char* ae_file, char* out, size_t outsz);
  * Xcode/xcrun backend for Apple targets that zig cannot serve. */
 const char* cross_target_to_zig(const char* t);
 int cross_target_os_arch(const char* t, const char** os, const char** arch);
+const char* cross_target_platform(const char* t);
+/* ae.c: a module's @pkg_config --libs ("" for none; NULL when the build
+ * cannot go on, said), and whether an @link token is one the toolchain
+ * links itself (the optional capability libraries, -lm/-ldl/-lpthread, and
+ * the archives contrib.sqlite and contrib.xmp build or stage). */
+const char* get_aether_module_libs(const char* c_file);
+bool ae_link_token_managed(const char* tok, size_t len);
+int ae_module_flags_key(const char* flags_file, unsigned long long* h);
 bool cross_target_is_apple(const char* triple);
 bool cross_target_uses_xcode(const char* triple);
 const char* cross_apple_sdk(const char* triple);
