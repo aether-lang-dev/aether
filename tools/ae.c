@@ -4478,6 +4478,66 @@ const char* merge_source_lists(const char* extra, const char* module_sources) {
     return out;
 }
 
+/* The directory part of a path, "." when it has none. */
+static void source_dir_of(const char* p, char* out, size_t cap) {
+    snprintf(out, cap, "%s", p);
+    char* slash = strrchr(out, '/');
+#ifdef _WIN32
+    char* bslash = strrchr(out, '\\');
+    if (!slash || (bslash && bslash > slash)) slash = bslash;
+#endif
+    if (slash) {
+        if (slash == out) slash[1] = '\0';
+        else *slash = '\0';
+    } else {
+        snprintf(out, cap, ".");
+    }
+}
+
+/* After a failed link: name each --extra file that sits in the directory of
+ * a file an imported module compiles in with `@source`. merge_source_lists
+ * already drops an --extra file that IS a module's source, but not one
+ * beside it that defines the same symbols: a module that took over its C
+ * (aether-ui's `import ui` declares its backend, and its
+ * aether_ui_control.c includes the driver or the no-op) leaves the old
+ * --extra list's other files defining everything twice, and the linker's
+ * wall of duplicate symbols named neither the --extra list nor the module.
+ * Says nothing when no --extra file is beside a module's source. */
+static void hint_extra_beside_module_sources(const char* c_file, const char* extra) {
+    if (!c_file || !extra || !extra[0]) return;
+    const char* srcs = get_aether_source_files(c_file);
+    if (!srcs || !srcs[0]) return;
+    char e[4096], s[4096], ed[4096], sd[4096];
+    int shown = 0;
+    const char* ec = extra;
+    while (extras_next(&ec, e, sizeof(e))) {
+        /* One that IS a module's source was merged away; not the cause. */
+        bool is_module_source = false;
+        const char* mc = srcs;
+        while (!is_module_source && extras_next(&mc, s, sizeof(s)))
+            if (same_source_file(e, s)) is_module_source = true;
+        if (is_module_source) continue;
+        source_dir_of(e, ed, sizeof(ed));
+        const char* sc = srcs;
+        while (extras_next(&sc, s, sizeof(s))) {
+            source_dir_of(s, sd, sizeof(sd));
+            if (!same_source_file(ed, sd)) continue;
+            if (shown == 0)
+                fprintf(stderr,
+                    "hint: --extra names files beside the C an imported module compiles in itself (@source):\n");
+            if (shown < 8) fprintf(stderr, "  --extra %s\n      beside @source %s\n", e, s);
+            shown++;
+            break;
+        }
+    }
+    if (shown > 8) fprintf(stderr, "  (and %d more)\n", shown - 8);
+    if (shown)
+        fprintf(stderr,
+            "  A module that now ships its own C may define what these files define, which\n"
+            "  the linker reports as duplicate symbols. Drop them from --extra (or from\n"
+            "  aether.toml's extra_sources) and let the import bring the module's C.\n");
+}
+
 /* Does the generated C define an entry point? codegen says so in the header
  * with `// aether-entry: main`, the way it reports link, source and include
  * requirements (see emit_entry_point).
@@ -10855,6 +10915,7 @@ static int cmd_run(int argc, char** argv) {
         if (!tc.verbose) dump_captured_stdout(glog);
         remove(glog);
         fprintf(stderr, "Build failed.%s\n", note);
+        hint_extra_beside_module_sources(c_file, run_extra);
         remove(c_file);
         remove(exe_file);  // partial link output, if any
         remove_dsym_bundle(exe_file);
@@ -14076,6 +14137,7 @@ static int cmd_build(int argc, char** argv) {
             if (!tc.verbose) dump_captured_stdout(blog);
             remove(blog);
             fprintf(stderr, "Build failed.\n");
+            if (!is_wasm) hint_extra_beside_module_sources(c_file, extra_files[0] ? extra_files : NULL);
             return 1;
         }
         remove(blog);

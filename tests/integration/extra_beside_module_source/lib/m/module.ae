@@ -1,0 +1,4 @@
+exports(val)
+@source("m.c")
+@extern("m_val") val_raw() -> int
+val() -> int { return val_raw() }
