@@ -135,4 +135,25 @@ int aether_audio_set_limiter(double ceiling_db, double release_ms);
 int aether_audio_limiter_off(void);
 int aether_audio_limiter_latency_frames(void);
 
+/* Per-source filter and delayed taps (#4082). Each source has two biquad
+ * stages on its own output and up to four taps: copies of that filtered
+ * output read later from a delay line of the source's own, each with a
+ * gain, a pan and a one-stage filter of its own, summed into the source's
+ * group. `kind` is 0 (off), 1 (low-pass) or 2 (high-shelf), RBJ cookbook
+ * forms at `hz` (in (0, rate / 2)), `q` (> 0) and, for the shelf, `gain_db`
+ * (in [-96, 24]). A tap's `delay_ms` is in [0, 2000]; its gain is any
+ * finite number, 0 turning it off. Every setting glides to its new value
+ * over 50 ms on the mixer's side; a silent tap takes a new delay at once.
+ * A source with taps keeps rendering them after a stop or its end, until
+ * the longest delay has drained (is_sounding). All off by default, and a
+ * source never given one mixes exactly as before. Each returns 1, or 0
+ * with last_error set. */
+int aether_audio_filter(void* sound, int stage, int kind, double hz, double q,
+                        double gain_db);
+int aether_audio_tap(void* sound, int index, double delay_ms, double gain, double pan);
+int aether_audio_tap_filter(void* sound, int index, int kind, double hz, double q,
+                            double gain_db);
+/* 1 while the source plays or its taps are still draining. */
+int aether_audio_is_sounding(void* sound);
+
 #endif /* AETHER_AUDIO_H */

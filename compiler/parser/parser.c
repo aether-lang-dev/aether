@@ -1247,6 +1247,15 @@ static Type* parse_type_unsuffixed(Parser* parser) {
                     /* The mask an f32x8 comparison yields: eight 32-bit
                      * lanes, all-ones or zero, the width of its operands. */
                     type = create_type(TYPE_I32X8);
+                } else if (strcmp(token->value, "f64x4") == 0) {
+                    /* #4081: four double lanes, one AVX register where the
+                     * build (or a @target("avx2") module) has AVX2, two
+                     * f64x2 halves where it does not. */
+                    type = create_type(TYPE_F64X4);
+                } else if (strcmp(token->value, "i64x4") == 0) {
+                    /* The mask an f64x4 comparison yields: four 64-bit
+                     * lanes, all-ones or zero, the width of its operands. */
+                    type = create_type(TYPE_I64X4);
                 } else if (strcmp(token->value, "int64") == 0) {
                     /* The signed sibling of the `uint64` keyword, and the
                      * name the reference uses for the widening `int -> int64`.

@@ -264,6 +264,8 @@ static int type_src_write(const Type* t, char* buf, size_t cap, size_t* pos, int
         case TYPE_I16X8:      return type_src_put(buf, cap, pos, "i16x8");
         case TYPE_F32X8:      return type_src_put(buf, cap, pos, "f32x8");
         case TYPE_I32X8:      return type_src_put(buf, cap, pos, "i32x8");
+        case TYPE_F64X4:      return type_src_put(buf, cap, pos, "f64x4");
+        case TYPE_I64X4:      return type_src_put(buf, cap, pos, "i64x4");
         case TYPE_BOOL:       return type_src_put(buf, cap, pos, "bool");
         case TYPE_BYTE:       return type_src_put(buf, cap, pos, "byte");
         case TYPE_STRING:     return type_src_put(buf, cap, pos, "string");
@@ -511,6 +513,15 @@ const char* type_to_string(Type* type) {
         case TYPE_VOID: return "void";
         case TYPE_PTR: return "ptr";
         case TYPE_MESSAGE: return "Message";
+        case TYPE_F32X4: return "f32x4";
+        case TYPE_F64X2: return "f64x2";
+        case TYPE_I32X4: return "i32x4";
+        case TYPE_I64X2: return "i64x2";
+        case TYPE_I16X8: return "i16x8";
+        case TYPE_F32X8: return "f32x8";
+        case TYPE_I32X8: return "i32x8";
+        case TYPE_F64X4: return "f64x4";
+        case TYPE_I64X4: return "i64x4";
         case TYPE_STRUCT:
             return aether_internf("struct %s", type->struct_name
                                                    ? ast_struct_display_name(type->struct_name)
@@ -1142,6 +1153,7 @@ ASTNode* create_ast_node(ASTNodeType type, const char* value, int line, int colu
     node->source_name = NULL;
     node->value_len = 0;
     node->origin_module = NULL;
+    node->default_arg = 0;
     node->arg_order = NULL;
     node->arg_order_count = 0;
     node->callee_extern = NULL;
@@ -1221,6 +1233,7 @@ ASTNode* clone_ast_node(ASTNode* node) {
     clone->end_column = node->end_column;
     clone->source_name = node->source_name ? strdup(node->source_name) : NULL;
     clone->origin_module = node->origin_module ? strdup(node->origin_module) : NULL;
+    clone->default_arg = node->default_arg;
     if (node->arg_order && node->arg_order_count > 0) {
         clone->arg_order = malloc(sizeof(int) * (size_t)node->arg_order_count);
         if (!clone->arg_order) {
@@ -1805,6 +1818,7 @@ int lane_accessor_index(TypeKind kind, const char* field) {
         case TYPE_F32X4: case TYPE_I32X4: lanes = 4; break;
         case TYPE_F32X8: case TYPE_I32X8: lanes = 8; break;
         case TYPE_F64X2: case TYPE_I64X2: lanes = 2; break;
+        case TYPE_F64X4: case TYPE_I64X4: lanes = 4; break;
         default: return -1;
     }
     if (!field || !field[0] || field[1]) return -1;
@@ -1817,6 +1831,26 @@ int lane_accessor_index(TypeKind kind, const char* field) {
         default: return -1;
     }
     return idx < lanes ? idx : -1;
+}
+
+const char* lane_wide_prefix(TypeKind kind) {
+    switch (kind) {
+        case TYPE_F32X8: return "f32x8";
+        case TYPE_I32X8: return "i32x8";
+        case TYPE_F64X4: return "f64x4";
+        case TYPE_I64X4: return "i64x4";
+        default: return NULL;
+    }
+}
+
+const char* lane_wide_scalar(TypeKind kind) {
+    switch (kind) {
+        case TYPE_F32X8: return "float";
+        case TYPE_I32X8: return "int";
+        case TYPE_F64X4: return "double";
+        case TYPE_I64X4: return "int64_t";
+        default: return NULL;
+    }
 }
 
 const char* ast_node_type_to_string(ASTNodeType type) {

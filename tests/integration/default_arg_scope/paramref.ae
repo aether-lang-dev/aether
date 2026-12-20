@@ -1,0 +1,6 @@
+import defarg.bad
+
+main() {
+    a = 100
+    println("sum ${bad.sum(1)}")
+}

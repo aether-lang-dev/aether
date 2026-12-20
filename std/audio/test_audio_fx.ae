@@ -1,0 +1,550 @@
+// std.audio per-source filter and delayed taps (#4082), held to numbers on
+// a headless engine.
+//
+// The acceptance of #4082:
+//   - off, a source mixes exactly as before: one never given a filter or a
+//     tap, one whose filter was turned off again, and one whose tap was;
+//   - the low-pass and the high-shelf match RBJ's magnitude at several
+//     frequencies (a sine rendered through each, RMS against the formula);
+//   - a coefficient step glides: no sample-to-sample jump past what the
+//     sine itself makes;
+//   - a tap delays by exactly delay_ms * rate / 1000 frames for a whole
+//     number, and by the fractional amount to a thousandth of a frame;
+//   - a tap's gain, pan and filter;
+//   - after `stop` the taps drain for the longest delay, then the source is
+//     silent and `is_sounding` false;
+//   - a moved delay glides: no click.
+
+import std.audio
+import std.bytes
+import std.math
+
+extern exit(code: int)
+
+const SR = 48000
+const TWO_PI = 6.283185307179586
+const PI = 3.141592653589793
+
+fn ck(cond: bool, msg: string) -> int {
+    if !cond { println("FAIL: ${msg}"); return 1 }
+    return 0
+}
+
+fn open_engine() {
+    if !audio.open_headless(SR, 2) { println("FAIL: open_headless: ${audio.last_error()}"); exit(1) }
+}
+
+// Mono 16-bit PCM of `frames` frames: a sine of `freq` Hz at `amp16` (32767
+// is full scale), or, with `freq` 0, one impulse of `amp16` at frame 0.
+fn mono_pcm(frames: int, freq: float, amp16: float) -> (string, int) {
+    total = frames * 2
+    b = bytes.new(total)
+    i = 0
+    while i < frames {
+        v = 0
+        if freq > 0.0 {
+            v = (amp16 * math.sin(TWO_PI * freq * (i as float) / (SR as float))) as int
+        } else if i == 0 {
+            v = amp16 as int
+        }
+        bytes.set_le16(b, i * 2, v & 65535)
+        i = i + 1
+    }
+    return bytes.finish(b, total), total
+}
+
+// A mono source, not started; exits on a load failure.
+fn load_mono(frames: int, freq: float, amp16: float) -> ptr {
+    pcm, n = mono_pcm(frames, freq, amp16)
+    src, err = audio.load_pcm(pcm, n, SR, 1, audio.FORMAT_S16)
+    if err != "" { println("FAIL: load_pcm: ${err}"); exit(1) }
+    return src
+}
+
+// Channel `ch` of the last render, frames [from, from + n).
+fn grab(from: int, n: int, ch: int) -> float[] {
+    out = make([]float, n)
+    i = 0
+    while i < n {
+        out[i] = audio.rendered_sample(from + i, ch)
+        i = i + 1
+    }
+    return out
+}
+
+fn rms(v: float[], from: int, n: int) -> float {
+    s = 0.0
+    i = from
+    while i < from + n {
+        s = s + v[i] * v[i]
+        i = i + 1
+    }
+    return math.sqrt(s / (n as float))
+}
+
+fn db(x: float) -> float { return 20.0 * math.log10(x) }
+
+// |H(e^jw)| of the RBJ low-pass (kind 1) or high-shelf (kind 2) at `f`.
+fn rbj_mag(kind: int, fc: float, q: float, gain_db: float, f: float) -> float {
+    w0 = TWO_PI * fc / (SR as float)
+    cw = math.cos(w0)
+    alpha = math.sin(w0) / (2.0 * q)
+    b0 = 0.0
+    b1 = 0.0
+    b2 = 0.0
+    a0 = 1.0
+    a1 = 0.0
+    a2 = 0.0
+    if kind == 1 {
+        b0 = (1.0 - cw) / 2.0
+        b1 = 1.0 - cw
+        b2 = (1.0 - cw) / 2.0
+        a0 = 1.0 + alpha
+        a1 = -2.0 * cw
+        a2 = 1.0 - alpha
+    } else {
+        a = math.pow(10.0, gain_db / 40.0)
+        sa = 2.0 * math.sqrt(a) * alpha
+        b0 = a * ((a + 1.0) + (a - 1.0) * cw + sa)
+        b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cw)
+        b2 = a * ((a + 1.0) + (a - 1.0) * cw - sa)
+        a0 = (a + 1.0) - (a - 1.0) * cw + sa
+        a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cw)
+        a2 = (a + 1.0) - (a - 1.0) * cw - sa
+    }
+    w = TWO_PI * f / (SR as float)
+    nr = b0 + b1 * math.cos(w) + b2 * math.cos(2.0 * w)
+    ni = 0.0 - (b1 * math.sin(w) + b2 * math.sin(2.0 * w))
+    dr = a0 + a1 * math.cos(w) + a2 * math.cos(2.0 * w)
+    di = 0.0 - (a1 * math.sin(w) + a2 * math.sin(2.0 * w))
+    return math.sqrt(nr * nr + ni * ni) / math.sqrt(dr * dr + di * di)
+}
+
+// Channel 0 of a mono sine of `freq`, `frames` long, rendered with the
+// source's stage 0 set to `kind` (0: none).
+fn render_sine(frames: int, freq: float, kind: int, fc: float, q: float, gain_db: float) -> float[] {
+    open_engine()
+    src = load_mono(frames, freq, 16000.0)
+    if kind != 0 {
+        if !audio.filter(src, 0, kind, fc, q, gain_db) { println("FAIL: filter: ${audio.last_error()}"); exit(1) }
+    }
+    _ = audio.play(src)
+    _ = audio.render(frames)
+    out = grab(0, frames, 0)
+    audio.unload(src)
+    audio.close()
+    return out
+}
+
+// ---- off is exact ----
+
+fn test_off_is_exact() -> int {
+    fails = 0
+    frames = 9600
+    // The plain mix: a 440 Hz sine panned a little left.
+    open_engine()
+    a = load_mono(frames, 440.0, 12000.0)
+    _ = audio.pan(a, -0.3)
+    _ = audio.play(a)
+    _ = audio.render(frames)
+    plain_l = grab(0, frames, 0)
+    plain_r = grab(0, frames, 1)
+    audio.unload(a)
+    audio.close()
+
+    // Off settings on a source with none: nothing is made, the same bits.
+    open_engine()
+    b = load_mono(frames, 440.0, 12000.0)
+    _ = audio.pan(b, -0.3)
+    fails = fails + ck(audio.filter(b, 0, audio.FILTER_OFF, 0.0, 0.0, 0.0), "filter off on a fresh source")
+    fails = fails + ck(audio.tap(b, 2, 100.0, 0.0, 0.0), "tap gain 0 on a fresh source")
+    fails = fails + ck(audio.tap_filter(b, 1, audio.FILTER_OFF, 0.0, 0.0, 0.0), "tap_filter off on a fresh source")
+    _ = audio.play(b)
+    _ = audio.render(frames)
+    same = 0
+    i = 0
+    while i < frames {
+        if audio.rendered_sample(i, 0) == plain_l[i] && audio.rendered_sample(i, 1) == plain_r[i] { same = same + 1 }
+        i = i + 1
+    }
+    fails = fails + ck(same == frames, "off settings: ${same} of ${frames} frames as the plain mix")
+    audio.unload(b)
+    audio.close()
+
+    // A filter turned on and off again, and a tap: once their 50 ms glides
+    // have ended (2400 frames), the source is back on the plain mix.
+    open_engine()
+    c = load_mono(frames, 440.0, 12000.0)
+    _ = audio.pan(c, -0.3)
+    fails = fails + ck(audio.filter(c, 1, audio.FILTER_LOW_PASS, 3000.0, 0.7071, 0.0), "low-pass on")
+    fails = fails + ck(audio.tap(c, 0, 30.0, 0.5, 0.4), "tap on")
+    _ = audio.play(c)
+    _ = audio.render(2400)
+    fails = fails + ck(audio.filter(c, 1, audio.FILTER_OFF, 0.0, 0.0, 0.0), "low-pass off")
+    fails = fails + ck(audio.tap(c, 0, 30.0, 0.0, 0.4), "tap off")
+    _ = audio.render(frames - 2400)
+    // The tap's copy is 30 ms (1440 frames) late: past 2400 + 2400 + 1440
+    // frames the plain mix is all that is left.
+    same = 0
+    i = 6240
+    while i < frames {
+        if audio.rendered_sample(i - 2400, 0) == plain_l[i] && audio.rendered_sample(i - 2400, 1) == plain_r[i] { same = same + 1 }
+        i = i + 1
+    }
+    fails = fails + ck(same == frames - 6240, "turned off again: ${same} of ${frames - 6240} frames as the plain mix")
+    audio.unload(c)
+    audio.close()
+    return fails
+}
+
+// ---- RBJ magnitudes ----
+
+fn test_magnitudes() -> int {
+    fails = 0
+    frames = 24000
+    // Past the 50 ms glide and 100 ms of settling: 300 ms of whole periods
+    // is enough for a 0.05 dB reading at 250 Hz and up.
+    from = 9600
+    n = 14400
+    freqs = [250.0, 1000.0, 4000.0, 8000.0]
+    k = 0
+    while k < 4 {
+        f = freqs[k]
+        dry = render_sine(frames, f, 0, 0.0, 0.0, 0.0)
+        r_dry = rms(dry, from, n)
+        lp = render_sine(frames, f, audio.FILTER_LOW_PASS, 2000.0, 0.7071, 0.0)
+        got = db(rms(lp, from, n) / r_dry)
+        want = db(rbj_mag(1, 2000.0, 0.7071, 0.0, f))
+        fails = fails + ck(math.abs_float(got - want) < 0.05, "low-pass 2 kHz at ${f} Hz: ${got} dB, RBJ ${want} dB")
+        hs = render_sine(frames, f, audio.FILTER_HIGH_SHELF, 2000.0, 0.7071, -20.0)
+        got = db(rms(hs, from, n) / r_dry)
+        want = db(rbj_mag(2, 2000.0, 0.7071, -20.0, f))
+        fails = fails + ck(math.abs_float(got - want) < 0.05, "high-shelf 2 kHz -20 dB at ${f} Hz: ${got} dB, RBJ ${want} dB")
+        k = k + 1
+    }
+    // Both stages in series multiply.
+    dry = render_sine(frames, 4000.0, 0, 0.0, 0.0, 0.0)
+    open_engine()
+    src = load_mono(frames, 4000.0, 16000.0)
+    _ = audio.filter(src, 0, audio.FILTER_LOW_PASS, 6000.0, 0.7071, 0.0)
+    _ = audio.filter(src, 1, audio.FILTER_HIGH_SHELF, 1000.0, 0.7071, -12.0)
+    _ = audio.play(src)
+    _ = audio.render(frames)
+    both = grab(0, frames, 0)
+    audio.unload(src)
+    audio.close()
+    got = db(rms(both, from, n) / rms(dry, from, n))
+    want = db(rbj_mag(1, 6000.0, 0.7071, 0.0, 4000.0) * rbj_mag(2, 1000.0, 0.7071, -12.0, 4000.0))
+    fails = fails + ck(math.abs_float(got - want) < 0.05, "two stages at 4 kHz: ${got} dB, RBJ ${want} dB")
+    return fails
+}
+
+// The largest |y[n] - y[n-1]| in channel 0 over [from, to).
+fn max_step(v: float[], from: int, to: int) -> float {
+    m = 0.0
+    i = from
+    while i < to {
+        d = math.abs_float(v[i] - v[i - 1])
+        if d > m { m = d }
+        i = i + 1
+    }
+    return m
+}
+
+// ---- a coefficient step glides ----
+
+fn test_filter_glide() -> int {
+    fails = 0
+    // A shelf from 0 to -40 dB over 1 kHz in one call, made near a peak of
+    // a 4 kHz sine: a jump of the coefficients would take the sine to a
+    // hundredth between two samples, a step twice the sine's own (measured
+    // with the glide cut to one frame). Low-pass 8 kHz to 300 Hz on a 1 kHz
+    // sine too: a direct-form biquad gliding its coefficients rang there.
+    open_engine()
+    src = load_mono(19203, 4000.0, 16000.0)
+    _ = audio.filter(src, 0, audio.FILTER_HIGH_SHELF, 1000.0, 0.7071, 0.0)
+    _ = audio.play(src)
+    _ = audio.render(9603)
+    before = grab(0, 9603, 0)
+    _ = audio.filter(src, 0, audio.FILTER_HIGH_SHELF, 1000.0, 0.7071, -40.0)
+    _ = audio.render(9600)
+    after = grab(0, 9600, 0)
+    audio.unload(src)
+    audio.close()
+    steady = max_step(before, 4800, 9603)
+    across = max_step(after, 1, 4800)
+    edge = math.abs_float(after[0] - before[9602])
+    if edge > across { across = edge }
+    fails = fails + ck(across <= steady * 1.05, "a shelf step glides: largest step ${across} against the sine's ${steady}")
+
+    open_engine()
+    src = load_mono(19200, 1000.0, 16000.0)
+    _ = audio.filter(src, 0, audio.FILTER_LOW_PASS, 8000.0, 0.7071, 0.0)
+    _ = audio.play(src)
+    _ = audio.render(9600)
+    before = grab(0, 9600, 0)
+    _ = audio.filter(src, 0, audio.FILTER_LOW_PASS, 300.0, 0.7071, 0.0)
+    _ = audio.render(9600)
+    after = grab(0, 9600, 0)
+    audio.unload(src)
+    audio.close()
+    steady = max_step(before, 4800, 9600)
+    across = max_step(after, 1, 4800)
+    edge = math.abs_float(after[0] - before[9599])
+    if edge > across { across = edge }
+    fails = fails + ck(across <= steady * 1.05, "a low-pass sweep does not ring: largest step ${across} against the sine's ${steady}")
+    return fails
+}
+
+// The first frame of the last render where channel 0 is not 0, or -1.
+fn first_nonzero(n: int) -> int {
+    i = 0
+    while i < n {
+        if audio.rendered_sample(i, 0) != 0.0 { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+// Frames where channel `ch` of the last render is not 0, in [from, to).
+fn nonzero_frames(from: int, to: int, ch: int) -> int {
+    c = 0
+    i = from
+    while i < to {
+        if audio.rendered_sample(i, ch) != 0.0 { c = c + 1 }
+        i = i + 1
+    }
+    return c
+}
+
+// ---- a tap's delay, gain and pan ----
+
+fn test_tap_delay_gain_pan() -> int {
+    fails = 0
+    frames = 9600
+    gl = math.cos(PI / 4.0)
+
+    // Whole frames: 100 ms is 4800 frames at 48 kHz.
+    open_engine()
+    src = load_mono(frames, 0.0, 16384.0)
+    fails = fails + ck(audio.tap(src, 0, 100.0, 1.0, 0.0), "tap 100 ms: ${audio.last_error()}")
+    _ = audio.play(src)
+    _ = audio.render(frames)
+    // Where the source's first frame comes out of the mix.
+    at = first_nonzero(frames)
+    d0 = audio.rendered_sample(at, 0)
+    fails = fails + ck(at >= 0 && math.abs_float(d0 - 0.5 * gl) < 0.000001, "the direct impulse (${d0} at frame ${at})")
+    t0 = audio.rendered_sample(at + 4800, 0)
+    fails = fails + ck(math.abs_float(t0 - 0.5 * gl) < 0.000001, "the tap's copy 4800 frames later (${t0})")
+    fails = fails + ck(nonzero_frames(at + 1, frames, 0) == 1 && nonzero_frames(at + 1, frames, 1) == 1, "nothing else: exactly 4800 frames late")
+    audio.unload(src)
+    audio.close()
+
+    // Between frames: 100.01 ms is 4800.48 frames. The cubic reproduces a
+    // straight line, so the copy's centre of mass is the delay.
+    open_engine()
+    src = load_mono(frames, 0.0, 16384.0)
+    _ = audio.tap(src, 0, 100.01, 1.0, 0.0)
+    _ = audio.play(src)
+    _ = audio.render(frames)
+    at = first_nonzero(frames)
+    m0 = 0.0
+    m1 = 0.0
+    i = at + 4790
+    while i < at + 4812 {
+        v = audio.rendered_sample(i, 0)
+        m0 = m0 + v
+        m1 = m1 + v * (i as float)
+        i = i + 1
+    }
+    centre = m1 / m0 - (at as float)
+    fails = fails + ck(math.abs_float(centre - 4800.48) < 0.001, "100.01 ms: the copy is centred ${centre} frames late, not 4800.48")
+    fails = fails + ck(math.abs_float(m0 - 0.5 * gl) < 0.00001, "100.01 ms: the copy's sum is the impulse (${m0})")
+    audio.unload(src)
+    audio.close()
+
+    // Gain 0.5 hard left: the left gets 0.25 of full scale, the right none.
+    open_engine()
+    src = load_mono(frames, 0.0, 16384.0)
+    _ = audio.tap(src, 3, 50.0, 0.5, -1.0)
+    _ = audio.play(src)
+    _ = audio.render(frames)
+    at = first_nonzero(frames)
+    l = audio.rendered_sample(at + 2400, 0)
+    r = audio.rendered_sample(at + 2400, 1)
+    fails = fails + ck(math.abs_float(l - 0.25) < 0.000001 && r == 0.0, "gain 0.5, pan -1: ${l} left, ${r} right")
+    audio.unload(src)
+    audio.close()
+
+    // Two taps of opposite sign on the same delay cancel.
+    open_engine()
+    src = load_mono(frames, 0.0, 16384.0)
+    _ = audio.tap(src, 1, 40.0, 0.75, 0.2)
+    _ = audio.tap(src, 2, 40.0, -0.75, 0.2)
+    _ = audio.play(src)
+    _ = audio.render(frames)
+    at = first_nonzero(frames)
+    fails = fails + ck(nonzero_frames(at + 1, frames, 0) == 0, "a tap and its inverse cancel")
+    audio.unload(src)
+    audio.close()
+    return fails
+}
+
+// ---- a tap's filter ----
+
+fn test_tap_filter() -> int {
+    frames = 24000
+    from = 9600
+    n = 14400
+    dry = render_sine(frames, 4000.0, 0, 0.0, 0.0, 0.0)
+    open_engine()
+    src = load_mono(frames, 4000.0, 16000.0)
+    // A tap of no delay, low-passed at 1 kHz: the mix less the dry source
+    // is the tap alone, at the 4 kHz magnitude of that low-pass times the
+    // tap's equal-power share of the left (pan 0, as the source).
+    _ = audio.tap(src, 0, 0.0, 1.0, 0.0)
+    _ = audio.tap_filter(src, 0, audio.FILTER_LOW_PASS, 1000.0, 0.7071, 0.0)
+    _ = audio.play(src)
+    _ = audio.render(frames)
+    wet = grab(0, frames, 0)
+    audio.unload(src)
+    audio.close()
+    diff = make([]float, frames)
+    i = 0
+    while i < frames {
+        diff[i] = wet[i] - dry[i]
+        i = i + 1
+    }
+    got = db(rms(diff, from, n) / rms(dry, from, n))
+    want = db(rbj_mag(1, 1000.0, 0.7071, 0.0, 4000.0))
+    return ck(math.abs_float(got - want) < 0.05, "a tap low-passed at 1 kHz, at 4 kHz: ${got} dB, RBJ ${want} dB")
+}
+
+// ---- the tail after stop ----
+
+fn test_tail_after_stop() -> int {
+    fails = 0
+    open_engine()
+    // One second of a 500 Hz sine, stopped after 200 ms; one tap 500 ms
+    // late (24000 frames), one 250 ms.
+    src = load_mono(48000, 500.0, 16000.0)
+    _ = audio.tap(src, 0, 500.0, 0.6, 0.5)
+    _ = audio.tap(src, 1, 250.0, 0.3, -0.5)
+    fails = fails + ck(!audio.is_sounding(src), "not sounding before play")
+    _ = audio.play(src)
+    _ = audio.render(9600)
+    _ = audio.stop(src)
+    fails = fails + ck(!audio.is_playing(src), "stopped: not playing")
+    fails = fails + ck(audio.is_sounding(src), "stopped: still sounding, the taps drain")
+    // In frames from the start: the sine sounds over [0, 9600) and stops.
+    // The 250 ms copy (12000 frames) sounds over [12000, 21600), the 500 ms
+    // one (24000) over [24000, 33600). This render is [9600, 29600).
+    _ = audio.render(20000)
+    fails = fails + ck(nonzero_frames(2400, 12000, 0) > 9000, "the 250 ms copy sounds after the stop")
+    fails = fails + ck(nonzero_frames(12010, 14390, 0) == 0, "and ends 250 ms after the stop")
+    fails = fails + ck(nonzero_frames(14400, 20000, 0) > 5000, "the 500 ms copy sounds after the stop")
+    fails = fails + ck(audio.is_sounding(src), "sounding while the 500 ms copy plays")
+    // [29600, 33600): the rest of it.
+    _ = audio.render(4000)
+    fails = fails + ck(nonzero_frames(0, 4000, 0) > 3800, "the 500 ms copy plays to its end")
+    // [33600, 38400): drained.
+    _ = audio.render(4800)
+    fails = fails + ck(!audio.is_sounding(src), "drained: no longer sounding")
+    fails = fails + ck(nonzero_frames(0, 4800, 0) == 0 && nonzero_frames(0, 4800, 1) == 0, "drained: silent")
+    fails = fails + ck(audio.played_frames(src) == 9600, "the source's own clock stopped at the stop (${audio.played_frames(src)})")
+    // Played again, it sounds again, and an unload mid-tail is clean.
+    _ = audio.play(src)
+    _ = audio.render(4800)
+    _ = audio.stop(src)
+    _ = audio.render(4800)
+    fails = fails + ck(audio.is_sounding(src), "sounding again after a second play")
+    audio.unload(src)
+    _ = audio.render(4800)
+    fails = fails + ck(nonzero_frames(0, 4800, 0) == 0, "unloaded mid-tail: silent at once")
+    audio.close()
+
+    // Without taps the stop is the end, as before; a filter only rings
+    // down from the cut (a 5 kHz low-pass, within 10 ms).
+    open_engine()
+    src = load_mono(48000, 500.0, 16000.0)
+    _ = audio.filter(src, 0, audio.FILTER_LOW_PASS, 5000.0, 0.7071, 0.0)
+    _ = audio.play(src)
+    _ = audio.render(9600)
+    _ = audio.stop(src)
+    fails = fails + ck(!audio.is_sounding(src), "no taps: not sounding once stopped")
+    _ = audio.render(4800)
+    fails = fails + ck(nonzero_frames(480, 4800, 0) == 0, "no taps: silent 10 ms after the stop")
+    audio.unload(src)
+    audio.close()
+    return fails
+}
+
+// ---- a moved delay glides ----
+
+fn test_delay_glide() -> int {
+    open_engine()
+    frames = 28800
+    src = load_mono(frames, 600.0, 12000.0)
+    _ = audio.tap(src, 0, 100.0, 0.8, 0.0)
+    _ = audio.play(src)
+    _ = audio.render(14400)
+    before = grab(0, 14400, 0)
+    // 21 ms further in one call, 12.6 periods of the sine: a jump would cut
+    // the copy between two samples; the glide sweeps it, the copy's pitch
+    // dropping meanwhile.
+    _ = audio.tap(src, 0, 121.0, 0.8, 0.0)
+    _ = audio.render(14400)
+    after = grab(0, 14400, 0)
+    audio.unload(src)
+    audio.close()
+    steady = max_step(before, 9600, 14400)
+    across = max_step(after, 1, 4800)
+    edge = math.abs_float(after[0] - before[14399])
+    if edge > across { across = edge }
+    return ck(across <= steady * 1.05, "a moved delay glides: largest step ${across} against the steady ${steady}")
+}
+
+// ---- refusals ----
+
+fn test_refusals() -> int {
+    fails = 0
+    open_engine()
+    src = load_mono(4800, 440.0, 8000.0)
+    fails = fails + ck(!audio.filter(src, 2, audio.FILTER_LOW_PASS, 1000.0, 0.7, 0.0), "stage 2 is refused")
+    fails = fails + ck(audio.last_error() == "audio: filter stage must be 0 or 1", "the stage error (got '${audio.last_error()}')")
+    fails = fails + ck(!audio.filter(src, 0, 7, 1000.0, 0.7, 0.0), "kind 7 is refused")
+    fails = fails + ck(audio.last_error() == "audio: unknown filter kind (0 off, 1 low-pass, 2 high-shelf)", "the kind error")
+    fails = fails + ck(!audio.filter(src, 0, audio.FILTER_LOW_PASS, 24000.0, 0.7, 0.0), "the Nyquist frequency is refused")
+    fails = fails + ck(audio.last_error() == "audio: filter frequency must be in (0, sample_rate / 2)", "the frequency error")
+    fails = fails + ck(!audio.filter(src, 0, audio.FILTER_LOW_PASS, 1000.0, 0.0, 0.0), "q 0 is refused")
+    fails = fails + ck(audio.last_error() == "audio: filter q must be > 0", "the q error")
+    fails = fails + ck(!audio.filter(src, 0, audio.FILTER_HIGH_SHELF, 1000.0, 0.7, 30.0), "a 30 dB shelf is refused")
+    fails = fails + ck(audio.last_error() == "audio: shelf gain must be in [-96, 24] dB", "the shelf error")
+    fails = fails + ck(!audio.tap(src, 4, 10.0, 1.0, 0.0), "tap 4 is refused")
+    fails = fails + ck(audio.last_error() == "audio: tap index must be 0 to 3", "the index error")
+    fails = fails + ck(!audio.tap(src, 0, 2000.5, 1.0, 0.0), "a delay over 2000 ms is refused")
+    fails = fails + ck(audio.last_error() == "audio: tap delay must be in [0, 2000] ms", "the delay error")
+    fails = fails + ck(!audio.tap(src, 0, -1.0, 1.0, 0.0), "a negative delay is refused")
+    fails = fails + ck(!audio.tap_filter(src, 5, audio.FILTER_LOW_PASS, 1000.0, 0.7, 0.0), "tap_filter 5 is refused")
+    fails = fails + ck(audio.tap(src, 0, 2000.0, 1.0, 2.0), "2000 ms and a pan past 1 are taken (the pan held at 1)")
+    audio.unload(src)
+    audio.close()
+    return fails
+}
+
+main() {
+    fails = 0
+    fails = fails + test_refusals()
+    fails = fails + test_off_is_exact()
+    fails = fails + test_magnitudes()
+    fails = fails + test_filter_glide()
+    fails = fails + test_tap_delay_gain_pan()
+    fails = fails + test_tap_filter()
+    fails = fails + test_tail_after_stop()
+    fails = fails + test_delay_glide()
+    if fails > 0 {
+        println("${fails} filter/tap check(s) failed")
+        exit(1)
+    }
+    println("audio filter and taps: all checks passed")
+}

@@ -418,6 +418,8 @@ const char* const_array_elem_c_type(Type* t) {
         case TYPE_I16X8:   return "AeI16x8";
         case TYPE_F32X8:   return "AeF32x8";
         case TYPE_I32X8:   return "AeI32x8";
+        case TYPE_F64X4:   return "AeF64x4";
+        case TYPE_I64X4:   return "AeI64x4";
         case TYPE_PTR:     return "void*";
         case TYPE_BYTE:    return "unsigned char";
         case TYPE_BOOL:    return "_Bool";
@@ -3072,6 +3074,8 @@ const char* get_c_type(Type* type) {
         case TYPE_I16X8: return "AeI16x8";
         case TYPE_F32X8: return "AeF32x8";
         case TYPE_I32X8: return "AeI32x8";
+        case TYPE_F64X4: return "AeF64x4";
+        case TYPE_I64X4: return "AeI64x4";
         case TYPE_BOOL: return "int";
         /* `unsigned char` (not `uint8_t`) so the compiler's strict-aliasing
          * exemption applies: code may legally read or write any other
@@ -3296,6 +3300,8 @@ static const char* get_abi_type(Type* type) {
         case TYPE_I16X8: return "AeI16x8";
         case TYPE_F32X8: return "AeF32x8";
         case TYPE_I32X8: return "AeI32x8";
+        case TYPE_F64X4: return "AeF64x4";
+        case TYPE_I64X4: return "AeI64x4";
         case TYPE_BOOL:   return "int32_t";
         case TYPE_BYTE:   return "unsigned char";
         case TYPE_STRING: return "const char*";
@@ -9704,6 +9710,341 @@ static void emit_lanes8_block(CodeGenerator* gen) {
     print_line(gen, "    return _ae_f32x4_reduce_max(_ae_f32x4_max(v.lo, v.hi));");
     print_line(gen, "#endif");
     print_line(gen, "}");
+    /* #4081: f64x4 and its i64x4 mask, the f64x2 surface at twice the width
+       (and i64x4 the integer lanes i32x8 has), in the same two forms as
+       f32x8: one 256-bit register under AETHER_LANES8_NATIVE, two f64x2
+       halves otherwise. min and max are VMINPD / VMAXPD natively, whose
+       operand order is `a < b ? a : b`, f64x2's rule; a sum adds lanes 0..3
+       in order. No operation fuses a multiply and an add, so a lane holds
+       what scalar double code computes, in either form. `.x` .. `.w` name
+       the four lanes: an lvalue in both forms (_AE_LANE4D). */
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "typedef double  AeF64x4 __attribute__((vector_size(32), aligned(16)));");
+    print_line(gen, "typedef int64_t AeI64x4 __attribute__((vector_size(32), aligned(16)));");
+    print_line(gen, "#else");
+    print_line(gen, "typedef struct { AeF64x2 lo, hi; } AeF64x4;");
+    print_line(gen, "typedef struct { AeI64x2 lo, hi; } AeI64x4;");
+    print_line(gen, "#endif");
+    print_line(gen, "#define _AE_LANE4D_H0(v) ((v).lo[0])");
+    print_line(gen, "#define _AE_LANE4D_H1(v) ((v).lo[1])");
+    print_line(gen, "#define _AE_LANE4D_H2(v) ((v).hi[0])");
+    print_line(gen, "#define _AE_LANE4D_H3(v) ((v).hi[1])");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "#  define _AE_LANE4D(v, i) ((v)[i])");
+    print_line(gen, "#else");
+    print_line(gen, "#  define _AE_LANE4D(v, i) _AE_LANE4D_H##i(v)");
+    print_line(gen, "#endif");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeF64x4 _ae_f64x4_splat(double v) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return (AeF64x4){v, v, v, v};");
+    print_line(gen, "#else");
+    print_line(gen, "    AeF64x2 h = _ae_f64x2_splat(v); return (AeF64x4){h, h};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeF64x4 _ae_f64x4_set(double a, double b, double c, double d) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return (AeF64x4){a, b, c, d};");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeF64x4){_ae_f64x2_set(a, b), _ae_f64x2_set(c, d)};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_i64x4_splat(int64_t v) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return (AeI64x4){v, v, v, v};");
+    print_line(gen, "#else");
+    print_line(gen, "    AeI64x2 h = {v, v}; return (AeI64x4){h, h};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_i64x4_set(int64_t a, int64_t b, int64_t c, int64_t d) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return (AeI64x4){a, b, c, d};");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){(AeI64x2){a, b}, (AeI64x2){c, d}};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeF64x4 _ae_f64x4_load(void* p, int64_t i) { AeF64x4 v; memcpy(&v, (char*)p + (size_t)i * 8u, 32); return v; }");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED void _ae_f64x4_store(void* p, int64_t i, AeF64x4 v) { memcpy((char*)p + (size_t)i * 8u, &v, 32); }");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED double _ae_f64x4_lane(AeF64x4 v, int64_t i) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return v[i & 3];");
+    print_line(gen, "#else");
+    print_line(gen, "    return (i & 3) < 2 ? v.lo[i & 1] : v.hi[i & 1];");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED int64_t _ae_i64x4_lane(AeI64x4 v, int64_t i) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return v[i & 3];");
+    print_line(gen, "#else");
+    print_line(gen, "    return (i & 3) < 2 ? v.lo[i & 1] : v.hi[i & 1];");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED double _ae_f64x4_sum(AeF64x4 v) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return v[0] + v[1] + v[2] + v[3];");
+    print_line(gen, "#else");
+    print_line(gen, "    return v.lo[0] + v.lo[1] + v.hi[0] + v.hi[1];");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeF64x4 _ae_f64x4_add(AeF64x4 a, AeF64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a + b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeF64x4){a.lo + b.lo, a.hi + b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeF64x4 _ae_f64x4_sub(AeF64x4 a, AeF64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a - b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeF64x4){a.lo - b.lo, a.hi - b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeF64x4 _ae_f64x4_mul(AeF64x4 a, AeF64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a * b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeF64x4){a.lo * b.lo, a.hi * b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeF64x4 _ae_f64x4_div(AeF64x4 a, AeF64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a / b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeF64x4){a.lo / b.lo, a.hi / b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_i64x4_add(AeI64x4 a, AeI64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a + b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){a.lo + b.lo, a.hi + b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_i64x4_sub(AeI64x4 a, AeI64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a - b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){a.lo - b.lo, a.hi - b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_i64x4_mul(AeI64x4 a, AeI64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a * b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){a.lo * b.lo, a.hi * b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_i64x4_div(AeI64x4 a, AeI64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a / b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){a.lo / b.lo, a.hi / b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_i64x4_mod(AeI64x4 a, AeI64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a %% b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){a.lo %% b.lo, a.hi %% b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_i64x4_div_checked(AeI64x4 a, AeI64x4 b, const char* where) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    AeI64x4 r = a;");
+    print_line(gen, "    for (int i = 0; i < 4; i++) {");
+    print_line(gen, "        if (b[i] == 0) aether_panic(where);");
+    print_line(gen, "        r[i] = b[i] == -1 ? (int64_t)((uint64_t)0 - (uint64_t)a[i]) : (int64_t)(a[i] / b[i]);");
+    print_line(gen, "    }");
+    print_line(gen, "    return r;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){_ae_i64x2_div_checked(a.lo, b.lo, where), _ae_i64x2_div_checked(a.hi, b.hi, where)};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_i64x4_mod_checked(AeI64x4 a, AeI64x4 b, const char* where) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    AeI64x4 r = a;");
+    print_line(gen, "    for (int i = 0; i < 4; i++) {");
+    print_line(gen, "        if (b[i] == 0) aether_panic(where);");
+    print_line(gen, "        r[i] = b[i] == -1 ? (int64_t)0 : (int64_t)(a[i] %% b[i]);");
+    print_line(gen, "    }");
+    print_line(gen, "    return r;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){_ae_i64x2_mod_checked(a.lo, b.lo, where), _ae_i64x2_mod_checked(a.hi, b.hi, where)};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_i64x4_and(AeI64x4 a, AeI64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a & b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){a.lo & b.lo, a.hi & b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_i64x4_or(AeI64x4 a, AeI64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a | b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){a.lo | b.lo, a.hi | b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeF64x4 _ae_f64x4_neg(AeF64x4 a) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return -a;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeF64x4){-a.lo, -a.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_i64x4_neg(AeI64x4 a) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return -a;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){-a.lo, -a.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_i64x4_not(AeI64x4 a) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return ~a;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){~a.lo, ~a.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_f64x4_lt(AeF64x4 a, AeF64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a < b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){a.lo < b.lo, a.hi < b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_i64x4_lt(AeI64x4 a, AeI64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a < b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){a.lo < b.lo, a.hi < b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_f64x4_le(AeF64x4 a, AeF64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a <= b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){a.lo <= b.lo, a.hi <= b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_i64x4_le(AeI64x4 a, AeI64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a <= b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){a.lo <= b.lo, a.hi <= b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_f64x4_gt(AeF64x4 a, AeF64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a > b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){a.lo > b.lo, a.hi > b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_i64x4_gt(AeI64x4 a, AeI64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a > b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){a.lo > b.lo, a.hi > b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_f64x4_ge(AeF64x4 a, AeF64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a >= b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){a.lo >= b.lo, a.hi >= b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_i64x4_ge(AeI64x4 a, AeI64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a >= b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){a.lo >= b.lo, a.hi >= b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_f64x4_eq(AeF64x4 a, AeF64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a == b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){a.lo == b.lo, a.hi == b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_i64x4_eq(AeI64x4 a, AeI64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a == b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){a.lo == b.lo, a.hi == b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_f64x4_ne(AeF64x4 a, AeF64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a != b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){a.lo != b.lo, a.hi != b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeI64x4 _ae_i64x4_ne(AeI64x4 a, AeI64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return a != b;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeI64x4){a.lo != b.lo, a.hi != b.hi};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "typedef union { AeF64x4 f; AeI64x4 i; } _AeF64x4Bits;");
+    print_line(gen, "#endif");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeF64x4 _ae_f64x4_select(AeI64x4 m, AeF64x4 a, AeF64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    _AeF64x4Bits av, bv, rv; av.f = a; bv.f = b; rv.i = (m & av.i) | (~m & bv.i); return rv.f;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeF64x4){_ae_f64x2_select(m.lo, a.lo, b.lo), _ae_f64x2_select(m.hi, a.hi, b.hi)};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeF64x4 _ae_f64x4_min(AeF64x4 a, AeF64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return (AeF64x4)__builtin_ia32_minpd256(a, b);");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeF64x4){_ae_f64x2_min(a.lo, b.lo), _ae_f64x2_min(a.hi, b.hi)};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeF64x4 _ae_f64x4_max(AeF64x4 a, AeF64x4 b) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return (AeF64x4)__builtin_ia32_maxpd256(a, b);");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeF64x4){_ae_f64x2_max(a.lo, b.lo), _ae_f64x2_max(a.hi, b.hi)};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeF64x4 _ae_f64x4_sqrt(AeF64x4 v) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE && AETHER_LANE_ELEMENTWISE");
+    print_line(gen, "    return __builtin_elementwise_sqrt(v);");
+    print_line(gen, "#elif AETHER_LANES8_NATIVE");
+    print_line(gen, "    return (AeF64x4)__builtin_ia32_sqrtpd256(v);");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeF64x4){_ae_f64x2_sqrt(v.lo), _ae_f64x2_sqrt(v.hi)};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED AeF64x4 _ae_f64x4_abs(AeF64x4 v) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    _AeF64x4Bits b, r; b.f = v; r.i = b.i & _ae_i64x4_splat(0x7fffffffffffffffLL); return r.f;");
+    print_line(gen, "#else");
+    print_line(gen, "    return (AeF64x4){_ae_f64x2_abs(v.lo), _ae_f64x2_abs(v.hi)};");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED int _ae_i64x4_any(AeI64x4 m) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return (m[0] | m[1] | m[2] | m[3]) != 0;");
+    print_line(gen, "#else");
+    print_line(gen, "    return _ae_i64x2_any(m.lo | m.hi);");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
+    print_line(gen, "static inline AETHER_MAYBE_UNUSED int _ae_i64x4_all(AeI64x4 m) {");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "    return m[0] != 0 && m[1] != 0 && m[2] != 0 && m[3] != 0;");
+    print_line(gen, "#else");
+    print_line(gen, "    return _ae_i64x2_all(m.lo) && _ae_i64x2_all(m.hi);");
+    print_line(gen, "#endif");
+    print_line(gen, "}");
     /* #2607: whether the code calling it holds an f32x8 in one register:
        the build's answer in the prelude, and 1 in the copy a target region
        emits, which is how a test tells the two copies apart. */
@@ -9729,6 +10070,16 @@ static const char* const LANES8_NAMES[] = {
     "_ae_f32x8_unpacklo", "_ae_f32x8_unpackhi", "_ae_f32x8_pairs_lo", "_ae_f32x8_pairs_hi",
     "_ae_f32x8_halves_lo", "_ae_f32x8_halves_hi",
     "_ae_f32x8_bits", "_ae_f32x8_from_bits", "_ae_f32x8_reduce_min", "_ae_f32x8_reduce_max",
+    "AeF64x4", "AeI64x4", "_AeF64x4Bits",
+    "_ae_f64x4_splat", "_ae_f64x4_set", "_ae_i64x4_splat", "_ae_i64x4_set", "_ae_f64x4_load",
+    "_ae_f64x4_store", "_ae_f64x4_lane", "_ae_i64x4_lane", "_ae_f64x4_sum", "_ae_f64x4_add",
+    "_ae_f64x4_sub", "_ae_f64x4_mul", "_ae_f64x4_div", "_ae_i64x4_add", "_ae_i64x4_sub",
+    "_ae_i64x4_mul", "_ae_i64x4_div", "_ae_i64x4_mod", "_ae_i64x4_div_checked",
+    "_ae_i64x4_mod_checked", "_ae_i64x4_and", "_ae_i64x4_or", "_ae_f64x4_neg", "_ae_i64x4_neg",
+    "_ae_i64x4_not", "_ae_f64x4_lt", "_ae_i64x4_lt", "_ae_f64x4_le", "_ae_i64x4_le",
+    "_ae_f64x4_gt", "_ae_i64x4_gt", "_ae_f64x4_ge", "_ae_i64x4_ge", "_ae_f64x4_eq",
+    "_ae_i64x4_eq", "_ae_f64x4_ne", "_ae_i64x4_ne", "_ae_f64x4_select", "_ae_f64x4_min",
+    "_ae_f64x4_max", "_ae_f64x4_sqrt", "_ae_f64x4_abs", "_ae_i64x4_any", "_ae_i64x4_all",
     "_ae_lanes8_native",
 };
 
@@ -9788,7 +10139,7 @@ static int lane_seen_enter(LaneSeen* s, const char* name) {
 static int type_holds_lanes8_in(ASTNode* program, Type* t, LaneSeen* seen) {
     if (!t) return 0;
     switch (t->kind) {
-        case TYPE_F32X8: case TYPE_I32X8: return 1;
+        case TYPE_F32X8: case TYPE_I32X8: case TYPE_F64X4: case TYPE_I64X4: return 1;
         case TYPE_ARRAY: case TYPE_PTR: case TYPE_OPTIONAL: case TYPE_ISOLATED:
             return type_holds_lanes8_in(program, t->element_type, seen);
         case TYPE_TUPLE:
@@ -9998,8 +10349,10 @@ static void lane_region_open(CodeGenerator* gen, ASTNode* program, const char* t
     print_line(gen, "#endif");
     print_line(gen, "#pragma push_macro(\"AETHER_LANES8_NATIVE\")");
     print_line(gen, "#pragma push_macro(\"_AE_LANE8_LOW\")");
+    print_line(gen, "#pragma push_macro(\"_AE_LANE4D\")");
     print_line(gen, "#undef AETHER_LANES8_NATIVE");
     print_line(gen, "#undef _AE_LANE8_LOW");
+    print_line(gen, "#undef _AE_LANE4D");
     print_line(gen, "#if (AETHER_LANE_TARGET_AVX2 || defined(__AVX2__)) && !AETHER_AVX_STACK_UNSAFE");
     print_line(gen, "#  define AETHER_LANES8_NATIVE 1");
     print_line(gen, "#else");
@@ -10009,6 +10362,11 @@ static void lane_region_open(CodeGenerator* gen, ASTNode* program, const char* t
     print_line(gen, "#  define _AE_LANE8_LOW(v, i) ((v)[i])");
     print_line(gen, "#else");
     print_line(gen, "#  define _AE_LANE8_LOW(v, i) ((v).lo[i])");
+    print_line(gen, "#endif");
+    print_line(gen, "#if AETHER_LANES8_NATIVE");
+    print_line(gen, "#  define _AE_LANE4D(v, i) ((v)[i])");
+    print_line(gen, "#else");
+    print_line(gen, "#  define _AE_LANE4D(v, i) _AE_LANE4D_H##i(v)");
     print_line(gen, "#endif");
     for (size_t i = 0; i < sizeof(LANES8_NAMES) / sizeof(LANES8_NAMES[0]); i++)
         print_line(gen, "#define %s %s__avx2", LANES8_NAMES[i], LANES8_NAMES[i]);
@@ -10059,6 +10417,7 @@ static void lane_region_close(CodeGenerator* gen) {
         print_line(gen, "#undef %s", LANES8_NAMES[i]);
     for (int i = 0; i < g_lane_regions.struct_count; i++)
         print_line(gen, "#undef %s", g_lane_regions.structs[i]);
+    print_line(gen, "#pragma pop_macro(\"_AE_LANE4D\")");
     print_line(gen, "#pragma pop_macro(\"_AE_LANE8_LOW\")");
     print_line(gen, "#pragma pop_macro(\"AETHER_LANES8_NATIVE\")");
     print_line(gen, "#if AETHER_LANE_TARGET_AVX2");
@@ -10085,7 +10444,7 @@ static void lane_region_at(CodeGenerator* gen, ASTNode* program, ASTNode* decl) 
 /* #2799: does a type in `t` hold a lane type (f32x4 and the rest)? */
 static int type_has_lane(const Type* t, int depth) {
     if (!t || depth > 16) return 0;
-    if (t->kind >= TYPE_F32X4 && t->kind <= TYPE_I32X8) return 1;
+    if (t->kind >= TYPE_F32X4 && t->kind <= TYPE_I64X4) return 1;
     if (type_has_lane(t->element_type, depth + 1)) return 1;
     for (int i = 0; t->kind == TYPE_TUPLE && i < t->tuple_count; i++)
         if (type_has_lane(t->tuple_types[i], depth + 1)) return 1;

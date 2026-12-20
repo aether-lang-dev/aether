@@ -70,7 +70,38 @@ trap 'rm -rf "$tmpdir"' EXIT
 export WINEPREFIX="${WINEPREFIX:-$tmpdir/wineprefix}"
 export WINEDEBUG="${WINEDEBUG:--all}"
 export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree=d;mshtml=d}"
+
 "$WINE" wineboot --init > "$tmpdir/wineboot.log" 2>&1 || true
+
+# One wineserver for the whole sweep (#4093). Started by a client, the server
+# shuts down 3 s after its last process exits (master_socket_timeout in
+# server/main.c), and a client that arrives while it shuts down is dropped:
+# the program never runs and Wine prints "wine client error:0: recvmsg:
+# Connection reset by peer". The sweep has such gaps all the time, when every
+# job is compiling at once, so over a thousand programs the server cycles
+# many times. `-p` makes it persistent (the timeout becomes infinite); it
+# forks and returns once it listens, and `-k` at exit ends it. It starts
+# after wineboot has made the prefix (the server does not make it) and after
+# wineboot's own server has gone (`-w`): a second server for one prefix
+# exits at once. Debian and Ubuntu install it as wineserver-stable (package
+# wine) or /usr/lib/wine/wineserver64 (wine64). A $WINE that is a wrapper
+# (the container recipe) keeps its own server; WINESERVER names one by hand.
+if [ -z "${WINESERVER:-}" ] && [ "$WINE" = wine ]; then
+    for c in wineserver wineserver-stable /usr/lib/wine/wineserver64 /usr/lib/wine/wineserver; do
+        if command -v "$c" > /dev/null 2>&1; then WINESERVER="$(command -v "$c")"; break; fi
+    done
+fi
+if [ -n "${WINESERVER:-}" ]; then
+    "$WINESERVER" -w
+    if "$WINESERVER" -p; then
+        echo "wineserver: $WINESERVER -p (persistent for the sweep)"
+        trap '"$WINESERVER" -k > /dev/null 2>&1; rm -rf "$tmpdir"' EXIT
+    else
+        echo "wineserver: $WINESERVER -p did not start a server (one already runs for $WINEPREFIX?)"
+    fi
+else
+    echo "wineserver: none found beside $WINE; each run starts its own, which can drop a client"
+fi
 
 # Build the candidate list, minus the exclusions.
 : > "$tmpdir/all.txt"

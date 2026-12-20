@@ -1,0 +1,42 @@
+// #4083: each default names something only this file can see. The caller
+// (main.ae) imports this module alone.
+import defarg.unit
+import defarg.other as o
+
+exports(
+    scaled, aliased, private_default, extern_default, const_default
+)
+
+@extern("abs") c_abs(n: int) -> int
+
+const BASE = 10
+
+// Not exported: a default of this module may call it, a caller may not.
+half(n: int) -> int {
+    return n / 2
+}
+
+// A module the caller does not import.
+scaled(x: float, by: float = unit.one()) -> float {
+    return x * by
+}
+
+// A module imported under an alias the caller does not have.
+aliased(x: int, k: int = o.seven()) -> int {
+    return x + k
+}
+
+// A function the module does not export.
+private_default(x: int, h: int = half(8)) -> int {
+    return x + h
+}
+
+// An extern the module declares.
+extern_default(x: int, m: int = c_abs(-5)) -> int {
+    return x + m
+}
+
+// The module's constant, which the caller has a local of the same name.
+const_default(x: int, b: int = BASE) -> int {
+    return x + b
+}

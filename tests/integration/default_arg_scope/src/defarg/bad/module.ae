@@ -1,0 +1,8 @@
+exports(
+    sum
+)
+
+// A default cannot read another parameter: refused where it is written.
+sum(a: int, b: int = a + 1) -> int {
+    return a + b
+}

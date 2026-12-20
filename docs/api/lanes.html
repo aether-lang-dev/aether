@@ -140,6 +140,32 @@
     <li><a href="#reduce_max4">reduce_max4</a></li>
     <li><a href="#reduce_min8">reduce_min8</a></li>
     <li><a href="#reduce_max8">reduce_max8</a></li>
+    <li><a href="#f64x4">f64x4</a></li>
+    <li><a href="#f64splat4">f64splat4</a></li>
+    <li><a href="#f64load4">f64load4</a></li>
+    <li><a href="#f64store4">f64store4</a></li>
+    <li><a href="#f64lane4">f64lane4</a></li>
+    <li><a href="#f64sum4">f64sum4</a></li>
+    <li><a href="#f64min4">f64min4</a></li>
+    <li><a href="#f64max4">f64max4</a></li>
+    <li><a href="#f64sqrt4">f64sqrt4</a></li>
+    <li><a href="#f64abs4">f64abs4</a></li>
+    <li><a href="#f64select4">f64select4</a></li>
+    <li><a href="#f64lt4">f64lt4</a></li>
+    <li><a href="#f64le4">f64le4</a></li>
+    <li><a href="#f64gt4">f64gt4</a></li>
+    <li><a href="#f64ge4">f64ge4</a></li>
+    <li><a href="#f64eq4">f64eq4</a></li>
+    <li><a href="#i64x4">i64x4</a></li>
+    <li><a href="#i64splat4">i64splat4</a></li>
+    <li><a href="#i64and4">i64and4</a></li>
+    <li><a href="#i64or4">i64or4</a></li>
+    <li><a href="#i64not4">i64not4</a></li>
+    <li><a href="#i64any4">i64any4</a></li>
+    <li><a href="#i64all4">i64all4</a></li>
+    <li><a href="#i64lane4">i64lane4</a></li>
+    <li><a href="#f64load4_slice">f64load4_slice</a></li>
+    <li><a href="#f64store4_slice">f64store4_slice</a></li>
     <li><a href="#native8">native8</a></li>
     <li><a href="#cpu_has_avx2">cpu_has_avx2</a></li>
   </ul>
@@ -245,7 +271,7 @@
 <main class="content">
   <div class="module-header">
     <h1>lanes</h1>
-    <p class="module-desc">std.lanes - SIMD lanes for the f32x4 / f64x2 / i32x4 / f32x8 types (#2146) Import with: import std.lanes The lane types themselves are language types: `f32x4` is four C floats in one register, `f64x2` two doubles, `i32x4` four 32-bit integers and the mask a lane comparison yields.</p>
+    <p class="module-desc">std.lanes - SIMD lanes for the f32x4 / f64x2 / i32x4 / f32x8 / f64x4 types (#2146) Import with: import std.lanes The lane types themselves are language types: `f32x4` is four C floats in one register, `f64x2` two doubles, `i32x4` four 32-bit integers and the mask a lane comparison yields.</p>
     <p class="import-line"><code>import std.lanes</code></p>
   </div>
   <div class="functions" id="functions">
@@ -909,6 +935,140 @@
       <h3 class="function-name">reduce_max8 <span class="kind">extern</span></h3>
       <pre class="usage"><code>reduce_max8(v) <span class="arrow">-&gt;</span> f32</code></pre>
       <p class="signature"><span class="sig-params">v: f32x8</span></p>
+    </div>
+    <div class="function" id="f64x4" data-name="f64x4">
+      <h3 class="function-name">f64x4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>f64x4(a, b, c, d) <span class="arrow">-&gt;</span> f64x4</code></pre>
+      <p class="signature"><span class="sig-params">a: float, b: float, c: float, d: float</span></p>
+    </div>
+    <div class="function" id="f64splat4" data-name="f64splat4">
+      <h3 class="function-name">f64splat4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>f64splat4(v) <span class="arrow">-&gt;</span> f64x4</code></pre>
+      <p class="signature"><span class="sig-params">v: float</span></p>
+    </div>
+    <div class="function" id="f64load4" data-name="f64load4">
+      <h3 class="function-name">f64load4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>f64load4(buf, index) <span class="arrow">-&gt;</span> f64x4</code></pre>
+      <p class="signature"><span class="sig-params">buf: ptr, index: long</span></p>
+      <p class="doc">Four doubles from `buf` at ELEMENT `index` (8 bytes each), no alignment asked; and stored back the same way.</p>
+    </div>
+    <div class="function" id="f64store4" data-name="f64store4">
+      <h3 class="function-name">f64store4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>f64store4(buf, index, v)</code></pre>
+      <p class="signature"><span class="sig-params">buf: ptr, index: long, v: f64x4</span></p>
+    </div>
+    <div class="function" id="f64lane4" data-name="f64lane4">
+      <h3 class="function-name">f64lane4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>f64lane4(v, index) <span class="arrow">-&gt;</span> float</code></pre>
+      <p class="signature"><span class="sig-params">v: f64x4, index: long</span></p>
+    </div>
+    <div class="function" id="f64sum4" data-name="f64sum4">
+      <h3 class="function-name">f64sum4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>f64sum4(v) <span class="arrow">-&gt;</span> float</code></pre>
+      <p class="signature"><span class="sig-params">v: f64x4</span></p>
+      <p class="doc">Lanes 0..3 added in order, the same bits in either form.</p>
+    </div>
+    <div class="function" id="f64min4" data-name="f64min4">
+      <h3 class="function-name">f64min4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>f64min4(a, b) <span class="arrow">-&gt;</span> f64x4</code></pre>
+      <p class="signature"><span class="sig-params">a: f64x4, b: f64x4</span></p>
+      <p class="doc">`a &lt; b ? a : b` (and `&gt;` for max) lane by lane, min2's rule: a NaN or a tie gives `b`, on every instruction set.</p>
+    </div>
+    <div class="function" id="f64max4" data-name="f64max4">
+      <h3 class="function-name">f64max4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>f64max4(a, b) <span class="arrow">-&gt;</span> f64x4</code></pre>
+      <p class="signature"><span class="sig-params">a: f64x4, b: f64x4</span></p>
+    </div>
+    <div class="function" id="f64sqrt4" data-name="f64sqrt4">
+      <h3 class="function-name">f64sqrt4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>f64sqrt4(v) <span class="arrow">-&gt;</span> f64x4</code></pre>
+      <p class="signature"><span class="sig-params">v: f64x4</span></p>
+    </div>
+    <div class="function" id="f64abs4" data-name="f64abs4">
+      <h3 class="function-name">f64abs4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>f64abs4(v) <span class="arrow">-&gt;</span> f64x4</code></pre>
+      <p class="signature"><span class="sig-params">v: f64x4</span></p>
+    </div>
+    <div class="function" id="f64select4" data-name="f64select4">
+      <h3 class="function-name">f64select4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>f64select4(mask, a, b) <span class="arrow">-&gt;</span> f64x4</code></pre>
+      <p class="signature"><span class="sig-params">mask: i64x4, a: f64x4, b: f64x4</span></p>
+      <p class="doc">An f64x4 comparison yields an `i64x4`: four 64-bit lanes, all ones or zero. `&lt;`, `&lt;=`, `&gt;`, `&gt;=`, `==` and `!=` give one too, and an i64x4 is an integer vector in its own right (the operators work on it as on i32x8).</p>
+    </div>
+    <div class="function" id="f64lt4" data-name="f64lt4">
+      <h3 class="function-name">f64lt4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>f64lt4(a, b) <span class="arrow">-&gt;</span> i64x4</code></pre>
+      <p class="signature"><span class="sig-params">a: f64x4, b: f64x4</span></p>
+    </div>
+    <div class="function" id="f64le4" data-name="f64le4">
+      <h3 class="function-name">f64le4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>f64le4(a, b) <span class="arrow">-&gt;</span> i64x4</code></pre>
+      <p class="signature"><span class="sig-params">a: f64x4, b: f64x4</span></p>
+    </div>
+    <div class="function" id="f64gt4" data-name="f64gt4">
+      <h3 class="function-name">f64gt4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>f64gt4(a, b) <span class="arrow">-&gt;</span> i64x4</code></pre>
+      <p class="signature"><span class="sig-params">a: f64x4, b: f64x4</span></p>
+    </div>
+    <div class="function" id="f64ge4" data-name="f64ge4">
+      <h3 class="function-name">f64ge4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>f64ge4(a, b) <span class="arrow">-&gt;</span> i64x4</code></pre>
+      <p class="signature"><span class="sig-params">a: f64x4, b: f64x4</span></p>
+    </div>
+    <div class="function" id="f64eq4" data-name="f64eq4">
+      <h3 class="function-name">f64eq4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>f64eq4(a, b) <span class="arrow">-&gt;</span> i64x4</code></pre>
+      <p class="signature"><span class="sig-params">a: f64x4, b: f64x4</span></p>
+    </div>
+    <div class="function" id="i64x4" data-name="i64x4">
+      <h3 class="function-name">i64x4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>i64x4(a, b, c, d) <span class="arrow">-&gt;</span> i64x4</code></pre>
+      <p class="signature"><span class="sig-params">a: long, b: long, c: long, d: long</span></p>
+    </div>
+    <div class="function" id="i64splat4" data-name="i64splat4">
+      <h3 class="function-name">i64splat4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>i64splat4(v) <span class="arrow">-&gt;</span> i64x4</code></pre>
+      <p class="signature"><span class="sig-params">v: long</span></p>
+    </div>
+    <div class="function" id="i64and4" data-name="i64and4">
+      <h3 class="function-name">i64and4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>i64and4(a, b) <span class="arrow">-&gt;</span> i64x4</code></pre>
+      <p class="signature"><span class="sig-params">a: i64x4, b: i64x4</span></p>
+    </div>
+    <div class="function" id="i64or4" data-name="i64or4">
+      <h3 class="function-name">i64or4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>i64or4(a, b) <span class="arrow">-&gt;</span> i64x4</code></pre>
+      <p class="signature"><span class="sig-params">a: i64x4, b: i64x4</span></p>
+    </div>
+    <div class="function" id="i64not4" data-name="i64not4">
+      <h3 class="function-name">i64not4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>i64not4(a) <span class="arrow">-&gt;</span> i64x4</code></pre>
+      <p class="signature"><span class="sig-params">a: i64x4</span></p>
+    </div>
+    <div class="function" id="i64any4" data-name="i64any4">
+      <h3 class="function-name">i64any4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>i64any4(mask) <span class="arrow">-&gt;</span> bool</code></pre>
+      <p class="signature"><span class="sig-params">mask: i64x4</span></p>
+    </div>
+    <div class="function" id="i64all4" data-name="i64all4">
+      <h3 class="function-name">i64all4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>i64all4(mask) <span class="arrow">-&gt;</span> bool</code></pre>
+      <p class="signature"><span class="sig-params">mask: i64x4</span></p>
+    </div>
+    <div class="function" id="i64lane4" data-name="i64lane4">
+      <h3 class="function-name">i64lane4 <span class="kind">extern</span></h3>
+      <pre class="usage"><code>i64lane4(v, index) <span class="arrow">-&gt;</span> long</code></pre>
+      <p class="signature"><span class="sig-params">v: i64x4, index: long</span></p>
+    </div>
+    <div class="function" id="f64load4_slice" data-name="f64load4_slice">
+      <h3 class="function-name">f64load4_slice <span class="kind">fn</span></h3>
+      <pre class="usage"><code>f64load4_slice(buf, index) <span class="arrow">-&gt;</span> f64x4</code></pre>
+      <p class="signature"><span class="sig-params">buf: float[], index: long</span></p>
+    </div>
+    <div class="function" id="f64store4_slice" data-name="f64store4_slice">
+      <h3 class="function-name">f64store4_slice <span class="kind">fn</span></h3>
+      <pre class="usage"><code>f64store4_slice(buf, index, v)</code></pre>
+      <p class="signature"><span class="sig-params">buf: float[], index: long, v: f64x4</span></p>
     </div>
     <div class="function" id="native8" data-name="native8">
       <h3 class="function-name">native8 <span class="kind">extern</span></h3>

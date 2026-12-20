@@ -1,4 +1,4 @@
-// std.lanes - SIMD lanes for the f32x4 / f64x2 / i32x4 / f32x8 types (#2146)
+// std.lanes - SIMD lanes for the f32x4 / f64x2 / i32x4 / f32x8 / f64x4 types (#2146)
 // Import with: import std.lanes
 //
 // The lane types themselves are language types: `f32x4` is four C floats in
@@ -60,6 +60,11 @@ exports(
     // ---- bits, integer lanes of eight, reductions (#2603) ----
     bits4, from_bits4, bits8, from_bits8, i32x8, i32splat8,
     reduce_min4, reduce_max4, reduce_min8, reduce_max8,
+    // ---- four double lanes (#4081) ----
+    f64x4, f64splat4, f64load4, f64store4, f64lane4, f64sum4, f64min4, f64max4,
+    f64sqrt4, f64abs4, f64select4, f64lt4, f64le4, f64gt4, f64ge4, f64eq4,
+    i64x4, i64splat4, i64and4, i64or4, i64not4, i64any4, i64all4, i64lane4,
+    f64load4_slice, f64store4_slice,
     // ---- the width a module imported at a target runs at (#2607) ----
     native8, cpu_has_avx2
 )
@@ -304,6 +309,57 @@ exports(
 @extern("_ae_f32x8_reduce_min") reduce_min8(v: f32x8) -> f32
 @extern("_ae_f32x8_reduce_max") reduce_max8(v: f32x8) -> f32
 
+// ---- f64x4: four double-precision lanes (#4081) -------------------------
+//
+// The f64x2 surface at twice the width, in the form f32x8 has: one 256-bit
+// register where the build has AVX2 (`-mavx2`, `-march=native`) or in a
+// module imported at `@target("avx2")`, two f64x2 halves elsewhere, with the
+// same lane values either way. The names carry the lane type and the width
+// (`f64splat4`), as `i32splat8` does, since `splat4` is f32x4's.
+//
+// No helper here is a fused multiply-add: `a * b + c` is a multiply, then an
+// add, each rounded, as scalar Aether rounds each float operation (#4092), so
+// a lane computes its scalar twin's bits, with or without FMA in the target.
+// `math.fma` asks for one rounding where it is wanted (see the README).
+//
+// `.x`, `.y`, `.z` and `.w` read and write the four lanes. The arithmetic
+// operators work lane by lane, and a scalar beside an f64x4 is splatted.
+
+@extern("_ae_f64x4_set") f64x4(a: float, b: float, c: float, d: float) -> f64x4
+@extern("_ae_f64x4_splat") f64splat4(v: float) -> f64x4
+// Four doubles from `buf` at ELEMENT `index` (8 bytes each), no alignment
+// asked; and stored back the same way.
+@extern("_ae_f64x4_load") f64load4(buf: ptr, index: long) -> f64x4
+@extern("_ae_f64x4_store") f64store4(buf: ptr, index: long, v: f64x4)
+@extern("_ae_f64x4_lane") f64lane4(v: f64x4, index: long) -> float
+// Lanes 0..3 added in order, the same bits in either form.
+@extern("_ae_f64x4_sum") f64sum4(v: f64x4) -> float
+// `a < b ? a : b` (and `>` for max) lane by lane, min2's rule: a NaN or a
+// tie gives `b`, on every instruction set.
+@extern("_ae_f64x4_min") f64min4(a: f64x4, b: f64x4) -> f64x4
+@extern("_ae_f64x4_max") f64max4(a: f64x4, b: f64x4) -> f64x4
+@extern("_ae_f64x4_sqrt") f64sqrt4(v: f64x4) -> f64x4
+@extern("_ae_f64x4_abs") f64abs4(v: f64x4) -> f64x4
+
+// An f64x4 comparison yields an `i64x4`: four 64-bit lanes, all ones or
+// zero. `<`, `<=`, `>`, `>=`, `==` and `!=` give one too, and an i64x4 is
+// an integer vector in its own right (the operators work on it as on
+// i32x8).
+@extern("_ae_f64x4_select") f64select4(mask: i64x4, a: f64x4, b: f64x4) -> f64x4
+@extern("_ae_f64x4_lt") f64lt4(a: f64x4, b: f64x4) -> i64x4
+@extern("_ae_f64x4_le") f64le4(a: f64x4, b: f64x4) -> i64x4
+@extern("_ae_f64x4_gt") f64gt4(a: f64x4, b: f64x4) -> i64x4
+@extern("_ae_f64x4_ge") f64ge4(a: f64x4, b: f64x4) -> i64x4
+@extern("_ae_f64x4_eq") f64eq4(a: f64x4, b: f64x4) -> i64x4
+@extern("_ae_i64x4_set") i64x4(a: long, b: long, c: long, d: long) -> i64x4
+@extern("_ae_i64x4_splat") i64splat4(v: long) -> i64x4
+@extern("_ae_i64x4_and") i64and4(a: i64x4, b: i64x4) -> i64x4
+@extern("_ae_i64x4_or") i64or4(a: i64x4, b: i64x4) -> i64x4
+@extern("_ae_i64x4_not") i64not4(a: i64x4) -> i64x4
+@extern("_ae_i64x4_any") i64any4(mask: i64x4) -> bool
+@extern("_ae_i64x4_all") i64all4(mask: i64x4) -> bool
+@extern("_ae_i64x4_lane") i64lane4(v: i64x4, index: long) -> long
+
 // ---- the width a module imported at a target runs at (#2607) ------------
 //
 // `@target("avx2") import m as m_avx2` compiles a second copy of module `m`
@@ -371,6 +427,20 @@ store2_slice(buf: float[], index: long, v: f64x2) {
         panic("lanes.store2_slice: 2 lanes at element ${index} are outside a slice of ${buf.len}")
     }
     store2(buf as ptr, index, v)
+}
+
+f64load4_slice(buf: float[], index: long) -> f64x4 {
+    if index < 0 || index > buf.len - 4 {
+        panic("lanes.f64load4_slice: 4 lanes at element ${index} are outside a slice of ${buf.len}")
+    }
+    return f64load4(buf as ptr, index)
+}
+
+f64store4_slice(buf: float[], index: long, v: f64x4) {
+    if index < 0 || index > buf.len - 4 {
+        panic("lanes.f64store4_slice: 4 lanes at element ${index} are outside a slice of ${buf.len}")
+    }
+    f64store4(buf as ptr, index, v)
 }
 
 i32load_slice(buf: int[], index: long) -> i32x4 {

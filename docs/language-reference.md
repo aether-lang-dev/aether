@@ -91,8 +91,8 @@ Aether is not, and has no plans to be, a pure FP language (no Hindley-Milner inf
 | `int` | 32-bit signed integer | `42`, `-17`, `0xFF`, `0b1010` |
 | `float` | 64-bit floating point | `3.14`, `-0.5` |
 | `f32` | 32-bit floating point (C `float`): GPU buffers, C structs, single-precision maths; `f32 op f32` is a `float` op | `f32 x = 1.5`, `v as f32` |
-| `f32x4`, `f64x2`, `f32x8` | SIMD lanes: four single-precision, two double-precision or eight single-precision values | `lanes.splat4(1.0)`, `a * b`, `v.x` |
-| `i32x4`, `i64x2`, `i32x8` | The mask a lane comparison yields (four 32-bit, two 64-bit or eight 32-bit lanes), and integer lanes in their own right | `a > b`, `lanes.select4(m, a, b)` |
+| `f32x4`, `f64x2`, `f32x8`, `f64x4` | SIMD lanes: four single-precision, two double-precision, eight single-precision or four double-precision values | `lanes.splat4(1.0)`, `a * b`, `v.x` |
+| `i32x4`, `i64x2`, `i32x8`, `i64x4` | The mask a lane comparison yields (four 32-bit, two 64-bit, eight 32-bit or four 64-bit lanes), and integer lanes in their own right | `a > b`, `lanes.select4(m, a, b)` |
 | `string` | UTF-8 encoded strings | `"Hello"` |
 | `bool` | Boolean type | `true`, `false` |
 | `byte` | Unsigned 8-bit (0..255) | `byte b = 0xFF` |
@@ -177,11 +177,11 @@ true 0.05
 
 The other widths follow C's usual arithmetic conversions: `uint8`/`uint16` promote to `int`, `uint32 op int → uint32` (`unsigned int` wins over `int`, so `u + 1` with `u = 4000000000` is `4000000001`, not a negative `int`), and any 64-bit operand makes the result 64-bit. A shift (`<<`, `>>`) has the type of its promoted left operand; the count's type does not take part (`-8 >> n` is `-1` whatever `n`'s width). `print("%d", b)` is the right conversion for a `byte`/`uint8`/`uint16` argument; a `uint32` takes `%u`, and the compiler corrects a mismatched specifier with a warning.
 
-#### `f32x4`, `f64x2`, `i32x4`, `f32x8` SIMD lanes
+#### `f32x4`, `f64x2`, `i32x4`, `f32x8`, `f64x4` SIMD lanes
 
 Four single-precision values in one register, two double-precision ones,
-eight single-precision ones, and the integer vector a lane comparison
-yields. Arithmetic and comparison are
+eight single-precision ones, four double-precision ones, and the integer
+vector a lane comparison yields. Arithmetic and comparison are
 written as ordinary operators and happen **lane-wise**; `std.lanes` is what a
 lane value is built from and read back through (`splat4`, `f32x4`, `load4` /
 `store4`, `lane4`, `sum4`, `min4` / `max4`, `select4`, the mask reductions).
@@ -246,6 +246,17 @@ because GCC there can spill a 256-bit value with an aligned move to a stack
 that is only 16-byte aligned (#2476, #3023). GCC on Windows cannot compile
 an `f32x8` local without optimization at all, so a `-O0` build there takes
 the two-halves form even with `-mavx2` (#3023).
+
+**Four double lanes: `f64x4` and its mask `i64x4`.** The `f64x2` surface at
+twice the width, in `f32x8`'s two forms: one 256-bit register with AVX2, two
+`f64x2` halves without, the same results either way (#4081). Its helpers
+carry the lane type in their names (`f64splat4`, `f64x4(...)`, `f64load4` /
+`f64store4`, `f64lane4`, `f64sum4`, `f64min4` / `f64max4`, `f64select4`,
+`f64sqrt4`, `f64abs4`, `f64lt4`…`f64eq4`, `i64and4` / `i64or4` / `i64not4`,
+`i64any4` / `i64all4`), since `splat4` is `f32x4`'s. A comparison yields an
+`i64x4`. No helper is a fused multiply-add, and each float operation is
+rounded on its own (#4092), so a lane computes the bits scalar code does,
+with or without FMA in the target.
 
 See [`std/lanes/README.md`](../std/lanes/README.md) for the full surface and
 the measured speedup.
@@ -1032,10 +1043,13 @@ Rules:
   position after it, or by name.
 - A required parameter the call leaves out is an error, as are an unknown
   name, a parameter given twice and a positional argument after a named one.
-- The default expression is evaluated at the **call site**, not the
-  declaration site. Default expressions cannot reference other
-  parameters of the same function (they are type-checked in the
-  caller's scope, where parameter values are not visible).
+- The default expression is evaluated at the **call site**, each time a
+  call leaves the parameter out, but its names are the declaring
+  function's. They resolve in the file the function is written in: the
+  modules it imports (under their aliases too), and its constants, externs
+  and unexported functions, whatever the caller imports. A default cannot
+  read the function's other parameters or the caller's locals; naming one
+  is an error at the default, in the file that declares it.
 - The default is filled in at type-check time, so code generation sees a
   call with every argument.
 

@@ -253,6 +253,7 @@ static int layout_of(const Type* t, ASTNode* program, const LayoutTarget* tgt,
         case TYPE_F32X4: case TYPE_F64X2: case TYPE_I32X4: case TYPE_I64X2: case TYPE_I16X8:
             return set(out, 16, 16);
         case TYPE_F32X8: case TYPE_I32X8:        /* vector_size(32), aligned(16) */
+        case TYPE_F64X4: case TYPE_I64X4:
             return set(out, 32, 16);
         case TYPE_BITSTRUCT: case TYPE_ISOLATED:
             return layout_of(t->element_type, program, tgt, out, depth + 1);
