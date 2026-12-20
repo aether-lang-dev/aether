@@ -12,7 +12,11 @@ inc(x: int) -> int { return x + 1 }
 
 double_unit(u: Unit) -> Unit { return ((u as int) * 2) as Unit }
 
-capture(n: int, tree: quote.Tree) -> int { return n }
+// The tree is the caller's to hand over: free it, or the program leaks it.
+capture(n: int, tree: quote.Tree) -> int {
+    quote.free(tree)
+    return n
+}
 
 struct Point {
     x: float
