@@ -270,6 +270,7 @@ generated C:
 | flag | what it buys | where |
 |---|---|---|
 | `-fwrapv` | signed overflow wraps in two's complement, as the language reference specifies | every compile of generated C: `ae run`, `ae build`, `--profile`, `--size`, `--coverage`, `ae build --target=<triple>`, the wasm/emcc backend, and `ae cflags` |
+| `-ffp-contract=off` | each float operation rounded on its own ([below](#float-semantics--ffp-contractoff)) | the same command lines |
 
 Without it the guarantee held only up to `-O1`. At `-O2` GCC 15.2 folded
 
@@ -293,6 +294,30 @@ gcc app.c $(ae cflags) -o app        # -fwrapv arrives with the -I flags
 The hand-written runtime and compiler are built by the Makefile rather than
 through `ae`, and are deliberately left out: signed overflow in that C is a bug
 to fix, not an operation with a defined result.
+
+## Float semantics (`-ffp-contract=off`)
+
+Each float operation is rounded on its own (#4092). C lets a compiler contract
+`a * b + c`, written as one expression, into a fused multiply-add with a single
+rounding, and the defaults differ: Clang's `-ffp-contract=on` emits
+`llvm.fmuladd`, which `-O2` folds fused on known values even on a CPU without
+FMA, and GCC's GNU modes fuse wherever the target has FMA. One program printed
+`0` for `0.1 * 10.0 + -1.0` under `ae run` (`-O0`) and `5.55e-17` under
+`ae build` (`-O2`) with Clang.
+
+Every command line that compiles generated C carries `-ffp-contract=off`, the
+same ones as `-fwrapv`, `ae cflags` included. The generated C also opens with
+`#pragma STDC FP_CONTRACT OFF` under Clang (`#pragma fp_contract(off)` under
+MSVC), so a build that compiles `aetherc` output without `ae`'s flags gets the
+same rounding there. GCC has no such pragma, so with GCC take the flags from
+`ae cflags`. The Makefile compiles the runtime and std C with the flag as well.
+
+A program that wants one rounding asks for it where it is wanted:
+`math.fma(a, b, c)` is one instruction on a target with FMA, and libm's exact
+software fma elsewhere. A build that wants the compiler to fuse wherever it can
+asks for that instead: `[build] cflags = "-ffp-contract=fast"` comes after
+`ae`'s flag, and Clang ignores the pragma under `fast`. Its results then depend
+on the compiler and the `-O` level again.
 
 ## Nesting depth and C compilers
 

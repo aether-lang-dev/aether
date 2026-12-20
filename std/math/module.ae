@@ -10,7 +10,7 @@ exports(
     math_asin, math_acos, math_atan, math_atan2,
     math_floor, math_ceil, math_round, math_lrint,
     math_log, math_log10, math_exp,
-    math_erf, math_erfc, math_tgamma, math_lgamma,
+    math_erf, math_erfc, math_tgamma, math_lgamma, math_fma,
     math_random_seed, math_random_int, math_random_float,
     math_pi, math_tau, math_e, math_deg_to_rad, math_rad_to_deg,
     math_sqrt_f32, math_abs_f32, math_min_f32, math_max_f32, math_clamp_f32,
@@ -70,6 +70,12 @@ extern math_erf(x: float) -> float
 extern math_erfc(x: float) -> float
 extern math_tgamma(x: float) -> float
 extern math_lgamma(x: float) -> float
+// fma(a, b, c) = a * b + c with one rounding, C99's fma (#4092). Written
+// out, `a * b + c` rounds the product and then the sum, on every compiler
+// and at every -O level: Aether does not fuse it. This is the way to ask for
+// the fused result: one instruction where the target has FMA, libm's exact
+// software fma where it has not (correct, and much slower).
+extern math_fma(a: float, b: float, c: float) -> float
 
 // Single precision (#2151). Each is libm's `f` function (sqrtf, fabsf,
 // fminf, ...): an f32 argument stays a C float and the result is f32, so
