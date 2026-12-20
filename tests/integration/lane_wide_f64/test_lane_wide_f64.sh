@@ -291,8 +291,15 @@ AE
 
 case "$(uname -m 2>/dev/null)" in
     x86_64|amd64|AMD64)
-        # 2. Instruction-level width checks on the generated C.
-        if "$AETHERC" "$tmp/main.ae" "$tmp/out.c" >/dev/null 2>&1 && command -v gcc >/dev/null 2>&1; then
+        # 2. Instruction-level width checks on the generated C. Not under a
+        # sanitizer sweep: there `gcc` is its wrapper (sanitizer_sweep.sh),
+        # which instruments every compile, and instrumented code is not the
+        # shape these read (ASan's checks on the by-value loads left the
+        # kernel without sqrtpd). The value checks above and the runs below
+        # still run instrumented.
+        if [ -n "${AETHER_SANITIZER:-}" ]; then
+            echo "  [SKIP] lane_wide_f64: instruction checks (gcc is the $AETHER_SANITIZER wrapper, which instruments the code read)"
+        elif "$AETHERC" "$tmp/main.ae" "$tmp/out.c" >/dev/null 2>&1 && command -v gcc >/dev/null 2>&1; then
             if gcc -O2 -mavx2 -fwrapv -S -o "$tmp/out.s" $("$AE" cflags --cflags 2>/dev/null) "$tmp/out.c" 2>"$tmp/s.err"; then
                 kern="$(sed -n '/^_\{0,1\}kernel:/,/ret/p' "$tmp/out.s")"
                 for want in 'vmulpd.*%ymm' 'vsqrtpd.*%ymm'; do
@@ -443,6 +450,10 @@ copy same true native $copy_native"
 esac
 
 if [ "$fail" = 0 ]; then
-    echo "  [PASS] lane_wide_f64: f64x4/i64x4 give exact results, the scalar bits; four-wide (ymm) with -mavx2 and in an @target copy, packed halves without"
+    if [ -n "${AETHER_SANITIZER:-}" ]; then
+        echo "  [PASS] lane_wide_f64: f64x4/i64x4 give exact results, the scalar bits, under $AETHER_SANITIZER (instruction checks skipped)"
+    else
+        echo "  [PASS] lane_wide_f64: f64x4/i64x4 give exact results, the scalar bits; four-wide (ymm) with -mavx2 and in an @target copy, packed halves without"
+    fi
 fi
 exit $fail
