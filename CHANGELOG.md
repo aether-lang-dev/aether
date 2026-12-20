@@ -14,6 +14,26 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1004.0]
+
+### Fixed
+
+- **A compiled package keeps its distinct types, quote parameters and call
+  defaults for an Aether importer (#4101, #4102, #4103).** Against the
+  source each worked; against the package built with `--emit=lib
+  --package`, a client could not name an exported distinct type (E0302),
+  could not give a trailing quote to an export taking a `quote.Tree`
+  (E0802), and had to pass an argument whose default is a call such as
+  `point(3.0)` (E0200). The library catalog (schema 1.14) now records the
+  distinct types a library exports, and its source signatures name them,
+  and std.quote's `Tree`, instead of spelling them as their base; the
+  importer's interface declares them and imports std.quote where needed,
+  so `7 as Unit` works and an unrelated distinct type over `int` is still
+  refused. A default that calls an export of the same module with literal
+  arguments is carried in the signature. A library whose signatures name a
+  distinct type requires the new `distinct_types` duty, so an older `ae`
+  refuses it rather than failing on a type it never declared.
+
 ## [0.1003.0]
 
 ### Fixed
