@@ -1,0 +1,8 @@
+// The package: its exports keep their state in shared.counter.
+import shared.counter
+
+exports(save, load)
+
+save(n: int) { counter.write(n) }
+
+load() -> int { return counter.read() }

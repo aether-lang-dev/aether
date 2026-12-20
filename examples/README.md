@@ -79,6 +79,7 @@ started](../docs/getting-started.md) installs the toolchain.
 | [09-logging.ae](03-std/09-logging.ae) | std.log levels, a log file, the threshold | [stdlib reference](../docs/stdlib-reference.md) |
 | [10-tcp.ae](03-std/10-tcp.ae) | std.tcp: a server and a client, reading a stream up to where a message ends | [std.tcp](../std/tcp/README.md) |
 | [11-cryptography.ae](03-std/11-cryptography.ae) | SHA-256, an HMAC, an Ed25519 signature and its check | [Cryptography](../docs/stdlib-reference.md#cryptography-stdcryptography) |
+| [12-verify.ae](03-std/12-verify.ae) | std.verify: walk an untrusted byte image with checked reads before building values; a bad link, an oversized count and a truncated image refused | [std.verify](../std/verify/README.md) |
 
 ## 4. C and other languages
 

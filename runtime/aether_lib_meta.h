@@ -125,6 +125,26 @@
  * `<stem>_new` factory. Set with the `builder_factory` duty: an importer
  * that does not know it would hand the builder a map.
  *
+ * v15 (schema "1.14", #4101, #4102) appends `distinct_count`,
+ * `distinct_names`, `distinct_bases` and `distinct_modules`: the distinct
+ * types the library declares and exports (`type Unit = distinct int`), by
+ * name, base type as Aether source, and module ("" outside a package).
+ * Source signatures then name such a type, and std.quote's Tree as
+ * `quote.Tree`, instead of spelling them as their base, so an Aether
+ * importer keeps their identity and cast rules and can give a trailing
+ * quote. A library whose signatures name one requires `distinct_types`.
+ * Struct fields keep the base spelling, which is the layout. A source
+ * signature also carries a default that is a call to an export of the
+ * same module with literal arguments (`arg: Point = point(3.0)`, #4103).
+ *
+ * v16 (schema "1.15", #4097) appends `embedded_count` and
+ * `embedded_modules`: the modules outside the package whose state (a
+ * module `var`) the library compiled in, std's aside. A program that
+ * compiles one of them as well has a second copy of that state, and its
+ * importer warns. Not a duty: an importer that does not read them only
+ * does not warn. `--package host,shared` exports such a module instead,
+ * and the program then shares the library's copy.
+ *
  * Schema versioning: `schema_version` is "1.0" for function-only
  * artifacts, "1.1" once closure records are present, "1.2" once
  * constant records are present, "1.3" once struct records or source
@@ -286,6 +306,19 @@ typedef struct {
                                                     for the default map;
                                                     parallel to closures,
                                                     or NULL                 */
+    int                       distinct_count;    /* schema >= 1.14: the
+                                                    distinct types it
+                                                    exports (#4101)         */
+    const char* const*        distinct_names;    /* schema >= 1.14, or NULL */
+    const char* const*        distinct_bases;    /* schema >= 1.14: each
+                                                    one's base, as source  */
+    const char* const*        distinct_modules;  /* schema >= 1.14: each
+                                                    one's module, "" for
+                                                    none                    */
+    int                       embedded_count;    /* schema >= 1.15: the
+                                                    modules whose state it
+                                                    compiled in (#4097)     */
+    const char* const*        embedded_modules;  /* schema >= 1.15, or NULL */
 } AetherLibMeta;
 
 /* The single entry point. Every `--emit=lib` artifact exports this

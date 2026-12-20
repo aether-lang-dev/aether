@@ -248,7 +248,8 @@ ae run
 ae test
 ```
 
-`ae init` writes `aether.toml`, `src/main.ae`, `tests/`, a `README.md` and a
+`ae init` writes `aether.toml`, `src/main.ae`, a first test
+(`tests/main_test.ae`, one passing `std.spec` case), a `README.md` and a
 `.gitignore`; the name is letters, digits, `-` and `_`, starting with a
 letter. `ae run` and `ae build` in the directory build the program
 `aether.toml` names, and `ae test` runs the tests under `tests/`, files

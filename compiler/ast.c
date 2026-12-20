@@ -220,9 +220,18 @@ static int type_src_put(char* buf, size_t cap, size_t* pos, const char* s) {
 /* `as_base`: a distinct type is written as its base type (the binary
  * library catalog, whose importer re-declares a struct by its layout; the
  * distinct name, whose definition it would also need, is not carried). */
+/* as_base 2 (type_to_aether_source_named): a distinct type the hook names
+ * is written by that name, any other as its base. */
+static const char* (*s_distinct_hook)(const Type* t, void* ctx) = NULL;
+static void* s_distinct_ctx = NULL;
+
 static int type_src_write(const Type* t, char* buf, size_t cap, size_t* pos, int as_base) {
     if (!t) return 0;
     if (t->distinct_name && !as_base) return 0;
+    if (t->distinct_name && as_base == 2 && s_distinct_hook) {
+        const char* nm = s_distinct_hook(t, s_distinct_ctx);
+        if (nm) return type_src_put(buf, cap, pos, nm);
+    }
     if (t->c_alias) {
         const char* a = t->c_alias;
         if (strcmp(a, "char*") == 0)       return type_src_put(buf, cap, pos, "cstring");
@@ -338,6 +347,25 @@ int type_to_aether_source_base(const Type* type, char* buf, size_t cap) {
     buf[0] = '\0';
     size_t pos = 0;
     if (!type_src_write(type, buf, cap, &pos, 1)) { buf[0] = '\0'; return 0; }
+    return 1;
+}
+
+/* As type_to_aether_source_base, except that a distinct type `name_of`
+ * gives a name for is spelled by that name (#4101, #4102): the binary
+ * library catalog's source signatures name a distinct type the library
+ * declares, or std.quote's Tree, so its importer keeps the type's identity.
+ * A distinct type it gives no name for is spelled as its base. */
+int type_to_aether_source_named(const Type* type, char* buf, size_t cap,
+                                const char* (*name_of)(const Type* t, void* ctx), void* ctx) {
+    if (!buf || cap == 0) return 0;
+    buf[0] = '\0';
+    size_t pos = 0;
+    s_distinct_hook = name_of;
+    s_distinct_ctx = ctx;
+    int ok = type_src_write(type, buf, cap, &pos, 2);
+    s_distinct_hook = NULL;
+    s_distinct_ctx = NULL;
+    if (!ok) { buf[0] = '\0'; return 0; }
     return 1;
 }
 
@@ -1926,6 +1954,8 @@ const char* ast_node_type_to_string(ASTNodeType type) {
         case AST_QUOTE: return "QUOTE";                     // docs/quote.md
         case AST_PROTOCOL_DEFINITION: return "PROTOCOL_DEFINITION";   // #385
         case AST_PROTOCOL_TRANSITION: return "PROTOCOL_TRANSITION";
+        case AST_PKG_CONFIG_DIRECTIVE: return "PKG_CONFIG_DIRECTIVE";
+        case AST_CFLAGS_DIRECTIVE: return "CFLAGS_DIRECTIVE";
         default: return "UNKNOWN";
     }
 }

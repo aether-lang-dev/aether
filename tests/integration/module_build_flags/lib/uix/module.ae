@@ -1,0 +1,16 @@
+// A module whose C needs flags: @cflags for every compile, a required
+// pkg-config package (its cflags and its library), and two optional ones,
+// one installed and one not. Each is in the arm of the platform it is for.
+exports(report)
+
+@cflags("-DUIX_FROM_CFLAGS=7")
+@pkg_config("aetest-req")
+@pkg_config("aetest-opt", optional, define: "UIX_HAVE_OPT")
+@pkg_config("aetest-absent", optional, define: "UIX_HAVE_ABSENT")
+@source("uix.c")
+when target.platform == "android" {
+    @cflags("-DUIX_ONLY_ON_ANDROID=1")
+}
+
+extern uix_report() -> string
+report() -> string { return uix_report() }

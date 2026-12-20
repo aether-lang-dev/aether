@@ -1,0 +1,10 @@
+// An export list that leaves `red` private: `paint.red` is the export
+// `paint_red` (#2976's short name), never the private helper (#4099).
+exports(paint_red, paint_local)
+
+red() -> int { return 1 }
+
+paint_red() -> int { return 42 }
+
+// Inside the module a bare call still reaches the module's own helper.
+paint_local() -> int { return red() }

@@ -74,6 +74,14 @@ Two consequences worth knowing:
   unused. Restating it in `link_flags` defeats this, since that is static and
   applies to every build. Prefer `@link` for a module's own dependencies.
 
+Flags whose argument is the next word stay with it: `@link("-framework AppKit
+-framework Foundation")` keeps both `-framework`s, as do `-Xlinker`,
+`-include`, `-isystem`, `-arch` and the rest of the two-word flags.
+
+A cross build (`--target`) links a module's `@link` flags too. Before, it took
+only the libraries the toolchain stages itself, so a `-framework UIKit` or a
+`-lws2_32` a module declared for its target never reached the link.
+
 `-L` search paths remain yours to supply; they are site-specific. The one
 exception is `<lib_dir>/contrib`, added automatically so the veneer archives
 `make contrib` builds resolve without configuration.
@@ -135,6 +143,74 @@ That is what `std.intarr` / `std.floatarr` / `std.longarr` do with their
 unchecked accessors: the same 256x256 double matmul runs 19.6 ms when each
 element access is an out-of-line call and 3.7 ms when the definition is
 visible (#1986).
+
+### Compiler flags and pkg-config packages a module needs (`@cflags`, `@pkg_config`)
+
+A module whose C needs more than a library declares the rest the same way:
+
+```aether,fragment
+@cflags("-fobjc-arc")
+@pkg_config("gtk4 epoxy")
+@pkg_config("libnotify", optional, define: "AEUI_HAVE_LIBNOTIFY")
+```
+
+- **`@cflags("...")`** adds flags to the program's C compile, which takes the
+  generated C and every `@source` file on one line. Words are separated by
+  spaces; quotes and shell characters are refused at the directive.
+- **`@pkg_config("a b")`** runs `pkg-config --cflags` and `--libs` for the
+  packages and adds both, so the include flags reach the compile and the
+  libraries the link. Package names only: no version constraints. A package
+  pkg-config cannot find fails the build at once, naming it, instead of as
+  undefined symbols at the link.
+- **`optional`** adds a package's flags only when pkg-config finds it, and
+  does nothing otherwise. **`define: "NAME"`** adds `-DNAME` along with them,
+  so the C can test for the package.
+
+The compiler writes them as header lines beside `// aether-link:`:
+`// aether-cflags:`, `// aether-pkg-config:` and one
+`// aether-pkg-config-optional: <packages> [-D<NAME>]` line per optional
+directive. `ae` resolves them for every compile and link of the program, and
+aeb reads the same lines. pkg-config is `$PKG_CONFIG` when set, else
+`pkg-config`. A cross build runs it only when `$PKG_CONFIG` is set, normally
+to one configured for the target (`PKG_CONFIG_SYSROOT_DIR`,
+`PKG_CONFIG_LIBDIR`), because the host's would describe the host's
+libraries. Without it a required package fails the cross build, and an
+optional one is treated as absent.
+
+The answer is part of the build cache's key: a cached program is rebuilt when
+a package it uses appears, disappears or changes its flags, or when
+`PKG_CONFIG_PATH` points elsewhere.
+
+#### Per target
+
+All of these directives, `@link` and `@source` included, can sit in a
+top-level `when` arm, and only the selected arm's count. `when` follows
+`--target` in a cross build, and `target.platform` tells apart the platforms
+that share a kernel (see [when-static-if.md](when-static-if.md)):
+
+```aether,fragment
+when target.platform == "macos" {
+    @source("../backend/aether_ui_macos.m")
+    @cflags("-fobjc-arc")
+    @link("-framework AppKit -framework Foundation")
+} else when target.platform == "ios" {
+    @source("../backend/aether_ui_uikit.m")
+    @cflags("-fobjc-arc")
+    @link("-framework UIKit")
+} else when target.platform == "linux" || target.platform == "freebsd" {
+    @source("../backend/aether_ui_gtk4.c")
+    @pkg_config("gtk4 epoxy")
+    @pkg_config("libnotify", optional, define: "AEUI_HAVE_LIBNOTIFY")
+} else when target.platform == "windows" {
+    @source("../backend/aether_ui_win32.c")
+    @link("-luser32 -lgdi32 -lgdiplus")
+}
+```
+
+A file named `.m` is compiled as Objective-C by the C compiler, from
+`@source` as from `--extra`. `@cflags` applies to the whole compile line, not
+one file. Clang ignores `-fobjc-arc` for C files, so the `.m` arm above
+needs no more than that.
 
 ### `extra_sources` vs `--extra`
 
@@ -270,6 +346,7 @@ generated C:
 | flag | what it buys | where |
 |---|---|---|
 | `-fwrapv` | signed overflow wraps in two's complement, as the language reference specifies | every compile of generated C: `ae run`, `ae build`, `--profile`, `--size`, `--coverage`, `ae build --target=<triple>`, the wasm/emcc backend, and `ae cflags` |
+| `-ffp-contract=off` | each float operation rounded on its own ([below](#float-semantics--ffp-contractoff)) | the same command lines |
 
 Without it the guarantee held only up to `-O1`. At `-O2` GCC 15.2 folded
 
@@ -293,6 +370,30 @@ gcc app.c $(ae cflags) -o app        # -fwrapv arrives with the -I flags
 The hand-written runtime and compiler are built by the Makefile rather than
 through `ae`, and are deliberately left out: signed overflow in that C is a bug
 to fix, not an operation with a defined result.
+
+## Float semantics (`-ffp-contract=off`)
+
+Each float operation is rounded on its own (#4092). C lets a compiler contract
+`a * b + c`, written as one expression, into a fused multiply-add with a single
+rounding, and the defaults differ: Clang's `-ffp-contract=on` emits
+`llvm.fmuladd`, which `-O2` folds fused on known values even on a CPU without
+FMA, and GCC's GNU modes fuse wherever the target has FMA. One program printed
+`0` for `0.1 * 10.0 + -1.0` under `ae run` (`-O0`) and `5.55e-17` under
+`ae build` (`-O2`) with Clang.
+
+Every command line that compiles generated C carries `-ffp-contract=off`, the
+same ones as `-fwrapv`, `ae cflags` included. The generated C also opens with
+`#pragma STDC FP_CONTRACT OFF` under Clang (`#pragma fp_contract(off)` under
+MSVC), so a build that compiles `aetherc` output without `ae`'s flags gets the
+same rounding there. GCC has no such pragma, so with GCC take the flags from
+`ae cflags`. The Makefile compiles the runtime and std C with the flag as well.
+
+A program that wants one rounding asks for it where it is wanted:
+`math.fma(a, b, c)` is one instruction on a target with FMA, and libm's exact
+software fma elsewhere. A build that wants the compiler to fuse wherever it can
+asks for that instead: `[build] cflags = "-ffp-contract=fast"` comes after
+`ae`'s flag, and Clang ignores the pragma under `fast`. Its results then depend
+on the compiler and the `-O` level again.
 
 ## Nesting depth and C compilers
 

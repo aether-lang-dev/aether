@@ -85,7 +85,7 @@ cd hello
 ae run
 ```
 
-`ae init` writes a project (`aether.toml`, `src/main.ae`, `tests/`), and `ae run` builds and runs it. `ae run file.ae` runs a single file. `ae help` lists every command: `build`, `test`, `fmt`, `check`, `add` for packages, `repl`, and `upgrade` / `install` / `use` for versions ([the `ae` command](docs/getting-started.md#the-ae-command)).
+`ae init` writes a project (`aether.toml`, `src/main.ae`, a first test in `tests/main_test.ae`), `ae run` builds and runs it, and `ae test` runs the test. `ae run file.ae` runs a single file. `ae help` lists every command: `build`, `test`, `fmt`, `check`, `add` for packages, `repl`, and `upgrade` / `install` / `use` for versions ([the `ae` command](docs/getting-started.md#the-ae-command)).
 
 For VS Code and Cursor, `editor/vscode/install.sh` adds syntax highlighting and a theme ([editor setup](docs/getting-started.md#editor-setup)).
 
@@ -154,13 +154,21 @@ The areas with the most to do are the standard library, the tools (`ae`, the lan
 
 These live in their own repositories, release on their own, and use Aether the way any outside project does (`import` against an install, `$(ae cflags)` for the link line), so they double as references for building on it:
 
-- **[aether-ui](https://github.com/aether-lang-dev/aether-ui)**: a cross-platform widget toolkit (GTK4 on Linux, AppKit on macOS, Win32 on Windows), with a test server for driving an app headless.
-- **[aeb](https://github.com/aether-lang-dev/aeb)**: a build system for polyglot monorepos. Each module has a small build file in Aether; aeb builds independent modules in parallel and skips work whose inputs have not changed.
-- **[aeo](https://github.com/aether-lang-dev/aeo)**: an infrastructure orchestrator. One Aether composition brings up a tree of containers, jails and VMs in dependency order, confines them and tears them down in reverse.
-- **[sae](https://github.com/aether-lang-dev/sae-it-aint-so)**: a browser whose pages are small TypeScript programs, each run on QuickJS with memory and time limits and a grant list. [spraedsheet](https://github.com/aether-lang-dev/spraedsheet) is a spreadsheet built on it.
+- **[aether-ui](https://github.com/aether-lang-dev/aether-ui)**: a cross-platform widget toolkit (GTK4 on Linux, AppKit on macOS, Win32 on Windows), with a test server for driving an app headless. [sae](#sibling-sae), below, draws its pages with it.
+  - **[OpenDisk-ae](https://github.com/aether-lang-dev/OpenDisk-ae)** is an unofficial port of OpenDisk, a macOS SwiftUI disk-usage app, to Aether UI: one codebase on Linux, macOS and Windows, with a rings chart of where the space went, search across every scanned name, and a Collector for deleting files together.
+- **[aeb](https://github.com/aether-lang-dev/aeb)**: a build system for polyglot monorepos. Each module has a small build file in Aether; aeb builds independent modules in parallel and skips work whose inputs have not changed. These four use it to build one Aether core into a shared library, with a thin binding per language around it, in one run:
+  - **[Selaenium](https://github.com/aether-lang-dev/selaenium)** is an unofficial fork of the Selenium team's WebDriver core, ported to Aether, with bindings for 28 languages.
+  - **[Servirtium VCR](https://github.com/servirtium/servirtium-vcr)** records and replays the HTTP conversations your tests have with other services, like Postman's mock servers but kept as Markdown files in your own version control rather than in an online service, with bindings for 30 languages.
+  - **[HtmlSanitizer](https://github.com/paul-hammant/html-sanitizer)** is an unofficial fork of Michael Ganss's C# HTML sanitizer, ported to Aether, with bindings for 21 languages and a WebAssembly build for the browser, so XSS cleaning is identical in all of them.
+  - **[libphonenumber-ae](https://github.com/aether-lang-dev/libphonenumber-ae/tree/reboot)** is an unofficial fork of Google's libphonenumber with one core, compiled from Google's own metadata, in place of a reimplementation per language, with bindings for 20 languages.
+- **[aeo](https://github.com/aether-lang-dev/aeo)**: an infrastructure orchestrator. One Aether composition brings up a tree of containers, jails and VMs in dependency order, confines them and tears them down in reverse. The same composition runs on Linux (podman, Docker, LXC, KVM), FreeBSD (jails, bhyve), macOS (Docker Desktop) and Windows (podman in WSL, or wslc).
+- <a id="sibling-sae"></a>**[sae](https://github.com/aether-lang-dev/sae-it-aint-so)**: a browser whose pages are small TypeScript programs, each run on QuickJS with memory and time limits and a grant list. [Spraedsheet](https://github.com/aether-lang-dev/spraedsheet) is a spreadsheet built on it.
 - **[ae3d](https://github.com/aether-lang-dev/ae3d)**: a 3D engine for open worlds full of people: crowds, animated characters, physics and a Vulkan renderer, with shaders written in Aether.
   - **[Voxael](https://github.com/paul-hammant/voxael/tree/port/aether-voxel)** is an isometric sandbox ported from Quickshell/QML to Aether. It uses Aether UI and ae3d's CPU renderer.
   - **[Low Water](https://github.com/paul-hammant/low-wataer/tree/aether-fork/ae)** is Anthony Green's first-person shooter, ported from Common Lisp to Aether. ae3d draws its sectors with Vulkan or OpenGL, and Aether UI gives the window, menus and HUD, so AetherUIDriver can play it the way a player sees it.
+  - **[Amberwick Farm](https://github.com/paul-hammant/amberwick-farm-game)** is a port of Code Bear's three.js farm game to ae3d.
+  - **[Prop Flight](https://github.com/paul-hammant/flightsim-ported-to-aether)** is Harry Herbig's three.js flight simulator, ported to ae3d, on Vulkan or OpenGL.
+  - **[21 Qwen4 games](https://github.com/paul-hammant/21-games-ported-to-aether)** are Code Bear's 21 three.js browser games, each ported to ae3d as a native program sharing one kit of modules.
 
 A change that is not a compiler, runtime or standard library concern may belong in one of them.
 

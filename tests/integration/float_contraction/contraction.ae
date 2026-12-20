@@ -1,0 +1,21 @@
+// #4092: each float operation is rounded on its own. 0.1 * 10.0 rounds to
+// exactly 1.0, so 0.1 * 10.0 + -1.0 is 0; fused into one rounding it is
+// 2^-54, 5.55e-17 (printed scaled by 1e18, as 55.511151).
+import std.math
+import std.string
+
+mul_add(a: float, b: float, c: float) -> float { return a * b + c }
+
+main() {
+    // Known values: Clang -O2 folds a contracted expression fused.
+    println(mul_add(0.1, 10.0, -1.0) * 1.0e18)
+    // Values known only at run time: a fused instruction where the target
+    // has FMA and the compiler contracts (GCC folds the constants above
+    // with two roundings, so only this row shows its contraction).
+    a, _ = string.to_float("0.1")
+    b, _ = string.to_float("10.0")
+    c, _ = string.to_float("-1.0")
+    println(mul_add(a, b, c) * 1.0e18)
+    // Asked for: one rounding.
+    println(math.fma(a, b, c) * 1.0e18)
+}

@@ -1,0 +1,5 @@
+import fw
+
+main() {
+    println(fw.one())
+}

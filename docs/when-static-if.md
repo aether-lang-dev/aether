@@ -68,6 +68,7 @@ building blocks:
 |---|---|
 | OS equality / inequality | `target.os == "linux"`, `target.os != "windows"` |
 | Architecture equality / inequality | `target.arch == "x86_64"`, `target.arch != "arm"` |
+| Platform equality / inequality | `target.platform == "ios"`, `target.platform != "android"` |
 | String-literal equality between two constants | `"a" == "b"` |
 | Boolean literal | `when true { ... }`, `when false { ... }` |
 | Numeric literal (nonzero is true) | `when 1 { ... }` |
@@ -82,7 +83,7 @@ is a **hard compile error**, the build fails with a message listing the
 supported forms. `when` never guesses an arm; if the compiler can't decide
 the condition at compile time, it stops.
 
-### `target.os` and `target.arch`
+### `target.os`, `target.arch` and `target.platform`
 
 `target.os` and `target.arch` are compiler-provided compile-time string
 constants describing the build target. They are sourced from the **same C
@@ -109,8 +110,28 @@ than letting every `when` fall through to `else`.
 | `target.arch` | `"x86_64"`, `"aarch64"`, `"x86"`, `"arm"`, `"riscv64"`, `"loongarch64"`, `"ppc64"`, `"wasm"`, `"unknown"` |
 
 Note macOS is `"darwin"` (matching `os.platform()` and Go/Rust's
-convention), not `"macos"`. `target.os` / `target.arch` are only meaningful
-inside a `when` condition.
+convention), not `"macos"`.
+
+`target.platform` is `target.os` with the platforms that share a kernel and
+C macros told apart: `"ios"` and `"macos"` where `target.os` is `"darwin"`,
+`"android"` where it is `"linux"`. Every other platform is its `target.os`
+name, so the values are `"windows"`, `"macos"`, `"ios"`, `"linux"`,
+`"android"`, `"freebsd"`, `"openbsd"`, `"netbsd"`, `"dragonfly"`,
+`"solaris"`, `"wasm"` and `"unknown"`. It decides what differs between
+them in a module's C: UIKit or AppKit, bionic or glibc. Mac Catalyst
+(`--target=aarch64-ios-macabi`) is `"ios"`, a UIKit app, as Apple's
+`TARGET_OS_IOS` says. A cross build passes `--target-platform` to `aetherc`
+(`cross_target_platform` in `tools/ae_cross.c`); an `aetherc` given only
+`--target-os=darwin` takes `"macos"`. An iOS cross build used to pass no
+target at all (its clang triple spells the architecture `arm64`), so `when`
+saw the host there; it now sees `darwin` / `aarch64` / `ios`.
+
+A top-level `when` on any of the three chooses a module's build directives
+too: `@source`, `@link`, `@cflags` and `@pkg_config` in the losing arm are
+dropped with it ([build-system.md](build-system.md#per-target)).
+
+`target.os` / `target.arch` / `target.platform` are only meaningful inside a
+`when` condition.
 
 ## Semantics: only the selected arm is type-checked and emitted
 

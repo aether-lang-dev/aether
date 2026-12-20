@@ -5571,9 +5571,268 @@ complement wrapping is the specified behaviour of `int`, not an artifact of the
 optimiser: an LCG, a hash, or a checksum written in Aether computes the same
 values on every target.
 
+Floats follow the same rule (#4092). Each operation is rounded on its own, as
+in Rust, Zig and Java: `a * b + c` rounds the product and then the sum, so
+`0.1 * 10.0 + -1.0` is `0` under `ae run` and `ae build`, GCC and Clang alike.
+C allows a compiler to contract the two into one fused multiply-add, and Clang
+does by default (folding it on constants even where the CPU has no FMA), so the
+same command lines carry `-ffp-contract=off`, and the generated C pins it for
+Clang with `#pragma STDC FP_CONTRACT OFF`. The fused result, `5.55e-17` here, is
+`math.fma(0.1, 10.0, -1.0)`: one rounding, asked for where it is wanted. A
+build can opt back into the compiler's fusion with
+`[build] cflags = "-ffp-contract=fast"`, and gives up the guarantee.
+
 Use `ae check file.ae` to see warnings without compiling. It skips codegen and linking, so iteration is much faster than `ae build`. The two run the same checks: every function of every module the file imports is type-checked, whether or not anything calls it (#2613), and each module may only use the modules it imports itself (#2614). `ae check lib/mylib/module.ae` checks one module on its own, under the namespace a build gives it (`mylib`, so its own `mylib.f()` resolves, #2631); building any program that imports it checks it just as strictly.
 
 ---
+
+### Bounds checks by source line
+
+Use `ae check --bce-lines kernel.ae` to see where Aether emits bounds checks.
+This option runs C generation and discards the C. Use `ae build --bce-lines`
+to get the report while building. The build bypasses the binary cache so
+the report reflects this compilation. Both commands and `aetherc --bce-lines`
+write the report to stderr. Kept checks are informational.
+
+Each row counts accesses on one source line, including those in imported
+bodies that reach C generation. The columns below identify the accesses
+that kept a check or used an unbounded view.
+
+```text
+kernel.ae:7  kept=2 elided=1 unchecked=0
+  col 20  slice read  general body keeps a check, unbounded-view body has no bound
+  col 27  string read  index range not proven
+```
+
+- **kept** counts a bounds predicate in any generated copy. A sub-slice
+  range counts once. A compound assignment may generate both a checked
+  read and a checked write at the same column.
+- **elided** counts indices Aether proved in range, such as `a[1]` on
+  an `int[4]`.
+- **unchecked** identifies unbounded accesses such as `(p as int[])[i]`.
+  A slice helper can still test the length sentinel. A local with an
+  unknown bound uses the general checked path and counts as kept.
+
+The report describes Aether's C output before the C compiler optimizes it.
+Explicit guards, read-only checks and checks inside foreign code are
+outside the counts.
+
+For a loop such as `for i in 0..xs.len { total = total + xs[i] }`,
+Aether can omit the index check. It also recognizes a saved local length
+and a `while i < limit` loop with a nonnegative integer initializer just
+before it and `i = i + 1` as its final statement. On a fixed array it
+can prove constant offsets such as `words[i - 16]` when the loop starts
+at 16 and stops within the array.
+
+A limit or an index can be a `const`, an enum member or arithmetic over
+them and literals: `while i < NMAX` over a `uint32[NMAX]` field is proven,
+and so is `v[NMAX - 1]`. A local or parameter named like the constant is
+not the constant.
+
+A two-sided guard such as `if i >= 0 && i < xs.len { return xs[i] }`
+can prove the same fact. One condition can bound several indexes, in any
+order and beside other tests: `if i >= 0 && i < xs.len && j >= 0 &&
+j < xs.len` proves both `xs[i]` and `xs[j]`. A guard that returns on
+failure, such as `if i < 0 || i >= xs.len { return 0 }` at the top level of
+a function body, bounds the statements after it, as long as none of them
+changes the index or the slice.
+
+An enforced `requires` bounds an index for the whole body, as long as the
+body never changes the index or the slice:
+
+```aether,run
+@checkfree
+swap(st: int[], a: int, b: int) -> int requires a >= 0 && a < st.len && b >= 0 && b < st.len {
+    t = st[a]
+    st[a] = st[b]
+    st[b] = t
+    return st[a]
+}
+
+main() { println(swap([1, 2, 3], 0, 2)) }
+```
+```output
+3
+```
+
+Disabling contracts with `--no-contracts` also disables proofs that
+depend on them.
+
+A view made with an explicit end, `s = (p as T[])[0..n]` or `[..n]`, has
+length `n`, so a guard or loop that bounds an index by that same `n` proves
+`s[i]`. The bound can be a constant (`c = (p as f32[])[0..16]` proves
+`c[15]`), a parameter the function never binds again, or a field of a
+struct-value parameter that nothing in the function writes (`b.count` for
+`b: Floats`, not `*Floats`, where a call could change it). A local is not
+enough: a loop can read it before the statement that binds it runs again.
+The view must be bound once, before the index and in a block around it, and
+used only for indexing and `.len`:
+
+```aether,run
+struct Floats {
+    data: ptr
+    count: int
+}
+
+at(b: Floats, i: int) -> float {
+    if b.data == null || i < 0 || i >= b.count { return 0.0 }
+    s = (b.data as f32[])[0..b.count]
+    return s[i] as float
+}
+
+main() {
+    buf = make([]f32, 4)
+    buf[2] = 2.5 as f32
+    println(at(Floats { data: buf as ptr, count: 4 }, 2))
+}
+```
+```output
+2.500000
+```
+
+Making a view of a raw pointer checks only `0 <= lo <= hi`, since the
+pointer has no length to check `hi` against. That check is dropped too when
+the compiler can prove it: `lo` and `hi` are constants, a guard bounds `hi`
+itself (`if n < 0 || n >= 1000 { return -1 }`), or a guard `0 <= i < hi`
+shows `hi` is at least 1, as in `at` above, which therefore satisfies
+`@checkfree`. With nothing known of `n`, `(p as T[])[0..n]` keeps its check
+and a negative `n` panics.
+
+One guard can also cover the offsets after an index. `at >= s.len - 3`
+(in a rejecting guard, or `at < s.len - 3` in a `requires` or an `if`)
+proves `s[at]` through `s[at + 3]`, and an offset `k` that a guard keeps
+in `0..3`. The limit may be `s.len`, a parameter or a field, as above.
+`j >= s.len / 10` proves `s[j * 10 + k]` for `k` below 10, as a loop
+`for j in 0..s.len / 10` does. Write the constant on the length's side:
+`at + 3 >= s.len` is not proven, because `int` wraps, and for an `at`
+near the largest `int` the sum is negative and passes the guard.
+
+```aether,run
+@checkfree
+toes(s: float[], at: int) -> float {
+    if at < 0 || at >= s.len - 3 { return -1.0 }
+    return s[at] + s[at + 1] + s[at + 2] + s[at + 3]
+}
+
+main() { println(toes([1.0, 2.0, 3.0, 4.0, 5.0], 1)) }
+```
+```output
+14.000000
+```
+
+A record view, `r = xs[at..at + 4]`, has length 4, so `r[0]` through
+`r[3]` need no check; making it still checks `at + 4` against `xs.len`.
+The start must be a local, a parameter or a field of a struct value, read
+the same both times: a field through a pointer, or a module global, could
+change while the view is made.
+
+A slice field counts as well: in `at(b: Buf, i: int)`, a guard or loop on
+`b.data.len` proves `b.data[i]`, as long as `b` is a struct value (not
+`*Buf`), the function writes no field of `b` (writing an element,
+`b.data[i] = v`, is fine) and uses `b.data` only for indexing and `.len`.
+Passing `b.data` to a call keeps the check.
+
+A minimum length proves constant indexes: after `requires out.len >= 3`, or
+a rejecting `if out.len < 3 { return }`, `out[0]` through `out[2]` need no
+check. A mask with a nonnegative constant, `x & 15`, is always in `0..15`,
+so it proves an index into 16 entries whatever `x` is. `x % 16` is in
+`0..15` only when `x` is known to be at least 0 (`requires x >= 0`, or a
+rejecting `if x < 0 { return }`), since `%` of a negative number is negative.
+
+```aether,run
+const TABLE[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+@checkfree
+digits(out: int[], x: int) -> int
+    requires out.len >= 2 && x >= 0 {
+    out[0] = TABLE[x & 15]
+    out[1] = TABLE[x % 16]
+    return out[0] + out[1]
+}
+
+main() { println(digits(make([]int, 2), 37)) }
+```
+```output
+10
+```
+
+Nested loops can combine bounds. For example, when `row` runs from 0
+through 18 and `k` from 0 through 36, `row * 37 + k` fits an `int[703]`.
+For a fixed array, a loop starting at 0 with `i < 24` and `i += 4`
+last visits 20, so offsets 0 through 3 all fit an `int[24]`. Changing
+the extent and limit to 22 leaves a partial final group, so the compiler
+keeps the check for `i + 3`.
+
+Aether checks the range and the element separately in `xs[2..5][i]`.
+When a guard or loop limits `i` to 0 through 2, only the range check
+remains. A short input still panics at `xs[2..5]`, and the range check
+still prevents the function from satisfying `@checkfree`.
+
+For a slice, divide its length by a positive literal to visit complete
+groups. This example ignores a trailing element and sums three pairs.
+
+```aether,run
+@checkfree
+sum_pairs(xs: int[]) -> int {
+    total = 0
+    for i in 0..xs.len / 2 {
+        for lane in 0..2 {
+            total = total + xs[2 * i + lane]
+        }
+    }
+    return total
+}
+
+main() { println(sum_pairs([1, 2, 3, 4, 5, 6, 7])) }
+```
+```output
+21
+```
+
+The compiler checks for overflow in intermediate index calculations and
+in the final loop increment. A second slice needs its own bound. Rebinding
+the slice, exposing the index's address or changing the saved length can
+prevent the proof. A store still checks the read-only flag even when its
+index is proven.
+
+### Requiring a check-free function
+
+Put `@checkfree` before a function definition to make both `ae check` and
+`ae build` fail if Aether keeps a bounds check in that function or a
+synchronous callee. Helpers need no annotation. The verifier checks all
+clauses, including guards, and all emitted versions of the function.
+
+```aether,run
+@checkfree
+sum(xs: int[]) -> long {
+    long total = 0
+    for i in 0..xs.len {
+        total = total + xs[i]
+    }
+    return total
+}
+
+main() {
+    println(sum([1, 2, 3]))
+}
+```
+```output
+6
+```
+
+Changing `xs[i]` to `xs[i + 1]` loses the upper bound. The diagnostic points
+to the access and gives the call chain from the annotated function. Use
+`ae check --bce-lines` to see all the decisions for that compilation.
+
+A raw view with no known extent also fails verification. Calls to externs,
+binary imports, builtins without an inspectable Aether body and unresolved
+function values fail at the call site. A closure can be checked when called
+directly or through a single local binding used only for calls. Creating a
+closure alone does not run its body. Deferred calls count.
+
+This guarantee covers Aether's bounds checks during C generation. Explicit
+guards, read-only checks, contracts and other branches can remain. For
+cryptographic code, continue to test constant-time behaviour separately.
 
 ### Unreachable Match Arm [W1004]
 

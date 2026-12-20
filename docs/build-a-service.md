@@ -24,8 +24,8 @@ ae run
 ```
 
 `ae init` makes `aether.toml` (the package: its name, version and
-dependencies), `src/main.ae` (the program), `tests/`, a `README.md` and a
-`.gitignore`.
+dependencies), `src/main.ae` (the program), `tests/main_test.ae` (a first
+test), a `README.md` and a `.gitignore`.
 `ae run` in the directory builds `src/main.ae` and runs it:
 
 ```text
@@ -186,7 +186,9 @@ calls it. `std.spec` groups the cases and gives `ae test` its verdict.
 
 In the project, the actor and the handlers move to a module, say
 `lib/notes/module.ae`, which `src/main.ae` and `tests/notes_test.ae` both
-import; the page keeps them in one file so CI can run it whole. Its types
+import; the page keeps them in one file so CI can run it whole. The notes
+test replaces the `tests/main_test.ae` that `ae init` wrote, so delete that
+one. Its types
 are named qualified (`heap.new(notes.App)`), its actor and messages too:
 `spawn(notes.Notes())`, `n ! notes.Add { ... }`, `n ? notes.ListNotes {}`.
 

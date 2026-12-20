@@ -71,12 +71,29 @@ seed "$CUR"
 "$AE" version 2>&1 | grep -q "newer release" && fail "level: nudged anyway"
 
 # --- numeric, not lexicographic ------------------------------------------
-# 0.1000.0 is newer than any 0.6xx.0, and strcmp puts '1' below '6'. A string
-# compare passes every case above and fails only this one.
+# The probe is derived from the current minor M (d digits), so it never goes
+# stale as releases climb (a hard-coded 0.1000.0 did, the day 0.1000.0 shipped).
+#   - M starts with 2-9: 0.1<d zeros>.0 is newer, and strcmp puts it below M,
+#     so it must nudge.
+#   - M starts with 1: 0.<d-1 nines>.0 is older, and strcmp puts it above M,
+#     so it must stay silent.
+# A string compare passes every case above and fails this one.
 case "$CUR" in
-  0.*) seed 0.1000.0
-       "$AE" version 2>&1 | grep -q "newer release is available: 0.1000.0" \
-         || fail "0.1000.0 not seen as newer than $CUR (lexicographic compare?)" ;;
+  0.*)
+    M="${CUR#0.}"; M="${M%%.*}"
+    D=${#M}
+    case "$M" in
+      [2-9]*)
+        NEWER="0.1$(printf '%0*d' "$D" 0).0"
+        seed "$NEWER"
+        "$AE" version 2>&1 | grep -q "newer release is available: $NEWER" \
+          || fail "$NEWER not seen as newer than $CUR (lexicographic compare?)" ;;
+      1?*)
+        OLDER="0.$(printf '%0*d' $((D - 1)) 0 | tr 0 9).0"
+        seed "$OLDER"
+        "$AE" version 2>&1 | grep -q "newer release" \
+          && fail "$OLDER seen as newer than $CUR (lexicographic compare?)" ;;
+    esac ;;
 esac
 
 # --- a failed build carries the hint, once, on stderr ---------------------

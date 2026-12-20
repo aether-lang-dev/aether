@@ -1,0 +1,164 @@
+// Verify: read an untrusted byte image with std.verify.
+//
+// std.verify is a checked reader: every read is bounds-checked, a count
+// from the image is checked against what remains, and offsets back into
+// the image are checked against the element starts the walk marked.
+// The first failure is recorded with its offset and stops the walk. The
+// intended order, which this example follows, is to walk the whole
+// image first and build values only when done() is true.
+//
+// The subject is a hand-built "NPI1" node-pool image: a 4-byte magic,
+// a uleb count, then count 10-byte nodes whose u32le fields are
+// offsets into the image itself (0 = null). The example verifies it,
+// builds values only after the verdict, then feeds it three hostile
+// variants — a tampered link, a count bomb, a truncation — and shows
+// each refusal naming its reason.
+//
+// Run: ae run examples/03-std/12-verify.ae
+// See: std/verify/README.md
+
+import std.verify
+import std.bytes
+
+extern exit(code: int)
+
+// A std.bytes handle over `vals`, length published. The caller frees it.
+fn to_bytes(vals: int[]) -> ptr {
+    b = bytes.new(vals.len)
+    i = 0
+    while i < vals.len {
+        bytes.set(b, i, vals[i])
+        i = i + 1
+    }
+    bytes.set_length(b, vals.len)
+    return b
+}
+
+// Phase 1 only: walk the image under the verify discipline and return
+// the verdict with the first failure's reason ("" when verified).
+// Building values from the image is the caller's step, and only after
+// this returns true.
+fn verify_npi(vals: int[]) -> (bool, string) {
+    b = to_bytes(vals)
+    v, err = verify.open_bytes(b)
+    if err != "" {
+        bytes.free(b)
+        return false, err
+    }
+    magic = verify.read_be_u32(v)
+    if magic != 0x4E504931 {
+        verify.reject(v, "not an NPI1 image")
+    }
+    count = verify.read_uleb(v)
+    // The count gates everything after it: 10 bytes per node must fit
+    // what remains, checked overflow-safe, before the loop may use it
+    // as a bound. A hostile count dies here, not at an allocation.
+    verify.declared(v, count, 10)
+    if !verify.failed(v) {
+        i = 0
+        while i < count && !verify.failed(v) {
+            start = verify.pos(v)
+            _tag = verify.read_u8_range(v, 1, 2)
+            _payload = verify.read_u8(v)
+            left = verify.read_le_u32(v)
+            right = verify.read_le_u32(v)
+            verify.mark(v, start)
+            verify.link_or_null(v, left)
+            verify.link_or_null(v, right)
+            i = i + 1
+        }
+        verify.expect_end(v)
+    }
+    ok = verify.done(v)
+    reason = verify.error(v)
+    verify.free(v)
+    bytes.free(b)
+    return ok, reason
+}
+
+main() {
+    // The well-formed image: a root branch at 5 linking forward to
+    // leaves at 15 ('A' = 65) and 25 ('B' = 66).
+    vals = [
+        0x4E, 0x50, 0x49, 0x31,
+        0x03,
+        0x02, 0x00, 0x0F, 0x00, 0x00, 0x00, 0x19, 0x00, 0x00, 0x00,
+        0x01, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x42, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    ]
+    println("an NPI1 node-pool image: ${vals.len} bytes, 3 nodes, links as u32le offsets")
+
+    ok, reason = verify_npi(vals)
+    if !ok {
+        println("BUG: the well-formed image refused: ${reason}")
+        exit(1)
+    }
+    println("verified: done() is true, so the values may be built")
+
+    // Phase 2: the walk passed, so read the same layout again to build.
+    // This second walk must read the bytes the same way the first did.
+    b = to_bytes(vals)
+    v, _e = verify.open_bytes(b)
+    verify.seek(v, 5)
+    i = 0
+    while i < 3 {
+        tag = verify.read_u8(v)
+        payload = verify.read_u8(v)
+        left = verify.read_le_u32(v)
+        right = verify.read_le_u32(v)
+        if tag == 2 {
+            println("  node ${i}: branch -> ${left}, ${right}")
+        } else {
+            println("  node ${i}: leaf, payload ${payload}")
+        }
+        i = i + 1
+    }
+    verify.free(v)
+    bytes.free(b)
+
+    // Hostile variant 1: one byte of node 0's left offset tampered
+    // with, 15 -> 200. The link now names an offset that is not an
+    // element start, and done() refuses the whole image.
+    tampered = make([]int, vals.len)
+    i = 0
+    while i < vals.len {
+        tampered[i] = vals[i]
+        i = i + 1
+    }
+    tampered[7] = 200
+    ok2, reason2 = verify_npi(tampered)
+    println("tampered link: refused = ${!ok2}, because ${reason2}")
+
+    // Hostile variant 2: a count bomb. 127 nodes x 10 bytes cannot fit
+    // the 20 bytes that remain; declared() refuses before any
+    // allocation could be asked for.
+    bomb = make([]int, 25)
+    bomb[0] = 0x4E
+    bomb[1] = 0x50
+    bomb[2] = 0x49
+    bomb[3] = 0x31
+    bomb[4] = 127
+    ok3, reason3 = verify_npi(bomb)
+    println("count bomb: refused = ${!ok3}, because ${reason3}")
+
+    // Hostile variant 3: truncation. The image ends mid-pool; the
+    // declared gate catches it before the tail is ever read.
+    truncated = make([]int, 34)
+    i = 0
+    while i < 34 {
+        truncated[i] = vals[i]
+        i = i + 1
+    }
+    ok4, reason4 = verify_npi(truncated)
+    println("truncated image: refused = ${!ok4}, because ${reason4}")
+}
+
+// Output:
+// an NPI1 node-pool image: 35 bytes, 3 nodes, links as u32le offsets
+// verified: done() is true, so the values may be built
+//   node 0: branch -> 15, 25
+//   node 1: leaf, payload 65
+//   node 2: leaf, payload 66
+// tampered link: refused = true, because link at offset 15: 200 is not a marked element start
+// count bomb: refused = true, because declared length 127 x 10 at offset 5: 20 bytes remain
+// truncated image: refused = true, because declared length 3 x 10 at offset 5: 29 bytes remain

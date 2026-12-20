@@ -1,4 +1,5 @@
-// Prints the compile-time target.os and target.arch, one `when` arm each.
+// Prints the compile-time target.os, target.arch and target.platform, one
+// `when` arm each.
 // test_when_cross_target.sh builds it for several --target triples with
 // --emit=csrc and checks which arms survived into the C.
 main() {
@@ -43,5 +44,22 @@ main() {
                 }
             }
         }
+    }
+    when target.platform == "ios" {
+        println("TARGET_PLATFORM=ios")
+    } else when target.platform == "macos" {
+        println("TARGET_PLATFORM=macos")
+    } else when target.platform == "android" {
+        println("TARGET_PLATFORM=android")
+    } else when target.platform == "linux" {
+        println("TARGET_PLATFORM=linux")
+    } else when target.platform == "windows" {
+        println("TARGET_PLATFORM=windows")
+    } else when target.platform == "freebsd" {
+        println("TARGET_PLATFORM=freebsd")
+    } else when target.platform == "wasm" {
+        println("TARGET_PLATFORM=wasm")
+    } else {
+        println("TARGET_PLATFORM=other")
     }
 }

@@ -6910,6 +6910,264 @@ static const char* slice_elem_c_type(const Type* t) {
            ? get_c_type(t->element_type) : "char";
 }
 
+/* --bce-lines records each lowering, then folds copies of the same
+ * source operation (notably the general and unbounded-view bodies). */
+enum BoundsDecision {
+    BOUNDS_ELIDED = 1,
+    BOUNDS_VIEW = 2,
+    BOUNDS_RAW = 4,
+    BOUNDS_KEPT = 8,
+    BOUNDS_RAW_RANGE = 16
+};
+
+typedef struct BoundsSite {
+    const ASTNode* owner;
+    const char* file;
+    const char* origin;
+    int line, column;
+    const char* kind;
+    unsigned decisions;
+} BoundsSite;
+
+static void record_bounds(CodeGenerator* gen, ASTNode* expr, const char* kind,
+                          enum BoundsDecision decision) {
+    BoundsReport* report = gen->bounds_report;
+    if (!report) return;
+    if (report->count == report->capacity) {
+        report->capacity = report->capacity ? report->capacity * 2 : 64;
+        report->sites = aether_xrealloc(report->sites, report->capacity * sizeof(BoundsSite));
+    }
+    const char* path = expr->source_file ? expr->source_file : gen->source_file;
+    BoundsSite* site = &report->sites[report->count++];
+    /* A temporary AST may disappear before the report is printed. */
+    site->owner = gen->current_function;
+    site->origin = cg_internf("%s", path ? path : "?");
+    site->file = codegen_output_path(site->origin);
+    site->line = expr->line;
+    site->column = expr->column;
+    site->kind = kind;
+    site->decisions = decision;
+}
+
+static int compare_bounds_sites(const void* left, const void* right) {
+    const BoundsSite* a = left;
+    const BoundsSite* b = right;
+    int order = strcmp(a->file, b->file);
+    if (order) return order;
+    if (a->line != b->line) return a->line < b->line ? -1 : 1;
+    if (a->column != b->column) return a->column < b->column ? -1 : 1;
+    order = strcmp(a->kind, b->kind);
+    return order ? order : strcmp(a->origin, b->origin);
+}
+
+static const char* bounds_reason(const BoundsSite* site) {
+    if (site->decisions & BOUNDS_RAW_RANGE)
+        return "numeric range checked, source extent unknown";
+    if (site->decisions & BOUNDS_KEPT) {
+        if (site->decisions & BOUNDS_VIEW)
+            return "general body keeps a check, unbounded-view body has no bound";
+        if (strcmp(site->kind, "slice range") == 0) return "range not proven";
+        return "index range not proven";
+    }
+    if (site->decisions & BOUNDS_RAW) return "unbounded view, sentinel test emitted";
+    if (site->decisions & BOUNDS_VIEW) return "unbounded view";
+    return NULL;
+}
+
+static int checkfree_root(ASTNode* fn) {
+    return fn && (fn->type == AST_FUNCTION_DEFINITION || fn->type == AST_BUILDER_FUNCTION) &&
+           annotation_has_marker(fn->annotation, "checkfree");
+}
+
+int codegen_has_checkfree(ASTNode* program) {
+    for (int i = 0; i < program->child_count; i++)
+        if (checkfree_root(program->children[i])) return 1;
+    return 0;
+}
+
+/* Breadth-first, in source order. Each body has one shortest path from
+ * this root, even across recursive calls and multiple dispatch clauses. */
+typedef struct {
+    ASTNode* program;
+    ASTNode* root;
+    const char* input;
+    int no_contracts;
+    StrMap paths;
+    ASTNode** queue;
+    size_t count, capacity;
+} CheckfreeWalk;
+
+static const char* body_key(const ASTNode* fn) {
+    return cg_internf("%p", (const void*)fn);
+}
+
+static void checkfree_enqueue(CheckfreeWalk* w, ASTNode* fn, const char* path) {
+    if (strmap_has(&w->paths, body_key(fn))) return;
+    const DefClauses* clauses = fn_def_clause_set(w->program, fn);
+    for (int i = 0; i < (clauses ? clauses->count : 1); i++) {
+        ASTNode* body = clauses ? clauses->nodes[i] : fn;
+        strmap_put(&w->paths, body_key(body), (void*)path);
+        if (w->count == w->capacity) {
+            w->capacity = w->capacity ? 2 * w->capacity : 16;
+            w->queue = aether_xrealloc(w->queue, w->capacity * sizeof(*w->queue));
+        }
+        w->queue[w->count++] = body;
+    }
+}
+
+static void checkfree_error(CheckfreeWalk* w, const char* path, const char* file,
+                            int line, int col, const char* reason) {
+    const char *old_file, *old_source;
+    aether_error_get_source(&old_file, &old_source);
+    if (!file) file = w->input;
+    aether_error_set_source(file, old_file && !strcmp(old_file, file) ? old_source : NULL);
+    const char* root_file = w->root->source_file ? w->root->source_file : w->input;
+    const char* mark = strstr(w->root->annotation, "checkfree;line=");
+    int at = mark ? atoi(mark + strlen("checkfree;line=")) : w->root->line;
+    aether_error_full(cg_internf("@checkfree: %s", reason), line, col,
+                      "use --bce-lines to inspect bounds checks in this compilation",
+                      cg_internf("@checkfree on %s:%d, call chain: %s",
+                                 codegen_output_path(root_file), at, path),
+                      AETHER_ERR_INVALID_OPERAND);
+    aether_error_set_source(old_file, old_source);
+}
+
+/* Follow a local closure only when it has a single direct binding and
+ * every use of the name is a call. Reject shadowing, mutation and escape. */
+static int closure_name_stable(ASTNode* n, ASTNode* decl, const char* name) {
+    if (!n) return 1;
+    if (n != decl && n->value && !strcmp(n->value, name)) return 0;
+    int first = n->type == AST_FUNCTION_CALL && n->value && !strcmp(n->value, "call") &&
+                n->child_count && n->children[0] && n->children[0]->type == AST_IDENTIFIER;
+    for (int i = first; i < n->child_count; i++)
+        if (!closure_name_stable(n->children[i], decl, name)) return 0;
+    return 1;
+}
+
+static ASTNode* checkfree_closure(ASTNode* fn, ASTNode* call) {
+    if (!call->child_count || !call->children[0]) return NULL;
+    ASTNode* arg = call->children[0];
+    if (arg->type == AST_CLOSURE) return arg;
+    if (arg->type != AST_IDENTIFIER || !arg->value) return NULL;
+    for (int i = 0; i < fn->child_count; i++) {
+        ASTNode* block = fn->children[i];
+        if (!block || block->type != AST_BLOCK) continue;
+        for (int j = 0; j < block->child_count; j++) {
+            ASTNode* d = block->children[j];
+            if (d && d->type == AST_VARIABLE_DECLARATION && d->value &&
+                !strcmp(d->value, arg->value) && d->child_count == 1 &&
+                d->children[0] && d->children[0]->type == AST_CLOSURE &&
+                closure_name_stable(fn, d, d->value))
+                return d->children[0];
+        }
+    }
+    return NULL;
+}
+
+static void checkfree_calls(CheckfreeWalk* w, ASTNode* fn, ASTNode* n, const char* path) {
+    if (!n || (n != fn && n->type == AST_CLOSURE)) return;
+    if (w->no_contracts && (n->type == AST_REQUIRES_CLAUSE || n->type == AST_ENSURES_CLAUSE))
+        return;
+    /* The slice ownership pass's intrinsics (`__slice_copy`, `__slice_drop`,
+     * ...) take and give back references; none indexes, and their operands
+     * are walked below. */
+    if (n->type == AST_FUNCTION_CALL && n->value && !strncmp(n->value, "__slice_", 8)) {
+        for (int i = 0; i < n->child_count; i++) checkfree_calls(w, fn, n->children[i], path);
+        return;
+    }
+    if (n->type == AST_FUNCTION_CALL) {
+        const char* name = n->value ? n->value : "<indirect>";
+        ASTNode* target = !strcmp(name, "call") ? checkfree_closure(fn, n)
+                                                : typecheck_direct_callee(w->program, fn, n);
+        if (target) {
+            const char* label = target->type == AST_CLOSURE ?
+                cg_internf("closure at line %d", target->line) : target->value;
+            checkfree_enqueue(w, target, cg_internf("%s -> %s", path, label));
+        } else {
+            checkfree_error(w, path, n->source_file, n->line, n->column,
+                            cg_internf("cannot verify call to '%s' without a known Aether body", name));
+        }
+    }
+    for (int i = 0; i < n->child_count; i++)
+        checkfree_calls(w, fn, n->children[i], path);
+}
+
+void codegen_verify_checkfree(ASTNode* program, BoundsReport* report, const char* input,
+                              int no_contracts) {
+    if (report->count)
+        qsort(report->sites, report->count, sizeof(BoundsSite), compare_bounds_sites);
+    StrMap roots;
+    strmap_init(&roots);
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* root = program->children[i];
+        if (!checkfree_root(root) || strmap_has(&roots, root->value)) continue;
+        strmap_put(&roots, root->value, NULL);
+        CheckfreeWalk w = {.program = program, .root = root, .input = input,
+                           .no_contracts = no_contracts};
+        strmap_init(&w.paths);
+        checkfree_enqueue(&w, root, root->value);
+        for (size_t j = 0; j < w.count; j++) {
+            ASTNode* fn = w.queue[j];
+            checkfree_calls(&w, fn, fn, strmap_get(&w.paths, body_key(fn)));
+        }
+        /* Combine only copies reachable from this root. A closure made
+         * here but never invoked has its own owner and no call edge. */
+        for (size_t j = 0; j < report->count; ) {
+            BoundsSite site = report->sites[j];
+            site.decisions = 0;
+            const char* path = NULL;
+            do {
+                BoundsSite* copy = &report->sites[j++];
+                const char* via = strmap_get(&w.paths, body_key(copy->owner));
+                if (via && copy->decisions != BOUNDS_ELIDED) {
+                    path = via;
+                    site.decisions |= copy->decisions;
+                }
+            } while (j < report->count && !compare_bounds_sites(&site, &report->sites[j]));
+            if (path)
+                checkfree_error(&w, path, site.origin, site.line, site.column,
+                                cg_internf("%s: %s", site.kind, bounds_reason(&site)));
+        }
+        free(w.queue);
+        strmap_free(&w.paths);
+    }
+    strmap_free(&roots);
+}
+
+void codegen_print_bounds(BoundsReport* report, FILE* out) {
+    BoundsSite* sites = report->sites;
+    if (report->count) qsort(sites, report->count, sizeof(*sites), compare_bounds_sites);
+    size_t unique = 0;
+    for (size_t i = 0; i < report->count; i++) {
+        if (unique && compare_bounds_sites(&sites[unique - 1], &sites[i]) == 0)
+            sites[unique - 1].decisions |= sites[i].decisions;
+        else
+            sites[unique++] = sites[i];
+    }
+    size_t kept = 0, elided = 0, unchecked = 0;
+    for (size_t i = 0; i < unique; ) {
+        size_t start = i;
+        size_t line_kept = 0, line_elided = 0, line_unchecked = 0;
+        do {
+            unsigned decisions = sites[i++].decisions;
+            if (decisions & (BOUNDS_KEPT | BOUNDS_RAW_RANGE)) line_kept++;
+            else if (decisions & (BOUNDS_VIEW | BOUNDS_RAW)) line_unchecked++;
+            else line_elided++;
+        } while (i < unique && sites[i].line == sites[start].line &&
+                 strcmp(sites[i].file, sites[start].file) == 0);
+        fprintf(out, "%s:%d  kept=%zu elided=%zu unchecked=%zu\n",
+                sites[start].file, sites[start].line, line_kept, line_elided, line_unchecked);
+        for (size_t j = start; j < i; j++) {
+            const char* reason = bounds_reason(&sites[j]);
+            if (reason) fprintf(out, "  col %d  %s  %s\n", sites[j].column, sites[j].kind, reason);
+        }
+        kept += line_kept;
+        elided += line_elided;
+        unchecked += line_unchecked;
+    }
+    fprintf(out, "bce: kept=%zu elided=%zu unchecked=%zu\n", kept, elided, unchecked);
+}
+
 /* The source path a bounds-check failure names, as a C string literal
  * (#2305), and the one a call through the empty closure names (#3091).
  * A path is written into generated C, so it is escaped like any string: a
@@ -6972,8 +7230,14 @@ static void generate_step_operand(CodeGenerator* gen, ASTNode* expr) {
     int store = step && t && t->type == AST_ARRAY_ACCESS && t->child_count > 0 &&
                 t->children[0] && type_is_slice(t->children[0]->node_type);
     int saved = gen->generating_lvalue;
+    /* Fixed arrays have the same lowering for reads and writes. Track
+     * the operand for the report without changing lvalue generation. */
+    BoundsReport* report = gen->bounds_report;
+    const ASTNode* previous = report ? report->step_target : NULL;
+    if (report && step) report->step_target = t;
     if (store) gen->generating_lvalue = 1;
     generate_expression(gen, t);
+    if (report) report->step_target = previous;
     gen->generating_lvalue = saved;
 }
 
@@ -11154,6 +11418,28 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 if (lend) fprintf(gen->output, ")");
                 break;
             }
+            if (codegen_slice_range_proven(gen, expr)) {
+                /* A view of a raw pointer whose 0 <= lo <= hi is proven. */
+                if (gen->bounds_report) record_bounds(gen, expr, "slice range", BOUNDS_ELIDED);
+                fprintf(gen->output, "aether_slice_view_sub(");
+                generate_expression_as_slice(gen, base);
+                fprintf(gen->output, ", (int64_t)(");
+                if (lo) generate_expression(gen, lo); else fprintf(gen->output, "0");
+                fprintf(gen->output, "), ");
+                if (hi) {
+                    fprintf(gen->output, "(uint64_t)(int64_t)(");
+                    generate_expression(gen, hi);
+                    fprintf(gen->output, ")");
+                } else {
+                    fprintf(gen->output, "AETHER_SLICE_UNBOUNDED");
+                }
+                fprintf(gen->output, ", sizeof(%s))", elem);
+                break;
+            }
+            if (gen->bounds_report)
+                record_bounds(gen, expr, "slice range",
+                              base->type == AST_PTR_AS_ARRAY_CAST || expr_is_c_view_of_slice(gen, base)
+                              ? BOUNDS_RAW_RANGE : BOUNDS_KEPT);
             fprintf(gen->output, hi ? "aether_slice_sub(" : "aether_slice_from(");
             generate_expression_as_slice(gen, base);
             fprintf(gen->output, ", (int64_t)(");
@@ -14430,7 +14716,13 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                         for (int k = 0; k < gen->slice_view_count; k++)
                             if (strcmp(gen->slice_view_names[k], base->value) == 0) view = 1;
                     }
-                    if (view) {
+                    int proven = codegen_index_proven(gen, expr);
+                    if (gen->bounds_report) {
+                        int raw = base->type == AST_PTR_AS_ARRAY_CAST || expr_is_c_view_of_slice(gen, base);
+                        record_bounds(gen, expr, gen->generating_lvalue ? "slice write" : "slice read",
+                                      proven ? BOUNDS_ELIDED : view ? BOUNDS_VIEW : raw ? BOUNDS_RAW : BOUNDS_KEPT);
+                    }
+                    if (view || proven) {
                         fprintf(gen->output, "(*(%s*)aether_slice_view_at%s(", elem,
                                 gen->generating_lvalue ? "_w" : "");
                         int saved = gen->generating_lvalue;
@@ -14468,6 +14760,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 /* #3479: a read of a string's byte, checked and unsigned
                  * (a store through `s[i]` is refused by the checker). */
                 if (str_base && !gen->generating_lvalue) {
+                    record_bounds(gen, expr, "string read", BOUNDS_KEPT);
                     fprintf(gen->output, "_aether_str_at(");
                     generate_expression(gen, base);
                     fprintf(gen->output, ", (int64_t)(");
@@ -14484,8 +14777,14 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                  * evaluated once. A literal index the checker has seen in
                  * range needs no test. */
                 int sized = base && type_is_sized_array(base->node_type) &&
+                            !codegen_index_proven(gen, expr) &&
                             !index_literal_within(expr->children[1],
                                                   base->node_type->array_size);
+                if (gen->bounds_report && base && type_is_sized_array(base->node_type)) {
+                    int write = gen->generating_lvalue || gen->bounds_report->step_target == expr;
+                    record_bounds(gen, expr, write ? "array write" : "array read",
+                                  sized ? BOUNDS_KEPT : BOUNDS_ELIDED);
+                }
                 if (str_base) fprintf(gen->output, "_aether_safe_str(");
                 /* `[10, 20, 30][i]`: a literal indexed in place is the
                  * statement's temporary, as one passed as an argument is,

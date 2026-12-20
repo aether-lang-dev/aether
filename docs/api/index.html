@@ -102,6 +102,7 @@
     <li><a href="unicode.html">unicode</a></li>
     <li><a href="url.html">url</a></li>
     <li><a href="uuid.html">uuid</a></li>
+    <li><a href="verify.html">verify</a></li>
     <li><a href="worker.html">worker</a></li>
     <li><a href="xml.html">xml</a></li>
     <li><a href="yaml.html">yaml</a></li>
@@ -339,7 +340,7 @@
     <a href="math.html" class="module-card">
       <h3>math</h3>
       <p>std.math - Math Module Import with: import std.math</p>
-      <span class="count">49 exports</span>
+      <span class="count">50 exports</span>
     </a>
     <a href="mem.html" class="module-card">
       <h3>mem</h3>
@@ -538,8 +539,8 @@
     </a>
     <a href="unicode.html" class="module-card">
       <h3>unicode</h3>
-      <p>std.unicode — Unicode-correct text operations, over the vendored utf8proc (std/unicode/utf8proc, v2.9.0, MIT + Unicode data license).</p>
-      <span class="count">8 exports</span>
+      <p>std.unicode — Unicode-correct text operations, over the vendored utf8proc (std/unicode/utf8proc, v2.12.0, Unicode 18, MIT + Unicode data license).</p>
+      <span class="count">9 exports</span>
     </a>
     <a href="url.html" class="module-card">
       <h3>url</h3>
@@ -550,6 +551,11 @@
       <h3>uuid</h3>
       <p>std.uuid — UUID v4 and v7 (RFC 9562).</p>
       <span class="count">2 exports</span>
+    </a>
+    <a href="verify.html" class="module-card">
+      <h3>verify</h3>
+      <p>std.verify - a checked reader for byte images the program does not trust.</p>
+      <span class="count">30 exports</span>
     </a>
     <a href="worker.html" class="module-card">
       <h3>worker</h3>
@@ -2018,6 +2024,7 @@
       <li class="function-item" data-name="erfc"><a href="math.html#erfc"><span class="fn-name">erfc</span><span class="fn-module">math</span></a></li>
       <li class="function-item" data-name="tgamma"><a href="math.html#tgamma"><span class="fn-name">tgamma</span><span class="fn-module">math</span></a></li>
       <li class="function-item" data-name="lgamma"><a href="math.html#lgamma"><span class="fn-name">lgamma</span><span class="fn-module">math</span></a></li>
+      <li class="function-item" data-name="fma"><a href="math.html#fma"><span class="fn-name">fma</span><span class="fn-module">math</span></a></li>
       <li class="function-item" data-name="random_seed"><a href="math.html#random_seed"><span class="fn-name">random_seed</span><span class="fn-module">math</span></a></li>
       <li class="function-item" data-name="random_int"><a href="math.html#random_int"><span class="fn-name">random_int</span><span class="fn-module">math</span></a></li>
       <li class="function-item" data-name="random_float"><a href="math.html#random_float"><span class="fn-name">random_float</span><span class="fn-module">math</span></a></li>
@@ -3131,6 +3138,7 @@
       <li class="function-item" data-name="nfd"><a href="unicode.html#nfd"><span class="fn-name">nfd</span><span class="fn-module">unicode</span></a></li>
       <li class="function-item" data-name="fold_accents"><a href="unicode.html#fold_accents"><span class="fn-name">fold_accents</span><span class="fn-module">unicode</span></a></li>
       <li class="function-item" data-name="casefold"><a href="unicode.html#casefold"><span class="fn-name">casefold</span><span class="fn-module">unicode</span></a></li>
+      <li class="function-item" data-name="lower"><a href="unicode.html#lower"><span class="fn-name">lower</span><span class="fn-module">unicode</span></a></li>
       <li class="function-item" data-name="grapheme_len"><a href="unicode.html#grapheme_len"><span class="fn-name">grapheme_len</span><span class="fn-module">unicode</span></a></li>
       <li class="function-item" data-name="grapheme_substring"><a href="unicode.html#grapheme_substring"><span class="fn-name">grapheme_substring</span><span class="fn-module">unicode</span></a></li>
       <li class="function-item" data-name="equals_ignore_case"><a href="unicode.html#equals_ignore_case"><span class="fn-name">equals_ignore_case</span><span class="fn-module">unicode</span></a></li>
@@ -3145,6 +3153,36 @@
       <li class="function-item" data-name="query_free"><a href="url.html#query_free"><span class="fn-name">query_free</span><span class="fn-module">url</span></a></li>
       <li class="function-item" data-name="v4"><a href="uuid.html#v4"><span class="fn-name">v4</span><span class="fn-module">uuid</span></a></li>
       <li class="function-item" data-name="v7"><a href="uuid.html#v7"><span class="fn-name">v7</span><span class="fn-module">uuid</span></a></li>
+      <li class="function-item" data-name="open"><a href="verify.html#open"><span class="fn-name">open</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="open_bytes"><a href="verify.html#open_bytes"><span class="fn-name">open_bytes</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="free"><a href="verify.html#free"><span class="fn-name">free</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="failed"><a href="verify.html#failed"><span class="fn-name">failed</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="done"><a href="verify.html#done"><span class="fn-name">done</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="error"><a href="verify.html#error"><span class="fn-name">error</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="pos"><a href="verify.html#pos"><span class="fn-name">pos</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="remaining"><a href="verify.html#remaining"><span class="fn-name">remaining</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="at_end"><a href="verify.html#at_end"><span class="fn-name">at_end</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="seek"><a href="verify.html#seek"><span class="fn-name">seek</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="skip"><a href="verify.html#skip"><span class="fn-name">skip</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="read_u8"><a href="verify.html#read_u8"><span class="fn-name">read_u8</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="read_be_u16"><a href="verify.html#read_be_u16"><span class="fn-name">read_be_u16</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="read_be_u32"><a href="verify.html#read_be_u32"><span class="fn-name">read_be_u32</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="read_be_u64"><a href="verify.html#read_be_u64"><span class="fn-name">read_be_u64</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="read_le_u16"><a href="verify.html#read_le_u16"><span class="fn-name">read_le_u16</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="read_le_u32"><a href="verify.html#read_le_u32"><span class="fn-name">read_le_u32</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="read_le_u64"><a href="verify.html#read_le_u64"><span class="fn-name">read_le_u64</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="read_uleb"><a href="verify.html#read_uleb"><span class="fn-name">read_uleb</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="read_sleb"><a href="verify.html#read_sleb"><span class="fn-name">read_sleb</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="read_view"><a href="verify.html#read_view"><span class="fn-name">read_view</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="expect_u8"><a href="verify.html#expect_u8"><span class="fn-name">expect_u8</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="read_u8_range"><a href="verify.html#read_u8_range"><span class="fn-name">read_u8_range</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="reject"><a href="verify.html#reject"><span class="fn-name">reject</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="declared"><a href="verify.html#declared"><span class="fn-name">declared</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="within"><a href="verify.html#within"><span class="fn-name">within</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="expect_end"><a href="verify.html#expect_end"><span class="fn-name">expect_end</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="mark"><a href="verify.html#mark"><span class="fn-name">mark</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="link"><a href="verify.html#link"><span class="fn-name">link</span><span class="fn-module">verify</span></a></li>
+      <li class="function-item" data-name="link_or_null"><a href="verify.html#link_or_null"><span class="fn-name">link_or_null</span><span class="fn-module">verify</span></a></li>
       <li class="function-item" data-name="run"><a href="worker.html#run"><span class="fn-name">run</span><span class="fn-module">worker</span></a></li>
       <li class="function-item" data-name="run_detached"><a href="worker.html#run_detached"><span class="fn-name">run_detached</span><span class="fn-module">worker</span></a></li>
       <li class="function-item" data-name="set_main_poster"><a href="worker.html#set_main_poster"><span class="fn-name">set_main_poster</span><span class="fn-module">worker</span></a></li>

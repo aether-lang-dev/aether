@@ -144,7 +144,9 @@ content-addressable. Fields:
 | `structs[]` | Schema 1.3: the structs the exports use, `name`, `kind` (`""`, `"extern"`, `"extern_packed"`), `fields[]` (`name`, `type` as Aether source, `flags`), `source_file`, `source_line`; at schema 1.12 (a package library) also `module` and `aether_name`, the module it is declared in and its source name |
 | `host_abi` | Schema 1.11: the host ABI level of `libaether.h` the library was built at ([abi-policy.md](abi-policy.md)) |
 | `runtime_abi` | Schema 1.11: the runtime ABI it was compiled for (`AETHER_RUNTIME_ABI_ID`, such as `"0.856.0/abi1"`) |
-| `requires[]` | Schema 1.11: what its importer must do (`outcome_check`, `string_release`, `shared_runtime`, `runtime_abi`, `actors`, `module_structs` from 1.12, `builder_factory` from 1.13, and on ELF `own_runtime`); an importer that does not know one refuses the library |
+| `distinct_types[]` | Schema 1.14: the distinct types the library declares and exports, `name`, `base` (as Aether source) and `module` (`""` outside a package); present only when there are any |
+| `embedded_modules[]` | Schema 1.15: the modules outside the package whose state (a module `var`) the library compiled in, std's aside; present only when there are any. A program that compiles one of them too has its own copy of that state, which its importer warns of (#4097) |
+| `requires[]` | Schema 1.11: what its importer must do (`outcome_check`, `string_release`, `shared_runtime`, `runtime_abi`, `actors`, `module_structs` from 1.12, `builder_factory` from 1.13, `distinct_types` from 1.14, and on ELF `own_runtime`); an importer that does not know one refuses the library |
 
 ```json
 {
@@ -339,6 +341,8 @@ public ABI:
 | `*Struct` | `AetherValue*` | Opaque to a C host; an Aether importer gets the typed pointer back (the catalog's source signature) and reaches the fields |
 | `Struct` (by value) | the struct, by name | Its layout is in the catalog's struct records, which an Aether importer re-declares; an `--emit=csrc` header leaves these prototypes out and says why (#2297) |
 | `fn(A, B) -> R` | `void*` | A C function pointer |
+| `(A, B)` (a tuple result) | its `_tuple_A_B` struct, by value | Only an Aether importer declares it; an `--emit=csrc` header leaves these prototypes out, as for a struct by value (#4100) |
+| `T[]` (a slice parameter) | `AetherSlice` | The slice itself, pointer and length, so the export's bounds checks still see the length; the importer's interface declares the parameter `@aether T[]`. Only an Aether importer declares it (#4100). A slice result still crosses as a `ptr` and its length |
 | `fn` (a closure) | `_AeClosure` | Its function and captured environment, by value. Both ways: a library calls the closure a program passes, and a program calls one the library returns, captures included. Only an Aether importer declares `_AeClosure` and its calling convention, so an `--emit=csrc` header leaves these prototypes out, as for a struct by value (#2297) |
 
 ### Strings an export returns
@@ -1313,14 +1317,26 @@ Scope of the current implementation:
   reaches its fields (`m.position.x`), and a struct with a
   function-pointer field keeps its layout. The importer declares each
   struct from the catalog, so its layout is the library's.
-- **Module state lives once.** A module-level `var` in the library is the
-  library's single instance for every importer: a second binary library
-  that imports the first, and a host that imports both, all reach the same
-  `var`.
-- **Higher-order exports** (a function taking a closure `fn` parameter)
-  are described in the metadata but not yet callable across the binary
-  boundary, passing an Aether closure into an imported function is a
-  follow-on (the closure ABI across the boundary).
+- **Tuples and slices** cross (#4100): an export returning a tuple
+  (`-> (string, int)`) is called and destructured as from source, and one
+  taking a slice (`xs: int[]`) is passed the slice itself, a view
+  (`xs[1..3]`) included, so the library's bounds checks still know its
+  length. A library with its own runtime is refused at the import when a
+  tuple or slice it passes holds strings, as for a struct.
+- **Long signatures** are carried whole (#4107): an export of any number of
+  parameters is declared in full.
+- **Module state lives once, in the library.** A module-level `var` of a
+  package module is the library's single instance for every importer: a
+  second binary library that imports the first, and a host that imports
+  both, all reach the same `var`. A module from *outside* the package that
+  the library imports is compiled into it with its state, and a program
+  that compiles that module from source as well has a second copy: what
+  the library stores, the program does not read. The catalog records such
+  modules (schema 1.15, `embedded_modules`), and the importer warns. To
+  share one copy, export the dependency with the package, `--package
+  host,shared` (below), and leave its source off the program's path, so
+  the program imports it from the library too (#4097).
+- **Closures** cross both ways, as an `_AeClosure` (see the type mapping).
 - **Every platform.** On Windows the catalog is read by mapping the DLL
   without running its initialisation code, the DLL is linked directly, and
   `ae build` copies each imported DLL next to the program it builds (PE has
@@ -1440,6 +1456,16 @@ ae build --emit=lib --package ae3d --lib src -o libae3d.so
   (`src/ae3d/core/module.ae` is `ae3d.core`). `ae` writes an entry that
   imports all of them and builds it with `--lib-package=ae3d`. The default
   output name is `lib<package>`, with dots as `_`.
+- **Several packages in one library** (#4097). `--package host,shared`
+  builds and exports the modules of each: the library and its symbols are
+  named after the first (`libhost`, `aether_host_outcome`), and the
+  catalog lists every module. Use it for a dependency whose state the
+  library and its importers must share: a program's `import
+  shared.counter`, with no source of it on the path, resolves to the
+  library the program already links for `host`, so there is one copy of
+  its `var`s. Without it the dependency is compiled into the library
+  privately, which may be what you want; the importer warns when the
+  program then compiles a second copy.
 - **What is exported.** Each module's public functions and constants are
   exported: the names in its `exports (...)` list, or all of them when it
   has no list, minus `_`-suffixed privates. A function gets a stable C
@@ -1481,6 +1507,24 @@ ae build --emit=lib --package ae3d --lib src -o libae3d.so
   interface, with a warning naming the factory. Such a library names the
   `builder_factory` duty in `requires`, so an older `ae`, which would hand
   the builder a map, refuses it.
+- **Distinct types, quotes and call defaults** (schema 1.14, #4101, #4102,
+  #4103). The distinct types a library exports (`type Unit = distinct
+  int`) are recorded by name, base and module (`distinct_names`,
+  `distinct_bases`, `distinct_modules`; the `Distinct types:` section of
+  `ae lib-info`), and each module's interface declares its own. Source
+  signatures name such a type instead of spelling it as its base, so a
+  program writes `x: Unit` and `7 as Unit` against the library as against
+  the source, and an `int`, or another distinct type over `int`, is refused
+  where a `Unit` is wanted. A parameter of std.quote's `Tree` is spelled
+  `quote.Tree` and the interface imports std.quote, so a call gives it a
+  trailing quote. A struct field of a distinct type is still spelled as its
+  base, which is its layout. A default that calls an export of the same
+  module with literal arguments (`arg: Point = point(3.0)`) is carried in
+  the signature too, so a call may leave the argument out; any other
+  non-literal default is still left out, and the argument is then required.
+  A library whose signatures name a distinct type names the
+  `distinct_types` duty in `requires`, so an older `ae`, whose interface
+  would not declare the type, refuses it.
 
 ### `ae lib-info <path>` inspect any artifact
 

@@ -8,6 +8,7 @@ void* aether_unicode_nfc(const char* input);
 void* aether_unicode_nfd(const char* input);
 void* aether_unicode_fold_accents(const char* input);
 void* aether_unicode_casefold(const char* input);
+void* aether_unicode_lower(const char* input);
 int aether_unicode_grapheme_len(const char* input);
 void* aether_unicode_grapheme_substring(const char* input, int start, int count);
 

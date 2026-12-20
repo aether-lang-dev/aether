@@ -35,6 +35,11 @@ int resolve_when_statements(ASTNode* program);
 // knows, so the caller can reject it.
 int when_set_target(const char* os, const char* arch);
 
+// `when target.platform` for a cross build (ae passes --target-platform):
+// "ios" and "android" where target.os says "darwin" and "linux". Returns 0
+// for a name the compiler does not know.
+int when_set_target_platform(const char* platform);
+
 // Optimization statistics
 typedef struct {
     int constants_folded;

@@ -1,0 +1,8 @@
+// A dependency with state of its own (#4097).
+exports(write, read)
+
+var g_count = 0
+
+write(n: int) { g_count = n }
+
+read() -> int { return g_count }

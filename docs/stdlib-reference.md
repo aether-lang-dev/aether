@@ -7,7 +7,7 @@ cannot leave the index behind. The sections after it cover the most-used
 modules in depth; for the others the index links to the module source, whose
 header comment is the authoritative description.
 
-## Module index (93 modules)
+## Module index (94 modules)
 
 | Module | Purpose | Exports | Detail |
 |---|---|---:|---|
@@ -55,7 +55,7 @@ header comment is the authoritative description.
 | `std.longarr` | Fixed-size packed-long buffer. | 15 | [guide](../std/longarr/README.md) · [source](../std/longarr/module.ae) |
 | `std.lzf` | One-shot LZF compression and decompression. | 9 | [guide](../std/lzf/README.md) · [source](../std/lzf/module.ae) |
 | `std.map` | Hash map, re-exported from `std.collections`, with readable key snapshots. | 20 | [guide](../std/map/README.md) · [source](../std/map/module.ae) |
-| `std.math` | Arithmetic, trigonometry, error and gamma functions, rounding and floating-point helpers. | 49 | [full section](#math-stdmath) |
+| `std.math` | Arithmetic, trigonometry, error and gamma functions, rounding and floating-point helpers. | 50 | [full section](#math-stdmath) |
 | `std.mem` | Byte-level reads and writes over caller-allocated raw pointers. | 99 | [guide](../std/mem/README.md) · [source](../std/mem/module.ae) |
 | `std.message` | ICU MessageFormat formatting and message catalogues. | 8 | [guide](../std/message/README.md) · [source](../std/message/module.ae) |
 | `std.msgpack` | MessagePack serialisation and deserialisation. | 39 | [guide](../std/msgpack/README.md) · [source](../std/msgpack/module.ae) |
@@ -96,9 +96,10 @@ header comment is the authoritative description.
 | `std.truetype` | TrueType fonts read from their bytes: glyph lookup, metrics, kerning, contours and flattened outlines. | 24 | [guide](../std/truetype/README.md) · [source](../std/truetype/module.ae) |
 | `std.tsid` | TSID: 64-bit time-sortable identifier, Crockford base32. | 1 | [guide](../std/tsid/README.md) · [source](../std/tsid/module.ae) |
 | `std.ulid` | ULID: 128-bit lexicographically sortable identifier. | 1 | [guide](../std/ulid/README.md) · [source](../std/ulid/module.ae) |
-| `std.unicode` | Unicode normalization, case/accent folding and grapheme-aware length/substring (utf8proc). | 8 | [guide](../std/unicode/README.md) · [source](../std/unicode/module.ae) |
+| `std.unicode` | Unicode normalization, lowercasing, case/accent folding and grapheme-aware length/substring (utf8proc). | 9 | [guide](../std/unicode/README.md) · [source](../std/unicode/module.ae) |
 | `std.url` | Percent-encoding and query-string parsing (RFC 3986). | 8 | [guide](../std/url/README.md) · [source](../std/url/module.ae) |
 | `std.uuid` | UUID v4 and v7 (RFC 9562). | 2 | [guide](../std/uuid/README.md) · [source](../std/uuid/module.ae) |
+| `std.verify` | A checked reader for untrusted byte images: bounds-checked reads, declared lengths, shortest-encoding varints, internal links, one verdict. Experimental. | 30 | [guide](../std/verify/README.md) · [source](../std/verify/module.ae) |
 | `std.worker` | Run blocking work off the loop thread, deliver the result back on it. | 10 | [guide](../std/worker/README.md) · [source](../std/worker/module.ae) |
 | `std.xml` | XML pull parsing and document writing. | 27 | [full section](#xml-stdxml) |
 | `std.yaml` | YAML parsing and emitting. | 16 | [guide](../std/yaml/README.md) · [source](../std/yaml/module.ae) |
@@ -3639,6 +3640,7 @@ main() {
 - `math.log(x)` - Natural logarithm
 - `math.log10(x)` - Base-10 logarithm
 - `math.exp(x)` - Exponential (e^x)
+- `math.fma(a, b, c)` - `a * b + c` rounded once; a written `a * b + c` is rounded twice, never fused
 
 **Error and gamma functions (C99 7.12.8):**
 - `math.erf(x)`, `math.erfc(x)` - Error function and its complement; `erfc` keeps the tail (`erfc(10)` is 2.09e-45, where `1 - erf(10)` is 0)

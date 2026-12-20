@@ -1,0 +1,34 @@
+// A package whose module name has no dot, exporting what its importer's
+// stub used to lose: a struct by name and very long signatures (#4107; the
+// two long exports are appended by the test), tuple results and slice
+// parameters (#4100).
+exports(Value, add, label, named, total, join, at, scaled)
+
+struct Value {
+    x: int
+}
+
+named(n: int) -> (string, int) { return ("n${n}", n * 2) }
+
+total(xs: int[]) -> int {
+    t = 0
+    for x in xs {
+        t = t + x
+    }
+    return t
+}
+
+join(parts: string[], sep: string = ",") -> string {
+    out = ""
+    for i in 0..parts.len {
+        if i > 0 {
+            out = "${out}${sep}"
+        }
+        out = "${out}${parts[i]}"
+    }
+    return out
+}
+
+at(xs: int[], i: int) -> int { return xs[i] }
+
+scaled(xs: float[], k: float) -> (float, int) { return (xs[0] * k, xs.len) }

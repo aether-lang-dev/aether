@@ -9892,8 +9892,922 @@ void generate_value_statement(CodeGenerator* gen, const char* lhs, ASTNode* valu
     hoist_end(gen);
 }
 
+/* A fact is scoped to one guarded block. The index is a signed integer in
+ * [lower, upper), or below the current length of the named slice. */
+typedef struct IndexRange {
+    const char* index;
+    const char* slice;
+    int lower, upper;
+    int width;  // for i < slice.len / width
+    ASTNode* bound;  // for i < bound, a value fixed in the function (range_bound_expr)
+    int reach;       // a guard's i < limit - reach: i + 0..reach are all below the limit
+    int open;        // only i >= lower is known (index_interval refuses it)
+    int minlen;      // a fact on a slice, not an index: slice.len >= upper
+    ASTNode* slice_path;  // in place of slice: a field `b.data` (range_slice_path)
+    const struct IndexRange* parent;
+} IndexRange;
+
+/* The most facts one guard or one function's `requires` contributes. */
+#define RANGE_GUARD_MAX 8
+
+static int range_name(ASTNode* n, const char* name) {
+    return n && n->type == AST_IDENTIFIER && n->value && name && !strcmp(n->value, name);
+}
+
+static int range_op(ASTNode* n, const char* op) {
+    return n && n->type == AST_BINARY_EXPRESSION && n->child_count == 2 &&
+           n->value && !strcmp(n->value, op);
+}
+
+static int range_integer(const Type* type) {
+    return type && (type->kind == TYPE_INT || type->kind == TYPE_INT64);
+}
+
+/* 1 when something in the current function may bind `name`: a parameter,
+ * a local, a loop or closure variable. Any node other than a use that
+ * carries the name counts, as in range_stable. */
+static int range_binds(ASTNode* n, const char* name) {
+    if (!n) return 0;
+    if (n->type != AST_IDENTIFIER && n->value && !strcmp(n->value, name)) return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (range_binds(n->children[i], name)) return 1;
+    return 0;
+}
+
+/* A compile-time bound written with constants: a top-level `const`, an
+ * enum member, or + - * / % over them and decimal literals. The merge
+ * gives each module's constants (and the entry program's) a name of
+ * their own before codegen, so a name resolves to one declaration; a
+ * name the function binds itself is refused all the same. */
+static int range_const_expr(CodeGenerator* gen, ASTNode* n) {
+    if (!n) return 0;
+    if (n->type == AST_LITERAL) {
+        /* Decimal, 0x hex or 0b binary integer literals; never a float,
+         * string or character. contract_eval reads all three forms. */
+        const char* v = n->value;
+        if (!v || !*v) return 0;
+        if (v[0] == '0' && (v[1] == 'x' || v[1] == 'X'))
+            return v[2] && strspn(v + 2, "0123456789abcdefABCDEF") == strlen(v + 2);
+        if (v[0] == '0' && (v[1] == 'b' || v[1] == 'B'))
+            return v[2] && strspn(v + 2, "01") == strlen(v + 2);
+        return strspn(v, "0123456789") == strlen(v);
+    }
+    if (n->type == AST_IDENTIFIER)
+        return n->value && gen->current_function &&
+               !range_binds(gen->current_function, n->value) &&
+               !is_module_global_var(gen, n->value);
+    if (n->type != AST_BINARY_EXPRESSION || n->child_count != 2 || !n->value ||
+        !strchr("+-*/%", n->value[0]) || n->value[1]) return 0;
+    return range_const_expr(gen, n->children[0]) && range_const_expr(gen, n->children[1]);
+}
+
+static int range_literal(CodeGenerator* gen, ASTNode* n, int* out) {
+    int64_t v;
+    if (!n || (n->node_type && !range_integer(n->node_type) &&
+               n->node_type->kind != TYPE_UNKNOWN)) return 0;
+    if (n->type == AST_LITERAL) {
+        if (!range_const_expr(gen, n) || !contract_eval_int64(n, NULL, &v)) return 0;
+    } else if (!range_const_expr(gen, n) || !contract_eval_int64(n, gen->program, &v)) {
+        return 0;
+    }
+    if (v < 0 || v > INT32_MAX) return 0;
+    *out = (int)v;
+    return 1;
+}
+
+/* `defer __slice_drop(x)`, which the slice ownership pass adds: it gives
+ * back a reference at scope exit and reads no index. */
+static int range_drop_defer(ASTNode* n) {
+    if (n->type != AST_DEFER_STATEMENT || n->child_count != 1 || !n->children[0]) return 0;
+    ASTNode* c = n->children[0];
+    if (c->type == AST_EXPRESSION_STATEMENT && c->child_count == 1) c = c->children[0];
+    return c && c->type == AST_FUNCTION_CALL && c->value && !strcmp(c->value, "__slice_drop") &&
+           c->child_count == 1 && c->children[0] && c->children[0]->type == AST_IDENTIFIER;
+}
+
+/* Only a local scalar and a local slice header can be stable across
+ * calls. An address or closure anywhere in the function could provide
+ * another path to either binding before the block starts. */
+static int range_aliased(ASTNode* n) {
+    if (!n) return 0;
+    if (range_drop_defer(n)) return 0;
+    /* A return can emit an outer defer or a postcondition in the
+     * current scope, with a different binding of the same name. */
+    if (n->type == AST_CLOSURE || n->type == AST_DEFER_STATEMENT ||
+        n->type == AST_ENSURES_CLAUSE ||
+        (n->type == AST_UNARY_EXPRESSION && n->value && !strcmp(n->value, "&"))) return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (range_aliased(n->children[i])) return 1;
+    return 0;
+}
+
+/* Reject rebinding and shadowing. Only indexing and .len may use the
+ * slice, excluding push, append, free and calls that take the header. */
+static int range_stable(ASTNode* n, const IndexRange* r) {
+    if (!n) return 1;
+    if (n->type == AST_TRY_STATEMENT ||
+        n->type == AST_TUPLE_DESTRUCTURE || n->type == AST_MATCH_STATEMENT) return 0;
+    /* Inspect nested headers (including the initializer and step) as
+     * well as their bodies before carrying an outer fact into them. */
+    if (n->type != AST_IDENTIFIER && n->value &&
+        (!strcmp(n->value, r->index) || (r->slice && !strcmp(n->value, r->slice)))) return 0;
+    if (n->child_count && range_name(n->children[0], r->index) &&
+        (n->type == AST_UNARY_EXPRESSION || n->type == AST_ASSIGNMENT ||
+         n->type == AST_COMPOUND_ASSIGNMENT || range_op(n, "="))) return 0;
+    for (int i = 0; i < n->child_count; i++) {
+        if (range_name(n->children[i], r->slice) &&
+            !(i == 0 && (n->type == AST_ARRAY_ACCESS ||
+              (n->type == AST_MEMBER_ACCESS && n->value && !strcmp(n->value, "len"))))) return 0;
+        if (!range_stable(n->children[i], r)) return 0;
+    }
+    return 1;
+}
+
+/* The nodes in `n` other than a use that carry `name`: a parameter, a
+ * declaration or assignment, a loop or closure variable (as range_binds). */
+static int range_bind_count(ASTNode* n, const char* name) {
+    if (!n) return 0;
+    int count = n->type != AST_IDENTIFIER && n->value && !strcmp(n->value, name);
+    for (int i = 0; i < n->child_count; i++) count += range_bind_count(n->children[i], name);
+    return count;
+}
+
+/* The name a chain of field reads starts from: `b` in `b.x.y`. */
+static ASTNode* range_root(ASTNode* n) {
+    while (n && n->type == AST_MEMBER_ACCESS && n->child_count == 1) n = n->children[0];
+    return n && n->type == AST_IDENTIFIER && n->value ? n : NULL;
+}
+
+/* 1 when something in `n` writes a field reached from `root`: `root.f = v`,
+ * `root.f += v` (which parses as `=`), `root.f++`, `root.f--`. */
+static int range_field_written(ASTNode* n, const char* root) {
+    if (!n) return 0;
+    if (n->child_count && n->children[0] && n->children[0]->type == AST_MEMBER_ACCESS &&
+        (range_op(n, "=") || n->type == AST_ASSIGNMENT || n->type == AST_COMPOUND_ASSIGNMENT ||
+         (n->type == AST_UNARY_EXPRESSION && n->value &&
+          (!strcmp(n->value, "++") || !strcmp(n->value, "--"))))) {
+        ASTNode* r = range_root(n->children[0]);
+        if (r && !strcmp(r->value, root)) return 1;
+    }
+    for (int i = 0; i < n->child_count; i++)
+        if (range_field_written(n->children[i], root)) return 1;
+    return 0;
+}
+
+static int range_same(ASTNode* a, ASTNode* b) {
+    if (!a || !b || a->type != b->type || !a->value || !b->value || strcmp(a->value, b->value) ||
+        a->child_count != b->child_count) return 0;
+    if (a->type == AST_IDENTIFIER) return 1;
+    return a->type == AST_MEMBER_ACCESS && range_same(a->children[0], b->children[0]);
+}
+
+/* Contract predicates can reach codegen with untyped identifiers.
+ * Resolve these only against their formal parameters. */
+static Type* range_type(ASTNode* fn, ASTNode* id) {
+    if (id->node_type && id->node_type->kind != TYPE_UNKNOWN) return id->node_type;
+    for (int i = 0; i < fn->child_count; i++) {
+        ASTNode* p = fn->children[i];
+        if (p && p->type == AST_PATTERN_VARIABLE && range_name(id, p->value)) return p->node_type;
+    }
+    return NULL;
+}
+
+static int range_param(ASTNode* fn, const char* name);
+
+/* 1 when the fact bounds the index by a slice's length, named or a field. */
+static int range_on_slice(const IndexRange* r) {
+    return r->slice || r->slice_path;
+}
+
+/* 1 when every use of `path` in `n` indexes it or reads its `.len`. */
+static int range_path_uses(ASTNode* n, ASTNode* path) {
+    if (!n) return 1;
+    for (int i = 0; i < n->child_count; i++) {
+        if (range_same(n->children[i], path) &&
+            !(i == 0 && (n->type == AST_ARRAY_ACCESS ||
+              (n->type == AST_MEMBER_ACCESS && n->value && !strcmp(n->value, "len"))))) return 0;
+        if (!range_path_uses(n->children[i], path)) return 0;
+    }
+    return 1;
+}
+
+/* A slice field reached through struct values from a parameter, `b.data`
+ * for `b: Buf`: the header is part of a copy no call can change, so with
+ * the parameter bound once, no field of it written (an element write,
+ * `b.data[i] = v`, is not a field write) and the path only indexed or
+ * read for `.len`, its length is the same wherever the function reads
+ * it. A field holding an unbounded view reads `.len` as -1, so no index
+ * passes a guard on it. */
+static int range_slice_path(CodeGenerator* gen, ASTNode* e) {
+    ASTNode* fn = gen->current_function;
+    ASTNode* root = range_root(e);
+    if (!fn || !e || e->type != AST_MEMBER_ACCESS || !root ||
+        is_module_global_var(gen, root->value) || !range_param(fn, root->value) ||
+        range_bind_count(fn, root->value) != 1 || range_field_written(fn, root->value) ||
+        !type_is_slice(e->node_type)) return 0;
+    for (ASTNode* n = e; n != root; n = n->children[0]) {
+        ASTNode* c = n->children[0];
+        Type* t = c->node_type && c->node_type->kind != TYPE_UNKNOWN ? c->node_type
+                : c == root ? range_type(fn, c) : NULL;
+        if (!t || t->kind != TYPE_STRUCT) return 0;
+    }
+    return range_path_uses(fn, e);
+}
+
+static int range_length(CodeGenerator* gen, ASTNode* limit, IndexRange* r) {
+    if (!limit || limit->type != AST_MEMBER_ACCESS || !limit->value ||
+        strcmp(limit->value, "len") || limit->child_count != 1) return 0;
+    ASTNode* base = limit->children[0];
+    if (base && base->type == AST_MEMBER_ACCESS &&
+        !annotation_has_marker(limit->annotation, "len64") && range_slice_path(gen, base)) {
+        r->slice_path = base;
+        return 1;
+    }
+    if (!base || base->type != AST_IDENTIFIER || !base->value) return 0;
+    if (type_is_sized_array(base->node_type)) {
+        r->upper = base->node_type->array_size;
+        return 1;
+    }
+    /* A synthesized for-in length can exceed INT_MAX on a slice. Only
+     * use its wide counter for fixed arrays with a known int extent. */
+    if (annotation_has_marker(limit->annotation, "len64") ||
+        !type_is_slice(range_type(gen->current_function, base)) ||
+        is_module_global_var(gen, base->value)) return 0;
+    r->slice = base->value;
+    return 1;
+}
+
+/* A saved length is a bound only while both the snapshot and its
+ * source survive unchanged. Check the intervening statements and the
+ * loop, including writes that would affect the next iteration. */
+static int saved_length(CodeGenerator* gen, ASTNode* block, int pos, ASTNode* body,
+                        ASTNode* limit, IndexRange* r) {
+    if (!limit->value || !range_integer(limit->node_type) ||
+        !strcmp(limit->value, r->index) || is_module_global_var(gen, limit->value)) return 0;
+    IndexRange snapshot = { .index = limit->value };
+    if (!range_stable(body, &snapshot)) return 0;
+    for (int i = pos - 1; i >= 0; i--) {
+        ASTNode* decl = block->children[i];
+        if (!decl || decl->type != AST_VARIABLE_DECLARATION || !decl->value ||
+            strcmp(decl->value, limit->value)) continue;
+        if (decl->child_count != 1 || !range_length(gen, decl->children[0], &snapshot)) return 0;
+        for (int j = i + 1; j < pos; j++)
+            if (!range_stable(block->children[j], &snapshot)) return 0;
+        r->slice = snapshot.slice;
+        r->slice_path = snapshot.slice_path;
+        r->upper = snapshot.upper;
+        return 1;
+    }
+    return 0;
+}
+
+/* 1 when `name` is one of `fn`'s parameters. */
+static int range_param(ASTNode* fn, const char* name) {
+    for (int i = 0; i < fn->child_count; i++) {
+        ASTNode* p = fn->children[i];
+        if (p && p->type == AST_PATTERN_VARIABLE && p->value && !strcmp(p->value, name)) return 1;
+    }
+    return 0;
+}
+
+/* An int bound with one value wherever the function reads it: a parameter
+ * the body never binds again (`n`), or a field of a struct-value parameter
+ * that nothing writes (`b.count`). A parameter holds its value before the
+ * first statement; with no address taken and no closure (range_aliased,
+ * which the callers check) nothing else reaches it, and a struct value is
+ * a copy no call can change. A local is refused: a loop can read it before
+ * the statement that binds it runs again. */
+static int range_bound_expr(CodeGenerator* gen, ASTNode* e) {
+    ASTNode* fn = gen->current_function;
+    ASTNode* root = range_root(e);
+    if (!fn || !root || is_module_global_var(gen, root->value) ||
+        !range_param(fn, root->value) || range_bind_count(fn, root->value) != 1) return 0;
+    Type* t = e == root ? range_type(fn, e) : e->node_type;
+    if (!t || t->kind != TYPE_INT) return 0;
+    if (e == root) return 1;
+    Type* rt = root->node_type && root->node_type->kind != TYPE_UNKNOWN ? root->node_type
+                                                                        : range_type(fn, root);
+    return rt && rt->kind == TYPE_STRUCT && !range_field_written(fn, root->value);
+}
+
+/* The one declaration of `name` in `n`. */
+static ASTNode* range_decl(ASTNode* n, const char* name) {
+    if (!n) return NULL;
+    if (n->type == AST_VARIABLE_DECLARATION && n->value && !strcmp(n->value, name)) return n;
+    for (int i = 0; i < n->child_count; i++) {
+        ASTNode* d = range_decl(n->children[i], name);
+        if (d) return d;
+    }
+    return NULL;
+}
+
+/* 1 when every use of the slice `name` in `n` indexes it or reads its
+ * `.len`: nothing else (push, append, free, a call that takes the header)
+ * can change the length its one binding gave it. */
+static int range_view_uses(ASTNode* n, const char* name) {
+    if (!n || range_drop_defer(n)) return 1;
+    for (int i = 0; i < n->child_count; i++) {
+        if (range_name(n->children[i], name) &&
+            !(i == 0 && (n->type == AST_ARRAY_ACCESS ||
+              (n->type == AST_MEMBER_ACCESS && n->value && !strcmp(n->value, "len"))))) return 0;
+        if (!range_view_uses(n->children[i], name)) return 0;
+    }
+    return 1;
+}
+
+/* Whether `use` is under `n` (-1 when it is not) and, if so, whether a
+ * block on the way down holds `decl` as a statement before the one that
+ * leads to `use` (1) or not (0). Then every path to `use` has run `decl`
+ * since that block was entered: a loop body that reads a name before the
+ * statement binding it reads the value from the iteration before. */
+static int range_dominated(ASTNode* n, ASTNode* decl, ASTNode* use) {
+    if (n == use) return 0;
+    int seen = 0;
+    for (int i = 0; i < n->child_count; i++) {
+        ASTNode* c = n->children[i];
+        if (!c) continue;
+        int r = range_dominated(c, decl, use);
+        if (r >= 0) return r == 1 || (seen && n->type == AST_BLOCK);
+        if (c == decl) seen = 1;
+    }
+    return -1;
+}
+
+/* A name, or a field of a struct value reached through struct values,
+ * that is not a module global: nothing evaluated beside it in one
+ * expression can change it, with the function unaliased. */
+static int range_value_path(CodeGenerator* gen, ASTNode* e) {
+    if (!e) return 0;
+    if (e->type == AST_IDENTIFIER)
+        return e->value && !is_module_global_var(gen, e->value);
+    return e->type == AST_MEMBER_ACCESS && e->child_count == 1 && e->children[0] &&
+           e->children[0]->node_type && e->children[0]->node_type->kind == TYPE_STRUCT &&
+           range_value_path(gen, e->children[0]);
+}
+
+/* The length of the local slice `name` at `use` when its one binding is a
+ * view that runs before `use`: `src[..hi]` or `src[0..hi]` with `hi` a
+ * constant or a range_bound_expr, or a record `src[at..at + C]` or
+ * `src[A..B]` of constant length. A view is checked where it is made
+ * (or its range proven, codegen_slice_range_proven), so its length is
+ * exactly hi - lo; `at` is a name or field read twice with nothing
+ * between, and a sum that wraps fails that check. The length is a
+ * constant (*extent) or `hi`, which has its value wherever it is read;
+ * NULL when neither. */
+static ASTNode* range_view_length(CodeGenerator* gen, const char* name, ASTNode* use, int* extent) {
+    *extent = -1;
+    ASTNode* fn = gen->current_function;
+    if (!fn || !name || gen->current_actor || is_module_global_var(gen, name) ||
+        range_aliased(fn) || range_bind_count(fn, name) != 1) return NULL;
+    ASTNode* decl = range_decl(fn, name);
+    if (!decl || !decl->child_count || range_dominated(fn, decl, use) != 1) return NULL;
+    ASTNode* v = decl->children[decl->child_count - 1];
+    /* The ownership pass gives the local a reference (aether_slice_copy)
+     * or marks it borrowed (aether_slice_lend); neither changes the length. */
+    if (v && v->type == AST_FUNCTION_CALL && v->value && v->child_count == 1 &&
+        (!strcmp(v->value, "__slice_copy") || !strcmp(v->value, "__slice_lend"))) v = v->children[0];
+    if (!v || v->type != AST_SLICE_EXPR || !v->value || !range_view_uses(fn, name)) return NULL;
+    ASTNode* hi = NULL;
+    int lo, top;
+    if (!strcmp(v->value, "..hi") && v->child_count == 2) hi = v->children[1];
+    else if (!strcmp(v->value, "lo..hi") && v->child_count == 3) {
+        ASTNode* from = v->children[1];
+        ASTNode* to = v->children[2];
+        if (range_literal(gen, from, &lo)) {
+            if (range_literal(gen, to, &top) && top >= lo) {
+                *extent = top - lo;
+                return v;
+            }
+            if (lo == 0) hi = to;
+        } else if (range_op(to, "+") && range_value_path(gen, from) && range_same(from, to->children[0]) &&
+                   range_literal(gen, to->children[1], &top)) {
+            *extent = top;
+            return v;
+        }
+    }
+    if (!hi) return NULL;
+    if (range_literal(gen, hi, &top)) {
+        *extent = top;
+        return hi;
+    }
+    return range_bound_expr(gen, hi) ? hi : NULL;
+}
+
+static int range_index(CodeGenerator* gen, ASTNode* index, IndexRange* r) {
+    if (!index || index->type != AST_IDENTIFIER || !index->value ||
+        is_module_global_var(gen, index->value)) return 0;
+    Type* type = range_type(gen->current_function, index);
+    if (!range_integer(type)) return 0;
+    r->index = index->value;
+    return 1;
+}
+
+/* The operands of a chain of one operator, left to right. Past `max` the
+ * rest are dropped, which only loses facts. */
+static void range_terms(ASTNode* n, const char* op, ASTNode** out, int* count, int max) {
+    if (range_op(n, op)) {
+        range_terms(n->children[0], op, out, count, max);
+        range_terms(n->children[1], op, out, count, max);
+    } else if (*count < max) {
+        out[(*count)++] = n;
+    }
+}
+
+/* The limit a guard compares an index with, other than a constant:
+ * `xs.len`; `xs.len / W`, for complete groups of W; a range_bound_expr;
+ * or `xs.len - C` or `bound - C`, which leaves room for the offsets
+ * 0..C after the index. A length or a bound is a nonnegative int, so
+ * subtracting a constant cannot wrap. `i + C < xs.len` is not accepted:
+ * `int` wraps, and for an index near INT_MAX the sum is negative. */
+static int range_limit(CodeGenerator* gen, ASTNode* limit, IndexRange* r) {
+    if (range_length(gen, limit, r)) return 1;
+    int k;
+    if (range_op(limit, "/") && range_literal(gen, limit->children[1], &k) && k > 0 &&
+        range_length(gen, limit->children[0], r)) {
+        if (range_on_slice(r)) r->width = k;
+        else r->upper /= k;
+        return 1;
+    }
+    if (range_op(limit, "-") && range_literal(gen, limit->children[1], &k)) {
+        if (range_length(gen, limit->children[0], r)) {
+            if (range_on_slice(r)) r->reach = k;
+            else r->upper -= k;
+            return 1;
+        }
+        r->reach = k;
+        limit = limit->children[0];
+    }
+    ASTNode* root = range_root(limit);
+    if (!root || !strcmp(root->value, r->index) || !range_bound_expr(gen, limit)) return 0;
+    r->bound = limit;
+    return 1;
+}
+
+/* Each index a guard bounds on both sides: `i >= L` and `i < U` among the
+ * conjuncts of `a && b && ...`, in either order and beside other tests.
+ * Inside the block every conjunct holds, so the other tests change
+ * nothing. An inverted guard is the rejecting `i < L || i >= U || ...`
+ * before a return, after which every disjunct is false. */
+static int range_guard(CodeGenerator* gen, ASTNode* cond, int inverted, IndexRange* rs, int max) {
+    ASTNode* terms[RANGE_GUARD_MAX * 4];
+    int n = 0, count = 0;
+    range_terms(cond, inverted ? "||" : "&&", terms, &n, RANGE_GUARD_MAX * 4);
+    for (int h = 0; h < n && count < max; h++) {
+        ASTNode* hi = terms[h];
+        IndexRange r = {0};
+        if (!range_op(hi, inverted ? ">=" : "<") || !range_index(gen, hi->children[0], &r)) continue;
+        r.width = 1;
+        if (!range_literal(gen, hi->children[1], &r.upper) &&
+            !range_limit(gen, hi->children[1], &r)) continue;
+        for (int l = 0; l < n; l++) {
+            ASTNode* lo = terms[l];
+            if (range_op(lo, inverted ? "<" : ">=") && range_name(lo->children[0], r.index) &&
+                range_literal(gen, lo->children[1], &r.lower)) {
+                rs[count++] = r;
+                break;
+            }
+        }
+    }
+    /* `i >= L` with no upper side: a lower bound alone, which proves
+     * `i % N` in 0..N-1 (range_min). Never an upper bound. */
+    for (int l = 0; l < n && count < max; l++) {
+        ASTNode* lo = terms[l];
+        IndexRange r = {0};
+        if (!range_op(lo, inverted ? "<" : ">=") || !range_index(gen, lo->children[0], &r) ||
+            !range_literal(gen, lo->children[1], &r.lower)) continue;
+        int known = 0;
+        for (int k = 0; k < count && !known; k++) known = !strcmp(rs[k].index, r.index);
+        if (known) continue;
+        r.width = 1;
+        r.open = 1;
+        rs[count++] = r;
+    }
+    /* `xs.len >= N` (or `xs.len > N`; `<` and `<=` rejecting): the slice
+     * holds at least N elements, which proves a constant index below N. */
+    for (int t = 0; t < n && count < max; t++) {
+        ASTNode* c = terms[t];
+        IndexRange r = {0};
+        int more = range_op(c, inverted ? "<=" : ">");
+        if (!more && !range_op(c, inverted ? "<" : ">=")) continue;
+        if (!range_length(gen, c->children[0], &r) || !range_on_slice(&r) ||
+            !range_literal(gen, c->children[1], &r.upper)) continue;
+        if (more && r.upper == INT32_MAX) continue;
+        r.upper += more;
+        r.index = "";
+        r.width = 1;
+        r.minlen = 1;
+        rs[count++] = r;
+    }
+    return count;
+}
+
+static int range_step(CodeGenerator* gen, ASTNode* step, const char* name) {
+    if (!step || !step->value || !step->child_count) return 0;
+    ASTNode* value = step->children[0];
+    if (step->type == AST_UNARY_EXPRESSION)
+        return !strcmp(step->value, "++") && range_name(value, name);
+    if (strcmp(step->value, name)) return 0;
+    int increment;
+    if (step->type == AST_COMPOUND_ASSIGNMENT && step->child_count == 2 &&
+        value && value->value && !strcmp(value->value, "+="))
+        return range_literal(gen, step->children[1], &increment) ? increment : 0;
+    if (step->type == AST_VARIABLE_DECLARATION && step->child_count == 1 &&
+        range_op(value, "+") && range_name(value->children[0], name) &&
+        range_literal(gen, value->children[1], &increment)) return increment;
+    return 0;
+}
+
+/* Include the increment after the last visit in the overflow proof.
+ * For a fixed limit, tighten the interval to the last reachable lane:
+ * 0,4,... < 24 ends at 20, so all of i..i+3 fit. */
+static int range_stride(IndexRange* r, int step) {
+    if (!step) return 0;
+    int limit = range_on_slice(r) || r->bound ? INT32_MAX / r->width : r->upper;
+    if (r->lower >= limit) return 0;
+    int last = r->lower + ((limit - 1 - r->lower) / step) * step;
+    if (last > INT32_MAX - step) return 0;
+    if (!range_on_slice(r)) r->upper = last + 1;
+    return 1;
+}
+
+/* Keep the facts nothing in `body` disturbs, each linked under the one
+ * before and the first under the facts already in force. The count kept. */
+static int range_link(CodeGenerator* gen, ASTNode* body, IndexRange* rs, int n) {
+    int kept = 0;
+    for (int k = 0; k < n; k++) {
+        IndexRange r = rs[k];
+        if (!r.width) r.width = 1;
+        if (!range_stable(body, &r)) continue;
+        r.parent = kept ? &rs[kept - 1] : gen->index_range;
+        rs[kept++] = r;
+    }
+    return kept;
+}
+
+/* The facts a loop or a guard establishes for its body, in rs[0..count),
+ * linked so rs[count - 1] is the innermost. A loop gives at most one. */
+static int block_range(CodeGenerator* gen, ASTNode* stmt, ASTNode* body, IndexRange* rs, int max) {
+    ASTNode* fn = gen->current_function;
+    if (!fn || gen->current_actor || !fn->child_count ||
+        (fn->type != AST_FUNCTION_DEFINITION && fn->type != AST_MAIN_FUNCTION)) return 0;
+    ASTNode* block = gen->range_block ? gen->range_block : fn->children[fn->child_count - 1];
+    if (!block || block->type != AST_BLOCK) return 0;
+    int is_for = stmt->type == AST_FOR_LOOP;
+    int is_while = stmt->type == AST_WHILE_LOOP;
+    ASTNode* cond = stmt->children[is_for ? 1 : 0];
+    IndexRange* r = rs;
+    int guards = 0;
+    if (is_for || is_while) {
+        if (!range_op(cond, "<") || !range_index(gen, cond->children[0], r)) return 0;
+    } else if (!(guards = range_guard(gen, cond, 0, rs, max))) return 0;
+    int pos = 0;
+    while (pos < block->child_count && block->children[pos] != stmt) pos++;
+    if (pos == block->child_count || (!gen->index_range && range_aliased(fn))) return 0;
+    if (!is_for && !is_while) return range_link(gen, body, rs, guards);
+    r->parent = gen->index_range;
+    r->width = 1;
+    ASTNode* init = is_for ? stmt->children[0] : pos ? block->children[pos - 1] : NULL;
+    if (!init || init->type != AST_VARIABLE_DECLARATION || !init->value ||
+        strcmp(init->value, r->index) || init->child_count != 1 ||
+        !range_literal(gen, init->children[0], &r->lower)) return 0;
+    ASTNode* limit = cond->children[1];
+    if (!limit) return 0;
+    if (limit->type == AST_IDENTIFIER && !range_literal(gen, limit, &r->upper)) {
+        if (!saved_length(gen, block, pos, body, limit, r)) {
+            if (!strcmp(limit->value, r->index) || !range_bound_expr(gen, limit)) return 0;
+            r->bound = limit;
+        }
+    } else if (limit->type == AST_MEMBER_ACCESS && !range_length(gen, limit, r)) {
+        ASTNode* root = range_root(limit);
+        if (!root || !strcmp(root->value, r->index) || !range_bound_expr(gen, limit)) return 0;
+        r->bound = limit;
+    } else if (range_op(limit, "/") && !range_literal(gen, limit, &r->upper)) {
+        if (!range_literal(gen, limit->children[1], &r->width) || !r->width ||
+            !range_length(gen, limit->children[0], r)) return 0;
+        if (!range_on_slice(r)) r->upper /= r->width;
+    } else if (!range_literal(gen, limit, &r->upper) && !range_length(gen, limit, r)) return 0;
+    if (is_for)
+        return range_stride(r, range_step(gen, stmt->children[2], r->index)) && range_stable(body, r);
+    if (body->type != AST_BLOCK || !body->child_count ||
+        !range_stride(r, range_step(gen, body->children[body->child_count - 1], r->index))) return 0;
+    for (int i = 0; i + 1 < body->child_count; i++)
+        if (!range_stable(body->children[i], r)) return 0;
+    return 1;
+}
+
+static void generate_guarded_body(CodeGenerator* gen, ASTNode* stmt, ASTNode* body) {
+    if (!body) return;
+    IndexRange rs[RANGE_GUARD_MAX];
+    memset(rs, 0, sizeof rs);
+    const IndexRange* saved = gen->index_range;
+    int n = block_range(gen, stmt, body, rs, RANGE_GUARD_MAX);
+    if (n) gen->index_range = &rs[n - 1];
+    generate_statement(gen, body);
+    gen->index_range = saved;
+}
+
+/* A direct return may use an immediately preceding rejecting guard. No
+ * fact is propagated past an intervening statement or into the guard
+ * itself. (A function's `requires` holds for its whole body: see
+ * codegen_function_body.) */
+static int return_range(CodeGenerator* gen, ASTNode* stmt, IndexRange* rs, int max) {
+    ASTNode* fn = gen->current_function;
+    if (!fn || fn->type != AST_FUNCTION_DEFINITION || !fn->child_count) return 0;
+    ASTNode* block = fn->children[fn->child_count - 1];
+    if (!block || block->type != AST_BLOCK || block->child_count < 2 ||
+        block->children[block->child_count - 1] != stmt) return 0;
+    ASTNode* guard = block->children[block->child_count - 2];
+    if (!guard || guard->type != AST_IF_STATEMENT || guard->child_count != 2) return 0;
+    ASTNode* then = guard->children[1];
+    if (!then || then->type != AST_BLOCK || then->child_count != 1 ||
+        then->children[0]->type != AST_RETURN_STATEMENT || range_aliased(fn)) return 0;
+    return range_link(gen, stmt, rs, range_guard(gen, guard->children[0], 1, rs, max));
+}
+
+/* After a rejecting guard at body[at] (`if c { return ... }`, no else),
+ * each disjunct of `c` is false for the statements that follow it. Keep
+ * the facts no later statement disturbs, linked under those in force, and
+ * make them current. The count kept, at most `max`. */
+static int rejecting_guard_range(CodeGenerator* gen, ASTNode* body, int at, IndexRange* rs, int max) {
+    ASTNode* guard = body->children[at];
+    if (max <= 0 || !guard || guard->type != AST_IF_STATEMENT || guard->child_count != 2) return 0;
+    ASTNode* then = guard->children[1];
+    if (!then || then->type != AST_BLOCK || then->child_count != 1 || !then->children[0] ||
+        then->children[0]->type != AST_RETURN_STATEMENT) return 0;
+    int n = range_guard(gen, guard->children[0], 1, rs, max < RANGE_GUARD_MAX ? max : RANGE_GUARD_MAX);
+    int kept = 0;
+    for (int k = 0; k < n; k++) {
+        IndexRange r = rs[k];
+        if (!r.width) r.width = 1;
+        int stable = 1;
+        for (int j = at + 1; j < body->child_count && stable; j++)
+            stable = range_stable(body->children[j], &r);
+        if (!stable) continue;
+        r.parent = kept ? &rs[kept - 1] : gen->index_range;
+        rs[kept++] = r;
+    }
+    if (kept) gen->index_range = &rs[kept - 1];
+    return kept;
+}
+
+/* The statements of `fn`'s body, with the index facts its `requires`
+ * clauses enforce at entry in force for each one nothing in the body
+ * disturbs. Only an enforced clause counts: none under --no-contracts,
+ * and not one that folds at compile time (whose check is elided). */
+void codegen_function_body(CodeGenerator* gen, ASTNode* fn, ASTNode* body) {
+    const IndexRange* saved = gen->index_range;
+    IndexRange rs[RANGE_GUARD_MAX];
+    memset(rs, 0, sizeof rs);
+    int n = 0;
+    gen->index_range = NULL;
+    if (!gen->no_contracts && fn && fn->type == AST_FUNCTION_DEFINITION &&
+        !gen->current_actor && body->type == AST_BLOCK && !range_aliased(fn)) {
+        ContractEnv env = {{0}, {0}, 0, gen->program};
+        for (int i = 0; i + 1 < fn->child_count && n < RANGE_GUARD_MAX; i++) {
+            ASTNode* c = fn->children[i];
+            if (!c || c->type != AST_REQUIRES_CLAUSE || c->child_count != 1 ||
+                contract_eval_predicate(c->children[0], &env) != CONTRACT_UNKNOWN) continue;
+            n += range_guard(gen, c->children[0], 0, rs + n, RANGE_GUARD_MAX - n);
+        }
+        n = range_link(gen, body, rs, n);
+        if (n) gen->index_range = &rs[n - 1];
+    }
+    if (body->type == AST_BLOCK) {
+        int guarded = gen->index_range || (fn && fn->type == AST_FUNCTION_DEFINITION &&
+                                           !gen->current_actor && !range_aliased(fn));
+        IndexRange later[RANGE_GUARD_MAX * 2];
+        int used = 0;
+        for (int i = 0; i < body->child_count; i++) {
+            generate_statement(gen, body->children[i]);
+            if (guarded && i + 1 < body->child_count)
+                used += rejecting_guard_range(gen, body, i, later + used, RANGE_GUARD_MAX * 2 - used);
+        }
+    } else {
+        generate_statement(gen, body);
+    }
+    gen->index_range = saved;
+}
+
+/* Inclusive endpoints. Only combine nonnegative signed-int operands,
+ * checking every intermediate before using it in the next operation.
+ * Their product fits in int64_t. Never fold calls or change evaluation. */
+typedef struct { int64_t lo, hi; } IndexInterval;
+
+static int range_min(CodeGenerator* gen, const IndexRange* ranges, ASTNode* e, int64_t* out);
+
+static int index_interval(CodeGenerator* gen, const IndexRange* ranges, ASTNode* e, IndexInterval* out) {
+    if (!e || (e->node_type && !range_integer(e->node_type) &&
+               e->node_type->kind != TYPE_UNKNOWN)) return 0;
+    int literal;
+    if (range_literal(gen, e, &literal)) {
+        out->lo = out->hi = literal;
+        return 1;
+    }
+    if (e->type == AST_IDENTIFIER) {
+        for (const IndexRange* r = ranges; r; r = r->parent) {
+            if (!range_name(e, r->index)) continue;
+            if (range_on_slice(r) || r->bound || r->open || r->lower >= r->upper) return 0;
+            out->lo = r->lower;
+            out->hi = r->upper - 1;
+            return 1;
+        }
+        return 0;
+    }
+    if (e->type != AST_BINARY_EXPRESSION || e->child_count != 2) return 0;
+    /* `x & M` with a constant M >= 0 is in 0..M whatever x is (two's
+     * complement), and `x % N` in 0..N-1 for an x known to be >= 0. Only
+     * the result is reasoned about; x is evaluated as written. */
+    int mask;
+    if (range_op(e, "&") && (range_literal(gen, e->children[1], &mask) ||
+                             range_literal(gen, e->children[0], &mask))) {
+        out->lo = 0;
+        out->hi = mask;
+        return 1;
+    }
+    int64_t least;
+    if (range_op(e, "%") && range_literal(gen, e->children[1], &mask) && mask > 0 &&
+        range_min(gen, ranges, e->children[0], &least) && least >= 0) {
+        out->lo = 0;
+        out->hi = mask - 1;
+        return 1;
+    }
+    IndexInterval a, b;
+    if (!index_interval(gen, ranges, e->children[0], &a) ||
+        !index_interval(gen, ranges, e->children[1], &b)) return 0;
+    if (range_op(e, "+")) {
+        out->lo = a.lo + b.lo;
+        out->hi = a.hi + b.hi;
+    } else if (range_op(e, "-")) {
+        out->lo = a.lo - b.hi;
+        out->hi = a.hi - b.lo;
+    } else if (range_op(e, "*") && (a.lo == a.hi || b.lo == b.hi)) {
+        out->lo = a.lo * b.lo;
+        out->hi = a.hi * b.hi;
+    } else if (range_op(e, "%") && b.lo == b.hi && b.lo > 0) {
+        out->lo = 0;
+        out->hi = b.lo - 1;
+    } else return 0;
+    return out->lo >= 0 && out->hi <= INT32_MAX;
+}
+
+/* `i`, or `i + k` (either order) with 0 <= k <= r->reach: below the
+ * limit of the fact r on i. The sum cannot wrap, being below a limit
+ * that is itself an int. */
+static int range_reaches(CodeGenerator* gen, const IndexRange* ranges, const IndexRange* r, ASTNode* e) {
+    if (range_name(e, r->index)) return 1;
+    if (!r->reach || !range_op(e, "+")) return 0;
+    int pos = range_name(e->children[0], r->index) ? 0 : range_name(e->children[1], r->index) ? 1 : -1;
+    IndexInterval k;
+    return pos >= 0 && index_interval(gen, ranges, e->children[1 - pos], &k) && k.hi <= r->reach;
+}
+
+/* i < xs.len / width implies i * width + lane < xs.len for every
+ * lane in [0,width). The inequality also bounds the product and sum
+ * by INT_MAX because the user's .len is a checked int. */
+static int slice_index_proven(CodeGenerator* gen, const IndexRange* ranges, const IndexRange* r, ASTNode* e) {
+    if (range_reaches(gen, ranges, r, e)) return 1;
+    if (r->width <= 1) return 0;
+    if (range_op(e, "+")) {
+        IndexInterval lane;
+        if (!index_interval(gen, ranges, e->children[1], &lane) || lane.hi >= r->width) return 0;
+        e = e->children[0];
+    }
+    if (!range_op(e, "*")) return 0;
+    int scale;
+    int pos = range_name(e->children[0], r->index) ? 0 : 1;
+    return range_name(e->children[pos], r->index) &&
+           range_literal(gen, e->children[1 - pos], &scale) && scale == r->width;
+}
+
+/* Keep the range constructor and its panic point. Prove only the
+ * following subscript, against the shortest possible half-open view. */
+static int subrange_index_proven(CodeGenerator* gen, const IndexRange* ranges, ASTNode* base, ASTNode* index) {
+    ASTNode* source = base->children[0];
+    int fixed = type_is_sized_array(source->node_type);
+    if (!fixed && !type_is_slice(source->node_type)) return 0;
+    ASTNode* lo = NULL;
+    ASTNode* hi = NULL;
+    if (!strcmp(base->value, "lo..hi")) {
+        lo = base->children[1];
+        hi = base->children[2];
+    } else if (!strcmp(base->value, "lo..")) lo = base->children[1];
+    else if (!strcmp(base->value, "..hi")) hi = base->children[1];
+    else if (strcmp(base->value, "..")) return 0;
+
+    /* A checked explicit upper bound determines the result length even
+     * on a slice parameter. An omitted upper bound needs a known extent. */
+    if (!fixed && !hi) return 0;
+    int extent = fixed ? source->node_type->array_size : INT32_MAX;
+    IndexInterval start = {0, 0}, end = {extent, extent}, offset;
+    if ((lo && !index_interval(gen, ranges, lo, &start)) ||
+        (hi && !index_interval(gen, ranges, hi, &end)) || end.hi > extent ||
+        !index_interval(gen, ranges, index, &offset)) return 0;
+    if (offset.hi < end.lo - start.hi) return 1;
+
+    /* Independent extrema lose the common origin in a[i..i + width].
+     * Both uses of i have a stable binding and the full sum has already
+     * passed the overflow and array extent checks above. */
+    IndexInterval width;
+    return lo && lo->type == AST_IDENTIFIER && range_op(hi, "+") &&
+           range_name(hi->children[0], lo->value) &&
+           index_interval(gen, ranges, hi->children[1], &width) && offset.hi < width.lo;
+}
+
+int codegen_index_proven(CodeGenerator* gen, ASTNode* access) {
+    const IndexRange* ranges = gen->index_range;
+    ASTNode* base = access->children[0];
+    ASTNode* index = access->children[1];
+    if (base->type == AST_SLICE_EXPR)
+        return subrange_index_proven(gen, ranges, base, index);
+    /* A constant index (`v[NMAX - 1]`) into a fixed array needs no fact. */
+    if (type_is_sized_array(base->node_type)) {
+        IndexInterval bounds;
+        return index_interval(gen, ranges, index, &bounds) && bounds.hi < base->node_type->array_size;
+    }
+    /* A view of a known length (range_view_length): a constant index or
+     * interval below a constant length, or an index a fact bounds by the
+     * same expression the view was made with. */
+    if (base->type == AST_IDENTIFIER && type_is_slice(base->node_type)) {
+        int extent;
+        ASTNode* len = range_view_length(gen, base->value, access, &extent);
+        IndexInterval bounds;
+        if (len && extent >= 0) {
+            if (index_interval(gen, ranges, index, &bounds) && bounds.hi < extent) return 1;
+        } else if (len) {
+            for (const IndexRange* r = ranges; r; r = r->parent)
+                if (r->bound && range_same(r->bound, len) && range_reaches(gen, ranges, r, index)) return 1;
+        }
+    }
+    if (!ranges) return 0;
+    for (const IndexRange* r = ranges; r; r = r->parent) {
+        if (!range_name(base, r->slice) && !(r->slice_path && range_same(base, r->slice_path))) continue;
+        if (r->minlen) {
+            IndexInterval at;
+            if (index_interval(gen, ranges, index, &at) && at.hi < r->upper) return 1;
+        } else if (slice_index_proven(gen, ranges, r, index)) return 1;
+    }
+    return 0;
+}
+
+/* The least value `e` can hold here: a constant or interval, the lower
+ * end of a fact on `e` itself, or one past the lower end of a fact
+ * `i < e` (then e > i >= lower). Every fact's lower end is at least 0. */
+static int range_min(CodeGenerator* gen, const IndexRange* ranges, ASTNode* e, int64_t* out) {
+    IndexInterval in;
+    if (index_interval(gen, ranges, e, &in)) {
+        *out = in.lo;
+        return 1;
+    }
+    if (!e || (e->node_type && !range_integer(e->node_type) &&
+               e->node_type->kind != TYPE_UNKNOWN)) return 0;
+    for (const IndexRange* r = ranges; r; r = r->parent) {
+        if (range_name(e, r->index)) {
+            *out = r->lower;
+            return 1;
+        }
+    }
+    for (const IndexRange* r = ranges; r; r = r->parent) {
+        if (r->bound && range_same(r->bound, e)) {
+            *out = (int64_t)r->lower + r->reach + 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* `(p as T[])[lo..hi]` (or `[..hi]`, `[lo..]`): a view of a raw pointer
+ * has no extent, so making it checks only lo >= 0 and lo <= hi. 1 when
+ * the facts in force prove both, so the construction needs no test. A
+ * bounded source also checks hi against its length and is never proven
+ * here. */
+int codegen_slice_range_proven(CodeGenerator* gen, ASTNode* slice) {
+    if (!slice || slice->type != AST_SLICE_EXPR || !slice->value || !slice->child_count ||
+        !slice->children[0] || slice->children[0]->type != AST_PTR_AS_ARRAY_CAST) return 0;
+    const IndexRange* ranges = gen->index_range;
+    ASTNode* lo = NULL;
+    ASTNode* hi = NULL;
+    if (!strcmp(slice->value, "lo..hi") && slice->child_count == 3) {
+        lo = slice->children[1];
+        hi = slice->children[2];
+    } else if (!strcmp(slice->value, "lo..") && slice->child_count == 2) {
+        lo = slice->children[1];
+    } else if (!strcmp(slice->value, "..hi") && slice->child_count == 2) {
+        hi = slice->children[1];
+    } else return 0;
+    /* index_interval only answers with lo >= 0. */
+    IndexInterval start = {0, 0};
+    if (lo && !index_interval(gen, ranges, lo, &start)) return 0;
+    int64_t least;
+    return !hi || (range_min(gen, ranges, hi, &least) && least >= start.hi);
+}
+
 void generate_statement(CodeGenerator* gen, ASTNode* stmt) {
     if (!stmt) return;
+    const IndexRange* saved_range = gen->index_range;
+    IndexRange ranges[RANGE_GUARD_MAX];
+    int nranges = stmt->type == AST_RETURN_STATEMENT
+        ? return_range(gen, stmt, ranges, RANGE_GUARD_MAX) : 0;
+    if (nranges) gen->index_range = &ranges[nranges - 1];
     /* A local this statement declares and nothing reads (`_x = 5`, or a
      * name the function never reads) is written `(void)name;` after it,
      * as a destructure's is (destructure_local_unread): left unread it is
@@ -9939,6 +10853,7 @@ void generate_statement(CodeGenerator* gen, ASTNode* stmt) {
     emit_observable_store_notify(gen, stmt);
     unwind_track_release(gen);
     hoist_end(gen);
+    gen->index_range = saved_range;
     if (new_local && is_var_declared(gen, new_local) &&
         destructure_local_unread(gen, new_local))
         print_line(gen, "(void)%s;", new_local);
@@ -12336,7 +13251,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
 
                 indent(gen);
                 if (stmt->child_count > 1) {
-                    generate_statement(gen, stmt->children[1]);
+                    generate_guarded_body(gen, stmt, stmt->children[1]);
                 }
                 unindent(gen);
 
@@ -12548,7 +13463,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
             if (for_cond_in_body) emit_loop_condition_in_body(gen, stmt->children[1]);
             if (stmt->child_count > 3 && stmt->children[3]) {
                 // Body is always a statement (could be a block or single statement)
-                generate_statement(gen, stmt->children[3]); // body
+                generate_guarded_body(gen, stmt, stmt->children[3]);
             }
             gen->c_break_depth--;
             if (gen->loop_nest_depth > 0) gen->loop_nest_depth--;
@@ -12683,7 +13598,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
             }
             if (while_cond_in_body) emit_loop_condition_in_body(gen, stmt->children[0]);
             if (stmt->child_count > 1) {
-                generate_statement(gen, stmt->children[1]);
+                generate_guarded_body(gen, stmt, stmt->children[1]);
             }
             gen->td_switch = saved_td_switch;
             gen->td_id = saved_td_id;
@@ -14524,9 +15439,12 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
             print_line(gen, "{");
             indent(gen);
             enter_scope(gen);  // Track defer scope
+            ASTNode* enclosing = gen->range_block;
+            gen->range_block = stmt;
             for (int i = 0; i < stmt->child_count; i++) {
                 generate_statement(gen, stmt->children[i]);
             }
+            gen->range_block = enclosing;
             exit_scope(gen);  // Emit defers and pop scope
             unindent(gen);
             print_line(gen, "}");

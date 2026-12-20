@@ -38,8 +38,19 @@
  * iteration `int` loop doing multiply, divide and modulo -- measured 199 ms
  * either way on GCC 15.2 x86_64. The hand-written runtime is compiled by the
  * Makefile, not through here, and is unaffected: signed overflow there is a
- * bug rather than a defined operation. */
-#define AETHER_WRAP_CFLAGS " -fwrapv"
+ * bug rather than a defined operation.
+ *
+ * -ffp-contract=off (#4092): each float operation is rounded on its own, as
+ * in Rust, Zig and Java. Clang's default (`on`) turns `a * b + c` written as
+ * one C expression into llvm.fmuladd, which -O2 folds fused on known values
+ * even where the target has no FMA, and GCC's (`fast` in its GNU modes)
+ * fuses wherever the target has FMA. So `ae run` (-O0) and `ae build` (-O2)
+ * printed different bits for one program: 0.1 * 10.0 + -1.0 was 0 and
+ * 5.55e-17. The generated C pins it for Clang too (#pragma STDC FP_CONTRACT
+ * OFF), for a build that compiles it without these flags. A build that wants
+ * fusion asks for it: the user's cflags come after this, and Clang ignores
+ * the pragma under -ffp-contract=fast. One site asks with math.fma(a,b,c). */
+#define AETHER_WRAP_CFLAGS " -fwrapv -ffp-contract=off"
 
 /* The defines libaether.a is always built with (the Makefile's
  * AETHER_REQUIRED_CFLAGS) that change what a runtime or std file compiles to.
@@ -364,6 +375,14 @@ void cache_depfile_path(const char* ae_file, char* out, size_t outsz);
  * Xcode/xcrun backend for Apple targets that zig cannot serve. */
 const char* cross_target_to_zig(const char* t);
 int cross_target_os_arch(const char* t, const char** os, const char** arch);
+const char* cross_target_platform(const char* t);
+/* ae.c: a module's @pkg_config --libs ("" for none; NULL when the build
+ * cannot go on, said), and whether an @link token is one the toolchain
+ * links itself (the optional capability libraries, -lm/-ldl/-lpthread, and
+ * the archives contrib.sqlite and contrib.xmp build or stage). */
+const char* get_aether_module_libs(const char* c_file);
+bool ae_link_token_managed(const char* tok, size_t len);
+int ae_module_flags_key(const char* flags_file, unsigned long long* h);
 bool cross_target_is_apple(const char* triple);
 bool cross_target_uses_xcode(const char* triple);
 const char* cross_apple_sdk(const char* triple);

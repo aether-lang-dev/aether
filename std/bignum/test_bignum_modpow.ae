@@ -8,7 +8,8 @@
 // (issue #739, the layer that completes the BigInteger surface for RSA/DSA).
 // mod_pow is square-and-multiply; gcd is Euclid; mod_inverse is iterative
 // extended Euclid; is_probable_prime is Miller-Rabin over a fixed set of
-// small witness bases (deterministic for all n < 3.3e24). BC uses Barrett /
+// small witness bases below psi_13 (exact for all n < 3.3e24), random
+// witnesses from there up. BC uses Barrett /
 // Montgomery reduction for mod_pow and Montgomery-form Miller-Rabin — the
 // textbook forms here give identical results without extern crypto; the
 // Montgomery fast paths are a later optimization slice.
@@ -45,6 +46,38 @@ parse(h: string) -> ptr {
     v = bignum.from_bytes_unsigned(b, nbytes)
     bytes.free(b)
     return v
+}
+
+// base^exp mod m by plain square-and-multiply with mod() after every
+// product: the slow path mod_pow's fast ones must agree with.
+slow_pow(base: ptr, exp: ptr, m: ptr) -> ptr {
+    acc = bignum.from_int(1)
+    bm = bignum.mod(base, m)
+    i = bignum.bit_length(exp) - 1
+    while i >= 0 {
+        sq = bignum.multiply(acc, acc)
+        bignum.free(acc)
+        acc = bignum.mod(sq, m)
+        bignum.free(sq)
+        if bignum.test_bit(exp, i) == 1 {
+            p = bignum.multiply(acc, bm)
+            bignum.free(acc)
+            acc = bignum.mod(p, m)
+            bignum.free(p)
+        }
+        i = i - 1
+    }
+    bignum.free(bm)
+    return acc
+}
+
+// 2^k - 1
+mersenne(k: int) -> ptr {
+    one = bignum.from_int(1)
+    t = bignum.shift_left(one, k)
+    r = bignum.subtract(t, one)
+    bignum.free(one); bignum.free(t)
+    return r
 }
 
 main() {
@@ -122,6 +155,63 @@ main() {
     if no_inv != null { print("FAIL modinv none\n"); fails = fails + 1 }
     bignum.free(ni1); bignum.free(ni2)
 
+    // ---- mod_pow, even modulus q * 2^t: Montgomery on q, CRT with 2^t ----
+    // Against the plain square-and-multiply, for t from 1 to 200, pure
+    // powers of two, and bases negative or past m.
+    m127 = mersenne(127)
+    m521 = mersenne(521)
+    ts = [1, 31, 32, 33, 64, 200]
+    one_e = bignum.from_int(1)
+    base_pos = mersenne(300) // larger than most of the moduli
+    base_neg = bignum.negate(m521)
+    ex, _ex_err = bignum.from_decimal("123456789012345678901234567890123")
+    ti = 0
+    while ti < 6 {
+        mi = 0
+        while mi < 3 {
+            mm = bignum.shift_left(m127, ts[ti])
+            if mi == 1 {
+                bignum.free(mm)
+                mm = bignum.shift_left(one_e, ts[ti] + 1) // a power of two
+            }
+            if mi == 2 {
+                bignum.free(mm)
+                mm = bignum.shift_left(m521, ts[ti])
+            }
+            bi = 0
+            while bi < 2 {
+                bb = base_pos
+                if bi == 1 { bb = base_neg }
+                fast = bignum.mod_pow(bb, ex, mm)
+                slow = slow_pow(bb, ex, mm)
+                if bignum.compare(fast, slow) != 0 {
+                    print("FAIL modpow even t=${ts[ti]} modulus ${mi} base ${bi}\n")
+                    fails = fails + 1
+                }
+                bignum.free(fast); bignum.free(slow)
+                bi = bi + 1
+            }
+            bignum.free(mm)
+            mi = mi + 1
+        }
+        ti = ti + 1
+    }
+    // 5^3 mod 6 = 125 mod 6 = 5; (-5)^3 mod 6 = 1
+    f5 = bignum.from_int(5); f3 = bignum.from_int(3); f6 = bignum.from_int(6)
+    fm5 = bignum.from_int(-5)
+    r6 = bignum.mod_pow(f5, f3, f6)
+    rn6 = bignum.mod_pow(fm5, f3, f6)
+    if string.equals(bignum.to_hex(r6), "5") != 1 { print("FAIL modpow 5^3 mod 6\n"); fails = fails + 1 }
+    if string.equals(bignum.to_hex(rn6), "1") != 1 { print("FAIL modpow (-5)^3 mod 6\n"); fails = fails + 1 }
+    // a base that is a multiple of m
+    f12 = bignum.from_int(12)
+    r12 = bignum.mod_pow(f12, f3, f6)
+    if bignum.is_zero(r12) != 1 { print("FAIL modpow 12^3 mod 6\n"); fails = fails + 1 }
+    bignum.free(f5); bignum.free(f3); bignum.free(f6); bignum.free(fm5); bignum.free(r6)
+    bignum.free(rn6); bignum.free(f12); bignum.free(r12)
+    bignum.free(m127); bignum.free(m521); bignum.free(one_e); bignum.free(base_pos)
+    bignum.free(base_neg); bignum.free(ex)
+
     // ---- is_probable_prime ----
     pa = bignum.from_int(97)
     if bignum.is_probable_prime(pa, 13) != 1 { print("FAIL prime 97\n"); fails = fails + 1 }
@@ -138,6 +228,39 @@ main() {
     pcomp = bignum.from_int(2147483649) // 3 * 715827883
     if bignum.is_probable_prime(pcomp, 13) != 0 { print("FAIL composite 2147483649\n"); fails = fails + 1 }
     bignum.free(pcomp)
+
+    // psi_12 (79 bits) passes the first 12 fixed bases and fails 41: below
+    // psi_13 the fixed bases decide, exactly so with all 13.
+    psi12, _e12 = bignum.from_decimal("318665857834031151167461")
+    if bignum.is_probable_prime(psi12, 13) != 0 { print("FAIL psi_12 with 13 bases\n"); fails = fails + 1 }
+    if bignum.is_probable_prime(psi12, 12) != 1 { print("FAIL psi_12 with 12 fixed bases\n"); fails = fails + 1 }
+    bignum.free(psi12)
+    // psi_13 = 1287836182261 * 2575672364521 passes all 13 fixed bases, so
+    // a fixed-base test calls it prime however many rounds it is asked for.
+    // From 82 bits the witnesses are random; each catches it with
+    // probability >= 3/4, so 13 of them miss with probability <= 4^-13.
+    psi13, _e13 = bignum.from_decimal("3317044064679887385961981")
+    k = 0
+    while k < 8 {
+        if bignum.is_probable_prime(psi13, 13) != 0 { print("FAIL psi_13 called prime\n"); fails = fails + 1 }
+        k = k + 1
+    }
+    bignum.free(psi13)
+    // Mersenne primes past the line, and their product.
+    one = bignum.from_int(1)
+    t89 = bignum.shift_left(one, 89)
+    m89 = bignum.subtract(t89, one)
+    t127 = bignum.shift_left(one, 127)
+    m127 = bignum.subtract(t127, one)
+    t521 = bignum.shift_left(one, 521)
+    m521 = bignum.subtract(t521, one)
+    if bignum.is_probable_prime(m89, 20) != 1 { print("FAIL prime M89\n"); fails = fails + 1 }
+    if bignum.is_probable_prime(m127, 20) != 1 { print("FAIL prime M127\n"); fails = fails + 1 }
+    if bignum.is_probable_prime(m521, 20) != 1 { print("FAIL prime M521\n"); fails = fails + 1 }
+    m89x127 = bignum.multiply(m89, m127)
+    if bignum.is_probable_prime(m89x127, 20) != 0 { print("FAIL composite M89*M127\n"); fails = fails + 1 }
+    bignum.free(one); bignum.free(t89); bignum.free(m89); bignum.free(t127); bignum.free(m127)
+    bignum.free(t521); bignum.free(m521); bignum.free(m89x127)
 
     if fails == 0 {
         print("PASS: std.bignum mod_pow / gcd / mod_inverse / prime\n")

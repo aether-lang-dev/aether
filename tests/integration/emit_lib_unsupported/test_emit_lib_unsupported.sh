@@ -61,22 +61,26 @@ else
         fail=$((fail + 1))
     fi
 
-    # Check (d) — tuple return: no aether_returns_tuple alias (#277).
-    if grep -q "aether_returns_tuple" "$TMPDIR/config.c"; then
-        echo "  [FAIL] aether_returns_tuple alias should NOT have been emitted"
-        fail=$((fail + 1))
-    else
-        echo "  [PASS] tuple-return helper correctly skipped (#277)"
+    # Check (d) — a tuple of ABI types: its alias returns the tuple's
+    # struct, the function's own result type (#4100, #277).
+    if grep -q "^_tuple_int_int aether_returns_tuple(" "$TMPDIR/config.c"; then
+        echo "  [PASS] aether_returns_tuple returns its _tuple_int_int (#4100)"
         pass=$((pass + 1))
+    else
+        echo "  [FAIL] aether_returns_tuple should return _tuple_int_int"
+        grep -n "aether_returns_tuple" "$TMPDIR/config.c" | head -3
+        fail=$((fail + 1))
     fi
 
-    # Check (e) — tuple-return warning mentions the function.
-    if grep -q "returns_tuple" "$TMPDIR/stderr.log" && \
-       grep -q "tuple" "$TMPDIR/stderr.log"; then
-        echo "  [PASS] warning emitted for tuple return type (#277)"
+    # Check (e) — a tuple the ABI cannot carry: no alias, and a warning.
+    if grep -q "aether_returns_odd_tuple" "$TMPDIR/config.c"; then
+        echo "  [FAIL] aether_returns_odd_tuple alias should NOT have been emitted"
+        fail=$((fail + 1))
+    elif grep -q "returns_odd_tuple.*returns a tuple" "$TMPDIR/stderr.log"; then
+        echo "  [PASS] a tuple holding an optional is skipped, with a warning (#277)"
         pass=$((pass + 1))
     else
-        echo "  [FAIL] expected warning about tuple return not emitted"
+        echo "  [FAIL] expected warning about the optional-holding tuple not emitted"
         cat "$TMPDIR/stderr.log"
         fail=$((fail + 1))
     fi

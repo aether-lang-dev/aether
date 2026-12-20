@@ -14,6 +14,278 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1007.0]
+
+### Added
+
+- **A module states its compiler flags and pkg-config packages, per target: `@cflags`, `@pkg_config` and `when target.platform`** (aether-ui's ask). With these, `import ui` can bring its native backend with no `aether.toml` and no flags query, as `import contrib.sqlite` brings SQLite.
+  - `@cflags("-fobjc-arc")` adds flags to the program's C compile. `@pkg_config("gtk4 epoxy")` adds the packages' pkg-config `--cflags` and `--libs`, and a package pkg-config cannot find fails the build at once, naming it. `@pkg_config("libnotify", optional, define: "AEUI_HAVE_LIBNOTIFY")` adds a package's flags and the define only when it is found. The compiler writes them as `// aether-cflags:`, `// aether-pkg-config:` and `// aether-pkg-config-optional:` header lines, which `ae` resolves and aeb can read. pkg-config's answer is part of the build cache's key, so a cached program is rebuilt when a package appears or goes. A cross build runs pkg-config only when `PKG_CONFIG` names one, since the host's would give the host's libraries.
+  - `target.platform` in `when` tells `"ios"` from `"macos"` and `"android"` from `"linux"`, where `target.os` says `"darwin"` and `"linux"`, and follows `--target`. Each of these directives, `@source` and `@link` included, can sit in a top-level `when` arm.
+  - Fixed on the way: an iOS cross build passed no target to `when`, which therefore saw the host (the clang triple spells the architecture `arm64`); a cross build dropped every module's own `@link` flags; and `@link("-framework AppKit -framework Foundation")` lost its second `-framework` when the flags were deduplicated, so the linker took `Foundation` for a file.
+
+## [0.1006.0]
+
+### Fixed
+
+- **Each float operation is rounded on its own, under every C compiler and at every -O level; `math.fma` asks for one rounding** (#4092). Clang's default contracted `a * b + c` into a fused multiply-add and folded it at -O2 even without FMA, and GCC contracts wherever the target has FMA, so one program printed `0` for `0.1 * 10.0 + -1.0` under `ae run` and `5.55e-17` under `ae build`. Every compile of generated C (`ae run`, `ae build`, cross, wasm, `ae cflags`) now carries `-ffp-contract=off`, the generated C opens with `#pragma STDC FP_CONTRACT OFF` for Clang (`fp_contract(off)` for MSVC), and the runtime and std C are built with the flag. `math.fma(a, b, c)` is the fused result, asked for; a build that wants the compiler's fusion back passes `-ffp-contract=fast` in its cflags.
+
+## [0.1005.0]
+
+### Fixed
+
+- **A compiled package's importer keeps long signatures, tuples, slices and one copy of shared state; a qualified short name no longer reaches a private helper** (#4107, #4100, #4097, #4099).
+  - #4107: the interface `ae` writes for a compiled package cut a long export's argument list short, mid-name (it ended `` `las) ``), so no export of that module could be called; the signature buffers are now sized from the catalog. A package module whose name has no dot (`sample`) also had its structs declared under their C names, so `sample.Value` named no type; such a module's interface is now written as a dotted one's is.
+  - #4100: an export returning a tuple, or taking a slice, was left out of the library with a warning. A tuple now crosses as its struct and a slice as itself, so `a, b = sample.pair(7)` and `sample.first(xs)` work against the library, and the library's bounds checks still see the slice's length. An extern parameter declared `@aether T[]` takes the slice itself, which is how the interface declares it. A library with its own runtime is refused when such a tuple or slice holds strings, as for a struct. These exports stay out of an `--emit=csrc` C header.
+  - #4097: a library that compiled in a dependency with state (a module `var`) gave a program that compiled the dependency from source a second copy of that state, without a word. The catalog (schema 1.15) now records such modules (`embedded_modules`, the `Compiled-in modules` section of `ae lib-info`) and the importer warns. `ae build --emit=lib --package host,shared` exports the dependency with the package, and a program's `import shared.counter` with no source of it resolves to the library it already links, so both share one copy.
+  - #4099: in a module with an export list, `paint.red()` called the module's private helper `red` before the export `paint_red` the short name stands for. It now calls the export; a bare `red()` inside the module still reaches the helper.
+
+## [0.1004.0]
+
+### Fixed
+
+- **A compiled package keeps its distinct types, quote parameters and call
+  defaults for an Aether importer (#4101, #4102, #4103).** Against the
+  source each worked; against the package built with `--emit=lib
+  --package`, a client could not name an exported distinct type (E0302),
+  could not give a trailing quote to an export taking a `quote.Tree`
+  (E0802), and had to pass an argument whose default is a call such as
+  `point(3.0)` (E0200). The library catalog (schema 1.14) now records the
+  distinct types a library exports, and its source signatures name them,
+  and std.quote's `Tree`, instead of spelling them as their base; the
+  importer's interface declares them and imports std.quote where needed,
+  so `7 as Unit` works and an unrelated distinct type over `int` is still
+  refused. A default that calls an export of the same module with literal
+  arguments is carried in the signature. A library whose signatures name a
+  distinct type requires the new `distinct_types` duty, so an older `ae`
+  refuses it rather than failing on a type it never declared.
+
+## [0.1003.0]
+
+### Fixed
+
+- **The bounds prover reads hex and binary literals.** A mask, constant
+  index or loop bound written `0x3f` or `0b111` was refused, so
+  `T[x & 0x3f]` kept its check while `T[x & 63]` was proven. Both forms
+  are now read as decimal ones are, with negative values and values above
+  `INT32_MAX` still refused. Across aether-extra-cryptography this proves
+  20 more checks (des3's S-box lookups, Tiger's tables).
+
+## [0.1002.0]
+
+### Added
+
+- **Bounds proofs for offsets and strided records.** A guard
+  `at >= s.len - C` (or `at < s.len - C` in a `requires`), with
+  `at >= 0`, now proves `s[at + k]` for `0 <= k <= C`; the limit may also
+  be a parameter or a struct-value field. `j >= s.len / W` proves
+  `s[j * W + k]` for `k < W`, as a loop to `s.len / W` already did. A
+  record view `r = xs[at..at + C]`, or `xs[A..B]` with constants, has
+  length `C` (`B - A`), so its constant indexes need no check. Functions
+  holding a sub-slice of a slice now get these proofs too: the
+  `defer __slice_drop` the ownership pass adds no longer counts as
+  aliasing. `at + C >= s.len` stays checked: `int` wraps, so that guard
+  can pass for an `at` near the largest `int`. These are the shapes
+  ae3d's strided records and poses can move to
+  (aether-lang-dev/ae3d#1607).
+
+- **Bounds proofs for slice fields, minimum lengths, masks and modulo.**
+  `b.data[i]` under a guard or loop on `b.data.len` is proven when `b`
+  is a struct-value parameter whose fields the function does not write
+  (element writes are fine) and `b.data` is only indexed or read for
+  `.len`. `requires out.len >= N` (or a rejecting `if out.len < N`)
+  proves constant indexes below N. `x & M` with a constant `M >= 0` is
+  in `0..M` for any `x`; `x % N` is in `0..N-1` once `x >= 0` is known
+  (`requires x >= 0` or a rejecting guard, now kept as a lower bound
+  alone). These close G2, G5 and G6 of aether-lang-dev/ae3d#1607.
+
+### Fixed
+
+- **The `version_staleness` test failed from 0.1000.0 on.** Its check that
+  versions compare numerically hard-coded 0.1000.0 as a newer release, which
+  stopped being true when 0.1000.0 shipped. The probe is now derived from the
+  current version: a newer one that sorts lower as a string when the minor
+  starts with 2 to 9, and an older one that sorts higher when it starts with 1.
+  A string compare in `ae` still fails it.
+
+## [0.1001.0]
+
+### Added
+
+- **`unicode.lower(s)`: lowercasing beyond ASCII.** Unicode's simple
+  lowercase mapping, one code point at a time (`utf8proc_tolower`):
+  `lower("CAFÉ")` is `"café"`, `lower("STRAẞE")` is `"straße"`. No context,
+  locale or one-to-many mapping, so a word-final `Σ` becomes `σ` and `İ`
+  becomes plain `i`; JavaScript's `toLowerCase()` on one character at a time
+  gives the same, `İ` aside. The result is not renormalized: compare
+  `nfc(lower(s))`. `casefold` remains the operation for caseless matching.
+
+### Changed
+
+- **std.unicode is on utf8proc 2.12.0, Unicode 18 (it was 2.9.0, Unicode
+  15.1).** Normalization, case data and grapheme rules now know the letters
+  added in Unicode 16, 17 and 18, which 2.9.0 passed through unchanged, so
+  `std.unicode` agrees with current JavaScript engines (also Unicode 18).
+  `nfc` no longer composes U+11A7 into the Hangul syllable before it
+  (utf8proc 2.11.2: it is not a trailing jamo). `grapheme_len` and
+  `grapheme_substring` follow UAX 29's revised GB9c rule, which joins some
+  Indic consonant clusters that were counted as more than one grapheme. The
+  out-of-bounds reads fixed in 2.11.1 and 2.11.3 needed `UTF8PROC_CHARBOUND`,
+  which std.unicode and contrib.i18n never pass. The vendored files are
+  upstream's apart from the existing Windows static-link block in
+  `utf8proc.h`, carried over; `std/unicode/utf8proc/VERSION` records the
+  release asset's SHA-256. contrib.i18n.collate shares the copy and keeps its UCA
+  15.1.0 table.
+
+## [0.1000.0]
+
+### Added
+
+- **A view of a raw pointer is made with no check when its range is
+  proven.** `(p as T[])[lo..hi]` checks only `0 <= lo <= hi`, and that
+  check is now dropped when constants or the guards in force prove it:
+  a guard on `hi` itself, or `0 <= i < hi`, which shows `hi >= 1`. An
+  accessor such as `if i < 0 || i >= b.count { return 0.0 }` then
+  `s = (b.data as f32[])[0..b.count]; return s[i]` now satisfies
+  `@checkfree` (aether-lang-dev/ae3d#1607). With nothing known of `hi`
+  the check stays, and `--bce-lines` reports a proven view as elided.
+
+## [0.999.0]
+
+### Added
+
+- **Bounds proofs for views of a known length.** A view made with an
+  explicit end, `s = (p as T[])[0..n]`, now has length `n` for the
+  prover: a guard or loop bounding an index by that same `n` proves
+  `s[i]`, where `n` is a constant, a parameter, or a field of a
+  struct-value parameter nothing writes (`b.count`). `c = (p as
+  f32[])[0..16]` proves `c[15]`. A rejecting guard (`if i < 0 || i >=
+  n { return ... }`) at the top of a function body now bounds every
+  later statement, not only a return right after it. This is the shape
+  ae3d's shaderlib accessors and generated kernels can move to
+  (aether-lang-dev/ae3d#1607). `@checkfree` no longer rejects the slice
+  ownership pass's own intrinsics: a local copy of a slice (`ys = xs`)
+  failed with "cannot verify call to '__slice_copy'".
+
+## [0.998.0]
+
+### Added
+
+- **Bounds proofs from constants, multi-index guards and `requires`.**
+  A loop limit or index written with a `const`, an enum member or
+  arithmetic over them now proves a fixed-array access as a literal
+  does: `while i < NMAX` over a `uint32[NMAX]` struct field, and
+  `v[NMAX - 1]`. ECC's limb loops are written this way and kept every
+  check. One guard can now bound several indexes, in any order and
+  beside other tests (`if i >= 0 && i < xs.len && j >= 0 && j < xs.len`),
+  as can the rejecting form before a return. An enforced `requires`
+  now bounds an index for the whole body, not only for a body that is a
+  single return, so a ChaCha-style quarter-round can be `@checkfree`.
+  Across the `std.cryptography` and `std.bignum` tests, the proven share
+  of bounds checks rises from 17% to 20%.
+
+## [0.997.0]
+
+### Added
+
+- **`std.verify`: a checked reader for untrusted byte images.** A new,
+  experimental stdlib module for bytes from outside the program (a file
+  another party wrote, a peer's wire message). Reads are bounds-checked
+  (`read_u8` to `read_le_u64`, shortest-encoding `read_uleb`/`read_sleb`),
+  `declared(n, unit)` checks a wire count against what remains without
+  computing the product, `expect_u8`/`read_u8_range` check tags, and
+  `mark` with `link`/`link_or_null` checks that offsets into the image
+  name element starts. The first failure is recorded with its offset and
+  stops the walk; `done()` says whether the whole walk passed. Walking
+  the image before building from it is a convention the caller keeps,
+  not something the module enforces. It checks structure, not integrity.
+  No existing std reader uses it yet, padded LEB128 is refused, and the
+  API may change; the limits are listed in `std/verify/README.md` and
+  `docs/asks/PROPOSAL-verify-untrusted-images.md`. 39 co-located tests
+  and a worked example, `examples/03-std/12-verify.ae`.
+
+### Fixed
+
+- **The optional container-engine ping no longer fails on a machine whose
+  podman machine is stopped.** `tests/integration/engine_socket_ping` took
+  a socket FILE's existence for "an engine is here": a stopped podman
+  machine leaves its socket file behind, the test committed to it, got
+  connection-refused, and reported FAIL — even with another engine answering
+  happily at `/var/run/docker.sock` (OrbStack, Docker Desktop). Candidates
+  are now tried in priority order (DOCKER_HOST, the podman machine's socket,
+  the rootless/rootful podman sockets, `/var/run/docker.sock`); a socket
+  file with nothing listening behind it is stale and is skipped, and the
+  test FAILs only when an engine answers something other than 200 "OK" —
+  it still SKIPs when no candidate is reachable, naming the stale files.
+
+## [0.996.0]
+
+### Added
+
+- **`ae init` now writes a passing example test.** Run `ae test` in a new
+  project to try it, then edit `tests/main_test.ae` to add your own cases.
+
+## [0.995.0]
+
+### Added
+
+- **`ae check --bce-lines` and `ae build --bce-lines` report bounds checks
+  by source line.** See which array, slice and string checks Aether keeps
+  or proves away as it emits C, and where it indexes an unbounded view.
+  The report goes to stderr and is also available directly from `aetherc`.
+  Aether now omits proven checks in simple integer loops and guarded
+  accesses, including fixed-array offsets in the SHA-2 message schedule.
+  Nested loops can combine index bounds, step through fixed arrays by a
+  positive constant stride and visit complete groups in a slice.
+  Indexing a subrange such as `xs[2..5][i]` can omit the element check
+  when a loop or guard proves the index fits. The range check remains.
+  Add `@checkfree` to a function to reject surviving bounds checks and
+  unchecked indexing there and in its synchronous callees. Both `ae check`
+  and `ae build` report the call chain and reject calls they cannot verify.
+
+## [0.994.0]
+
+### Fixed
+
+- **`bignum.multiply` no longer panics on unbalanced operands.** Karatsuba
+  splits at half the longer operand; when the shorter one had no high half,
+  the middle and high partial products were added at their allocated length
+  rather than their value's and ran past the result, so multiplying a
+  2048-bit number by a 4096-bit one panicked with "slice index 192 out of
+  range" (#3933).
+
+- **Ownership checks use the extern a module calls.** When a module's extern
+  shared a name with a function in the importing program, ownership checks
+  could use the program function's parameter modes. This blocked `ae check`
+  on `std.decimal` when cryptography's libc `free` calls picked up the
+  `@keep` parameter of `decimal.free` (#4094).
+
+### Security
+
+- **`bignum.is_probable_prime` no longer calls psi_13 prime.** Its witnesses
+  were the first 13 primes, whatever `rounds` asked for, and a fixed list
+  decides nothing past psi_13 = 3317044064679887385961981, which is
+  1287836182261 x 2575672364521 and passes all 13: it came back prime even at
+  40 rounds, and a composite can be built to pass any fixed set. From 82 bits
+  up each of the `rounds` witnesses is now drawn from the OS CSPRNG, so a
+  composite passes with probability at most `4^-rounds` whoever chose it.
+  Below psi_13 the fixed bases still decide, exactly with all 13 (#3933).
+
+### Performance
+
+- **`bignum.mod_pow` is faster for an even modulus, and `multiply` for very
+  large operands.** An even modulus `q * 2^t` runs Montgomery on `q` and joins
+  the part mod `2^t` by CRT, where it used a division per step: 1.35x at
+  1024 bits and 1.5x at 512, the speed an odd modulus already had. (Barrett
+  reduction, the issue's suggestion, measured slower than the division it
+  would replace.) `multiply` uses Toom-3 from 1500 limbs (48000 bits), about
+  a fifth faster at 3000 to 9000 limbs. Results are unchanged (#3933).
+
+## [0.993.0]
+
+### Fixed
+
+- **A store through a slice view with a call on the right no longer warns under clang (#4085).** `(d.images as ptr[])[i] = load()` holds the slice base ahead of the call (#4055). In GNU C that hold was a statement whose value went unused, so clang reported `-Wunused-value`, an error in warnings-as-errors builds (ae3d's macOS legs failed 30 suites on 0.991.0). The hold is now cast to void. gcc never warned, and the store and its ownership are unchanged.
+
 ## [0.992.0]
 
 ### Security

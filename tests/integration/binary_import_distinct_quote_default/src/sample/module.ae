@@ -1,0 +1,29 @@
+// A package library whose exports carry what its catalog used to drop: a
+// distinct type (#4101), a quote.Tree parameter a trailing quote is given to
+// (#4102), and a default that is a call (#4103).
+import std.quote
+
+exports(Unit, Other, inc, double_unit, capture, Point, point, value)
+
+type Unit = distinct int
+type Other = distinct int
+
+inc(x: int) -> int { return x + 1 }
+
+double_unit(u: Unit) -> Unit { return ((u as int) * 2) as Unit }
+
+// The tree is the caller's to hand over: free it, or the program leaks it.
+capture(n: int, tree: quote.Tree) -> int {
+    quote.free(tree)
+    return n
+}
+
+struct Point {
+    x: float
+}
+
+point(x: float) -> Point { return Point { x: x } }
+
+value(arg: Point = point(3.0), scale: float = 2.0) -> float {
+    return arg.x * scale
+}

@@ -207,6 +207,8 @@ static int cache_slot_is_countable(const char* name) {
     if (strstr(name, ".tmp.")) return 0;
     size_t n = strlen(name);
     if (n > 5 && strcmp(name + n - 5, ".deps") == 0) return 0;
+    /* A depfile's module flag lines (ae_module_flags_key). */
+    if (n > 11 && strcmp(name + n - 11, ".deps.flags") == 0) return 0;
     /* A compiler probe's remembered answer (#3600). */
     if (n > 6 && strcmp(name + n - 6, ".probe") == 0) return 0;
     if (strcmp(name, "gc.stamp") == 0 || strcmp(name, "latest_release") == 0 ||
@@ -295,6 +297,9 @@ static void cache_sweep_stale_depfiles(const char* dir, long max_age) {
             char p[1024];
             snprintf(p, sizeof(p), "%s\\%s", dir, fd.cFileName);
             remove(p);
+            char pf[1100];
+            snprintf(pf, sizeof(pf), "%s.flags", p);
+            remove(pf);
         }
     } while (FindNextFileA(h, &fd));
     FindClose(h);
@@ -308,7 +313,12 @@ static void cache_sweep_stale_depfiles(const char* dir, long max_age) {
         char p[1100];
         snprintf(p, sizeof(p), "%s/%s", dir, e->d_name);
         struct stat st;
-        if (stat(p, &st) == 0 && now - st.st_mtime > max_age) remove(p);
+        if (stat(p, &st) == 0 && now - st.st_mtime > max_age) {
+            remove(p);
+            char pf[1200];
+            snprintf(pf, sizeof(pf), "%s.flags", p);
+            remove(pf);   /* its module flag lines, if it had any */
+        }
     }
     closedir(d);
 #endif
@@ -2123,6 +2133,24 @@ unsigned long long compute_cache_key(const char* ae_file,
      * we fall through to the tree hash — which is also what aetherc's own
      * --emit-deps run keys on, so the cold key and the tree-walk key agree. */
     int used_depfile = 0;
+    /* The modules' @cflags and @pkg_config, as pkg-config resolves them now
+     * (ae_module_flags_key): the generated C is not written yet, so the
+     * last build left its flag lines beside the depfile. */
+    {
+        char depfile[1200];
+        cache_depfile_path(ae_file, depfile, sizeof(depfile));
+        char* flags_file = str_join4(depfile, strlen(depfile), ".flags", "", "");
+        if (!flags_file) key.oom = 1;
+        unsigned long long mh = 0;
+        int mk = flags_file ? ae_module_flags_key(flags_file, &mh) : -1;
+        free(flags_file);
+        if (mk == 0) {
+            if (tc.verbose) fprintf(stderr, "[cache] no key: the module flags do not resolve\n");
+            complete = 0;
+        } else if (mk > 0) {
+            key_append(&key, ":mflags=%016llx", mh);
+        }
+    }
     if (dep_folded) {   /* folded above, before the wait for the compiler (#3842) */
         key_append(&key, ":deps=%016llx", dep_acc);
         used_depfile = 1;

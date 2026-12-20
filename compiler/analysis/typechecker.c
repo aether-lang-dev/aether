@@ -1276,11 +1276,22 @@ int is_imported_namespace(const char* name) {
  * (#3569). */
 static const char* qualified_c_name(const char* ns, const char* name) {
     if (global_module_registry) {
+        const char* prefixed = aether_internf("%s_%s", ns, name);
         char* c = module_function_c_name_dup(ns, name);
-        if (!c) {
-            const char* prefixed = aether_internf("%s_%s", ns, name);
-            c = module_function_c_name_dup(ns, prefixed);
+        /* #4099: a module with an export list keeps what it leaves out to
+         * itself. `paint.red` names the export `paint_red`, not a private
+         * helper `red` of the module, which the call reached first. Asked
+         * only when the module has a function of the bare name: the export
+         * list is a walk, and most qualified calls never get here. */
+        if (c) {
+            AetherModule* m = module_find_by_namespace(ns);
+            if (m && m->export_count > 0 && !module_is_exported(m, name) &&
+                module_is_exported(m, prefixed)) {
+                free(c);
+                c = NULL;
+            }
         }
+        if (!c) c = module_function_c_name_dup(ns, prefixed);
         if (c) {
             const char* r = aether_intern(c);
             free(c);
@@ -12101,16 +12112,15 @@ static ASTNode* call_extern_decl(ASTNode* program, const char* name) {
     return tc_first_extern(program, name, strchr(name, '.') ? dotted_as_c_name(name) : NULL);
 }
 
-/* The declaration a call is checked against: an Aether function, or an
- * extern. NULL for a call through a value or a builtin. #3086: an extern a
- * module keeps to itself (std.list's `list_add_raw`, a bare `extern`) is
- * not merged into the program, so it is the declaration the call was typed
- * against (callee_extern), the module's own. */
+/* Use the extern recorded by type checking before looking up the name in
+ * the merged program. A module's private extern may share a name with a
+ * program function that the module cannot see. */
 static ASTNode* call_callee_decl(ASTNode* program, ASTNode* call) {
     if (!program || !call || !call->value) return NULL;
+    if (call->callee_extern) return call->callee_extern;
     ASTNode* def = effect_resolve_callee(program, call->value);
     if (def) return def;
-    return call->callee_extern ? call->callee_extern : call_extern_decl(program, call->value);
+    return call_extern_decl(program, call->value);
 }
 
 /* The parameter of `decl` that argument `i` of `call` fills, or NULL. */
@@ -12177,7 +12187,7 @@ ASTNode* tc_call_aether_param(ASTNode* program, ASTNode* call, int i, int* keep)
     if (keep) *keep = 0;
     if (!call || call->type != AST_FUNCTION_CALL || !call->value || call_value_type(call))
         return NULL;
-    ASTNode* def = effect_resolve_callee(program, call->value);
+    ASTNode* def = call_callee_decl(program, call);
     if (!def || def->type == AST_EXTERN_FUNCTION) return NULL;
     ASTNode* p = call_param_of(def, call, i);
     if (p && keep) *keep = is_keep_param(p);
@@ -14209,6 +14219,12 @@ static ASTNode* effect_resolve_callee_in(ASTNode* program, const ASTNode* caller
         !module_declares(caller->origin_module, name))
         return NULL;
     return def;
+}
+
+ASTNode* typecheck_direct_callee(ASTNode* program, ASTNode* caller, ASTNode* call) {
+    if (!call || call->type != AST_FUNCTION_CALL || !call->value || call_through_value(call))
+        return NULL;
+    return effect_resolve_callee_in(program, caller, call->value);
 }
 
 /* Walk `node`; return the first forbidden capability reached (recursing into
@@ -25649,9 +25665,14 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
             /* #1286: a `T[N]` array into a `T[]` parameter becomes a slice; a
              * slice into a `ptr` parameter, or into any parameter of an
              * extern C function, decays to its pointer. */
+            /* #4100: an extern's `@aether T[]` takes the slice itself, as an
+             * Aether function does: a binary package's export, whose
+             * bounds checks need its length. */
+            int aether_slice = param->annotation && strstr(param->annotation, "aether_param") &&
+                               param_type && type_is_slice(param_type);
             if (param_type && !builtin_free)
                 slice_coerce_slot(&call->children[arg_slot], param_type,
-                                  symbol->node->type == AST_EXTERN_FUNCTION);
+                                  symbol->node->type == AST_EXTERN_FUNCTION && !aether_slice);
 
             /* An optional is not unwrapped into the parameter (#3153), when
              * no check above has spoken. An extern's arguments are checked
