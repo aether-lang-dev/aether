@@ -32,6 +32,7 @@ trap 'rm -rf "$WORK" || true' EXIT
 cp -R "$SCRIPT_DIR/src" "$SCRIPT_DIR/app.ae" "$WORK/"
 cd "$WORK"
 export AETHER_HOME="$ROOT"
+. "$ROOT/tests/lib/same_bytes.sh"
 
 fail() {
     echo "  [FAIL] $NAME: $1"
@@ -53,7 +54,7 @@ echo "$INFO" | grep -q "Requires:.*quote_trees" || { echo "$INFO"; fail "quote_t
 rm -rf src   # every import of sky.* now resolves to the library
 
 "$AE" run app.ae >lib.out 2>run.log || { cat lib.out; fail "ae run app.ae against the library" run.log; }
-if ! cmp -s src.out lib.out; then
+if ! same_bytes src.out lib.out; then
     echo "    against the source:";  sed 's/^/      /' src.out | head -8
     echo "    against the library:"; sed 's/^/      /' lib.out | head -8
     fail "against the library, the quotes got other trees than against the source"
