@@ -197,6 +197,23 @@ TEST_CATEGORY(abi_catalog_schema_1_13_layout, TEST_CATEGORY_RUNTIME) {
     SAME_MEMBER(AetherLibMeta, Meta_1_13, closure_factories);
 }
 
+/* v15 (schema "1.14", #4101): the distinct type records follow. */
+typedef struct {
+    Meta_1_13 base;
+    int distinct_count;
+    const char* const* distinct_names;
+    const char* const* distinct_bases;
+    const char* const* distinct_modules;
+} Meta_1_14;
+
+TEST_CATEGORY(abi_catalog_schema_1_14_layout, TEST_CATEGORY_RUNTIME) {
+    ASSERT_TRUE(sizeof(AetherLibMeta) >= sizeof(Meta_1_14));
+    SAME_MEMBER(AetherLibMeta, Meta_1_14, distinct_count);
+    SAME_MEMBER(AetherLibMeta, Meta_1_14, distinct_names);
+    SAME_MEMBER(AetherLibMeta, Meta_1_14, distinct_bases);
+    SAME_MEMBER(AetherLibMeta, Meta_1_14, distinct_modules);
+}
+
 /* ---- The rendezvous the runtime copies of one process share ---- */
 
 /* Sandbox levels, version 2: version and size first, as every version

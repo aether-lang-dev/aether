@@ -1,0 +1,18 @@
+import std.quote
+import sample(Unit, capture)
+import sample
+
+read_unit(x: Unit) -> int { return x as int }
+
+example() -> int {
+    return capture(7) quote | x: int | { return x + 1 }
+}
+
+main() {
+    println(read_unit(7 as Unit))
+    println(read_unit(sample.double_unit(4 as Unit)))
+    println(example())
+    println(sample.value())
+    println(sample.value(sample.point(1.5)))
+    println(sample.inc(6))
+}
