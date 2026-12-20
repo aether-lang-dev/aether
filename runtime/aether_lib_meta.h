@@ -137,6 +137,14 @@
  * signature also carries a default that is a call to an export of the
  * same module with literal arguments (`arg: Point = point(3.0)`, #4103).
  *
+ * v16 (schema "1.15", #4097) appends `embedded_count` and
+ * `embedded_modules`: the modules outside the package whose state (a
+ * module `var`) the library compiled in, std's aside. A program that
+ * compiles one of them as well has a second copy of that state, and its
+ * importer warns. Not a duty: an importer that does not read them only
+ * does not warn. `--package host,shared` exports such a module instead,
+ * and the program then shares the library's copy.
+ *
  * Schema versioning: `schema_version` is "1.0" for function-only
  * artifacts, "1.1" once closure records are present, "1.2" once
  * constant records are present, "1.3" once struct records or source
@@ -307,6 +315,10 @@ typedef struct {
     const char* const*        distinct_modules;  /* schema >= 1.14: each
                                                     one's module, "" for
                                                     none                    */
+    int                       embedded_count;    /* schema >= 1.15: the
+                                                    modules whose state it
+                                                    compiled in (#4097)     */
+    const char* const*        embedded_modules;  /* schema >= 1.15, or NULL */
 } AetherLibMeta;
 
 /* The single entry point. Every `--emit=lib` artifact exports this

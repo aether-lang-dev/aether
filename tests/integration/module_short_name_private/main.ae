@@ -1,0 +1,7 @@
+import paint
+
+main() {
+    short_call = paint.red()
+    long_call = paint.paint_red()
+    println("${short_call} ${long_call} ${paint.local()}")
+}

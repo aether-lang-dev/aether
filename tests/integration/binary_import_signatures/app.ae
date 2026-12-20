@@ -1,0 +1,18 @@
+import sample
+
+main() {
+    println(sample.add(ARGS_HERE, sample.Value { x: 1 }))
+    println(sample.label(ARGS_HERE))
+    println(sample.label(ARGS_HERE, "end"))
+    s, d = sample.named(21)
+    println("${s} ${d}")
+    xs = [1, 2, 3, 4, 5]
+    println(sample.total(xs))
+    println(sample.total(xs[1..3]))
+    parts = ["a", "b", "c"]
+    println(sample.join(parts))
+    println(sample.join(parts, "-"))
+    fs = [1.5, 2.0]
+    f, n = sample.scaled(fs, 2.0)
+    println("${f} ${n}")
+}

@@ -3323,11 +3323,33 @@ static const char* get_abi_type(Type* type) {
     }
 }
 
+/* #4100: a tuple result crosses as its `_tuple_...` struct, by value,
+ * when every element would cross on its own; a slice parameter as the
+ * AetherSlice itself, which an Aether importer's `@aether T[]` passes. Only
+ * an Aether importer declares either (abi_is_struct_value). */
+static int abi_tuple_crosses(Type* t) {
+    if (!t || t->c_alias || t->kind != TYPE_TUPLE || t->tuple_count <= 0) return 0;
+    for (int i = 0; i < t->tuple_count; i++) {
+        Type* e = t->tuple_types[i];
+        const char* abi = e && !type_is_slice(e) && e->kind != TYPE_TUPLE ? get_abi_type(e) : NULL;
+        if (!abi || strcmp(abi, "void") == 0) return 0;
+    }
+    return 1;
+}
+
+static int abi_slice_crosses(Type* t) {
+    if (!t || t->c_alias || !type_is_slice(t) || !t->element_type) return 0;
+    Type* e = t->element_type;
+    const char* abi = !type_is_slice(e) && e->kind != TYPE_TUPLE ? get_abi_type(e) : NULL;
+    return abi && strcmp(abi, "void") != 0;
+}
+
 /* #2297: does `t` cross the lib ABI as a by-value struct? A closure is
  * one too: an _AeClosure, whose layout and calling convention only an
- * Aether importer knows. */
+ * Aether importer knows; and so are a tuple and a slice (#4100). */
 static int abi_is_struct_value(Type* t) {
     if (t && !t->c_alias && t->kind == TYPE_FUNCTION && !t->is_fnptr) return 1;
+    if (abi_tuple_crosses(t) || abi_slice_crosses(t)) return 1;
     return t && !t->c_alias && t->kind == TYPE_STRUCT && t->struct_name;
 }
 
@@ -3418,7 +3440,7 @@ static int lib_fn_signature(CodeGenerator* gen, ASTNode* fn, LibSig* sig, const 
             list = p && (p->type == AST_PATTERN_LIST || p->type == AST_PATTERN_CONS);
         }
         Type* t = fn_param_type_at(gen, fn, pos);
-        const char* abi = get_abi_type(t);
+        const char* abi = abi_slice_crosses(t) ? "AetherSlice" : get_abi_type(t);
         if (list || !abi || strcmp(abi, "void") == 0) {
             *why = "param";
             return 0;
@@ -3430,7 +3452,7 @@ static int lib_fn_signature(CodeGenerator* gen, ASTNode* fn, LibSig* sig, const 
                            t->element_type->kind == TYPE_STRUCT) ? get_c_type(t) : NULL;
         sig->count++;
     }
-    if (sig->result && sig->result->kind == TYPE_TUPLE) {
+    if (sig->result && sig->result->kind == TYPE_TUPLE && !abi_tuple_crosses(sig->result)) {
         *why = "tuple";
         return 0;
     }
@@ -3441,7 +3463,7 @@ static int lib_fn_signature(CodeGenerator* gen, ASTNode* fn, LibSig* sig, const 
      * emitter alone, the catalog advertised a c_symbol that did not exist.
      * An untyped result keeps the int32_t fallback. */
     if (sig->result && sig->result->kind != TYPE_UNKNOWN && sig->result->kind != TYPE_VOID &&
-        !get_abi_type(sig->result)) {
+        sig->result->kind != TYPE_TUPLE && !get_abi_type(sig->result)) {
         *why = "result";
         return 0;
     }
@@ -3994,7 +4016,8 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
         Type* result = sig.result;
         /* #2931: a string result is the counted string's handle. */
         const char* ret_abi = result && result->kind == TYPE_STRING ? "const void*"
-                                                                    : get_abi_type(result);
+                              : abi_tuple_crosses(result) ? get_c_type(result)
+                                                          : get_abi_type(result);
         int returns_value = result != NULL;
         if (!ok && strcmp(why, "result") == 0) {
             /* #3808: lib_fn_signature refused the result type. */
@@ -4042,7 +4065,7 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
         // #996 --emit=csrc: mirror the public prototype into the header.
         if (gen->csrc_header_file && sig_has_struct_value) {
             fprintf(gen->csrc_header_file,
-                    "/* %s passes a struct or a closure by value, which only an\n"
+                    "/* %s passes a struct, closure, tuple or slice by value, which only an\n"
                     " * Aether importer declares (struct layouts are in the catalog's\n"
                     " * struct records); it is not in this header. */\n", alias);
         } else if (gen->csrc_header_file) {
@@ -5244,6 +5267,26 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
     s_lib_distinct_names = dt_names;
     s_lib_distinct_count = dt_count;
     s_lib_distinct_named = 0;
+    /* #4097 (schema 1.15): the modules outside the package whose state (a
+     * module `var`) the library compiled in. A program that compiles one
+     * of them too has a second copy of that state, which its importer
+     * warns of. std's are left out: the warning is for a program's own
+     * dependencies, not for what every library carries. */
+    int em_cap = program->child_count + 1;
+    const char** em_mods = (const char**)calloc((size_t)em_cap, sizeof(char*));
+    int em_count = 0;
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* g = program->children[i];
+        if (g && g->type == AST_EXPORT_STATEMENT && g->child_count > 0) g = g->children[0];
+        if (!g || g->type != AST_CONST_DECLARATION || !g->annotation ||
+            strcmp(g->annotation, "global_var") != 0 || !g->source_file) continue;
+        AetherModule* gm = module_find_by_file(g->source_file);
+        if (!gm || !gm->name || module_in_lib_package(gm) || strncmp(gm->name, "std.", 4) == 0)
+            continue;
+        int dup = 0;
+        for (int k = 0; k < em_count && !dup; k++) dup = strcmp(em_mods[k], gm->name) == 0;
+        if (!dup) em_mods[em_count++] = gm->name;
+    }
     char** src_sigs = (char**)calloc((size_t)(fn_count > 0 ? fn_count : 1), sizeof(char*));
     int src_sig_needed = struct_count > 0;
     for (int i = 0; i < fn_count; i++) {
@@ -5252,11 +5295,12 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
             ASTNode* fn = fns[i];
             Type* rt = fn_result_type(gen, fn);
             if (rt && ((rt->kind == TYPE_PTR && rt->element_type) || rt->kind == TYPE_STRUCT ||
-                       rt->kind == TYPE_FUNCTION)) src_sig_needed = 1;
+                       rt->kind == TYPE_FUNCTION || rt->kind == TYPE_TUPLE)) src_sig_needed = 1;
             for (int pos = 0; pos < fn_param_count(fn) && !src_sig_needed; pos++) {
                 Type* t = fn_param_type_at(gen, fn, pos);
                 if (t && ((t->kind == TYPE_PTR && t->element_type) ||
-                          t->kind == TYPE_STRUCT || t->kind == TYPE_FUNCTION))
+                          t->kind == TYPE_STRUCT || t->kind == TYPE_FUNCTION ||
+                          type_is_slice(t)))   /* #4100 */
                     src_sig_needed = 1;
                 if (fn_param_mode_at(gen, fn, pos)[0]) src_sig_needed = 1;
                 /* A default only the source signature carries. */
@@ -5318,7 +5362,8 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         "    const char* const* struct_modules; const char* const* struct_names;\n"
         "    const char* const* closure_factories;\n"
         "    int distinct_count; const char* const* distinct_names;\n"
-        "    const char* const* distinct_bases; const char* const* distinct_modules; };\n\n");
+        "    const char* const* distinct_bases; const char* const* distinct_modules;\n"
+        "    int embedded_count; const char* const* embedded_modules; };\n\n");
 
     fprintf(gen->output,
         "static const struct _AetherLibFn _aether_lib_fns[] = {\n");
@@ -5761,6 +5806,17 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         fprintf(gen->output, "\n");
     }
 
+    /* #4097 (schema 1.15): the modules whose state the library compiled in. */
+    if (em_count > 0) {
+        fprintf(gen->output, "static const char* const _aether_lib_embedded_modules[] = {\n");
+        for (int k = 0; k < em_count; k++) {
+            fprintf(gen->output, "    ");
+            emit_lib_metadata_c_string_literal(gen->output, em_mods[k]);
+            fprintf(gen->output, ",\n");
+        }
+        fprintf(gen->output, "};\n\n");
+    }
+
     const char* primary_src = "";
     for (int i = 0; i < fn_count; i++) {
         if (fns[i]->source_file) { primary_src = fns[i]->source_file; break; }
@@ -5884,7 +5940,11 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
      * them or std.quote's Tree (#4101, #4102). An importer that does not
      * know the `distinct_types` duty would meet a type its stub never
      * declares, so a library whose signatures name one requires it. */
-    const char* schema = (dt_count > 0 || distinct_named) ? "1.14"
+    /* "1.15": the modules outside the package whose state the library
+     * compiled in (embedded_modules, #4097). Information, not a duty: an
+     * older importer, which does not read it, only does not warn. */
+    const char* schema = em_count > 0 ? "1.15"
+                         : (dt_count > 0 || distinct_named) ? "1.14"
                          : factories_any ? "1.13" : struct_modules ? "1.12" : "1.11";
     char requires[208];
     snprintf(requires, sizeof(requires), "outcome_check%s%s%s%s%s%s",
@@ -5936,6 +5996,10 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
                 " _aether_lib_distinct_modules\n", dt_count);
     else
         fprintf(gen->output, "    , 0, NULL, NULL, NULL\n");
+    if (em_count > 0)
+        fprintf(gen->output, "    , %d, _aether_lib_embedded_modules\n", em_count);
+    else
+        fprintf(gen->output, "    , 0, NULL\n");
     fprintf(gen->output, "};\n\n");
 
     /* #996 --emit=csrc: serialize the identical catalog as JSON alongside the
@@ -6008,6 +6072,16 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
                 fputs("}", j);
             }
             fputs("\n  ],\n", j);
+        }
+
+        /* modules whose state the library compiled in (schema 1.15, #4097) */
+        if (em_count > 0) {
+            fputs("  \"embedded_modules\": [", j);
+            for (int k = 0; k < em_count; k++) {
+                if (k) fputs(", ", j);
+                emit_json_string(j, em_mods[k]);
+            }
+            fputs("],\n", j);
         }
 
         /* functions */
@@ -6157,6 +6231,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
     free(dt_names);
     free(dt_bases);
     free(dt_modules);
+    free(em_mods);
     free(structs);
     free(cfns);
     free(lit_ci); free(cap_arr_id); free(rec_name); free(rec_role);

@@ -521,6 +521,8 @@ typedef struct {
     const char* const* distinct_names;     /* schema >= 1.14 */
     const char* const* distinct_bases;     /* schema >= 1.14, parallel to distinct_names */
     const char* const* distinct_modules;   /* schema >= 1.14, parallel to distinct_names */
+    int         embedded_count;            /* schema >= 1.15 (#4097): modules whose state it holds */
+    const char* const* embedded_modules;   /* schema >= 1.15 */
 } _AeLibInfoMeta;
 
 /* The catalog's schema minor ("1.<minor>"). A reader may touch a field only
@@ -554,7 +556,7 @@ static const char* const k_ae_import_duties[] = {
                          * imports std.quote for a quote.Tree parameter */
 };
 
-#define AE_CATALOG_MINOR_KNOWN 14
+#define AE_CATALOG_MINOR_KNOWN 15
 
 #if !defined(_WIN32) && !defined(__APPLE__)
 /* An unsigned field of n bytes of an ELF file, in its byte order. */
@@ -8088,9 +8090,62 @@ static void ae_strip_param_defaults(const char* params, char* out, size_t cap) {
 }
 
 static int ae_params_have_defaults(const char* params) {
-    char stripped[1400];
-    ae_strip_param_defaults(params, stripped, sizeof(stripped));
-    return strcmp(stripped, params) != 0;
+    size_t cap = strlen(params) + 1;
+    char* stripped = malloc(cap);
+    if (!stripped) return 0;
+    ae_strip_param_defaults(params, stripped, cap);
+    int differs = strcmp(stripped, params) != 0;
+    free(stripped);
+    return differs;
+}
+
+/* #4100: `params` with each slice parameter (`xs: int[]`) declared
+ * `@aether`, so the extern a stub declares passes the slice itself, as the
+ * library's export takes it, and not C's bare element pointer. On the
+ * heap; the caller frees it. */
+static char* ae_extern_slices(const char* params) {
+    size_t n = strlen(params), cap = n * 2 + 16, off = 0;
+    char* out = malloc(cap);
+    if (!out) return NULL;
+    int depth = 0;
+    const char* p = params;
+    while (*p) {
+        if (*p == '"') {   /* a string default, as it is */
+            const char* q = p + 1;
+            while (*q && *q != '"') { if (*q == '\\' && q[1]) q++; q++; }
+            if (*q) q++;
+            memcpy(out + off, p, (size_t)(q - p));
+            off += (size_t)(q - p);
+            p = q;
+            continue;
+        }
+        if (*p == '(' || *p == '[') depth++;
+        else if (*p == ')' || *p == ']') depth--;
+        out[off++] = *p;
+        if (*p == ':' && depth == 0) {
+            /* The type runs to the next top-level `,` or `=`. */
+            const char* t = p + 1;
+            int d = 0;
+            const char* e = t;
+            while (*e && !(d == 0 && (*e == ',' || *e == '='))) {
+                if (*e == '(' || *e == '[') d++;
+                else if (*e == ')' || *e == ']') d--;
+                e++;
+            }
+            const char* last = e;
+            while (last > t && last[-1] == ' ') last--;
+            int marked = 0;   /* `@aether` already, within this type only */
+            for (const char* q = t; q + 7 <= last && !marked; q++)
+                marked = strncmp(q, "@aether", 7) == 0;
+            if (last - t >= 2 && last[-1] == ']' && last[-2] == '[' && !marked) {
+                memcpy(out + off, " @aether", 8);
+                off += 8;
+            }
+        }
+        p++;
+    }
+    out[off] = '\0';
+    return out;
 }
 
 static void ae_param_names(const char* params, char* args, size_t acap) {
@@ -8178,25 +8233,76 @@ static const char* ae_result_attr(const char* ret) {
     return "";
 }
 
+/* A tuple result's strings are the library's, handed over (#4100), so each
+ * is declared `string @heap`: as a plain extern's they were borrowed, the
+ * program retained them once more, and the library's reference leaked.
+ * Returns the rewritten type (caller frees), or NULL for no change. */
+static char* ae_heap_tuple(const char* ret) {
+    if (!ret || ret[0] != '(') return NULL;
+    size_t n = strlen(ret);
+    char* out = malloc(n * 2 + 16);
+    if (!out) return NULL;
+    size_t o = 0;
+    int depth = 0, changed = 0;
+    const char* elem = ret + 1;
+    for (const char* p = ret; *p; p++) {
+        if (*p == '(' || *p == '[') depth++;
+        if (*p == ')' || *p == ']') depth--;
+        if (depth == 0 || (depth == 1 && *p == ',')) {
+            /* End of a top-level element: `elem` up to p, trimmed. */
+            const char* a = elem;
+            const char* b = p;
+            while (a < b && *a == ' ') a++;
+            while (b > a && b[-1] == ' ') b--;
+            if (b - a == 6 && strncmp(a, "string", 6) == 0) {
+                memcpy(out + o, " @heap", 6);
+                o += 6;
+                changed = 1;
+            }
+            elem = p + 1;
+        }
+        out[o++] = *p;
+        if (depth == 0) {
+            memcpy(out + o, p + 1, strlen(p + 1));
+            o += strlen(p + 1);
+            break;
+        }
+    }
+    out[o] = 0;
+    if (!changed) { free(out); return NULL; }
+    return out;
+}
+
 /* `check`: the outcome is read after the call (#2956). 0 for a wrapper that
  * is there only because the export has defaults, which an @extern cannot
  * declare. */
 static void ae_emit_wrapped_export(FILE* out, const char* csym, const char* name,
                                    const char* params, const char* ret, int check) {
-    char args[700], ext_params[1400];
-    ae_param_names(params, args, sizeof(args));
-    ae_strip_param_defaults(params, ext_params, sizeof(ext_params));
+    /* #4107: both are no longer than `params`; a fixed size cut the
+     * argument list of a long signature short, mid-name. */
+    size_t cap = strlen(params) + 1;
+    char* args = malloc(cap);
+    char* ext_params = malloc(cap);
+    if (!args || !ext_params) { free(args); free(ext_params); return; }
+    ae_param_names(params, args, cap);
+    ae_strip_param_defaults(params, ext_params, cap);
+    char* ext_sl = ae_extern_slices(ext_params);
+    if (ext_sl) { free(ext_params); ext_params = ext_sl; }
     int is_void = strcmp(ret, "void") == 0;
     const char* after = check ? "    __aeo_check()\n" : "";
     if (is_void) {
         fprintf(out, "@extern(\"%s\") __aex_%s(%s)\n", csym, name, ext_params);
         fprintf(out, "%s(%s) {\n    __aex_%s(%s)\n%s}\n", name, params, name, args, after);
     } else {
-        fprintf(out, "@extern(\"%s\") __aex_%s(%s) -> %s%s\n", csym, name, ext_params, ret,
-                ae_result_attr(ret));
+        char* hret = ae_heap_tuple(ret);
+        fprintf(out, "@extern(\"%s\") __aex_%s(%s) -> %s%s\n", csym, name, ext_params,
+                hret ? hret : ret, ae_result_attr(ret));
+        free(hret);
         fprintf(out, "%s(%s) -> %s {\n    _aex_r = __aex_%s(%s)\n%s    return _aex_r\n}\n",
                 name, params, ret, name, args, after);
     }
+    free(args);
+    free(ext_params);
 }
 
 static void ae_emit_checked_export(FILE* out, const char* csym, const char* name,
@@ -8232,37 +8338,42 @@ static void ae_split_signature(const char* sig,
         else if (*p == ')') { if (--depth == 0) { rp = p; break; } }
     }
     if (!rp || rp <= lp + 1) return;  // "()" — no params
-    char inside[1024];
-    size_t n = (size_t)(rp - (lp + 1));
-    if (n >= sizeof(inside)) n = sizeof(inside) - 1;
-    memcpy(inside, lp + 1, n);
-    inside[n] = '\0';
 
+    /* #4107: the types are read where they are, between the parentheses;
+     * copies of fixed size cut a long signature short. The caller sizes
+     * params and args by ae_split_signature_cap. */
     size_t poff = 0, aoff = 0;
     int idx = 0, d = 0;
-    const char* start = inside;
-    for (char* p = inside; ; p++) {
-        if (*p == '(') d++;
-        else if (*p == ')') d--;
-        if ((*p == ',' && d == 0) || *p == '\0') {
+    const char* start = lp + 1;
+    for (const char* p = lp + 1; ; p++) {
+        if (p < rp) {
+            if (*p == '(') d++;
+            else if (*p == ')') d--;
+        }
+        if (p == rp || (*p == ',' && d == 0)) {
             size_t tn = (size_t)(p - start);
             while (tn > 0 && *start == ' ') { start++; tn--; }
-            char ty[128];
-            if (tn >= sizeof(ty)) tn = sizeof(ty) - 1;
-            memcpy(ty, start, tn);
-            ty[tn] = '\0';
-            while (tn > 0 && ty[tn-1] == ' ') ty[--tn] = '\0';
-            if (ty[0]) {
-                poff += snprintf(params + poff, poff < pcap ? pcap - poff : 0,
-                                 "%sp%d: %s", idx ? ", " : "", idx, ty);
-                aoff += snprintf(args + aoff, aoff < acap ? acap - aoff : 0,
-                                 "%sp%d", idx ? ", " : "", idx);
+            while (tn > 0 && start[tn-1] == ' ') tn--;
+            if (tn > 0) {
+                int n = snprintf(params + poff, poff < pcap ? pcap - poff : 0,
+                                 "%sp%d: %.*s", idx ? ", " : "", idx, (int)tn, start);
+                if (n > 0) poff += (size_t)n;
+                n = snprintf(args + aoff, aoff < acap ? acap - aoff : 0,
+                             "%sp%d", idx ? ", " : "", idx);
+                if (n > 0) aoff += (size_t)n;
                 idx++;
             }
-            if (*p == '\0') break;
+            if (p == rp) break;
             start = p + 1;
         }
     }
+}
+
+/* What params and args of ae_split_signature need for `sig`: each type
+ * gains a name (`p<i>: `) and a separator, and a type with its separator is
+ * at least two bytes, so four times the signature holds either. */
+static size_t ae_split_signature_cap(const char* sig) {
+    return (sig ? strlen(sig) : 0) * 4 + 64;
 }
 
 typedef const _AeLibInfoMeta* (*ae_meta_fn_t)(void);
@@ -8371,6 +8482,7 @@ static char* ae_binimport_qualify(const char* text, const char* module) {
 // interface stub to `out`. Returns 0 on success, -1 if the artifact has
 // no readable metadata.
 static int ae_generate_binimport_stub(const char* so_path, const char* module, FILE* out);
+static void ae_note_embedded(const char* module, const char* so_path);   /* #4097 */
 
 /* Does the catalog of `so_path` list `module` (schema >= 1.4)? */
 static int ae_lib_provides_module(const char* so_path, const char* module) {
@@ -8501,14 +8613,43 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
      * is closed and removed (#3485: exiting here left the file open, so
      * Windows could not remove its directory). */
     if (ae_lib_check_compat(m, so_path) != 0) { ae_lib_close(h); return 2; }
+    if (ae_lib_meta_minor(m) >= 15 && m->embedded_modules) {
+        for (int i = 0; i < m->embedded_count; i++)
+            if (m->embedded_modules[i]) ae_note_embedded(m->embedded_modules[i], so_path);
+    }
 
     fprintf(out, "// Auto-generated Aether interface for %s\n", so_path);
     fprintf(out, "// Synthesized by `ae` from the artifact's aether_lib_meta\n");
     fprintf(out, "// catalog (schema %s). Do not edit; regenerated each build.\n",
             m->schema_version ? m->schema_version : "?");
     fprintf(out, "import std.map\n");
-    char params[1100], args[600], ret[160];
     int minor = ae_lib_meta_minor(m);
+    /* #4107: params, args and ret hold what one signature of this catalog
+     * renders to, so they are sized by its longest. At fixed sizes a long
+     * export's argument list was cut mid-name, and the stub of every
+     * export of the module failed to parse. */
+    size_t sig_cap = 0;
+    for (int i = 0; i < m->function_count && m->functions; i++) {
+        size_t c = ae_split_signature_cap(m->functions[i].signature);
+        if (c > sig_cap) sig_cap = c;
+        if (minor >= 3 && m->source_signatures) {
+            c = ae_split_signature_cap(m->source_signatures[i]);
+            if (c > sig_cap) sig_cap = c;
+        }
+    }
+    for (int i = 0; i < m->closure_count && m->closures; i++) {
+        size_t c = ae_split_signature_cap(m->closures[i].signature);
+        if (c > sig_cap) sig_cap = c;
+    }
+    if (sig_cap < 256) sig_cap = 256;
+    char* params = malloc(sig_cap);
+    char* args = malloc(sig_cap);
+    char* ret = malloc(sig_cap);
+    if (!params || !args || !ret) {
+        free(params); free(args); free(ret);
+        ae_lib_close(h);
+        return -1;
+    }
     /* #4102 (schema >= 1.14): an export taking std.quote's Tree, which a
      * trailing quote is given as, needs the type in the stub's scope. */
     for (int i = 0; minor >= 14 && i < m->function_count && m->functions &&
@@ -8625,6 +8766,7 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
     /* #2931: a string an export returns is handed over (schema >= 1.9). */
     int shared_rt = minor >= 5 && m->runtime && strcmp(m->runtime, "shared") == 0;
     if (!shared_rt && ae_refuse_split_ownership(m, minor, module, so_path)) {
+        free(params); free(args); free(ret);
         ae_lib_close(h);
         return 2;
     }
@@ -8679,36 +8821,50 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
             if (close && arrow) {
                 const char* rt = arrow + 2;
                 while (*rt == ' ') rt++;
-                char escaped[1400];
-                ae_escape_param_names(ssig + 1, (int)(close - ssig - 1), escaped, sizeof(escaped));
+                /* Escaping adds two backticks to a name of at least one
+                 * byte followed by a colon: at most three times as long. */
+                size_t esc_cap = (size_t)(close - ssig) * 3 + 16;
+                char* escaped = malloc(esc_cap);
+                if (!escaped) continue;
+                ae_escape_param_names(ssig + 1, (int)(close - ssig - 1), escaped, esc_cap);
                 int plen = (int)strlen(escaped);
                 if (strings_handed && strcmp(rt, "string") == 0) {
-                    snprintf(params, sizeof(params), "%.*s", plen, escaped);
-                    ae_param_names(params, args, sizeof(args));
-                    char ext_params[1400];
-                    ae_strip_param_defaults(params, ext_params, sizeof(ext_params));
-                    ae_emit_string_export(out, "", "", f->c_symbol, f->aether_name, f->aether_name,
-                                          ext_params, params, args, shared_rt);
+                    char* ext_params = malloc((size_t)plen + 1);
+                    if (ext_params) {
+                        ae_param_names(escaped, args, sig_cap);
+                        ae_strip_param_defaults(escaped, ext_params, (size_t)plen + 1);
+                        char* ext_sl = ae_extern_slices(ext_params);
+                        ae_emit_string_export(out, "", "", f->c_symbol, f->aether_name,
+                                              f->aether_name, ext_sl ? ext_sl : ext_params,
+                                              escaped, args, shared_rt);
+                        free(ext_sl);
+                    }
+                    free(ext_params);
+                    free(escaped);
                     continue;
                 }
                 if (s_aeo_check) {
-                    snprintf(params, sizeof(params), "%.*s", plen, escaped);
-                    ae_emit_checked_export(out, f->c_symbol, f->aether_name, params, rt);
+                    ae_emit_checked_export(out, f->c_symbol, f->aether_name, escaped, rt);
                 } else if (ae_params_have_defaults(escaped)) {
-                    snprintf(params, sizeof(params), "%.*s", plen, escaped);
-                    ae_emit_wrapped_export(out, f->c_symbol, f->aether_name, params, rt, 0);
-                } else if (strcmp(rt, "void") == 0) {
-                    fprintf(out, "@extern(\"%s\") %s(%.*s)\n",
-                            f->c_symbol, f->aether_name, plen, escaped);
+                    ae_emit_wrapped_export(out, f->c_symbol, f->aether_name, escaped, rt, 0);
                 } else {
-                    fprintf(out, "@extern(\"%s\") %s(%.*s) -> %s%s\n",
-                            f->c_symbol, f->aether_name, plen, escaped, rt, ae_result_attr(rt));
+                    char* ext_sl = ae_extern_slices(escaped);
+                    const char* ep = ext_sl ? ext_sl : escaped;
+                    if (strcmp(rt, "void") == 0)
+                        fprintf(out, "@extern(\"%s\") %s(%s)\n", f->c_symbol, f->aether_name, ep);
+                    else {
+                        char* hret = ae_heap_tuple(rt);
+                        fprintf(out, "@extern(\"%s\") %s(%s) -> %s%s\n", f->c_symbol,
+                                f->aether_name, ep, hret ? hret : rt, ae_result_attr(rt));
+                        free(hret);
+                    }
+                    free(ext_sl);
                 }
+                free(escaped);
                 continue;
             }
         }
-        ae_split_signature(f->signature, params, sizeof(params),
-                            args, sizeof(args), ret, sizeof(ret));
+        ae_split_signature(f->signature, params, sig_cap, args, sig_cap, ret, sig_cap);
         if (strings_handed && strcmp(ret, "string") == 0) {
             ae_emit_string_export(out, "", "", f->c_symbol, f->aether_name, f->aether_name,
                                   params, params, args, shared_rt);
@@ -8717,8 +8873,10 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
         } else if (strcmp(ret, "void") == 0) {
             fprintf(out, "@extern(\"%s\") %s(%s)\n", f->c_symbol, f->aether_name, params);
         } else {
-            fprintf(out, "@extern(\"%s\") %s(%s) -> %s%s\n",
-                    f->c_symbol, f->aether_name, params, ret, ae_result_attr(ret));
+            char* hret = ae_heap_tuple(ret);
+            fprintf(out, "@extern(\"%s\") %s(%s) -> %s%s\n", f->c_symbol, f->aether_name,
+                    params, hret ? hret : ret, ae_result_attr(ret));
+            free(hret);
         }
     }
 
@@ -8765,8 +8923,7 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
             if (cmod[0]) continue;
             snprintf(csym, sizeof(csym), "%s", c->name);
         }
-        ae_split_signature(c->signature, params, sizeof(params),
-                            args, sizeof(args), ret, sizeof(ret));
+        ae_split_signature(c->signature, params, sig_cap, args, sig_cap, ret, sig_cap);
         int is_void = (strcmp(ret, "void") == 0);
         const char* comma = params[0] ? ", " : "";
         const char* acomma = args[0] ? ", " : "";
@@ -8808,15 +8965,16 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
             snprintf(with, sizeof(with), " with %s", factory);
         }
         if (strings_handed && strcmp(ret, "string") == 0) {
-            char ext_params[1200], call_args[700];
-            snprintf(ext_params, sizeof(ext_params), "%s%s_builder: ptr", params, comma);
-            snprintf(call_args, sizeof(call_args), "%s%s%s", args, acomma,
-                     config_unused ? "null" : "_builder");
+            char* ext_params = ae_path_printf("%s%s_builder: ptr", params, comma);
+            char* call_args = ae_path_printf("%s%s%s", args, acomma,
+                                             config_unused ? "null" : "_builder");
             char aeb[300];
             snprintf(aeb, sizeof(aeb), "__aeb_%s", c->name);
             fprintf(out, "\n");
             ae_emit_string_export(out, "builder ", with, csym, aeb, c->name,
                                   ext_params, params, call_args, shared_rt);
+            free(ext_params);
+            free(call_args);
             continue;
         }
         fprintf(out, "\n@extern(\"%s\") __aeb_%s(%s%s_builder: ptr)%s%s\n",
@@ -8836,6 +8994,7 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
     }
     s_aeo_check = 0;
 
+    free(params); free(args); free(ret);
     ae_lib_close(h);  // m points into the library; everything was emitted above.
     return 0;
 }
@@ -9015,6 +9174,45 @@ static void ae_note_binimport_stubdir(const char* stubdir) {
                  sizeof(g_binimport_stubdirs[0]), "%s", stubdir);
 }
 
+/* #4097: the libraries this build links, by path, so a module one of
+ * them exports (`--package host,shared`) resolves to it although its name
+ * is not the library's; and the dotted imports that named no source nor
+ * library when first met, tried against them once every import is seen. */
+#define AE_BOUND_LIBS_MAX 64
+static char* g_bound_libs[AE_BOUND_LIBS_MAX];
+static int g_bound_lib_count = 0;
+static char* g_unbound_mods[AE_BOUND_LIBS_MAX];
+static int g_unbound_mod_count = 0;
+
+/* #4097: a module whose state an imported library compiled in, and the
+ * library (schema >= 1.15), checked once every import is resolved. */
+typedef struct { char* module; char* so_path; } AeEmbedded;
+static AeEmbedded g_embedded[AE_BOUND_LIBS_MAX];
+static int g_embedded_count = 0;
+
+static void ae_note_embedded(const char* module, const char* so_path) {
+    for (int i = 0; i < g_embedded_count; i++)
+        if (strcmp(g_embedded[i].module, module) == 0 && strcmp(g_embedded[i].so_path, so_path) == 0)
+            return;
+    if (g_embedded_count < AE_BOUND_LIBS_MAX) {
+        g_embedded[g_embedded_count].module = strdup(module);
+        g_embedded[g_embedded_count].so_path = strdup(so_path);
+        g_embedded_count++;
+    }
+}
+
+static void ae_note_bound_lib(const char* so_path) {
+    for (int i = 0; i < g_bound_lib_count; i++)
+        if (strcmp(g_bound_libs[i], so_path) == 0) return;
+    if (g_bound_lib_count < AE_BOUND_LIBS_MAX) g_bound_libs[g_bound_lib_count++] = strdup(so_path);
+}
+
+static void ae_note_unbound_mod(const char* mod) {
+    for (int i = 0; i < g_unbound_mod_count; i++)
+        if (strcmp(g_unbound_mods[i], mod) == 0) return;
+    if (g_unbound_mod_count < AE_BOUND_LIBS_MAX) g_unbound_mods[g_unbound_mod_count++] = strdup(mod);
+}
+
 static int ae_emit_binimport_stub(const char* mod, const char* so_path,
                                   char* stubdir, size_t stubdir_cap) {
     if (!stubdir[0]) {
@@ -9067,7 +9265,14 @@ static int ae_emit_binimport_stub(const char* mod, const char* so_path,
     snprintf(raw_path, sizeof(raw_path), "%s.raw", stub_path);
     FILE* sf = fopen(raw_path, "w");
     if (!sf) return 0;   /* best-effort: leave the build to fail later */
-    int rc = ae_generate_binimport_stub(so_path, dotted ? mod : NULL, sf);
+    /* A package library's stub serves one of its modules, dotted or not
+     * (#4107: a package's undotted module, `sample`, was written as a
+     * single-module library's stub, so its structs kept their C names,
+     * sample__Value, and `sample.Value` named no type). A library that
+     * records no modules is the one module it is. */
+    int scoped = dotted || ae_lib_provides_module(so_path, mod);
+    int rc = ae_generate_binimport_stub(so_path, scoped ? mod : NULL, sf);
+    if (rc == 0) ae_note_bound_lib(so_path);
     fclose(sf);
     char* needed[AE_QS_NEEDED_MAX];
     int needed_count = 0;
@@ -9082,7 +9287,7 @@ static int ae_emit_binimport_stub(const char* mod, const char* so_path,
             if (text) text[fread(text, 1, (size_t)n, rf)] = '\0';
             fclose(rf);
         }
-        char* final = (text && s_qs_count > 0 && dotted) ? ae_binimport_qualify(text, mod) : NULL;
+        char* final = (text && s_qs_count > 0 && scoped) ? ae_binimport_qualify(text, mod) : NULL;
         FILE* of = text ? fopen(stub_path, "w") : NULL;
         if (of) {
             if (final) {
@@ -9289,6 +9494,7 @@ static void ae_scan_binary_imports(const char* file, char* stubdir,
              * of the import, longest first, and take the one whose catalog
              * lists this module. */
             memcpy(pkgname, mod, mi + 1);
+            int bound = 0;
             for (;;) {
                 char* last = strrchr(pkgname, '.');
                 if (!last) break;
@@ -9297,6 +9503,7 @@ static void ae_scan_binary_imports(const char* file, char* stubdir,
                 for (char* q = libname; *q; q++) if (*q == '.') *q = '_';
                 char* so_path = ae_find_binimport_so(libname);
                 if (so_path && ae_lib_provides_module(so_path, mod)) {
+                    bound = 1;
                     int failed = ae_emit_binimport_stub(mod, so_path, stubdir, stubdir_cap) != 0;
                     free(so_path);
                     if (failed) {
@@ -9309,6 +9516,9 @@ static void ae_scan_binary_imports(const char* file, char* stubdir,
                 }
                 free(so_path);
             }
+            /* No prefix library lists it: perhaps one this build links
+             * exports it, found or not yet (#4097). */
+            if (!bound) ae_note_unbound_mod(mod);
             continue;
         }
 
@@ -9336,6 +9546,55 @@ static void prepare_binary_imports(const char* main_file) {
     char stubdir[256] = "";
     BinimportVisited visited = { NULL, 0, 0 };
     ae_scan_binary_imports(main_file, stubdir, sizeof(stubdir), &visited);
+    /* #4097: a dotted import neither source nor a library of its own name
+     * provides, from a library the build links (`--package host,shared`
+     * exports shared.counter from libhost). Its stub may import more. */
+    for (int u = 0; u < g_unbound_mod_count; u++) {
+        for (int b = 0; b < g_bound_lib_count; b++) {
+            if (!ae_lib_provides_module(g_bound_libs[b], g_unbound_mods[u])) continue;
+            ae_emit_binimport_stub(g_unbound_mods[u], g_bound_libs[b], stubdir, sizeof(stubdir));
+            break;
+        }
+    }
+    /* #4097: one module's state twice. A library compiled it in, and the
+     * program compiles it from source as well, or another library also
+     * compiled it in: each copy has its own `var`s, and a value one side
+     * stores the other never reads. The library may mean to keep it
+     * private, so this warns; `--package <pkg>,<dep>` shares it. */
+    for (int e = 0; e < g_embedded_count; e++) {
+        const char* em = g_embedded[e].module;
+        char* rel = ae_path_printf("%s", em);
+        for (char* q = rel; *q; q++) if (*q == '.') *q = '/';
+        char* src = ae_source_module_path(rel);
+        free(rel);
+        int from_source = 0;
+        for (int v = 0; src && v < visited.count && !from_source; v++)
+            from_source = strcmp(visited.paths[v], src) == 0;
+        free(src);
+        const char* other = NULL;
+        for (int k = 0; k < e && !other; k++)
+            if (strcmp(g_embedded[k].module, em) == 0) other = g_embedded[k].so_path;
+        if (!from_source && !other) continue;
+        const char* lib = g_embedded[e].so_path;
+        const char* base = strrchr(lib, '/');
+        base = base ? base + 1 : lib;
+        if (from_source)
+            fprintf(stderr,
+                "Warning: %s compiled in module %s, which this program compiles from source too:\n"
+                "         each has its own copy of the module's state, so what one stores the\n"
+                "         other does not see. To share one copy, build the library with\n"
+                "             ae build --emit=lib --package <its package>,%s\n"
+                "         and leave %s's source off this program's path, so it is imported\n"
+                "         from the library.\n",
+                base, em, em, em);
+        else
+            fprintf(stderr,
+                "Warning: %s and %s each compiled in module %s, so each has its own copy of\n"
+                "         the module's state. To share one copy, build one of them with\n"
+                "             ae build --emit=lib --package <its package>,%s\n"
+                "         and the other against it.\n",
+                strrchr(other, '/') ? strrchr(other, '/') + 1 : other, base, em, em);
+    }
     for (int i = 0; i < visited.count; i++) free(visited.paths[i]);
     free(visited.paths);
     /* One runtime or none: a library that carries its own (static) runtime
@@ -9558,10 +9817,10 @@ static void ae_note_package_dir(const char* dir) {
 /* Write an entry that imports every module of `pkg` (sorted, so the build is
  * reproducible) to a temp file named after the package, so the library's
  * default name is lib<pkg>. Returns 0, or -1 with the reason printed. */
+/* #4097: `pkg` may list several packages, `host,shared`: the library is
+ * the first's, and exports the modules of each (a dependency whose state
+ * it and its importers share). */
 static int ae_package_entry(const char* pkg, char* out, size_t outcap) {
-    char rel[256];
-    snprintf(rel, sizeof(rel), "%s", pkg);
-    for (char* p = rel; *p; p++) if (*p == '.') *p = '/';
     AePkgModules mods = {0};
     const char* roots[3 + AETHER_LIB_DIRS_MAX];
     int nr = 0;
@@ -9572,33 +9831,48 @@ static int ae_package_entry(const char* pkg, char* out, size_t outcap) {
     for (int i = 0; i < nc; i++)
         roots[nr++] = chain[i];
     const char* found_root = NULL;
-    for (int r = 0; r < nr && !found_root; r++) {
-        char* dir = ae_path_printf("%s/%s", roots[r], rel);
-        if (dir_exists(dir)) {
-            ae_pkg_collect(dir, pkg, &mods);
-            if (mods.count > 0) found_root = roots[r];
+    for (const char* each = pkg; *each;) {
+        const char* end = strchr(each, ',');
+        char one[256];
+        snprintf(one, sizeof(one), "%.*s", (int)(end ? (size_t)(end - each) : strlen(each)), each);
+        char rel[256];
+        snprintf(rel, sizeof(rel), "%s", one);
+        for (char* p = rel; *p; p++) if (*p == '.') *p = '/';
+        int before = mods.count;
+        const char* root = NULL;
+        for (int r = 0; r < nr && !root; r++) {
+            char* dir = ae_path_printf("%s/%s", roots[r], rel);
+            if (dir_exists(dir)) {
+                ae_pkg_collect(dir, one, &mods);
+                if (mods.count > before) root = roots[r];
+            }
+            free(dir);
         }
-        free(dir);
-    }
-    if (mods.count == 0) {
-        fprintf(stderr, "Error: package '%s' has no modules: no %s/ directory holding a "
-                        "module.ae under ., src or the --lib directories.\n", pkg, rel);
-        ae_pkg_free(&mods);
-        return -1;
-    }
-    /* The entry lives in a temp dir, so the root it was found under must be
-     * on the search path for its imports to resolve. */
-    if (strcmp(found_root, ".") != 0 && strcmp(found_root, "src") != 0) {
-        tc_lib_dir_append_one(found_root);
-    } else {
-        char* abs_root = ae_abspath(found_root);
-        tc_lib_dir_append_one(abs_root);
-        free(abs_root);
+        if (!root) {
+            fprintf(stderr, "Error: package '%s' has no modules: no %s/ directory holding a "
+                            "module.ae under ., src or the --lib directories.\n", one, rel);
+            ae_pkg_free(&mods);
+            return -1;
+        }
+        /* The entry lives in a temp dir, so the root each was found under
+         * must be on the search path for its imports to resolve. */
+        if (!found_root || strcmp(found_root, root) != 0) {
+            if (strcmp(root, ".") != 0 && strcmp(root, "src") != 0) {
+                tc_lib_dir_append_one(root);
+            } else {
+                char* abs_root = ae_abspath(root);
+                tc_lib_dir_append_one(abs_root);
+                free(abs_root);
+            }
+        }
+        if (!found_root) found_root = root;
+        if (!end) break;
+        each = end + 1;
     }
     qsort(mods.names, (size_t)mods.count, sizeof(char*), ae_pkg_name_cmp);
 
     char stem[256];
-    snprintf(stem, sizeof(stem), "%s", pkg);
+    snprintf(stem, sizeof(stem), "%.*s", (int)strcspn(pkg, ","), pkg);
     for (char* p = stem; *p; p++) if (*p == '.') *p = '_';
     /* A directory compiled from: inside the private temp directory, where
      * no one else can have made it first (#3745). */
@@ -16310,6 +16584,13 @@ static int cmd_lib_info(int argc, char** argv) {
                    m->distinct_bases[i] ? m->distinct_bases[i] : "?",
                    (dm && dm[0]) ? "  module: " : "", (dm && dm[0]) ? dm : "");
         }
+    }
+
+    /* Modules whose state it compiled in (schema >= 1.15, #4097). */
+    if (minor >= 15 && m->embedded_count > 0 && m->embedded_modules) {
+        printf("\n  Compiled-in modules with state (a program that compiles one too has its own copy):\n");
+        for (int i = 0; i < m->embedded_count; i++)
+            printf("  - %s\n", m->embedded_modules[i] ? m->embedded_modules[i] : "?");
     }
 
     ae_lib_close(h);

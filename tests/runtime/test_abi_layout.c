@@ -214,6 +214,19 @@ TEST_CATEGORY(abi_catalog_schema_1_14_layout, TEST_CATEGORY_RUNTIME) {
     SAME_MEMBER(AetherLibMeta, Meta_1_14, distinct_modules);
 }
 
+/* v16 (schema "1.15", #4097): the compiled-in stateful modules follow. */
+typedef struct {
+    Meta_1_14 base;
+    int embedded_count;
+    const char* const* embedded_modules;
+} Meta_1_15;
+
+TEST_CATEGORY(abi_catalog_schema_1_15_layout, TEST_CATEGORY_RUNTIME) {
+    ASSERT_TRUE(sizeof(AetherLibMeta) >= sizeof(Meta_1_15));
+    SAME_MEMBER(AetherLibMeta, Meta_1_15, embedded_count);
+    SAME_MEMBER(AetherLibMeta, Meta_1_15, embedded_modules);
+}
+
 /* ---- The rendezvous the runtime copies of one process share ---- */
 
 /* Sandbox levels, version 2: version and size first, as every version
