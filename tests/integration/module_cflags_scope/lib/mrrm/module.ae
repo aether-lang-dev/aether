@@ -1,0 +1,6 @@
+// Objective-C written for manual retain/release, beside an ARC module.
+exports(mrr)
+@source("mrr.m")
+@link("-framework Foundation")
+@extern("mrr_val") mrr_raw() -> int
+mrr() -> int { return mrr_raw() }

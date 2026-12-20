@@ -1,0 +1,8 @@
+// A module whose C needs its own flag, and whose @c_include header (compiled
+// in the program's generated C) needs it too.
+exports(a)
+@cflags("-DA_ONLY=1")
+@c_include("a_hdr.h")
+@source("a.c")
+@extern("a_val") a_raw() -> int
+a() -> int { return a_raw() }

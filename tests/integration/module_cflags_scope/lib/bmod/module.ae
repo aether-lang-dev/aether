@@ -1,0 +1,5 @@
+// A module that ships C and declares no flags: another module's are not its.
+exports(b)
+@source("b.c")
+@extern("b_val") b_raw() -> int
+b() -> int { return b_raw() }

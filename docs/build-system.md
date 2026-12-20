@@ -208,9 +208,19 @@ when target.platform == "macos" {
 ```
 
 A file named `.m` is compiled as Objective-C by the C compiler, from
-`@source` as from `--extra`. `@cflags` applies to the whole compile line, not
-one file. Clang ignores `-fobjc-arc` for C files, so the `.m` arm above
-needs no more than that.
+`@source` as from `--extra`.
+
+A module's `@cflags`, and its `@pkg_config` packages' `--cflags` and
+defines, reach **its own `@source` files** and the program's generated C,
+which compiles every module's `@c_include` headers. They do not reach
+another module's `@source` files: the `-fobjc-arc` above compiles
+aether-ui's `.m` with ARC and leaves a manual retain/release `.m` of another
+module as it was written. When any module declares such flags, each
+module's `@source` files compile apart, with their own module's flags, and
+the link takes the objects; a program whose modules declare none compiles
+on one command as before. `--extra` and `extra_sources` files are the
+program's own: they compile with the program's flags, every module's
+included.
 
 ### `extra_sources` vs `--extra`
 

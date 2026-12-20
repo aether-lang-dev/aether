@@ -4825,6 +4825,9 @@ const char* get_aether_module_libs(const char* c_file) {
 // in the closure asked for one, which is the common case. Kept for the
 // process and valid until the next call; NULL when out of memory, after
 // saying so.
+/* Set while get_aether_include_dirs reads the -I part alone. */
+static int s_include_dirs_only = 0;
+
 const char* get_aether_include_flags(const char* c_file) {
     static char* flags = NULL;
     static size_t flags_cap = 0;
@@ -4864,6 +4867,7 @@ const char* get_aether_include_flags(const char* c_file) {
     }
     /* The modules' @cflags and @pkg_config --cflags ride with the -I flags:
      * every compile of the generated C, native and cross, takes these. */
+    if (s_include_dirs_only) return out ? flags : "";
     const char* mod_cflags;
     const char* mod_libs;
     if (!module_build_flags(c_file, &mod_cflags, &mod_libs)) return NULL;
@@ -4878,6 +4882,89 @@ const char* get_aether_include_flags(const char* c_file) {
         out += m;
     }
     return out ? flags : "";
+}
+
+/* The `@c_include` -I flags alone, without the modules' build flags: what a
+ * module's own @source file compiles with beside its module's flags
+ * (compile_module_sources_apart). Heap, the caller frees; NULL when out of
+ * memory. Read before get_aether_include_flags, whose buffer it shares. */
+char* get_aether_include_dirs(const char* c_file) {
+    s_include_dirs_only = 1;
+    const char* r = get_aether_include_flags(c_file);
+    s_include_dirs_only = 0;
+    return r ? strdup(r) : NULL;
+}
+
+/* Whether codegen wrote any `// aether-source-flags:` line: some module of
+ * the program ships C and declares @cflags or @pkg_config for it. */
+int has_source_flags_lines(const char* c_file) {
+    FILE* f = c_file ? fopen(c_file, "r") : NULL;
+    if (!f) return 0;
+    char* line = NULL;
+    size_t cap = 0;
+    int found = 0;
+    while (!found && ae_read_line(f, &line, &cap) > 0 && strncmp(line, "//", 2) == 0)
+        if (strncmp(line, "// aether-source-flags:", 23) == 0) found = 1;
+    free(line);
+    fclose(f);
+    return found;
+}
+
+/* The flags one module @source file compiles with: its own module's @cflags,
+ * its required packages' --cflags, and each optional package's --cflags and
+ * define when found, from the file's `// aether-source-flags:` line
+ * (emit_source_flags). "" for a file whose module declared none. Required
+ * packages were checked by module_build_flags, which names a missing one.
+ * Heap, the caller frees; NULL when out of memory. */
+static char* source_file_module_flags(const char* c_file, const char* src) {
+    FILE* f = fopen(c_file, "r");
+    if (!f) return strdup("");
+    char* line = NULL;
+    size_t cap = 0;
+    char* out = NULL;
+    const char* pkg = getenv("PKG_CONFIG");
+    if (!pkg || !pkg[0]) pkg = "pkg-config";
+    while (!out && ae_read_line(f, &line, &cap) > 0 && strncmp(line, "//", 2) == 0) {
+        static const char k[] = "// aether-source-flags: ";
+        if (strncmp(line, k, sizeof(k) - 1) != 0) continue;
+        size_t n = strlen(line);
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
+        char* fields[4] = { line + sizeof(k) - 1, "", "", "" };
+        for (int i = 1; i < 4; i++) {
+            char* tab = strchr(fields[i - 1], '\t');
+            if (!tab) break;
+            *tab = '\0';
+            fields[i] = tab + 1;
+        }
+        if (!same_source_file(fields[0], src)) continue;
+        char* flags = strdup(fields[1]);
+        if (fields[2][0]) {
+            char* q = NULL;
+            if (pkg_config_query(pkg, "--cflags", fields[2], &q) == 0 && q && q[0])
+                ae_path_appendf(&flags, "%s%s", flags && flags[0] ? " " : "", q);
+            free(q);
+        }
+        for (char* o = fields[3]; o && *o; ) {
+            char* semi = strchr(o, ';');
+            if (semi) *semi = '\0';
+            char* def = strstr(o, " -D");
+            if (def) *def = '\0';
+            char* q = NULL;
+            if (pkg_config_query(pkg, "--exists", o, &q) == 0) {
+                free(q);
+                q = NULL;
+                if (pkg_config_query(pkg, "--cflags", o, &q) == 0 && q && q[0])
+                    ae_path_appendf(&flags, "%s%s", flags && flags[0] ? " " : "", q);
+                if (def) ae_path_appendf(&flags, "%s%s", flags && flags[0] ? " " : "", def + 1);
+            }
+            free(q);
+            o = semi ? semi + 1 : NULL;
+        }
+        out = flags ? flags : strdup("");
+    }
+    free(line);
+    fclose(f);
+    return out ? out : strdup("");
 }
 
 // --------------------------------------------------------------------------
@@ -6963,6 +7050,126 @@ static char* ae_precompile_runtime_srcs(const char* cc, const char* cflags, cons
     return ok ? list : NULL;
 }
 
+/* Compiles each module @source file of `srcs` (the quoted list
+ * get_aether_source_files reads) with `cc`, the program's compile flags
+ * `base`, and its own module's flags only (source_file_module_flags), in
+ * parallel, and returns the quoted list of the objects for the link (heap,
+ * the caller frees). One module's @cflags then reach that module's C and no
+ * other's: aether-ui's -fobjc-arc no longer compiles another module's
+ * manual retain/release .m with ARC. NULL on failure, after printing the
+ * compiler's output, or when out of memory. */
+char* compile_module_sources_apart(const char* cc, const char* base,
+                                   const char* c_file, const char* srcs) {
+    int n = 0;
+    char** src = ae_split_command(srcs, &n);
+    if (!src) { fprintf(stderr, "Error: out of memory listing the @source files.\n"); return NULL; }
+    if (n == 0) { free(src); return strdup(""); }
+    if (!ae_make_rt_obj_dir()) {
+        fprintf(stderr, "Error: could not make a directory for the modules' objects.\n");
+        free(src);
+        return NULL;
+    }
+    char** cmds = calloc((size_t)n, sizeof(char*));
+    char** logs = calloc((size_t)n, sizeof(char*));
+    char** objs = calloc((size_t)n, sizeof(char*));
+    char* list = NULL;
+    size_t list_len = 0;
+    int ok = cmds && logs && objs;
+    for (int i = 0; ok && i < n; i++) {
+        const char* b = strrchr(src[i], '/');
+        const char* b2 = strrchr(src[i], '\\');
+        if (b2 && (!b || b2 > b)) b = b2;
+        b = b ? b + 1 : src[i];
+        char* own = source_file_module_flags(c_file, src[i]);
+        objs[i] = ae_path_printf("%s/src%d_%s.o", g_rt_obj_dir, i, b);
+        logs[i] = ae_path_printf("%s/src%d_%s.log", g_rt_obj_dir, i, b);
+        cmds[i] = own ? ae_strdup_printf("%s %s %s -c \"%s\" -o \"%s\"", cc, base, own, src[i], objs[i])
+                      : NULL;
+        free(own);
+        if (!objs[i] || !logs[i] || !cmds[i]) { ok = 0; break; }
+        if (tc.verbose) fprintf(stderr, "[cmd] %s\n", cmds[i]);
+        list_len += strlen(objs[i]) + 4;
+    }
+    if (!ok) fprintf(stderr, "Error: out of memory compiling the modules' @source files.\n");
+    if (ok) {
+        int jobs = ae_cpu_count();
+        if (jobs < 1) jobs = 1;
+        int failed = ae_run_parallel(cmds, logs, n, jobs);
+        if (failed >= 0) {
+            fprintf(stderr, "Error: compiling %s failed:\n", src[failed]);
+            FILE* lf = fopen(logs[failed], "r");
+            if (lf) {
+                char buf[4096];
+                size_t got;
+                while ((got = fread(buf, 1, sizeof(buf), lf)) > 0) fwrite(buf, 1, got, stderr);
+                fclose(lf);
+            }
+            ok = 0;
+        }
+    }
+    if (ok && (list = malloc(list_len + 1)) != NULL) {
+        size_t o = 0;
+        list[0] = '\0';
+        for (int i = 0; i < n; i++)
+            o += (size_t)snprintf(list + o, list_len + 1 - o, " \"%s\"", objs[i]);
+    }
+    for (int i = 0; i < n; i++) {
+        if (cmds) free(cmds[i]);
+        if (logs) free(logs[i]);
+        if (objs) free(objs[i]);
+    }
+    free(cmds);
+    free(logs);
+    free(objs);
+    free(src);
+    return ok ? list : NULL;
+}
+
+/* The --extra files that are not also a module's @source file (those
+ * compile apart, with their module's flags). Heap; NULL when out of memory. */
+char* extras_without_module_sources(const char* extra, const char* srcs) {
+    size_t cap = (extra ? strlen(extra) : 0) + 2;
+    char* out = malloc(cap);
+    if (!out) return NULL;
+    out[0] = '\0';
+    char e[4096], m[4096];
+    const char* ec = extra ? extra : "";
+    while (extras_next(&ec, e, sizeof(e))) {
+        int is_module = 0;
+        const char* mc = srcs ? srcs : "";
+        while (!is_module && extras_next(&mc, m, sizeof(m)))
+            if (same_source_file(e, m)) is_module = 1;
+        if (!is_module) extras_append(out, cap, e);
+    }
+    return out;
+}
+
+/* The source list for the link when module sources compile apart: the
+ * --extra files that are not module sources, then the module sources'
+ * objects. `pic` is "-fPIC " for a shared library. Heap; NULL after saying
+ * why. */
+static char* scoped_source_list(const char* cc, const char* compile_flags, const char* pic,
+                                const char* c_file, const char* extra_files,
+                                const char* module_srcs, const char* include_dirs) {
+    char* base = ae_strdup_printf("%s%s %s %s%s", pic, compile_flags, tc_include_flags(),
+                                  include_dirs ? include_dirs : "",
+#if defined(__APPLE__) || defined(__FreeBSD__)
+                                  macos_homebrew_flags(0)
+#else
+                                  ""
+#endif
+                                  );
+    char* objs = base ? compile_module_sources_apart(cc, base, c_file, module_srcs) : NULL;
+    free(base);
+    if (!objs) return NULL;
+    char* own = extras_without_module_sources(extra_files, module_srcs);
+    char* list = own ? ae_strdup_printf("%s%s", own, objs) : NULL;
+    if (!list) fprintf(stderr, "Error: out of memory listing the sources.\n");
+    free(own);
+    free(objs);
+    return list;
+}
+
 /* Whether the words of `cc` and `flags` ask for link-time optimisation: the
  * last of -flto, -flto=<how> and -fno-lto decides, as it does for GCC and
  * Clang. */
@@ -7513,6 +7720,20 @@ void build_gcc_cmd(char* cmd, size_t size,
     // The --extra / extra_sources files, then the C files the modules of the
     // closure ship (`@source`, #2125) from the `// aether-source:` lines.
     const char* ae_sources = get_aether_source_files(c_file);
+    /* When a module declares @cflags or @pkg_config for the C it ships, its
+     * @source files compile apart, each with its own module's flags and no
+     * other's (compile_module_sources_apart); the generated C and the
+     * --extra files keep every module's flags, since the generated C
+     * compiles the modules' @c_include headers. Programs whose modules
+     * declare none build as before, on one command. */
+    int scoped_sources = ae_sources && ae_sources[0] && has_source_flags_lines(c_file);
+    char* scoped_srcs = scoped_sources ? strdup(ae_sources) : NULL;
+    char* src_include_dirs = scoped_sources ? get_aether_include_dirs(c_file) : NULL;
+    if (scoped_sources && (!scoped_srcs || !src_include_dirs)) {
+        fprintf(stderr, "Error: out of memory reading the modules' @source files.\n");
+        set_failing_cmd(cmd, size);
+        return;
+    }
     /* -I for each module that declared a `@c_include` (#1986). */
     const char* ae_includes = get_aether_include_flags(c_file);
     if (!ae_link || !ae_sources || !ae_includes) {   /* out of memory, said */
@@ -7524,6 +7745,10 @@ void build_gcc_cmd(char* cmd, size_t size,
         set_failing_cmd(cmd, size);
         return;
     }
+    /* What the include-flag choice reads: the sources, before module ones
+     * are swapped for their objects. */
+    const char* include_scan_extra = extra;
+    char* scoped_extra = NULL;
 
     // User cflags from aether.toml apply to every build path — `ae build`,
     // `ae run`, and any internal invocation. Previously they were gated
@@ -7679,6 +7904,12 @@ void build_gcc_cmd(char* cmd, size_t size,
     opt = compile_flags ? ae_strdup_printf("-static %s%s %s", emit_lib_flags, harden_ldflags(),
                                            compile_flags)
                         : NULL;
+    if (compile_flags && scoped_sources) {
+        scoped_extra = scoped_source_list(s_gcc_cmd, compile_flags, "", c_file, extra_files,
+                                          scoped_srcs, src_include_dirs);
+        if (!scoped_extra) { free(compile_flags); free(opt); set_failing_cmd(cmd, size); return; }
+        extra = scoped_extra;
+    }
     free(compile_flags);
     if (!opt) {
         fprintf(stderr, "Error: out of memory building the compiler command.\n");
@@ -7739,7 +7970,7 @@ void build_gcc_cmd(char* cmd, size_t size,
         if (!rt_arg) { free(opt); set_failing_cmd(cmd, size); return; }
         int w = snprintf(cmd, size,
             "%s %s %s %s \"%s\"%s %s %s-L\"%s\" %s%s%s %s -o \"%s\" %s %s %s %s %s %s %s %s %s %s %s",
-            s_gcc_cmd, opt, program_include_flags(s_gcc_cmd, c_file, extra, config_c, user_cflags, ae_includes), ae_includes, c_file, config_c, extra, manifest_obj, lib_dir, contrib_L, g_host_bridge_link, binimport_link(), rt_arg, out_file, openssl_libs, zlib_libs, nghttp2_libs, pcre2_libs, brotli_libs, zstd_libs, audio_libs, yaml_libs, win_link_libs, ae_link, link_flags);
+            s_gcc_cmd, opt, program_include_flags(s_gcc_cmd, c_file, include_scan_extra, config_c, user_cflags, ae_includes), ae_includes, c_file, config_c, extra, manifest_obj, lib_dir, contrib_L, g_host_bridge_link, binimport_link(), rt_arg, out_file, openssl_libs, zlib_libs, nghttp2_libs, pcre2_libs, brotli_libs, zstd_libs, audio_libs, yaml_libs, win_link_libs, ae_link, link_flags);
         if (w >= (int)size) {
             cmd_too_long(cmd, size, w);
         }
@@ -7903,6 +8134,13 @@ void build_gcc_cmd(char* cmd, size_t size,
     opt = compile_flags ? ae_strdup_printf("%s%s%s%s %s", emit_lib_flags, harden_link, harden_pie,
                                            size_link, compile_flags)
                         : NULL;
+    if (compile_flags && scoped_sources) {
+        const char* pic = (g_emit_lib && !g_emit_exe) ? "-fPIC " : "";
+        scoped_extra = scoped_source_list(cc, compile_flags, pic, c_file, extra_files,
+                                          scoped_srcs, src_include_dirs);
+        if (!scoped_extra) { free(compile_flags); free(opt); set_failing_cmd(cmd, size); return; }
+        extra = scoped_extra;
+    }
     free(compile_flags);
     if (!opt) {
         fprintf(stderr, "Error: out of memory building the compiler command.\n");
@@ -8041,7 +8279,7 @@ void build_gcc_cmd(char* cmd, size_t size,
         if (!rt_arg) { free(opt); set_failing_cmd(cmd, size); return; }
         int w = snprintf(cmd, size,
             "%s %s %s %s \"%s\"%s %s -rdynamic -L%s %s%s %s -o \"%s\" -pthread -lm %s %s %s %s %s %s %s %s %s %s %s %s%s",
-            cc, opt, program_include_flags(cc, c_file, extra, config_c, user_cflags, ae_includes), ae_includes, c_file, config_c, extra, lib_dir, contrib_L, g_host_bridge_link, rt_arg, out_file, openssl_libs, zlib_libs, nghttp2_libs, pcre2_libs, brotli_libs, zstd_libs, casper_libs, audio_libs, yaml_libs, ae_link, link_flags, binimport_link(),
+            cc, opt, program_include_flags(cc, c_file, include_scan_extra, config_c, user_cflags, ae_includes), ae_includes, c_file, config_c, extra, lib_dir, contrib_L, g_host_bridge_link, rt_arg, out_file, openssl_libs, zlib_libs, nghttp2_libs, pcre2_libs, brotli_libs, zstd_libs, casper_libs, audio_libs, yaml_libs, ae_link, link_flags, binimport_link(),
             macos_homebrew_flags(!g_emit_obj && !g_emit_csrc));
         if (w >= (int)size) {
             cmd_too_long(cmd, size, w);
@@ -8075,6 +8313,9 @@ void build_gcc_cmd(char* cmd, size_t size,
     }
 #endif
     free(opt);
+    free(scoped_extra);
+    free(scoped_srcs);
+    free(src_include_dirs);
 }
 
 /* #3775: the command that checks `c_file` compiles, -fsyntax-only, with the C
