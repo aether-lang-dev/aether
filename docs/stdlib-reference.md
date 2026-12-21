@@ -3854,6 +3854,7 @@ a queue source, and a headless engine that holds a mix to numbers:
 - `audio.generator_open(rate, channels, fill, state)` → `ptr!` - A stream whose frames the closure `|st: ptr, out: ptr, frames: int|` writes as f32 into `out` as the mix needs them (#4074): on a worker the runtime owns for a device engine, before each part of `render` for a headless one, never on the mixer's thread; `audio.is_generator(src)` → `bool`
 - `audio.open_headless(rate, channels)` → `bool`, `audio.is_headless()` → `bool`, `audio.render(frames)` → `int` - No device, no mixer thread: nothing advances until `render` pulls frames, so a test's numbers follow from its calls; `audio.rendered_peak(channel)` / `audio.rendered_sample(frame, channel)` → `float` read the block back
 - `audio.set_limiter(ceiling_db, release_ms)` → `bool`, `audio.limiter_off()` → `bool`, `audio.limiter_latency_frames()` → `int` - A look-ahead peak limiter on the final mix, off by default: nothing leaves above the ceiling ([-60, 0] dBFS); a 50 ms hold, then the release (1 to 5000 ms); bit-identical below the ceiling; 5 ms of latency while on
+- `audio.set_resampler(kind)` → `bool`, `audio.resampler()` → `int`, `audio.RESAMPLER_LINEAR`, `audio.RESAMPLER_SINC` - The resampler a source's rate conversion, pitch and Doppler go through, chosen before `open`: linear (the default; a 15 kHz tone from 44.1 kHz plays 3.4 dB down) or a band-limited windowed sinc (flat within 0.1 dB to 15 kHz; under a rising pitch its cutoff follows the output's Nyquist, so nothing folds back into the audible band)
 
 ## Sandboxing
 

@@ -43,6 +43,7 @@ exports(
     generator_open, is_generator,
     render, rendered_peak, rendered_sample,
     set_limiter, limiter_off, limiter_latency_frames,
+    RESAMPLER_LINEAR, RESAMPLER_SINC, set_resampler, resampler,
     FILTER_OFF, FILTER_LOW_PASS, FILTER_HIGH_SHELF,
     filter, tap, tap_filter, is_sounding,
     unload
@@ -97,6 +98,8 @@ extern aether_audio_rendered_sample(frame: int, channel: int) -> float
 extern aether_audio_set_limiter(ceiling_db: float, release_ms: float) -> int
 extern aether_audio_limiter_off() -> int
 extern aether_audio_limiter_latency_frames() -> int
+extern aether_audio_set_resampler(kind: int) -> int
+extern aether_audio_resampler() -> int
 extern aether_audio_filter(sound: ptr, stage: int, kind: int, hz: float, q: float, gain_db: float) -> int
 extern aether_audio_tap(sound: ptr, index: int, delay_ms: float, gain: float, pan: float) -> int
 extern aether_audio_tap_filter(sound: ptr, index: int, kind: int, hz: float, q: float, gain_db: float) -> int
@@ -187,6 +190,36 @@ limiter_off() -> bool {
 // sample rate (240 at 48 kHz) while it is on, 0 while it is off.
 limiter_latency_frames() -> int {
     return aether_audio_limiter_latency_frames()
+}
+
+// ---- resampling ----
+
+// A source at another rate than the engine, `pitch`, and a Doppler shift
+// all read the source between its samples. RESAMPLER_LINEAR, the default,
+// draws a straight line between two samples: cheap, but it takes the top
+// off (a 15 kHz tone from a 44.1 kHz source plays 3.4 dB down) and folds
+// what it cuts back as images. RESAMPLER_SINC reads through a band-limited
+// windowed sinc, 32 taps at a ratio of 1 or below: flat to 15 kHz within
+// 0.1 dB from a 44.1 kHz source or under a pitch. When the pitch rises its
+// cutoff follows the output's Nyquist, so what would fold back into the
+// audible band is filtered (20 kHz read at 1.5 leaves no 18 kHz image);
+// only a tone just past Nyquist folds, partly, into the top kHz. A source
+// at the engine's rate and a pitch of 1 passes unchanged either way;
+// RESAMPLER_SINC plays it one frame earlier than RESAMPLER_LINEAR, which
+// is one frame late.
+const RESAMPLER_LINEAR = 0
+const RESAMPLER_SINC = 1
+
+// Choose the resampler for the engine the next `open` or `open_headless`
+// makes; every source made on it uses that one. Returns false, with
+// `last_error`, for another kind or while an engine is open.
+set_resampler(kind: int) -> bool {
+    return aether_audio_set_resampler(kind) == 1
+}
+
+// The resampler `set_resampler` chose: RESAMPLER_LINEAR until it is called.
+resampler() -> int {
+    return aether_audio_resampler()
 }
 
 // ---- loading ----
