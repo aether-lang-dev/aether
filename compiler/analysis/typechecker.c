@@ -13737,6 +13737,11 @@ static ASTNode* strip_ptr_casts(ASTNode* e) {
  * (#2990), so the question is asked of the argument. */
 static int c_pointer_outlives(const KeepCtx* c, ASTNode* e, int depth) {
     e = strip_ptr_casts(e);
+    /* A sub-slice of a view, `(p as T[])[0..n]`, is the same memory. */
+    while (e && ((e->type == AST_SLICE_EXPR && e->child_count > 0) ||
+                 (e->type == AST_FUNCTION_CALL && e->value && e->child_count == 1 &&
+                  (!strcmp(e->value, "__slice_copy") || !strcmp(e->value, "__slice_lend")))))
+        e = strip_ptr_casts(e->children[0]);
     if (!e || e->type == AST_NULL_LITERAL) return 0;
     if (e->type == AST_FUNCTION_CALL) {
         for (int i = 0; depth <= 8 && i < e->child_count; i++)
@@ -13917,6 +13922,58 @@ static int is_pinned_string(ASTNode* program, ASTNode* e) {
     "store `string.keep(s)` through a `ptr[]` view, `(p as ptr[])[i] = string.keep(s)`, " \
     "and give it back with `string.release_kept(q)` where the memory is freed"
 
+static int views_c_memory(const KeepCtx* c, const ASTNode* e, int depth);
+
+/* 1 when every node in `n` that binds `name` (a declaration, `name = v`)
+ * binds it to a view of C memory, and nothing else binds it. */
+static int c_view_bindings(const KeepCtx* c, const ASTNode* n, const char* name, int depth,
+                           int* found) {
+    if (!n) return 1;
+    const ASTNode* v = NULL;
+    if (n->type == AST_VARIABLE_DECLARATION && n->value && !strcmp(n->value, name)) {
+        if (!n->child_count) return 0;
+        v = n->children[n->child_count - 1];
+    } else if (n->type == AST_BINARY_EXPRESSION && n->value && !strcmp(n->value, "=") &&
+               n->child_count == 2 && n->children[0] && n->children[0]->type == AST_IDENTIFIER &&
+               n->children[0]->value && !strcmp(n->children[0]->value, name)) {
+        v = n->children[1];
+    } else if (n->type != AST_IDENTIFIER && n->type != AST_MEMBER_ACCESS &&
+               n->type != AST_ASSIGNMENT && n->type != AST_FIELD_INIT &&
+               n->value && !strcmp(n->value, name)) {
+        return 0;
+    }
+    if (v) {
+        (*found)++;
+        if (!views_c_memory(c, v, depth + 1)) return 0;
+    }
+    for (int i = 0; i < n->child_count; i++)
+        if (!c_view_bindings(c, n->children[i], name, depth, found)) return 0;
+    return 1;
+}
+
+/* ae3d#1607: C memory viewed as `T[]`: the cast itself, a sub-slice of one
+ * (`(p as string[])[0..n]`), or a local bound only to such views. Codegen
+ * stores a string into any of them as it does through the cast
+ * (slice_views_c_memory), so each is checked as the cast is. */
+static int views_c_memory(const KeepCtx* c, const ASTNode* e, int depth) {
+    if (!e || depth > 8) return 0;
+    if (e->type == AST_PTR_AS_ARRAY_CAST) return 1;
+    if (e->type == AST_SLICE_EXPR && e->child_count > 0)
+        return views_c_memory(c, e->children[0], depth + 1);
+    if (e->type == AST_FUNCTION_CALL && e->value && e->child_count == 1 &&
+        (!strcmp(e->value, "__slice_copy") || !strcmp(e->value, "__slice_lend")))
+        return views_c_memory(c, e->children[0], depth + 1);
+    if (e->type != AST_IDENTIFIER || !e->value || !c->fn || !c->body) return 0;
+    for (int g = 0; g < c->nglobals; g++)
+        if (!strcmp(c->globals[g], e->value)) return 0;
+    for (int i = 0; i < c->fn->child_count && c->fn->children[i] != c->body; i++) {
+        ASTNode* p = c->fn->children[i];
+        if (p && p->value && !strcmp(p->value, e->value)) return 0;   /* a parameter */
+    }
+    int found = 0;
+    return c_view_bindings(c, c->body, e->value, depth, &found) && found > 0;
+}
+
 static void strings_into_keep_walk(const KeepCtx* c, ASTNode* n) {
     if (!n) return;
     ASTNode* program = c->program;
@@ -13927,13 +13984,13 @@ static void strings_into_keep_walk(const KeepCtx* c, ASTNode* n) {
     if (n->type == AST_BINARY_EXPRESSION && n->value && !strcmp(n->value, "=") && n->child_count == 2 &&
         n->children[0] && n->children[0]->type == AST_ARRAY_ACCESS &&
         n->children[0]->child_count > 0 && n->children[0]->children[0] &&
-        n->children[0]->children[0]->type == AST_PTR_AS_ARRAY_CAST && n->children[1] &&
+        views_c_memory(c, n->children[0]->children[0], 0) && n->children[1] &&
         n->children[1]->node_type && n->children[1]->node_type->kind == TYPE_STRING &&
         !is_pinned_string(program, n->children[1])) {
         ASTNode* v = n->children[1];
         ASTNode* view = n->children[0]->children[0];
         int built = v->type == AST_FUNCTION_CALL || v->type == AST_STRING_INTERP;
-        int outlives = c_pointer_outlives(c, view->child_count > 0 ? view->children[0] : NULL, 0);
+        int outlives = c_pointer_outlives(c, view, 0);
         if (built && !outlives)
             type_error_code_hint(
                 "a string built here is stored into C memory, which owns nothing and reads it after this statement",

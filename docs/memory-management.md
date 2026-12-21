@@ -209,7 +209,11 @@ it came from, and `string.release_kept(gp)` gives it back before the next
 store. Nothing gives it back on a re-bind: as with `keep`, that is the
 program's to do. C memory viewed as `string[]` owns nothing either:
 `(names as string[])[i] = s` gives C the characters and no reference, so
-the string must outlive every read. A local does only while the memory
+the string must outlive every read. A view derived from the cast is the
+same memory and stores the same way: a sub-slice (`(names as
+string[])[0..n]`) and a local bound only to such views (`v = names as
+string[]`, `v[i] = s`). A slice parameter is not followed: its elements
+are counted, as an array's are. A local does only while the memory
 ends with the function (an argv array built, handed to C and freed in one
 function). Memory that outlives it (reached through a parameter, a
 module-level `var`, a field or a heap box, or whose pointer is returned or

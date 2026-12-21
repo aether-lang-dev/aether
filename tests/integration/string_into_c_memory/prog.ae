@@ -40,6 +40,24 @@ argv_len(w: string) -> int {
     return n
 }
 
+// ae3d#1607: the same, through a view derived from the cast: a local bound
+// to the view, a local bound to a sub-slice of it, and a sub-slice itself.
+// Each stores the characters, which C reads; the sub-slice stored the
+// string object before, its header where C looked for characters.
+argv_view_len(w: string) -> int {
+    argv = calloc(4, 8)
+    arg = string.concat(w, "-view")
+    whole = argv as string[]
+    whole[0] = arg
+    head = (argv as string[])[0..3]
+    head[1] = "lit"
+    (argv as string[])[1..3][1] = TAIL
+    n = strlen((argv as ptr[])[0]) + strlen((argv as ptr[])[1]) + strlen((argv as ptr[])[2])
+    check(head[0] == "${w}-view", "the local string, read back through the sub-slice")
+    free(argv)
+    return n
+}
+
 // The memory outlives the function: each slot keeps a reference of its own.
 fill(names: ptr, w: string, i: int) {
     name = "${w}-${i}"
@@ -69,12 +87,14 @@ round(w: string) -> int {
 main() {
     w = string.concat("ani", "m")
     check(argv_len(w) == 15, "the argv strings' lengths")
+    check(argv_view_len(w) == 16, "the argv strings' lengths, stored through derived views")
     check(round(w) == 1, "every kept name read back after its owner ended")
     // The poisoning allocator never hands a freed block back: the count
     // measures nothing there.
     if mem.heap_in_use_exact() && getenv("OWNERSHIP_GRID_POISON") == null {
         grown = mem.steady_growth(|| {
                 argv_len(w)
+                argv_view_len(w)
                 round(w)
             }, 4)
         check(grown == 0, "the kept names are given back (the heap grew by ${grown} bytes a round)")
