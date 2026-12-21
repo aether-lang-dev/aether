@@ -1382,6 +1382,15 @@ ae build app.ae -o app                                            # imports both
   and on Windows `aether.dll` is copied next to the program (`ae build`) or
   put on `PATH` (`ae run`). The Windows DLL is self-contained: it needs only
   system DLLs and the UCRT.
+- When the build compiles the runtime from source (a compiler on another C
+  runtime than the toolchain's `libaether.a`, or `--trace`), the shared
+  runtime is built from that source too, once per compiler and runtime
+  sources, and kept in the build cache (`<cache>/rt-<key>.shared/`; `ae build
+  -v` says `[cache] shared runtime: ... (built)`, then `(hit)`). It is
+  compiled with the flags a default `ae build` uses, never a program's, so a
+  library and every program importing it link the same one. Before #4159
+  such a build ignored `--shared-runtime`: the library and the program each
+  linked a static runtime of their own.
 - A program that imports one library built on the shared runtime and another
   built static gets a warning naming the static one: rebuild it with
   `--shared-runtime`.

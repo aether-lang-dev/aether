@@ -1,0 +1,12 @@
+import std.os
+import rtlib
+
+main() {
+    mine = os.args_count()
+    theirs = rtlib.arg_count()
+    if mine > 0 && theirs == mine {
+        println("one runtime")
+    } else {
+        println("two runtimes: the program has ${mine} arguments, the library sees ${theirs}")
+    }
+}

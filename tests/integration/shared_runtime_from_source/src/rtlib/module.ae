@@ -1,0 +1,8 @@
+// A package that reads runtime state the program sets: the arguments its
+// main hands the runtime. A library on a runtime of its own reads that
+// copy's, which no main set (#4159).
+import std.os
+
+exports(arg_count)
+
+arg_count() -> int { return os.args_count() }
