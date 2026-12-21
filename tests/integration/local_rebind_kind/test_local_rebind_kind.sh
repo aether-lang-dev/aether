@@ -273,7 +273,10 @@ if [ "$got" != "ok" ]; then
     fail=1
 fi
 
-# A bare expression statement, then a binding on the next line.
+# A bare expression statement, then a binding on the next line. A name or a
+# field read alone does nothing, so each is E0702 (#4144): exactly those two
+# lines, and no error from a binding the statement swallowed (`foo bar = 2`
+# read as a declaration of type `foo` would be another error, elsewhere).
 cat > "$tmp/lines.ae" <<'AE'
 struct P { a: int }
 
@@ -287,9 +290,11 @@ main() {
     println("${foo} ${bar} ${baz}")
 }
 AE
-got="$(AETHER_HOME="$ROOT" "$AE" run "$tmp/lines.ae" 2>&1 | tail -1)"
-if [ "$got" != "1 2 4" ]; then
-    echo "  [FAIL] local_rebind_kind: a bare expression statement swallowed the next line's binding (got '$got')"
+got="$(AETHER_HOME="$ROOT" "$AE" check "$tmp/lines.ae" 2>&1)"
+errs="$(printf '%s\n' "$got" | grep -a '^error' | sed 's/:.*//' | sort | uniq -c | tr -s ' ')"
+at="$(printf '%s\n' "$got" | grep -a -- '-->' | sed 's/.*\.ae://; s/:.*//' | tr '\n' ' ')"
+if [ "$errs" != " 2 error[E0702]" ] || [ "$at" != "5 8 " ]; then
+    echo "  [FAIL] local_rebind_kind: a bare expression statement swallowed the next line's binding (expected E0702 at lines 5 and 8 only, got '$errs' at '$at')"
     fail=1
 fi
 
