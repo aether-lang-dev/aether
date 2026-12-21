@@ -77,8 +77,10 @@ volume. Each source also has a `pan` (equal-power, the Web Audio
 StereoPannerNode law, so the engine can compute its expected numbers from
 the spec), a `pitch` ratio (Doppler, an engine note), `looping` (rain, wind)
 and a `fade_ms`. Sources are routed through **groups** (music, effects,
-ambience, voice) each with a volume of its own. A volume, a group's and a
-fade's ends are linear gains of 0 or more: 1 plays a source as it is, and
+ambience, voice) each with a volume of its own. A group runs no resampler,
+so a grouped source plays sample for sample as a direct one under either
+resampler (#4160). A volume, a group's and a fade's ends are linear gains
+of 0 or more: 1 plays a source as it is, and
 over 1 amplifies, so a quiet source can be brought up (#4077). What keeps a
 loud mix under full scale is the limiter (`set_limiter`), not the volumes.
 
