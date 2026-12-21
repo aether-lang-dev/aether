@@ -197,6 +197,43 @@ _ = audio.set_limiter(-0.3, 50.0)   // ceiling -0.3 dBFS, 50 ms release
 returns false with `last_error`. `std/audio/test_audio_limiter.ae` holds it
 to these numbers on a headless engine.
 
+## Resampling: rate, pitch and Doppler
+
+A source made at another rate than the engine's, a `pitch`, and a Doppler
+shift all read the source between its samples. Two resamplers do it,
+chosen for the whole engine before it opens:
+
+```aether,fragment
+_ = audio.set_resampler(audio.RESAMPLER_SINC)
+_ = audio.open()
+```
+
+- **`RESAMPLER_LINEAR`** (the default) draws a straight line between two
+  samples. It is cheap, but its response is sinc squared: a 15 kHz tone
+  from a 44.1 kHz source plays 3.4 dB down, and under a pitch of 1.125
+  (a car at about 40 m/s coming closer) 2.9 dB down. What it cuts it also
+  folds back: 20 kHz read at a pitch of 1.5 leaves an 18 kHz image only
+  4 dB under the source.
+- **`RESAMPLER_SINC`** reads through a band-limited windowed sinc
+  (Smith's bandlimited interpolation, a Kaiser window, 16 zero crossings a
+  side). The top stays within 0.1 dB to 15 kHz, from a 44.1 kHz source
+  and under a pitch. When the pitch rises the kernel widens by the pitch,
+  so its cutoff is the output's Nyquist: the 18 kHz image above is 88 dB
+  down. A tone just past Nyquist (25 kHz, read from 20 kHz at 1.25) folds
+  partly, 12 dB down, into the top kHz above 20 kHz.
+- **A source at the engine's rate and a pitch of 1** passes unchanged
+  either way. The sinc plays it on time; the linear resampler one frame
+  late.
+- **Cost.** The sinc takes 32 multiplies a channel a frame at a pitch of 1
+  or below, and more as the pitch rises (64 at 2, up to 256 at 8; above 8
+  it keeps the cutoff of 8).
+
+An engine that is open refuses `set_resampler` (each source takes the
+engine's resampler when it is made), as does a kind that is not one of the
+two; both return false with `last_error`. `resampler()` reads back the one
+set. `std/audio/test_audio_resample.ae` holds both to these numbers on a
+headless engine.
+
 ## A source's acoustics: filters and delayed taps
 
 What a game needs to place a sound in a scene, per source, mixed on the
@@ -284,5 +321,5 @@ glides, the tail and off being exact.
 `stream_push`, `stream_queued`, `stream_capacity`, `stream_underruns`,
 `generator_open`, `is_generator`, `render`, `rendered_peak`,
 `rendered_sample`, `set_limiter`, `limiter_off`, `limiter_latency_frames`,
-`filter`, `tap`, `tap_filter`, `is_sounding`, `last_error`, and the
-`FORMAT_*` and `FILTER_*` constants.
+`set_resampler`, `resampler`, `filter`, `tap`, `tap_filter`, `is_sounding`,
+`last_error`, and the `FORMAT_*`, `RESAMPLER_*` and `FILTER_*` constants.

@@ -135,6 +135,14 @@ int aether_audio_set_limiter(double ceiling_db, double release_ms);
 int aether_audio_limiter_off(void);
 int aether_audio_limiter_latency_frames(void);
 
+/* The resampler each source's rate conversion, pitch and Doppler go
+ * through (#4149): 0 linear, miniaudio's straight line between samples
+ * (the default), or 1 sinc, a band-limited windowed-sinc read. Set before
+ * open (or open_headless); an open engine refuses it. Returns 1, or 0 with
+ * last_error set. aether_audio_resampler() is the one set. */
+int aether_audio_set_resampler(int kind);
+int aether_audio_resampler(void);
+
 /* Per-source filter and delayed taps (#4082). Each source has two biquad
  * stages on its own output and up to four taps: copies of that filtered
  * output read later from a delay line of the source's own, each with a

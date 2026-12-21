@@ -100,6 +100,8 @@ double aether_audio_rendered_sample(int f, int ch) { (void)f; (void)ch; return 0
 int aether_audio_set_limiter(double c, double r) { (void)c; (void)r; return 0; }
 int aether_audio_limiter_off(void) { return 0; }
 int aether_audio_limiter_latency_frames(void) { return 0; }
+int aether_audio_set_resampler(int kind) { (void)kind; return 0; }
+int aether_audio_resampler(void) { return 0; }
 int aether_audio_filter(void* s, int st, int k, double hz, double q, double g) {
     (void)s; (void)st; (void)k; (void)hz; (void)q; (void)g; return 0;
 }
@@ -439,10 +441,315 @@ static void limiter_free_locked(void) {
     lim->bytes = 0;
 }
 
+/* ---- band-limited resampling (#4149) ------------------------------------
+ *
+ * Each sound's engine node reads its source at basePitch * pitch * doppler
+ * source frames per output frame (a source at another rate than the engine,
+ * `pitch`, a Doppler shift), through the ma_resampler in
+ * ma_engine_config.pitchResampling. miniaudio's default there is its linear
+ * resampler with no low pass ("biquads becoming unstable"): a straight line
+ * between samples, whose response is sinc squared, (sin x / x)^2 with
+ * x = pi f / rate: -3.4 dB at 15 kHz from a 44.1 kHz source.
+ *
+ * RESAMPLER_SINC installs this backend instead: Smith's bandlimited
+ * interpolation. Each output frame at source time t is
+ *
+ *     sum over j of x[j] * h((t - j) / s) / s,   s = max(1, ratio)
+ *
+ * with h a Kaiser-windowed sinc of SINC_HALF zero crossings a side, read
+ * from a table of SINC_PHASES entries per crossing with linear
+ * interpolation between entries. At a ratio of 1 or below the cutoff is the
+ * source's Nyquist; above 1 (the source read faster, a rising pitch) the
+ * kernel widens by the ratio, so its cutoff is the output's Nyquist and
+ * what lies above it is filtered, not folded. The widening stops at
+ * SINC_MAX_STRETCH; past that a source is read with the cutoff of
+ * SINC_MAX_STRETCH. At a ratio of exactly 1 every tap falls on a table
+ * entry that is 0, except the centre's 1: the source passes unchanged.
+ *
+ * Output frame k is the source at time k * ratio (no delay): the backend
+ * reads SINC_HALF * s frames ahead of t, which the engine node supplies by
+ * asking get_required_input_frame_count first. Time is kept exactly, as
+ * the linear resampler keeps it: a whole part, an index into the history,
+ * and a remainder over the output rate. The history keeps SINC_WMAX
+ * frames behind t for the widest kernel. */
+#define SINC_HALF        16
+#define SINC_PHASES      512
+#define SINC_MAX_STRETCH 8
+#define SINC_WMAX        (SINC_HALF * SINC_MAX_STRETCH)
+#define SINC_CAP         (2 * SINC_WMAX + 256)   /* history frames a channel */
+#define SINC_BETA        9.0
+
+static float g_sinc_table[SINC_HALF * SINC_PHASES + 2];
+static aether_once_t g_sinc_table_once = AETHER_ONCE_INIT;
+
+/* I0, the modified Bessel function of order 0, by its series. */
+static double sinc_bessel_i0(double x) {
+    double sum = 1.0, term = 1.0, q = x * x / 4.0;
+    for (int k = 1; k < 64; k++) {
+        term *= q / ((double)k * (double)k);
+        sum += term;
+        if (term < sum * 1e-17) break;
+    }
+    return sum;
+}
+
+static void sinc_table_make(void) {
+    if (!aether_once_begin(&g_sinc_table_once)) return;
+    const double pi = 3.14159265358979323846;
+    const int n = SINC_HALF * SINC_PHASES;
+    double i0b = sinc_bessel_i0(SINC_BETA);
+    for (int i = 0; i <= n; i++) {
+        double x = (double)i / SINC_PHASES;          /* zero crossings from the centre */
+        double s;
+        if (i == 0) s = 1.0;
+        else if (i % SINC_PHASES == 0) s = 0.0;      /* exact zeros: a ratio of 1 passes the source */
+        else s = sin(pi * x) / (pi * x);
+        double u = x / SINC_HALF;
+        double w = sinc_bessel_i0(SINC_BETA * sqrt(u < 1.0 ? 1.0 - u * u : 0.0)) / i0b;
+        g_sinc_table[i] = (float)(s * w);
+    }
+    g_sinc_table[n + 1] = 0.0f;
+    aether_once_done(&g_sinc_table_once);
+}
+
+typedef struct {
+    ma_uint32 channels;
+    ma_uint32 rate_in, rate_out;   /* source frames per output frame: rate_in / rate_out */
+    ma_uint64 t_int;               /* the next output's time: a history index ... */
+    ma_uint64 t_frac;              /* ... plus t_frac / rate_out */
+    ma_uint32 count;               /* frames in the history */
+    float* hist;                   /* channel c's frame i at hist[c * SINC_CAP + i] */
+} SincResampler;
+
+static size_t sinc_heap_size(ma_uint32 channels) {
+    return sizeof(SincResampler) + (size_t)channels * SINC_CAP * sizeof(float);
+}
+
+static ma_result sinc_on_get_heap_size(void* ud, const ma_resampler_config* cfg, size_t* bytes) {
+    (void)ud;
+    if (cfg->format != ma_format_f32 || cfg->channels == 0) return MA_INVALID_ARGS;
+    *bytes = sinc_heap_size(cfg->channels);
+    return MA_SUCCESS;
+}
+
+static ma_result sinc_on_reset(void* ud, ma_resampling_backend* b) {
+    (void)ud;
+    SincResampler* r = (SincResampler*)b;
+    /* SINC_WMAX silent frames before the source's first, which is at t. */
+    memset(r->hist, 0, (size_t)r->channels * SINC_CAP * sizeof(float));
+    r->count = SINC_WMAX;
+    r->t_int = SINC_WMAX;
+    r->t_frac = 0;
+    return MA_SUCCESS;
+}
+
+static ma_result sinc_on_init(void* ud, const ma_resampler_config* cfg, void* heap,
+                              ma_resampling_backend** out) {
+    if (cfg->format != ma_format_f32 || cfg->channels == 0 ||
+        cfg->sampleRateIn == 0 || cfg->sampleRateOut == 0) return MA_INVALID_ARGS;
+    sinc_table_make();
+    SincResampler* r = (SincResampler*)heap;
+    r->channels = cfg->channels;
+    r->rate_in = cfg->sampleRateIn;
+    r->rate_out = cfg->sampleRateOut;
+    r->hist = (float*)(r + 1);
+    sinc_on_reset(ud, (ma_resampling_backend*)r);
+    *out = (ma_resampling_backend*)r;
+    return MA_SUCCESS;
+}
+
+static void sinc_on_uninit(void* ud, ma_resampling_backend* b, const ma_allocation_callbacks* a) {
+    (void)ud; (void)b; (void)a;   /* the heap is the engine node's */
+}
+
+/* The kernel's widening, and the frames it reaches a side of t. */
+static double sinc_stretch(const SincResampler* r) {
+    double s = (double)r->rate_in / (double)r->rate_out;
+    if (s < 1.0) s = 1.0;
+    if (s > SINC_MAX_STRETCH) s = SINC_MAX_STRETCH;
+    return s;
+}
+
+static ma_uint32 sinc_reach(const SincResampler* r) {
+    return (ma_uint32)ceil(SINC_HALF * sinc_stretch(r));
+}
+
+static ma_result sinc_on_set_rate(void* ud, ma_resampling_backend* b, ma_uint32 in, ma_uint32 out) {
+    (void)ud;
+    SincResampler* r = (SincResampler*)b;
+    if (in == 0 || out == 0) return MA_INVALID_ARGS;
+    /* The remainder is over the output rate: carry it to the new one. */
+    r->t_frac = r->t_frac * out / r->rate_out;
+    if (r->t_frac >= out) r->t_frac = out - 1;
+    r->rate_in = in;
+    r->rate_out = out;
+    return MA_SUCCESS;
+}
+
+/* Drop history that no kernel reaches: everything over SINC_WMAX behind t. */
+static void sinc_compact(SincResampler* r) {
+    ma_uint64 drop = r->t_int > SINC_WMAX ? r->t_int - SINC_WMAX : 0;
+    if (drop > r->count) drop = r->count;
+    if (drop == 0) return;
+    for (ma_uint32 c = 0; c < r->channels; c++) {
+        float* h = r->hist + (size_t)c * SINC_CAP;
+        memmove(h, h + drop, (size_t)(r->count - drop) * sizeof(float));
+    }
+    r->count -= (ma_uint32)drop;
+    r->t_int -= drop;
+}
+
+static void sinc_frame(const SincResampler* r, ma_uint32 reach, float* out) {
+    float wts[2 * SINC_WMAX + 2];
+    double s = sinc_stretch(r);
+    double f = (double)r->t_frac / (double)r->rate_out;
+    double step = (double)SINC_PHASES / s;
+    const int last = SINC_HALF * SINC_PHASES;
+    ma_uint64 j0 = r->t_int + 1 - reach;
+    ma_uint32 taps = 2 * reach;
+    for (ma_uint32 k = 0; k < taps; k++) {
+        ma_uint64 j = j0 + k;   /* |t - j|, in source frames */
+        double d = j <= r->t_int ? (double)(r->t_int - j) + f : (double)(j - r->t_int) - f;
+        double x = d * step;
+        int i = (int)x;
+        float w = 0.0f;
+        if (i < last) {
+            float a = (float)(x - i);
+            w = g_sinc_table[i] + a * (g_sinc_table[i + 1] - g_sinc_table[i]);
+        }
+        wts[k] = w;
+    }
+    float g = (float)(1.0 / s);
+    for (ma_uint32 c = 0; c < r->channels; c++) {
+        const float* h = r->hist + (size_t)c * SINC_CAP + j0;
+        float acc = 0.0f;
+        for (ma_uint32 k = 0; k < taps; k++) acc += wts[k] * h[k];
+        out[c] = acc * g;
+    }
+}
+
+static ma_result sinc_on_process(void* ud, ma_resampling_backend* b, const void* in_,
+                                 ma_uint64* n_in, void* out_, ma_uint64* n_out) {
+    (void)ud;
+    SincResampler* r = (SincResampler*)b;
+    const float* in = (const float*)in_;
+    float* out = (float*)out_;
+    ma_uint64 cap_in = *n_in, cap_out = *n_out, used = 0, made = 0;
+    ma_uint32 ch = r->channels;
+    ma_uint32 reach = sinc_reach(r);
+    while (made < cap_out) {
+        while (r->count < r->t_int + reach + 1 && used < cap_in) {
+            if (r->count == SINC_CAP) sinc_compact(r);
+            if (r->count == 0 && r->t_int > SINC_WMAX) {
+                /* Behind every kernel already (a ratio over the history):
+                 * taken and dropped at once. */
+                r->t_int--;
+            } else {
+                for (ma_uint32 c = 0; c < ch; c++)
+                    r->hist[(size_t)c * SINC_CAP + r->count] = in ? in[used * ch + c] : 0.0f;
+                r->count++;
+            }
+            used++;
+        }
+        if (r->count < r->t_int + reach + 1) break;   /* out of source */
+        if (out) sinc_frame(r, reach, out + made * ch);
+        made++;
+        r->t_frac += r->rate_in;
+        r->t_int += r->t_frac / r->rate_out;
+        r->t_frac %= r->rate_out;
+    }
+    *n_in = used;
+    *n_out = made;
+    return MA_SUCCESS;
+}
+
+static ma_uint64 sinc_on_latency_in(void* ud, const ma_resampling_backend* b) {
+    (void)ud;
+    return sinc_reach((const SincResampler*)b);
+}
+
+static ma_uint64 sinc_on_latency_out(void* ud, const ma_resampling_backend* b) {
+    (void)ud;
+    const SincResampler* r = (const SincResampler*)b;
+    return (ma_uint64)sinc_reach(r) * r->rate_out / r->rate_in;
+}
+
+/* The source frames process() takes to make `n` output frames: each frame
+ * it takes either extends the history or, when it is behind every kernel,
+ * moves t back one, so it takes (t_last + reach + 1) - count. */
+static ma_result sinc_on_required_in(void* ud, const ma_resampling_backend* b, ma_uint64 n,
+                                     ma_uint64* need) {
+    (void)ud;
+    const SincResampler* r = (const SincResampler*)b;
+    *need = 0;
+    if (n == 0) return MA_SUCCESS;
+    ma_uint64 T = r->t_int * r->rate_out + r->t_frac + (n - 1) * r->rate_in;
+    ma_uint64 want = T / r->rate_out + sinc_reach(r) + 1;
+    *need = want > r->count ? want - r->count : 0;
+    return MA_SUCCESS;
+}
+
+/* The output frames `n` more source frames let process() make: frame k
+ * needs floor(t_k) <= count + n - reach - 1. */
+static ma_result sinc_on_expected_out(void* ud, const ma_resampling_backend* b, ma_uint64 n,
+                                      ma_uint64* made) {
+    (void)ud;
+    const SincResampler* r = (const SincResampler*)b;
+    *made = 0;
+    ma_uint64 have = (ma_uint64)r->count + n;
+    ma_uint64 reach = sinc_reach(r);
+    if (have < reach + 1) return MA_SUCCESS;
+    ma_uint64 A = have - reach - 1;
+    if (A < r->t_int) return MA_SUCCESS;
+    ma_uint64 T0 = r->t_int * r->rate_out + r->t_frac;
+    ma_uint64 lim = (A + 1) * r->rate_out;
+    *made = (lim - T0 + r->rate_in - 1) / r->rate_in;
+    return MA_SUCCESS;
+}
+
+static ma_resampling_backend_vtable g_sinc_vtable = {
+    sinc_on_get_heap_size, sinc_on_init, sinc_on_uninit, sinc_on_process,
+    sinc_on_set_rate, sinc_on_latency_in, sinc_on_latency_out,
+    sinc_on_required_in, sinc_on_expected_out, sinc_on_reset
+};
+
+/* The resampler a sound's rate, pitch and Doppler go through: set before an
+ * engine opens, read when it opens. */
+static int g_resampler = 0;   /* AETHER_AUDIO_RESAMPLER_LINEAR */
+
+int aether_audio_set_resampler(int kind) {
+    if (kind != 0 && kind != 1) {
+        g_audio_err = "audio: the resampler is RESAMPLER_LINEAR (0) or RESAMPLER_SINC (1)";
+        return 0;
+    }
+    engine_lock();
+    int open = g_engine_ready;
+    if (!open) g_resampler = kind;
+    engine_unlock();
+    if (open) {
+        g_audio_err = "audio: set the resampler before open (each sound takes the engine's when it is made)";
+        return 0;
+    }
+    g_audio_err = "";
+    return 1;
+}
+
+int aether_audio_resampler(void) {
+    engine_lock();
+    int k = g_resampler;
+    engine_unlock();
+    return k;
+}
+
 static ma_engine_config engine_config_with_limiter(void) {
     ma_engine_config cfg = ma_engine_config_init();
     cfg.onProcess = limiter_process;
     cfg.pProcessUserData = &g_lim;
+    if (g_resampler == 1) {
+        cfg.pitchResampling = ma_resampler_config_init(ma_format_f32, 0, 0, 0,
+                                                       ma_resample_algorithm_custom);
+        cfg.pitchResampling.pBackendVTable = &g_sinc_vtable;
+    }
     return cfg;
 }
 

@@ -1,0 +1,242 @@
+// std.audio resampling (#4149): how a source read at another rate than the
+// engine's, or at a pitch, keeps its top.
+//
+// A sound's rate conversion, pitch and Doppler shift read the source between
+// its samples. RESAMPLER_LINEAR draws a straight line between two samples,
+// whose response is sinc squared: a 15 kHz tone from a 44.1 kHz source
+// plays 3.44 dB under a 1 kHz one. RESAMPLER_SINC reads through a
+// band-limited windowed sinc. Each case renders a source carrying a 1 kHz
+// and a 15 kHz tone at the same level through a headless 48 kHz engine,
+// and reads each tone's level from 48000 rendered frames, a whole number
+// of cycles of each, so the two DFT bins see no leakage.
+
+import std.audio
+import std.bytes
+import std.math
+
+extern exit(code: int)
+
+fn ck(cond: bool, msg: string) -> int {
+    if !cond { println("FAIL: ${msg}"); return 1 }
+    return 0
+}
+
+fn absf(x: float) -> float {
+    if x < 0.0 { return 0.0 - x }
+    return x
+}
+
+// Mono 16-bit PCM at `rate`: 0.25 * sin at `f1` plus 0.25 * sin at `f2`.
+fn two_tones(frames: int, rate: int, f1: float, f2: float) -> (string, int) {
+    total = frames * 2
+    b = bytes.new(total)
+    w1 = 2.0 * math.pi() * f1 / rate
+    w2 = 2.0 * math.pi() * f2 / rate
+    i = 0
+    while i < frames {
+        v = 0.25 * math.sin(w1 * i) + 0.25 * math.sin(w2 * i)
+        s = math.round(v * 32767.0) as int
+        bytes.set_le16(b, i * 2, s & 65535)
+        i = i + 1
+    }
+    return bytes.finish(b, total), total
+}
+
+const SKIP = 2000 // frames rendered before the measured ones
+const N = 48000 // the measured frames: one second at 48 kHz
+
+// The level of `f` Hz in the measured frames of the left channel.
+fn level(f: float) -> float {
+    w = 2.0 * math.pi() * f / 48000.0
+    re = 0.0
+    im = 0.0
+    k = 0
+    while k < N {
+        x = audio.rendered_sample(SKIP + k, 0)
+        re = re + x * math.cos(w * k)
+        im = im + x * math.sin(w * k)
+        k = k + 1
+    }
+    return 2.0 * math.sqrt(re * re + im * im) / N
+}
+
+fn db(a: float, b: float) -> float {
+    return 20.0 * math.log10(a / b)
+}
+
+// Open a headless 48 kHz engine with `kind`, play a two-tone source made
+// at `rate` at `pitch`, and render. Returns the source, for the caller to
+// unload after it has read the block, or null when any of it failed (the
+// engine is closed then).
+fn play_tones(kind: int, rate: int, pitch: float, f1: float, f2: float) -> ptr {
+    if !audio.set_resampler(kind) { println("set_resampler: ${audio.last_error()}"); return null }
+    if !audio.open_headless(48000, 2) { println("open_headless: ${audio.last_error()}"); return null }
+    pcm, n = two_tones(70000, rate, f1, f2)
+    src, err = audio.load_pcm(pcm, n, rate, 1, audio.FORMAT_S16)
+    if err != "" { println("load_pcm: ${err}"); audio.close(); return null }
+    _ = audio.pitch(src, pitch)
+    _ = audio.play(src)
+    got = audio.render(SKIP + N)
+    if got != SKIP + N { audio.unload(src); audio.close(); return null }
+    return src
+}
+
+// Unload the source `play_tones` made and close its engine.
+fn done(src: ptr) {
+    audio.unload(src)
+    audio.close()
+}
+
+// 15 kHz over 1 kHz, in dB, from a source at `rate` read at `pitch` (a
+// pitch scales both output frequencies).
+fn top_db(kind: int, rate: int, pitch: float) -> float {
+    src = play_tones(kind, rate, pitch, 1000.0, 15000.0)
+    if src == null { return 99.0 }
+    d = db(level(15000.0 * pitch), level(1000.0 * pitch))
+    done(src)
+    return d
+}
+
+fn test_top() -> int {
+    fails = 0
+    // The defect, as measured in ae3d: a straight line from 44.1 kHz.
+    lin = top_db(audio.RESAMPLER_LINEAR, 44100, 1.0)
+    fails = fails + ck(absf(lin + 3.44) < 0.05, "linear, 44.1 kHz: 15 kHz at -3.44 dB, sinc squared (got ${lin})")
+    sinc = top_db(audio.RESAMPLER_SINC, 44100, 1.0)
+    fails = fails + ck(absf(sinc) < 0.1, "sinc, 44.1 kHz: 15 kHz within 0.1 dB of 1 kHz (got ${sinc})")
+    // Read faster, as a Doppler shift towards the listener does: 15 kHz
+    // plays at 16875 Hz.
+    lin_up = top_db(audio.RESAMPLER_LINEAR, 48000, 1.125)
+    fails = fails + ck(lin_up < -2.0, "linear, pitch 1.125: the top drops (got ${lin_up})")
+    sinc_up = top_db(audio.RESAMPLER_SINC, 48000, 1.125)
+    fails = fails + ck(absf(sinc_up) < 0.1, "sinc, pitch 1.125: 16875 Hz within 0.1 dB of 1125 Hz (got ${sinc_up})")
+    // Read slower: 15 kHz plays at 12 kHz.
+    sinc_down = top_db(audio.RESAMPLER_SINC, 48000, 0.8)
+    fails = fails + ck(absf(sinc_down) < 0.1, "sinc, pitch 0.8: 12 kHz within 0.1 dB of 800 Hz (got ${sinc_down})")
+    if fails == 0 { println("ok top: linear ${lin} dB, sinc ${sinc} dB; pitch 1.125 linear ${lin_up} dB, sinc ${sinc_up} dB; pitch 0.8 sinc ${sinc_down} dB") }
+    return fails
+}
+
+// A rising pitch moves a tone past the output's Nyquist, and what passes
+// it folds back. 20 kHz read at 1.5 is 30 kHz, which a 48 kHz output cannot
+// hold: it folds to 18 kHz unless it is filtered first. The level at
+// 18 kHz, under the 1 kHz tone's (at 1500 Hz). The sinc's cutoff is the
+// output's Nyquist, so a tone just past it (25 kHz, folding to 23 kHz) is
+// only partly filtered; what folds that way stays above 20 kHz.
+fn fold_db(kind: int, pitch: float, f2: float, fold: float) -> float {
+    src = play_tones(kind, 48000, pitch, 1000.0, f2)
+    if src == null { return 99.0 }
+    d = db(level(fold), level(1000.0 * pitch))
+    done(src)
+    return d
+}
+
+fn test_images() -> int {
+    fails = 0
+    lin = fold_db(audio.RESAMPLER_LINEAR, 1.5, 20000.0, 18000.0)
+    sinc = fold_db(audio.RESAMPLER_SINC, 1.5, 20000.0, 18000.0)
+    near_lin = fold_db(audio.RESAMPLER_LINEAR, 1.25, 20000.0, 23000.0)
+    near_sinc = fold_db(audio.RESAMPLER_SINC, 1.25, 20000.0, 23000.0)
+    fails = fails + ck(lin > -40.0, "linear, pitch 1.5: 20 kHz folds to 18 kHz (got ${lin} dB)")
+    fails = fails + ck(sinc < -80.0, "sinc, pitch 1.5: the fold at 18 kHz is filtered (got ${sinc} dB)")
+    if fails == 0 { println("ok images: 18 kHz fold, linear ${lin} dB, sinc ${sinc} dB; 23 kHz fold, linear ${near_lin} dB, sinc ${near_sinc} dB") }
+    return fails
+}
+
+// At the engine's rate and a pitch of 1, each resampler passes the source
+// unchanged: the sinc's taps fall on its zeros. The linear one plays it a
+// frame late; the sinc on time.
+fn test_unit_ratio() -> int {
+    fails = 0
+    pcm, n = two_tones(6000, 48000, 1000.0, 15000.0)
+    lin = make([]float, 4096)
+    if !audio.set_resampler(audio.RESAMPLER_LINEAR) || !audio.open_headless(48000, 2) { return ck(false, "linear engine opens") }
+    a, e1 = audio.load_pcm(pcm, n, 48000, 1, audio.FORMAT_S16)
+    _ = audio.play(a)
+    _ = audio.render(4096)
+    k = 0
+    while k < 4096 { lin[k] = audio.rendered_sample(k, 0); k = k + 1 }
+    audio.unload(a)
+    audio.close()
+
+    if !audio.set_resampler(audio.RESAMPLER_SINC) || !audio.open_headless(48000, 2) { return ck(false, "sinc engine opens") }
+    b, e2 = audio.load_pcm(pcm, n, 48000, 1, audio.FORMAT_S16)
+    _ = audio.play(b)
+    _ = audio.render(4096)
+    same = 0
+    k = 0
+    while k < 4095 {
+        if audio.rendered_sample(k, 0) == lin[k + 1] { same = same + 1 }
+        k = k + 1
+    }
+    audio.unload(b)
+    audio.close()
+    fails = fails + ck(e1 == "" && e2 == "", "sources load")
+    fails = fails + ck(same == 4095, "sinc at ratio 1 is the linear output a frame earlier, sample for sample (${same} of 4095)")
+    if fails == 0 { println("ok unit ratio: 4095 of 4095 samples equal, one frame apart") }
+    return fails
+}
+
+// A pitch that moves every block, as a Doppler pass does, and pitches far
+// past the kernel's widest (8) and far below 1: the history and the clock
+// keep up, and every sample stays a sample of the source's level.
+fn test_moving_pitch() -> int {
+    fails = 0
+    if !audio.set_resampler(audio.RESAMPLER_SINC) || !audio.open_headless(48000, 2) { return ck(false, "sinc engine opens") }
+    pcm, n = two_tones(200000, 44100, 1000.0, 15000.0)
+    src, err = audio.load_pcm(pcm, n, 44100, 1, audio.FORMAT_S16)
+    _ = audio.looping(src, true)
+    _ = audio.play(src)
+    pitches = [0.02, 0.5, 0.9, 1.0, 1.13, 1.7, 3.0, 9.5, 40.0, 1.0]
+    bad = 0
+    p = 0
+    while p < 10 {
+        step = 0
+        while step < 8 {
+            _ = audio.pitch(src, pitches[p] * (1.0 + 0.01 * step))
+            _ = audio.render(256)
+            k = 0
+            while k < 256 {
+                x = audio.rendered_sample(k, 0)
+                if !(x == x) || absf(x) > 0.5 { bad = bad + 1 }
+                k = k + 1
+            }
+            step = step + 1
+        }
+        p = p + 1
+    }
+    audio.unload(src)
+    audio.close()
+    fails = fails + ck(err == "", "the source loads")
+    fails = fails + ck(bad == 0, "every sample under a moving pitch is finite and within the source's level (${bad} not)")
+    if fails == 0 { println("ok moving pitch") }
+    return fails
+}
+
+fn test_setting() -> int {
+    fails = 0
+    fails = fails + ck(!audio.set_resampler(7), "an unknown kind is refused")
+    fails = fails + ck(audio.set_resampler(audio.RESAMPLER_SINC), "sinc is set while closed")
+    fails = fails + ck(audio.resampler() == audio.RESAMPLER_SINC, "resampler() reads it back")
+    if !audio.open_headless(48000, 2) { return ck(false, "engine opens") }
+    fails = fails + ck(!audio.set_resampler(audio.RESAMPLER_LINEAR), "an open engine refuses a change")
+    fails = fails + ck(audio.resampler() == audio.RESAMPLER_SINC, "and keeps its own")
+    audio.close()
+    fails = fails + ck(audio.set_resampler(audio.RESAMPLER_LINEAR), "closed again, it is set")
+    if fails == 0 { println("ok setting") }
+    return fails
+}
+
+main() {
+    fails = 0
+    fails = fails + test_setting()
+    fails = fails + test_top()
+    fails = fails + test_images()
+    fails = fails + test_unit_ratio()
+    fails = fails + test_moving_pitch()
+    if fails > 0 {
+        println("${fails} failure(s)")
+        exit(1)
+    }
+    println("OK")
+}

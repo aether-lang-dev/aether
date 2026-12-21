@@ -14,7 +14,7 @@ header comment is the authoritative description.
 | `std.actors` | Name registry, death notices, links, and ending and restarting actors. | 18 | [guide](../std/actors/README.md) · [source](../std/actors/module.ae) |
 | `std.alloc` | Allocator handles the containers accept, so a structure can allocate from an arena instead of the system. | 8 | [guide](../std/alloc/README.md) · [source](../std/alloc/module.ae) |
 | `std.arena` | Bulk allocator: many allocations, released in one shot. | 7 | [guide](../std/arena/README.md) · [source](../std/arena/module.ae) |
-| `std.audio` | Audio playback: WAV and PCM loading, device control, volume; pan, pitch, looping, groups, a queue source, a generator source, a headless engine and a master limiter for the game-engine mixer. | 58 | [guide](../std/audio/README.md) · [source](../std/audio/module.ae) |
+| `std.audio` | Audio playback: WAV and PCM loading, device control, volume; pan, pitch, looping, groups, a queue source, a generator source, a headless engine, a master limiter and a band-limited resampler for the game-engine mixer. | 62 | [guide](../std/audio/README.md) · [source](../std/audio/module.ae) |
 | `std.audit` | Query the sandbox audit trail. | 5 | [guide](../std/audit/README.md) · [source](../std/audit/module.ae) |
 | `std.bignum` | Arbitrary-precision integers. | 29 | [guide](../std/bignum/README.md) · [source](../std/bignum/module.ae) |
 | `std.bits` | Unsigned bit operations: rotates, shifts, popcount, leading zeros, unsigned divide. | 17 | [guide](../std/bits/README.md) · [source](../std/bits/module.ae) |
@@ -3854,6 +3854,7 @@ a queue source, and a headless engine that holds a mix to numbers:
 - `audio.generator_open(rate, channels, fill, state)` → `ptr!` - A stream whose frames the closure `|st: ptr, out: ptr, frames: int|` writes as f32 into `out` as the mix needs them (#4074): on a worker the runtime owns for a device engine, before each part of `render` for a headless one, never on the mixer's thread; `audio.is_generator(src)` → `bool`
 - `audio.open_headless(rate, channels)` → `bool`, `audio.is_headless()` → `bool`, `audio.render(frames)` → `int` - No device, no mixer thread: nothing advances until `render` pulls frames, so a test's numbers follow from its calls; `audio.rendered_peak(channel)` / `audio.rendered_sample(frame, channel)` → `float` read the block back
 - `audio.set_limiter(ceiling_db, release_ms)` → `bool`, `audio.limiter_off()` → `bool`, `audio.limiter_latency_frames()` → `int` - A look-ahead peak limiter on the final mix, off by default: nothing leaves above the ceiling ([-60, 0] dBFS); a 50 ms hold, then the release (1 to 5000 ms); bit-identical below the ceiling; 5 ms of latency while on
+- `audio.set_resampler(kind)` → `bool`, `audio.resampler()` → `int`, `audio.RESAMPLER_LINEAR`, `audio.RESAMPLER_SINC` - The resampler a source's rate conversion, pitch and Doppler go through, chosen before `open`: linear (the default; a 15 kHz tone from 44.1 kHz plays 3.4 dB down) or a band-limited windowed sinc (flat within 0.1 dB to 15 kHz; under a rising pitch its cutoff follows the output's Nyquist, so nothing folds back into the audible band)
 
 ## Sandboxing
 

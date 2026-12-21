@@ -65,6 +65,10 @@
     <li><a href="#set_limiter">set_limiter</a></li>
     <li><a href="#limiter_off">limiter_off</a></li>
     <li><a href="#limiter_latency_frames">limiter_latency_frames</a></li>
+    <li><a href="#RESAMPLER_LINEAR">RESAMPLER_LINEAR</a></li>
+    <li><a href="#RESAMPLER_SINC">RESAMPLER_SINC</a></li>
+    <li><a href="#set_resampler">set_resampler</a></li>
+    <li><a href="#resampler">resampler</a></li>
     <li><a href="#FILTER_OFF">FILTER_OFF</a></li>
     <li><a href="#FILTER_LOW_PASS">FILTER_LOW_PASS</a></li>
     <li><a href="#FILTER_HIGH_SHELF">FILTER_HIGH_SHELF</a></li>
@@ -460,6 +464,26 @@
       <h3 class="function-name">limiter_latency_frames <span class="kind">fn</span></h3>
       <pre class="usage"><code>limiter_latency_frames() <span class="arrow">-&gt;</span> int</code></pre>
       <p class="doc">How many frames late the limiter makes the output: 5 ms at the engine's sample rate (240 at 48 kHz) while it is on, 0 while it is off.</p>
+    </div>
+    <div class="function" id="RESAMPLER_LINEAR" data-name="RESAMPLER_LINEAR">
+      <h3 class="function-name">RESAMPLER_LINEAR <span class="kind">const</span></h3>
+      <pre class="usage"><code>RESAMPLER_LINEAR = 0</code></pre>
+      <p class="doc">A source at another rate than the engine, `pitch`, and a Doppler shift all read the source between its samples. RESAMPLER_LINEAR, the default, draws a straight line between two samples: cheap, but it takes the top off (a 15 kHz tone from a 44.1 kHz source plays 3.4 dB down) and folds what it cuts back as images. RESAMPLER_SINC reads through a band-limited windowed sinc, 32 taps at a ratio of 1 or below: flat to 15 kHz within 0.1 dB from a 44.1 kHz source or under a pitch. When the pitch rises its cutoff follows the output's Nyquist, so what would fold back into the audible band is filtered (20 kHz read at 1.5 leaves no 18 kHz image); only a tone just past Nyquist folds, partly, into the top kHz. A source at the engine's rate and a pitch of 1 passes unchanged either way; RESAMPLER_SINC plays it one frame earlier than RESAMPLER_LINEAR, which is one frame late.</p>
+    </div>
+    <div class="function" id="RESAMPLER_SINC" data-name="RESAMPLER_SINC">
+      <h3 class="function-name">RESAMPLER_SINC <span class="kind">const</span></h3>
+      <pre class="usage"><code>RESAMPLER_SINC = 1</code></pre>
+    </div>
+    <div class="function" id="set_resampler" data-name="set_resampler">
+      <h3 class="function-name">set_resampler <span class="kind">fn</span></h3>
+      <pre class="usage"><code>set_resampler(kind) <span class="arrow">-&gt;</span> bool</code></pre>
+      <p class="signature"><span class="sig-params">kind: int</span></p>
+      <p class="doc">Choose the resampler for the engine the next `open` or `open_headless` makes; every source made on it uses that one. Returns false, with `last_error`, for another kind or while an engine is open.</p>
+    </div>
+    <div class="function" id="resampler" data-name="resampler">
+      <h3 class="function-name">resampler <span class="kind">fn</span></h3>
+      <pre class="usage"><code>resampler() <span class="arrow">-&gt;</span> int</code></pre>
+      <p class="doc">The resampler `set_resampler` chose: RESAMPLER_LINEAR until it is called.</p>
     </div>
     <div class="function" id="FILTER_OFF" data-name="FILTER_OFF">
       <h3 class="function-name">FILTER_OFF <span class="kind">const</span></h3>
