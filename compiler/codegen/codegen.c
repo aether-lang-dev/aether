@@ -3465,8 +3465,9 @@ static int lib_fn_signature(CodeGenerator* gen, ASTNode* fn, LibSig* sig, const 
     }
     /* #3808: a result of a type the ABI does not carry (an optional, a
      * sum, an actor reference) is refused as a parameter of one is. A
-     * slice crosses as the AetherSlice (#4158). Decided here, so the alias, the catalog's record of it and the
-     * function's linkage (lib_fn_is_local) agree: decided in the alias
+     * slice crosses as the AetherSlice (#4158). Decided here, so the alias,
+     * the catalog's record of it and the function's linkage
+     * (lib_fn_is_local) agree: decided in the alias
      * emitter alone, the catalog advertised a c_symbol that did not exist.
      * An untyped result keeps the int32_t fallback. */
     if (sig->result && sig->result->kind != TYPE_UNKNOWN && sig->result->kind != TYPE_VOID &&

@@ -38,6 +38,7 @@ tests/integration/binary_import_distinct_quote_default/
 tests/integration/binary_import_quotable/
 tests/integration/binary_import_signatures/
 tests/integration/binary_import_shared_state/
+tests/integration/shared_runtime_from_source/
 tests/integration/module_short_name_private/
 tests/integration/binary_import_actors/
 tests/integration/binary_import_lib_dir/

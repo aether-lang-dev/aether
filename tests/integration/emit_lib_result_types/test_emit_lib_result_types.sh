@@ -7,8 +7,9 @@
 # for an untyped one: a slice result did not compile ("incompatible types
 # when initializing type 'int32_t' using type 'AetherSlice'"), an actor
 # reference (a pointer) was cut to 32 bits, and a bit set (a 64-bit word)
-# lost its high bits. A slice result is now refused as a slice parameter
-# is, the library still builds, and a bit set crosses as uint64_t.
+# lost its high bits. A slice result now crosses as an AetherSlice, as a
+# slice parameter does (#4158), and a bit set as uint64_t. A result the ABI
+# has no spelling for (an optional) is refused, and the library still builds.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -37,6 +38,11 @@ export view(b: *Buf) -> int[] {
     return (b.data as int[])[0..b.n]
 }
 
+export maybe(n: int) -> int? {
+    if n > 0 { return n }
+    return none
+}
+
 export high() -> bit_set[Bit] {
     return bit_set[Bit] { Bit.B0, Bit.B40 }
 }
@@ -50,21 +56,26 @@ export keep(it: Isolated[int]) -> int {
 }
 AE
 
-# The generated C: no alias for the slice result, a uint64_t one for the
-# bit set, the int one as before.
+# The generated C: no alias for the optional result, an AetherSlice one for
+# the slice, a uint64_t one for the bit set, the int one as before.
 if ! AETHER_HOME="" "$AETHERC" --emit=lib "$TMP/lib.ae" "$TMP/lib.c" > "$TMP/gen.log" 2>&1; then
     echo "  [FAIL] emit_lib_result_types: aetherc --emit=lib failed"
     sed 's/^/        /' "$TMP/gen.log" | head -10
     fail=1
 else
-    if ! grep -q "function 'view' returns a type that isn't representable in the --emit=lib ABI" "$TMP/gen.log"; then
-        echo "  [FAIL] emit_lib_result_types: no warning for the slice result"
+    if ! grep -q "function 'maybe' returns a type that isn't representable in the --emit=lib ABI" "$TMP/gen.log"; then
+        echo "  [FAIL] emit_lib_result_types: no warning for the optional result"
         sed 's/^/        /' "$TMP/gen.log" | head -10
         fail=1
     fi
-    if grep -q " aether_view(" "$TMP/lib.c"; then
-        echo "  [FAIL] emit_lib_result_types: an alias was emitted for the slice result"
-        grep -m2 " aether_view(" "$TMP/lib.c" | sed 's/^/        /'
+    if grep -q " aether_maybe(" "$TMP/lib.c"; then
+        echo "  [FAIL] emit_lib_result_types: an alias was emitted for the optional result"
+        grep -m2 " aether_maybe(" "$TMP/lib.c" | sed 's/^/        /'
+        fail=1
+    fi
+    if ! grep -q "^AetherSlice aether_view(" "$TMP/lib.c" || ! grep -q '"aether_view"' "$TMP/lib.c"; then
+        echo "  [FAIL] emit_lib_result_types: the slice result has no AetherSlice alias, or the catalog does not list it"
+        grep -m2 "aether_view" "$TMP/lib.c" | sed 's/^/        /'
         fail=1
     fi
     if ! grep -q "^uint64_t aether_high(" "$TMP/lib.c"; then
@@ -78,9 +89,9 @@ else
     fi
     # The symbol catalog lists only aliases that exist: a skipped one,
     # advertised, sent a host's dlsym to a symbol the library lacks.
-    if grep -q '"aether_view"' "$TMP/lib.c"; then
-        echo "  [FAIL] emit_lib_result_types: the catalog lists the skipped aether_view"
-        grep -m2 '"aether_view"' "$TMP/lib.c" | sed 's/^/        /'
+    if grep -q '"aether_maybe"' "$TMP/lib.c"; then
+        echo "  [FAIL] emit_lib_result_types: the catalog lists the skipped aether_maybe"
+        grep -m2 '"aether_maybe"' "$TMP/lib.c" | sed 's/^/        /'
         fail=1
     fi
     if ! grep -q '"aether_count"' "$TMP/lib.c"; then
@@ -104,5 +115,5 @@ if ! (cd "$TMP" && AETHER_HOME="" "$AE" build --emit=lib lib.ae -o "$TMP/liblib"
 fi
 
 if [ "$fail" -ne 0 ]; then exit 1; fi
-echo "  [PASS] emit_lib_result_types: a result the ABI cannot carry skips its alias; a bit set crosses whole"
+echo "  [PASS] emit_lib_result_types: a result the ABI cannot carry skips its alias; a slice and a bit set cross whole"
 exit 0
