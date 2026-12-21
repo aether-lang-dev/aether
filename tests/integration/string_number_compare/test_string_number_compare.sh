@@ -7,7 +7,8 @@
 # ("comparison between pointer and integer"). `s < 3` passed the checker
 # and stopped in the C compiler. Each is E0200 now, at the operator, with
 # a help that names the two ways to compare. A string still compares with
-# a string, a literal and `null`.
+# a string, a literal and `null`, and with a literal 0 by == or !=: C's
+# null pointer constant, a null test that std.fs and std.url use.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -61,15 +62,17 @@ main() {
     d = s < 3
     e = s >= 0
     f = s == true
-    println("${a} ${b} ${c} ${d} ${e} ${f}")
+    n = 0
+    g = s == n
+    println("${a} ${b} ${c} ${d} ${e} ${f} ${g}")
 }
 AEOF
 out="$("$AE" check "$TMP/each.ae" 2>&1)"
 lines=$(printf '%s\n' "$out" | grep -a -A1 'compares a string with' | grep -a -- '-->' | sed 's/.*\.ae://; s/:.*//' | tr '\n' ' ')
-if [ "$lines" = "3 4 5 6 7 8 " ]; then
-    echo "  [PASS] each: E0200 at lines 3 to 8"
+if [ "$lines" = "3 4 5 6 7 8 10 " ]; then
+    echo "  [PASS] each: E0200 at lines 3 to 8 and 10"
 else
-    echo "  [FAIL] each: expected the error at lines 3 to 8, got '$lines'"
+    echo "  [FAIL] each: expected the error at lines 3 to 8 and 10, got '$lines'"
     printf '%s\n' "$out" | grep -a '^error' | sed 's/^/        /' | head -8
     fail=1
 fi
@@ -81,14 +84,14 @@ main() {
     s = "1"
     t = "2"
     p = getenv("AETHER_4151_NEVER_SET")
-    println("${s == t} ${s != "1"} ${p == null} ${s < t}")
+    println("${s == t} ${s != "1"} ${p == null} ${s < t} ${p == 0} ${s != 0}")
 }
 AEOF
 out="$("$AE" run "$TMP/ok.ae" 2>&1 | tr -d '\r' | tail -1)"
-if [ "$out" = "false false true true" ]; then
-    echo "  [PASS] ok: string with string, literal and null"
+if [ "$out" = "false false true true true true" ]; then
+    echo "  [PASS] ok: string with string, literal, null and a literal 0"
 else
-    echo "  [FAIL] ok: expected 'false false true true', got: $out"
+    echo "  [FAIL] ok: expected 'false false true true true true', got: $out"
     fail=1
 fi
 

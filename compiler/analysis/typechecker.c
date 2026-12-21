@@ -22458,7 +22458,9 @@ int typecheck_binary_expression(ASTNode* expr, SymbolTable* table) {
      * pointer in C, so `s == 1` compared the pointer with 1 and was never
      * true, and `s < 3` stopped in the C compiler; only gcc warned about
      * the first. A string equals another string, `null` or `none`; a
-     * number in it is read with `string.to_int` / `to_float` first. */
+     * number in it is read with `string.to_int` / `to_float` first. A
+     * literal 0 with == or != is C's null pointer constant, `s == 0` a null
+     * test as `s == null` is (std.fs and std.url test with it), and stays. */
     if ((operator == TOKEN_EQUALS || operator == TOKEN_NOT_EQUALS ||
          operator == TOKEN_LESS || operator == TOKEN_LESS_EQUAL ||
          operator == TOKEN_GREATER || operator == TOKEN_GREATER_EQUAL) &&
@@ -22466,7 +22468,12 @@ int typecheck_binary_expression(ASTNode* expr, SymbolTable* table) {
         int l_str = left_type->kind == TYPE_STRING;
         int r_str = right_type->kind == TYPE_STRING;
         Type* other = l_str ? right_type : left_type;
-        if (l_str != r_str &&
+        ASTNode* other_node = l_str ? right : left;
+        int null_test = (operator == TOKEN_EQUALS || operator == TOKEN_NOT_EQUALS) &&
+                        other_node && other_node->type == AST_LITERAL &&
+                        other->kind == TYPE_INT && other_node->value &&
+                        strcmp(other_node->value, "0") == 0;
+        if (l_str != r_str && !null_test &&
             (is_numeric_scalar(other->kind) || other->kind == TYPE_BOOL)) {
             const char* op = expr->value ? expr->value : "==";
             const char* msg = aether_internf(
