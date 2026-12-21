@@ -14,6 +14,31 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1010.0]
+
+### Fixed
+
+- **A duplicate-symbol link names the `--extra` file behind it.** When a
+  module takes over its own C with `@source`, a program whose `--extra` list
+  (or `extra_sources`) still names another file beside that C, defining the
+  same symbols, failed with the linker's wall of duplicate symbols and
+  nothing pointing at the list or the module. After a failed link,
+  `ae build` and `ae run` now name each `--extra` file that sits beside an
+  imported module's `@source` file. The same file given twice was, and is,
+  compiled once.
+
+- **A module's `@cflags` reach its own `@source` files, not every
+  module's.** They went on the program's one compile line, so one module's
+  flag compiled every other module's C: `@cflags("-fobjc-arc")` for one
+  module's Objective-C failed another's manual retain/release `.m` with
+  "ARC forbids explicit message send of 'autorelease'", and a `-D` or `-std=`
+  meant for one file reached them all. When a module declares `@cflags` or
+  `@pkg_config`, each module's `@source` files now compile apart with their
+  own module's flags (the compiler writes one `// aether-source-flags:` line
+  per file), natively and in cross builds; the generated C still takes every
+  module's flags, since it compiles their `@c_include` headers. Programs
+  whose modules declare none build as before.
+
 ## [0.1009.0]
 
 ### Fixed
