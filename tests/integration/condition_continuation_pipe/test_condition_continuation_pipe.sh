@@ -8,8 +8,9 @@
 # previous line (operator_starts_newline); a leading operator starts a fresh
 # expression. That design is intentional, so the fix is a targeted diagnostic:
 #   (1) leading `||` on a continuation line -> an error that NAMES the
-#       wrapped-condition cause and the fix (operator at end of prev line, or
-#       parenthesise);
+#       wrapped-condition cause and the fix (operator at end of prev line;
+#       parentheses do not join the lines, and the help does not suggest
+#       them, #4145);
 #   (2) the recommended `||`-at-end-of-line form compiles cleanly.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -26,7 +27,8 @@ log="$tmpdir/cc.log"
 if ! grep -q '^error' "$log"; then
     echo "  [FAIL] leading-|| condition reported no error"
     fail=1
-elif ! grep -qi "closure parameters" "$log" || ! grep -Eqi "previous line|parenthesise|wrapped condition" "$log"; then
+elif ! grep -qi "closure parameters" "$log" || ! grep -qi "previous line" "$log" ||
+     grep -qi "parenthesise the whole" "$log"; then
     echo "  [FAIL] leading-|| error doesn't explain the wrapped-condition cause + fix"
     echo "        got:"; sed 's/^/          /' "$log" | head -4
     fail=1

@@ -22,6 +22,14 @@ extern type Pt
 extern malloc(n: int) -> ptr
 extern free(p: ptr)
 
+// Case 3's operand: a call, so the negation statement does something
+// (a pure one, `-b` alone, is E0702 since #4144).
+var seen = 0
+bump(v: int) -> int {
+    seen = seen + 1
+    return v
+}
+
 main() {
     // ---- Case 1: line-leading `*StructName name = ...` ---------------
     // (the original #527 fix; kept here so a future regression on the
@@ -62,10 +70,10 @@ main() {
     // ---- Case 3: line-leading unary expression statement -------------
     a = 10
     b = 20
-    // Pre-fix, this parsed as `a = 10 - b` because the newline-led
+    // Pre-fix, this parsed as `a = 10 - bump(b)` because the newline-led
     // `-` folded into the previous assignment expression.
-    -b
-    if a != 10 {
+    -bump(b)
+    if a != 10 || seen != 1 {
         println("FAIL case 3: line-led unary statement folded into previous expr; got ${a}, want 10")
         return 1
     }
