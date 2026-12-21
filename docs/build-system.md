@@ -1005,7 +1005,10 @@ cache does not make the fallback free: it is paid once for each compiler, set
 of flags and state of the sources. `ae run` (`-O0 -g`) and `ae build` (`-O2`)
 each build one, so do `--emit=lib`, `--trace` and every other set of `[build]
 cflags`; an edit to a runtime or std C source builds another (an edit to the
-program does not), and in a source tree the program is built again too, as
+program does not, and neither do its imports: the runtime is compiled with the
+toolchain's flags and the build's, never with a module's `@cflags`,
+`@pkg_config` or `@c_include` directories, which reach only that module's
+sources and the program's C, #4155), and in a source tree the program is built again too, as
 its own key folds the runtime's sources when the runtime is compiled from
 source; and the cache's size cap can evict one, which the next build makes
 again. Editing and rebuilding a program is a hit after its first build.

@@ -7986,9 +7986,14 @@ void build_gcc_cmd(char* cmd, size_t size,
         char* rt_objs = NULL;
         if (!g_emit_obj && !g_emit_csrc) {
             /* The vendored defines first: their -I has to come ahead of
-             * any other include directory (see ae_vendored_src_defs). */
-            char* rt_cflags = ae_strdup_printf("%s %s %s %s", vendored_src_defs, opt,
-                                               tc_include_flags(), ae_includes);
+             * any other include directory (see ae_vendored_src_defs). The
+             * program's module flags (ae_includes: @c_include directories,
+             * @cflags, @pkg_config) are not the runtime's: libaether.a is
+             * built without them, and a module's @cflags reach only its own
+             * sources and the program's C. In the key they gave every set
+             * of imports its own, byte-identical archive (#4155). */
+            char* rt_cflags = ae_strdup_printf("%s %s %s", vendored_src_defs, opt,
+                                               tc_include_flags());
             if (rt_cflags) rt_objs = ae_cached_runtime(s_gcc_cmd, rt_cflags);
             free(rt_cflags);
         }
@@ -8296,10 +8301,10 @@ void build_gcc_cmd(char* cmd, size_t size,
         char* rt_objs = NULL;
         if (!g_emit_obj && !g_emit_csrc) {
             /* The vendored defines first: their -I has to come ahead of
-             * any other include directory (see ae_vendored_src_defs). */
-            char* rt_cflags = ae_strdup_printf("%s %s %s %s %s", vendored_src_defs, opt,
-                                               tc_include_flags(), ae_includes,
-                                               macos_homebrew_flags(0));
+             * any other include directory (see ae_vendored_src_defs). No
+             * module flags of the program, as on Windows (#4155). */
+            char* rt_cflags = ae_strdup_printf("%s %s %s %s", vendored_src_defs, opt,
+                                               tc_include_flags(), macos_homebrew_flags(0));
             if (rt_cflags) rt_objs = ae_cached_runtime(cc, rt_cflags);
             free(rt_cflags);
         }
