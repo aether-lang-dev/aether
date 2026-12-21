@@ -898,6 +898,12 @@ int quote_lower_helper(QHelper* hp, SymbolTable* global, QuoteErrorFn report) {
     return 0;
 }
 
+/* What a diagnostic calls a helper: its declaration's name, or for one a
+ * package carried without exporting it (#4138), its tree name. */
+static const char* helper_label(const QHelper* h) {
+    return h->def && h->def->value ? h->def->value : h->name;
+}
+
 /* Neither GLSL nor MSL allows recursion, and a tree that reaches itself has
  * no order to emit its functions in: a @quotable function reached again
  * through @quotable calls is an error, reported once per cycle at the
@@ -910,16 +916,17 @@ static int recursion_dfs(QHelper* h, QHelper** stack, int depth, QuoteErrorFn re
         char path[512] = "";
         for (int i = start; i < depth; i++) {
             size_t len = strlen(path);
-            snprintf(path + len, sizeof path - len, "%s -> ", stack[i]->def->value);
+            snprintf(path + len, sizeof path - len, "%s -> ", helper_label(stack[i]));
         }
         size_t len = strlen(path);
-        snprintf(path + len, sizeof path - len, "%s", h->def->value);
+        snprintf(path + len, sizeof path - len, "%s", helper_label(h));
         const char* msg = "";
         msg = aether_internf("@quotable function '%s' reaches itself: %s",
-                 h->def->value, path);
+                 helper_label(h), path);
         if (report) report(msg, "GLSL and MSL have no recursion, so a quote's helpers can't "
                            "either; write the repetition as a loop",
-                           stack[depth - 1]->def->line, stack[depth - 1]->def->column,
+                           stack[depth - 1]->def ? stack[depth - 1]->def->line : 0,
+                           stack[depth - 1]->def ? stack[depth - 1]->def->column : 0,
                            AETHER_ERR_QUOTE_RECURSION);
         return 1;
     }
@@ -975,6 +982,367 @@ void quote_finish(void) {
         qi->nhelpers = n;
         qi->hash = quote_hash(qi);
     }
+}
+
+/* ---- a binary package's @quotable functions (#4138) ---- */
+
+/* A program that imports a binary package sees each export as the stub `ae`
+ * writes from the library's catalog: a declaration, with no body to lower.
+ * The catalog carries what a source build would have lowered instead, so
+ * the importer's quote gets the same tree, helpers and hash.
+ *
+ * The record of a helper set, callees first and the export last, as the
+ * hash and a back end read them:
+ *   "AEQ1;" count  then per helper: name ret nparams (pname ptype)* node
+ *   node: kind type name op lit line nkids node*
+ * An int is decimal and ';', a string its byte length, ':' and its bytes.
+ * Then hex, two lowercase digits a byte, so it sits in a C or an Aether
+ * string literal as it is. The line is carried, though the hash leaves it
+ * out, so a back end's diagnostics name the package's source line. */
+
+typedef struct { char* p; size_t n, cap; } SBuf;
+
+static void sb_put(SBuf* b, const char* s, size_t n) {
+    if (b->n + n + 1 > b->cap) {
+        size_t cap = b->cap ? b->cap : 256;
+        while (b->n + n + 1 > cap) cap *= 2;
+        b->p = (char*)aether_xrealloc(b->p, cap);
+        b->cap = cap;
+    }
+    memcpy(b->p + b->n, s, n);
+    b->n += n;
+    b->p[b->n] = '\0';
+}
+
+static void ser_int(SBuf* b, long long v) {
+    char buf[32];
+    int k = snprintf(buf, sizeof buf, "%lld;", v);
+    sb_put(b, buf, (size_t)k);
+}
+
+static void ser_str(SBuf* b, const char* s) {
+    if (!s) s = "";
+    size_t n = strlen(s);
+    char buf[32];
+    int k = snprintf(buf, sizeof buf, "%zu:", n);
+    sb_put(b, buf, (size_t)k);
+    sb_put(b, s, n);
+}
+
+static void ser_node(SBuf* b, const QNode* n) {
+    ser_int(b, n->kind);
+    ser_str(b, n->type);
+    ser_str(b, n->name);
+    ser_str(b, n->op);
+    ser_str(b, n->lit);
+    ser_int(b, n->line);
+    ser_int(b, n->nkids);
+    for (int i = 0; i < n->nkids; i++) ser_node(b, n->kids[i]);
+}
+
+/* One helper's record, as the set holds it and as `carried` keeps it. */
+static void ser_helper(SBuf* b, const QHelper* h) {
+    ser_str(b, h->name);
+    ser_str(b, h->ret);
+    ser_int(b, h->nparams);
+    for (int k = 0; k < h->nparams; k++) {
+        ser_str(b, h->param_names[k]);
+        ser_str(b, h->param_types[k]);
+    }
+    ser_int(b, h->body ? 1 : 0);
+    if (h->body) ser_node(b, h->body);
+}
+
+char* quote_export_tree(ASTNode* def) {
+    QHelper* h = NULL;
+    for (int i = 0; i < g_helper_count && !h; i++)
+        if (g_helpers[i]->def == def && !g_helpers[i]->carried) h = g_helpers[i];
+    if (!h || h->lowered != 1) return NULL;
+    QHelper** all = NULL;
+    int n = 0, cap = 0;
+    reach(h, &all, &n, &cap);
+    SBuf b = { 0 };
+    sb_put(&b, "AEQ1;", 5);
+    ser_int(&b, n);
+    for (int i = 0; i < n; i++) ser_helper(&b, all[i]);
+    free(all);
+    static const char hexd[] = "0123456789abcdef";
+    char* hex = (char*)malloc(b.n * 2 + 1);
+    if (!hex) { fprintf(stderr, "aetherc: out of memory writing a @quotable tree\n"); exit(1); }
+    for (size_t i = 0; i < b.n; i++) {
+        hex[2 * i] = hexd[(unsigned char)b.p[i] >> 4];
+        hex[2 * i + 1] = hexd[(unsigned char)b.p[i] & 15];
+    }
+    hex[b.n * 2] = '\0';
+    free(b.p);
+    return hex;
+}
+
+/* Reading a record back. Every read is bounded by what is left, so a
+ * record that ends early or names a length past its end is refused, never
+ * read past. */
+typedef struct { const char* p; const char* end; int bad; } SRd;
+
+static long long rd_int(SRd* r) {
+    if (r->bad) return 0;
+    const char* q = r->p;
+    int neg = 0;
+    if (q < r->end && *q == '-') { neg = 1; q++; }
+    long long v = 0;
+    int digits = 0;
+    while (q < r->end && *q >= '0' && *q <= '9' && digits < 12) {
+        v = v * 10 + (*q - '0');
+        q++;
+        digits++;
+    }
+    if (!digits || q >= r->end || *q != ';') { r->bad = 1; return 0; }
+    r->p = q + 1;
+    return neg ? -v : v;
+}
+
+static const char* rd_str(SRd* r) {
+    if (r->bad) return "";
+    const char* q = r->p;
+    size_t n = 0;
+    int digits = 0;
+    while (q < r->end && *q >= '0' && *q <= '9' && digits < 12) {
+        n = n * 10 + (size_t)(*q - '0');
+        q++;
+        digits++;
+    }
+    if (!digits || q >= r->end || *q != ':' || (size_t)(r->end - (q + 1)) < n) {
+        r->bad = 1;
+        return "";
+    }
+    q++;
+    char* tmp = (char*)malloc(n + 1);
+    if (!tmp) { fprintf(stderr, "aetherc: out of memory reading a @quotable tree\n"); exit(1); }
+    memcpy(tmp, q, n);
+    tmp[n] = '\0';
+    if (strlen(tmp) != n) r->bad = 1;   /* a NUL inside: no string the tree holds */
+    const char* s = aether_intern(tmp);
+    free(tmp);
+    r->p = q + n;
+    return s;
+}
+
+static QNode* rd_node(SRd* r, int depth) {
+    if (r->bad) return NULL;
+    if (depth > 10000) { r->bad = 1; return NULL; }
+    long long kind = rd_int(r);
+    const char* type = rd_str(r);
+    const char* name = rd_str(r);
+    const char* op = rd_str(r);
+    const char* lit = rd_str(r);
+    long long line = rd_int(r);
+    long long nk = rd_int(r);
+    /* Each kid takes at least its seven fields' terminators. */
+    if (r->bad || kind < 0 || kind > QK_HELPER_CALL || nk < 0 ||
+        nk > (long long)(r->end - r->p) / 7) {
+        r->bad = 1;
+        return NULL;
+    }
+    QNode* n = qnode((int)kind, type, name, op, lit, (int)line);
+    for (long long i = 0; i < nk; i++) {
+        QNode* k = rd_node(r, depth + 1);
+        if (!k) { free_qnode(n); return NULL; }
+        n = qadd(n, k);
+    }
+    return n;
+}
+
+static QHelper* helper_by_tree_name(const char* name) {
+    for (int i = 0; i < g_helper_count; i++)
+        if (strcmp(g_helpers[i]->name, name) == 0) return g_helpers[i];
+    return NULL;
+}
+
+/* The helpers a carried body calls, by the names its HELPER_CALLs give. */
+static int carried_callees(QHelper* h, QNode* n) {
+    if (!n) return 0;
+    if (n->kind == QK_HELPER_CALL) {
+        QHelper* c = helper_by_tree_name(n->name);
+        if (!c) return 1;
+        int seen = 0;
+        for (int i = 0; i < h->ncallees; i++) if (h->callees[i] == c) seen = 1;
+        if (!seen) {
+            if (h->ncallees == h->capcallees) {
+                h->capcallees = h->capcallees ? h->capcallees * 2 : 4;
+                h->callees = (QHelper**)aether_xrealloc(h->callees,
+                                                         (size_t)h->capcallees * sizeof(QHelper*));
+            }
+            h->callees[h->ncallees++] = c;
+        }
+    }
+    int bad = 0;
+    for (int i = 0; i < n->nkids; i++) bad += carried_callees(h, n->kids[i]);
+    return bad;
+}
+
+static void free_helper(QHelper* h) {
+    free_qnode(h->body);
+    free(h->param_names);
+    free(h->param_types);
+    free(h->callees);
+    free(h);
+}
+
+/* Take one export's record: `def` is the stub's declaration of it. */
+static int import_tree(ASTNode* def, const char* hex, const char* export_name, int line,
+                       int column, QuoteErrorFn report) {
+    size_t hl = strlen(hex);
+    const char* why = NULL;
+    char* raw = NULL;
+    size_t rn = hl / 2;
+    if (hl % 2) why = "it is not a whole number of bytes";
+    else {
+        raw = (char*)malloc(rn + 1);
+        if (!raw) { fprintf(stderr, "aetherc: out of memory reading a @quotable tree\n"); exit(1); }
+        for (size_t i = 0; i < rn && !why; i++) {
+            int v = 0;
+            for (int k = 0; k < 2; k++) {
+                char c = hex[2 * i + k];
+                int d = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : -1;
+                if (d < 0) { why = "it holds a character that is no hex digit"; break; }
+                v = v * 16 + d;
+            }
+            raw[i] = (char)v;
+        }
+        raw[rn] = '\0';
+    }
+    SRd r = { raw, raw ? raw + rn : NULL, 0 };
+    if (!why && (rn < 5 || memcmp(raw, "AEQ1;", 5) != 0)) why = "it is no tree record this compiler reads";
+    long long count = 0;
+    if (!why) {
+        r.p += 5;
+        count = rd_int(&r);
+        if (r.bad || count < 1 || count > (long long)rn) why = "its helper count is wrong";
+    }
+    /* Each helper, callees first: one already registered from another
+     * export's record must be the same record. */
+    QHelper** got = NULL;
+    int ngot = 0;
+    if (!why) got = (QHelper**)aether_xrealloc(NULL, sizeof(QHelper*) * (size_t)count);
+    for (long long i = 0; !why && i < count; i++) {
+        const char* start = r.p;
+        QHelper* h = (QHelper*)calloc(1, sizeof(QHelper));
+        if (!h) { fprintf(stderr, "aetherc: out of memory reading a @quotable tree\n"); exit(1); }
+        h->name = rd_str(&r);
+        h->ret = rd_str(&r);
+        long long np = rd_int(&r);
+        if (r.bad || np < 0 || np > (long long)(r.end - r.p)) { free_helper(h); why = "a helper's parameters are cut"; break; }
+        h->param_names = (const char**)calloc((size_t)(np ? np : 1), sizeof(char*));
+        h->param_types = (const char**)calloc((size_t)(np ? np : 1), sizeof(char*));
+        for (long long k = 0; k < np; k++) {
+            h->param_names[k] = rd_str(&r);
+            h->param_types[k] = rd_str(&r);
+        }
+        h->nparams = (int)np;
+        long long has_body = rd_int(&r);
+        if (has_body == 1) h->body = rd_node(&r, 0);
+        if (r.bad || !h->name[0] || (has_body != 0 && has_body != 1)) {
+            free_helper(h);
+            why = "a helper's record is cut or malformed";
+            break;
+        }
+        size_t len = (size_t)(r.p - start);
+        char* rec = (char*)malloc(len + 1);
+        if (!rec) { fprintf(stderr, "aetherc: out of memory reading a @quotable tree\n"); exit(1); }
+        memcpy(rec, start, len);
+        rec[len] = '\0';
+        h->carried = aether_intern(rec);
+        free(rec);
+        h->lowered = 1;
+        QHelper* had = helper_by_tree_name(h->name);
+        if (had && had->carried != h->carried) {
+            const char* msg = had->carried
+                ? aether_internf("'%s' reaches @quotable function '%s', which another package carries with a different tree",
+                                 export_name, h->name)
+                : aether_internf("'%s' reaches @quotable function '%s', which this program also compiles from source",
+                                 export_name, h->name);
+            if (report) report(msg, "build every package and the program with the same sources of that module",
+                               line, column, AETHER_ERR_QUOTE_PACKAGE_TREE);
+            free_helper(h);
+            free(raw);
+            free(got);
+            return 1;
+        }
+        if (had) {
+            free_helper(h);
+            h = had;
+        } else {
+            h->c_name = aether_intern("");
+            if (g_helper_count == g_helper_cap) {
+                g_helper_cap = g_helper_cap ? g_helper_cap * 2 : 8;
+                g_helpers = (QHelper**)aether_xrealloc(g_helpers, (size_t)g_helper_cap * sizeof(QHelper*));
+            }
+            g_helpers[g_helper_count++] = h;
+            if (carried_callees(h, h->body)) { why = "a helper calls one the record does not hold before it"; break; }
+        }
+        got[ngot++] = h;
+    }
+    if (!why && r.p != r.end) why = "it runs on past its last helper";
+    if (!why) {
+        /* The export is the record's last helper: the stub's declaration
+         * is what a call of it names. */
+        QHelper* root = got[ngot - 1];
+        if (!root->def) {
+            root->def = def;
+            root->c_name = aether_intern(def->value ? def->value : "");
+        }
+    }
+    free(raw);
+    free(got);
+    if (why) {
+        const char* msg = aether_internf("the package's tree for @quotable function '%s' cannot be read: %s",
+                                         export_name, why);
+        if (report) report(msg, "rebuild the package with this Aether", line, column,
+                           AETHER_ERR_QUOTE_PACKAGE_TREE);
+        return 1;
+    }
+    return 0;
+}
+
+/* A merged top-level name without its module's prefix: `qlib___aeq_sky` is
+ * `__aeq_sky` in module qlib. */
+static const char* local_name(ASTNode* n) {
+    const char* v = n->value ? n->value : "";
+    if (!n->origin_module) return v;
+    const char* ns = module_namespace_of(n->origin_module);
+    size_t k = strlen(ns);
+    if (strncmp(v, ns, k) == 0 && v[k] == '_' && v[k + 1]) return v + k + 1;
+    return v;
+}
+
+static int (*g_stub_file_filter)(const char* path) = NULL;
+
+void quote_set_stub_file_filter(int (*is_stub_file)(const char* path)) {
+    g_stub_file_filter = is_stub_file;
+}
+
+int quote_import_package_tree(ASTNode* program, ASTNode* c, QuoteErrorFn report) {
+    if (!program || !c || c->type != AST_CONST_DECLARATION || !c->origin_module) return 0;
+    if (!g_stub_file_filter || !c->source_file || !g_stub_file_filter(c->source_file)) return 0;
+    const char* name = local_name(c);
+    if (strncmp(name, "__aeq_", 6) != 0 || !name[6]) return 0;
+    const char* fn = name + 6;
+    ASTNode* lit = c->child_count > 0 ? c->children[0] : NULL;
+    ASTNode* def = NULL;
+    for (int j = 0; j < program->child_count && !def; j++) {
+        ASTNode* d = program->children[j];
+        if (d && (d->type == AST_FUNCTION_DEFINITION || d->type == AST_EXTERN_FUNCTION) &&
+            d->origin_module && strcmp(d->origin_module, c->origin_module) == 0 &&
+            strcmp(local_name(d), fn) == 0)
+            def = d;
+    }
+    if (!def || !lit || lit->type != AST_LITERAL || !lit->value) {
+        const char* msg = aether_internf("the package stub for module '%s' carries a tree for '%s' but declares no such function",
+                                         c->origin_module, fn);
+        if (report) report(msg, "rebuild the package with this Aether", c->line, c->column,
+                           AETHER_ERR_QUOTE_PACKAGE_TREE);
+        return 1;
+    }
+    return import_tree(def, lit->value, fn, c->line, c->column, report);
 }
 
 /* ---- entry ---- */

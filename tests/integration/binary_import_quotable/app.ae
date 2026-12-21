@@ -1,0 +1,21 @@
+// Quotes that call the package's @quotable functions. Against the source
+// and against the compiled package, each must get the same tree, helpers
+// and hash (#4138).
+import std.quote
+import sky.mark
+import sky.depth
+
+held(t: quote.Tree) -> quote.Tree { return t }
+
+show(t: quote.Tree) {
+    defer quote.free(t)
+    println("${quote.hash(t)} helpers ${quote.helper_count(t)}")
+    println(quote.dump(t))
+}
+
+main() {
+    show(held() quote | d: float | { if mark.is_sky(d) { return 1.0 } return 0.0 })
+    show(held() quote | x: float | { return mark.twice(x) + depth.far_depth() })
+    show(held() quote | n: int | { return n * 3 })
+    println(mark.plain(4))
+}

@@ -5295,6 +5295,16 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         for (int k = 0; k < em_count && !dup; k++) dup = strcmp(em_mods[k], gm->name) == 0;
         if (!dup) em_mods[em_count++] = gm->name;
     }
+    /* #4138 (schema 1.16): each exported @quotable function's lowered
+     * tree, with every @quotable helper it reaches, so a program that
+     * quotes a call to it through the binary package builds the tree a
+     * source build does. NULL for a function that is not @quotable. */
+    char** qtrees = (char**)calloc((size_t)(fn_count > 0 ? fn_count : 1), sizeof(char*));
+    int qtree_count = 0;
+    for (int i = 0; i < fn_count; i++) {
+        qtrees[i] = quote_export_tree(fns[i]);
+        if (qtrees[i]) qtree_count++;
+    }
     char** src_sigs = (char**)calloc((size_t)(fn_count > 0 ? fn_count : 1), sizeof(char*));
     int src_sig_needed = struct_count > 0;
     for (int i = 0; i < fn_count; i++) {
@@ -5371,7 +5381,8 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         "    const char* const* closure_factories;\n"
         "    int distinct_count; const char* const* distinct_names;\n"
         "    const char* const* distinct_bases; const char* const* distinct_modules;\n"
-        "    int embedded_count; const char* const* embedded_modules; };\n\n");
+        "    int embedded_count; const char* const* embedded_modules;\n"
+        "    const char* const* quote_trees; };\n\n");
 
     fprintf(gen->output,
         "static const struct _AetherLibFn _aether_lib_fns[] = {\n");
@@ -5825,6 +5836,18 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         fprintf(gen->output, "};\n\n");
     }
 
+    /* #4138 (schema 1.16): parallel to _aether_lib_fns. */
+    if (qtree_count > 0) {
+        fprintf(gen->output, "static const char* const _aether_lib_quote_trees[] = {\n");
+        for (int i = 0; i < fn_count; i++) {
+            fprintf(gen->output, "    ");
+            if (qtrees[i]) emit_lib_metadata_c_string_literal(gen->output, qtrees[i]);
+            else fputs("NULL", gen->output);
+            fprintf(gen->output, ",\n");
+        }
+        fprintf(gen->output, "};\n\n");
+    }
+
     const char* primary_src = "";
     for (int i = 0; i < fn_count; i++) {
         if (fns[i]->source_file) { primary_src = fns[i]->source_file; break; }
@@ -5951,17 +5974,23 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
     /* "1.15": the modules outside the package whose state the library
      * compiled in (embedded_modules, #4097). Information, not a duty: an
      * older importer, which does not read it, only does not warn. */
-    const char* schema = em_count > 0 ? "1.15"
+    /* "1.16": each exported @quotable function's tree (quote_trees,
+     * #4138). A duty: an importer that does not carry it into the stub
+     * would build a different tree for a quoted call to the function,
+     * silently, so a library with one requires `quote_trees`. */
+    const char* schema = qtree_count > 0 ? "1.16"
+                         : em_count > 0 ? "1.15"
                          : (dt_count > 0 || distinct_named) ? "1.14"
                          : factories_any ? "1.13" : struct_modules ? "1.12" : "1.11";
     char requires[208];
-    snprintf(requires, sizeof(requires), "outcome_check%s%s%s%s%s%s",
+    snprintf(requires, sizeof(requires), "outcome_check%s%s%s%s%s%s%s",
              strings_returned ? ",string_release" : "",
              gen->lib_shared_runtime ? ",shared_runtime,runtime_abi" : "",
              lib_runs_actors ? ",actors" : "",
              struct_modules ? ",module_structs" : "",
              factories_any ? ",builder_factory" : "",
-             distinct_named ? ",distinct_types" : "");
+             distinct_named ? ",distinct_types" : "",
+             qtree_count > 0 ? ",quote_trees" : "");
     fprintf(gen->output, "    \"%s\", \"", schema);
     fprintf(gen->output, "%s", AETHER_VERSION);   /* the aetherc that wrote it */
     fprintf(gen->output, "\", ");
@@ -6008,6 +6037,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         fprintf(gen->output, "    , %d, _aether_lib_embedded_modules\n", em_count);
     else
         fprintf(gen->output, "    , 0, NULL\n");
+    fprintf(gen->output, "    , %s\n", qtree_count > 0 ? "_aether_lib_quote_trees" : "NULL");
     fprintf(gen->output, "};\n\n");
 
     /* #996 --emit=csrc: serialize the identical catalog as JSON alongside the
@@ -6113,6 +6143,9 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
             fputs(", \"signature\": ", j);        emit_json_string(j, sig);
             if (src_sig_needed && src_sigs[i]) {
                 fputs(", \"source_signature\": ", j); emit_json_string(j, src_sigs[i]);
+            }
+            if (qtrees[i]) {
+                fputs(", \"quote_tree\": ", j); emit_json_string(j, qtrees[i]);
             }
             fputs(", \"source_file\": ", j);      emit_json_string(j, fn->source_file ? codegen_output_path(fn->source_file) : "");
             fprintf(j, ", \"source_line\": %d }", fn->line);
@@ -6240,6 +6273,8 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
     free(dt_bases);
     free(dt_modules);
     free(em_mods);
+    for (int i = 0; i < fn_count; i++) free(qtrees[i]);
+    free(qtrees);
     free(structs);
     free(cfns);
     free(lit_ci); free(cap_arr_id); free(rec_name); free(rec_role);

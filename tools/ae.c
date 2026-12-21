@@ -523,6 +523,7 @@ typedef struct {
     const char* const* distinct_modules;   /* schema >= 1.14, parallel to distinct_names */
     int         embedded_count;            /* schema >= 1.15 (#4097): modules whose state it holds */
     const char* const* embedded_modules;   /* schema >= 1.15 */
+    const char* const* quote_trees;        /* schema >= 1.16 (#4138): per function, or NULL */
 } _AeLibInfoMeta;
 
 /* The catalog's schema minor ("1.<minor>"). A reader may touch a field only
@@ -554,9 +555,12 @@ static const char* const k_ae_import_duties[] = {
     "distinct_types",   /* 1.14: the stub declares the library's distinct
                          * types, which its source signatures name, and
                          * imports std.quote for a quote.Tree parameter */
+    "quote_trees",      /* 1.16: the stub carries each @quotable export's
+                         * tree (`const __aeq_<fn>`), which the compiler
+                         * takes as the function's quote helper (#4138) */
 };
 
-#define AE_CATALOG_MINOR_KNOWN 15
+#define AE_CATALOG_MINOR_KNOWN 16
 
 #if !defined(_WIN32) && !defined(__APPLE__)
 /* An unsigned field of n bytes of an ELF file, in its byte order. */
@@ -9076,6 +9080,17 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
         if (!f->aether_name || !f->c_symbol) continue;
         if (module && !(minor >= 4 && m->function_modules && m->function_modules[i] &&
                         strcmp(m->function_modules[i], module) == 0)) continue;
+        /* #4138: a @quotable export's tree, which the compiler reads from
+         * the reserved `__aeq_` const beside the function, so a quoted
+         * call to it builds the tree a source build does. Hex text, which
+         * needs no escaping; anything else is written as "", which the
+         * compiler refuses as an unreadable tree (E0806), so the stub
+         * never takes text it did not check. */
+        if (minor >= 16 && m->quote_trees && m->quote_trees[i]) {
+            const char* qt = m->quote_trees[i];
+            size_t qn = strspn(qt, "0123456789abcdef");
+            fprintf(out, "const __aeq_%s = \"%s\"\n", f->aether_name, qt[qn] ? "" : qt);
+        }
         /* The source signature (schema >= 1.3) keeps typed pointers,
          * structs and function pointers that the display signature
          * flattens to `ptr`; it is already `(name: T, ...) -> R`. It

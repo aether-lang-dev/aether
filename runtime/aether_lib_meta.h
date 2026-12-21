@@ -145,6 +145,15 @@
  * does not warn. `--package host,shared` exports such a module instead,
  * and the program then shares the library's copy.
  *
+ * v17 (schema "1.16", #4138) appends `quote_trees`, parallel to
+ * `functions`: for an exported @quotable function, its lowered tree and
+ * every @quotable helper it reaches, as hex text the compiler reads back;
+ * NULL for any other function. A program that quotes a call to the
+ * function through the binary package then builds the tree, and the
+ * hash, a source build does. A duty (`quote_trees` in `requires`): an
+ * importer that does not carry the trees would build a different tree
+ * without a word, so it refuses the library instead.
+ *
  * Schema versioning: `schema_version` is "1.0" for function-only
  * artifacts, "1.1" once closure records are present, "1.2" once
  * constant records are present, "1.3" once struct records or source
@@ -319,6 +328,9 @@ typedef struct {
                                                     modules whose state it
                                                     compiled in (#4097)     */
     const char* const*        embedded_modules;  /* schema >= 1.15, or NULL */
+    const char* const*        quote_trees;       /* schema >= 1.16: per
+                                                    function, its @quotable
+                                                    tree or NULL (#4138)    */
 } AetherLibMeta;
 
 /* The single entry point. Every `--emit=lib` artifact exports this

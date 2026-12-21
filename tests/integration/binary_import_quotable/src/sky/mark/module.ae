@@ -1,0 +1,15 @@
+// @quotable exports: one reaching a helper in another module of the
+// package, one a single line, and a plain function beside them.
+import sky.depth
+exports(is_sky, twice, plain)
+
+@quotable
+is_sky(d: float) -> bool {
+    if depth.far_depth() == 0.0 { return d <= 0.0 }
+    return d >= 0.99999
+}
+
+@quotable
+twice(x: float) -> float { return x * 2.0 }
+
+plain(n: int) -> int { return n + 1 }

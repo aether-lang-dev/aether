@@ -35,6 +35,7 @@ tests/integration/bin_path_match/
 tests/integration/binary_import/
 tests/integration/binary_import_distinct/
 tests/integration/binary_import_distinct_quote_default/
+tests/integration/binary_import_quotable/
 tests/integration/binary_import_signatures/
 tests/integration/binary_import_shared_state/
 tests/integration/module_short_name_private/

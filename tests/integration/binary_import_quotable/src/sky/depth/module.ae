@@ -1,0 +1,5 @@
+// A @quotable function another module of the package calls.
+exports(far_depth)
+
+@quotable
+far_depth() -> float { return 1.0 }

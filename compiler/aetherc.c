@@ -26,6 +26,7 @@
 #include "parser/parser.h"
 #include "analysis/typechecker.h"
 #include "analysis/derive.h"
+#include "analysis/quote.h"
 #include "codegen/optimizer.h"
 #include "codegen/codegen.h"
 #include "codegen/codegen_layout.h"
@@ -2678,6 +2679,8 @@ static int aetherc_main(int argc, char *argv[]) {
                     (void*)binimport_stub_dirs, sizeof(char*) * (size_t)binimport_stub_dir_cap);
             }
             binimport_stub_dirs[binimport_stub_dir_count++] = argv[arg_offset] + 21;
+            // A package's @quotable trees come only from these stubs (#4138).
+            quote_set_stub_file_filter(in_binimport_stub_dir);
             arg_offset++;
         } else if (strncmp(argv[arg_offset], "--target-os=", 12) == 0 ||
                    strncmp(argv[arg_offset], "--target-arch=", 14) == 0) {

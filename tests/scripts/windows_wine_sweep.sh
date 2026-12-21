@@ -83,13 +83,23 @@ export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree=d;mshtml=d}"
 # forks and returns once it listens, and `-k` at exit ends it. It starts
 # after wineboot has made the prefix (the server does not make it) and after
 # wineboot's own server has gone (`-w`): a second server for one prefix
-# exits at once. Debian and Ubuntu install it as wineserver-stable (package
-# wine) or /usr/lib/wine/wineserver64 (wine64). A $WINE that is a wrapper
-# (the container recipe) keeps its own server; WINESERVER names one by hand.
+# exits at once. Where it is installed differs with the packaging: on PATH,
+# wineserver-stable (Debian's wine), /usr/lib/wine/wineserver64 (wine64), and
+# Ubuntu's wine 10.0~repack-12ubuntu1 none of these, so a fixed list missed it
+# and the sweep ran without one (#4141). The package database says where it
+# is; the fixed names are for a system without dpkg. A $WINE that is a
+# wrapper (the container recipe) keeps its own server; WINESERVER names one
+# by hand.
 if [ -z "${WINESERVER:-}" ] && [ "$WINE" = wine ]; then
     for c in wineserver wineserver-stable /usr/lib/wine/wineserver64 /usr/lib/wine/wineserver; do
         if command -v "$c" > /dev/null 2>&1; then WINESERVER="$(command -v "$c")"; break; fi
     done
+    if [ -z "${WINESERVER:-}" ] && command -v dpkg-query > /dev/null 2>&1; then
+        for c in $(dpkg-query -S wineserver 2> /dev/null | sed 's/^[^:]*: //'); do
+            case "$(basename "$c")" in wineserver|wineserver[0-9]*|wineserver-*) ;; *) continue ;; esac
+            if [ -f "$c" ] && [ -x "$c" ]; then WINESERVER="$c"; break; fi
+        done
+    fi
 fi
 if [ -n "${WINESERVER:-}" ]; then
     "$WINESERVER" -w
