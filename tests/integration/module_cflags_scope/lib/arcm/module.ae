@@ -1,0 +1,7 @@
+// Objective-C written for ARC, which says so.
+exports(arc)
+@cflags("-fobjc-arc")
+@source("arc.m")
+@link("-framework Foundation")
+@extern("arc_val") arc_raw() -> int
+arc() -> int { return arc_raw() }

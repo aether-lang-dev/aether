@@ -818,6 +818,21 @@ static char* wasm_export_flags(const char* c_file, const char* explicit_list) {
  * inlining budget (#3779) on an optimising build. The cross compiler is
  * asked as the native one is, once, the answer kept by its identity; zig cc
  * and xcrun clang are Clang and take neither. */
+/* printf into a new heap string; NULL when out of memory. */
+static char* cross_strdup_printf(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(NULL, 0, fmt, ap);
+    va_end(ap);
+    if (n < 0) return NULL;
+    char* out = malloc((size_t)n + 1);
+    if (!out) return NULL;
+    va_start(ap, fmt);
+    vsnprintf(out, (size_t)n + 1, fmt, ap);
+    va_end(ap);
+    return out;
+}
+
 static void cross_opt_flags(char* out, size_t outsz, const char* base, const char* cc_cmd,
                             bool optimize) {
     snprintf(out, outsz, "%s%s", base, gcc_inline_budget_flags(cc_cmd, optimize));
@@ -1537,6 +1552,7 @@ int run_cross_build(const char* c_file, const char* out_file,
     if (!ae_sources || !ae_includes) return 1;   /* out of memory, said */
     const char* ex = merge_source_lists(extra, ae_sources);
     if (!ex) return 1;   /* out of memory, said */
+    char* scoped_ex = NULL;   /* ex with module sources as objects; freed on return */
     /* std.audio's vendored miniaudio auto-selects a backend by platform macro:
      * on a macos target it #includes <CoreAudio/CoreAudio.h>, an APPLE FRAMEWORK
      * header that zig's bundled macOS SDK stubs deliberately do NOT ship (the
@@ -2019,6 +2035,30 @@ int run_cross_build(const char* c_file, const char* out_file,
             }
         }
 
+        /* A module's @cflags/@pkg_config reach its own @source files only,
+         * as on the native path: each compiles apart for the target with its
+         * own module's flags, and the link takes the objects. */
+        if (ae_sources[0] && has_source_flags_lines(c_file)) {
+            char* srcs = strdup(get_aether_source_files(c_file));
+            char* dirs = get_aether_include_dirs(c_file);
+            ae_includes = get_aether_include_flags(c_file);   /* its buffer, refilled */
+            char* base = srcs && dirs && ae_includes
+                ? cross_strdup_printf("%s%s %s %s %s %s %s", sysroot_flag, lib_pic, opt, feature_defs,
+                                   user_cflags, tc_include_flags(), dirs)
+                : NULL;
+            char* objs = base ? compile_module_sources_apart(cc_cmd, base, c_file, srcs) : NULL;
+            char* own = objs ? extras_without_module_sources(extra, srcs) : NULL;
+            free(scoped_ex);
+            scoped_ex = own ? cross_strdup_printf("%s%s", own, objs) : NULL;
+            free(own);
+            free(objs);
+            free(base);
+            free(dirs);
+            free(srcs);
+            if (!scoped_ex) break;
+            ex = scoped_ex;
+        }
+
         /* Clear any stale output so the FreeBSD "output exists == linked"
          * success signal below can't be fooled by a prior build's binary. */
         remove(out_file);
@@ -2277,6 +2317,7 @@ int run_cross_build(const char* c_file, const char* out_file,
 
     free(cmd);
     free(objlist);
+    free(scoped_ex);
 
     /* Best-effort removal of the temp object tree. A failure here does not
        affect the build result, but the status must be consumed: glibc marks

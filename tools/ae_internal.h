@@ -346,6 +346,12 @@ const char* gcc_inline_budget_flags(const char* cc, bool optimize);
  * path was dropped); extras_next returns 0 at the end of the list. */
 int extras_append(char* list, size_t cap, const char* path);
 int extras_next(const char** cursor, char* out, size_t out_size);
+/* A module's @cflags/@pkg_config reach its own @source files only (ae.c). */
+int has_source_flags_lines(const char* c_file);
+char* get_aether_include_dirs(const char* c_file);
+char* compile_module_sources_apart(const char* cc, const char* base,
+                                   const char* c_file, const char* srcs);
+char* extras_without_module_sources(const char* extra, const char* srcs);
 /* The `// aether-source:` lines of a generated C file (#2125): the C files the
  * modules of the import closure ship, as a quoted space-separated list ready
  * for a compile command, "" when there are none. Kept for the process and

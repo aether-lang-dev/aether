@@ -453,3 +453,7 @@ tests/integration/fanout_one_cpu/
 tests/integration/pure_std_extern/
 # app.ae, fw.ae and needs.ae import lib/ and need the test's own .pc files; test_module_build_flags.sh builds them.
 tests/integration/module_build_flags/
+# app.ae imports lib/m; test_extra_beside_module_source.sh builds it with --lib lib.
+tests/integration/extra_beside_module_source/
+# app.ae and objc.ae import lib/; objc.ae's modules are Objective-C (macOS). test_module_cflags_scope.sh builds them.
+tests/integration/module_cflags_scope/

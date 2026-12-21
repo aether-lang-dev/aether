@@ -1,0 +1,3 @@
+import amod
+import bmod
+main() { println(amod.a() + bmod.b()) }

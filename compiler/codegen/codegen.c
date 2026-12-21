@@ -8797,6 +8797,74 @@ static void emit_module_build_flags(CodeGenerator* gen, ASTNode* program) {
     cg_strset_free(&optional);
 }
 
+/* A module's build flags are its own sources' as well as the program's: one
+ * line per @source file of a module (or the entry program) that declares
+ * @cflags or @pkg_config, so ae compiles that file with its own module's
+ * flags and no other module's (aether-ui's -fobjc-arc does not reach
+ * another module's manual retain/release .m). Tab-separated, the path first
+ * (it may hold spaces):
+ *   // aether-source-flags: <path>\t<@cflags tokens>\t<required packages>\t<optional>
+ * where <optional> is each optional directive's "<packages> [-D<NAME>]",
+ * joined with ';'. A module with sources and no flags writes nothing: its
+ * files compile with none. The generated C still takes every module's flags
+ * (emit_module_build_flags), since it compiles their @c_include headers. */
+static void emit_source_flags(CodeGenerator* gen, ASTNode* program) {
+    int mods = global_module_registry ? global_module_registry->module_count : 0;
+    CgStrSet done = { 0 };
+    for (int m = -1; m < mods; m++) {
+        ASTNode* ast = m < 0 ? program
+                             : (global_module_registry->modules[m]
+                                    ? global_module_registry->modules[m]->ast : NULL);
+        if (!ast) continue;
+        CgStrSet cflags = { 0 };
+        CgStrSet pkgs = { 0 };
+        CgStrSet optional = { 0 };
+        CgStrSet paths = { 0 };
+        for (int i = 0; i < ast->child_count; i++) {
+            ASTNode* c = ast->children[i];
+            if (!c) continue;
+            if (c->type == AST_SOURCE_DIRECTIVE) { add_source_directive(c, &paths); continue; }
+            if (!c->value) continue;
+            if (c->type == AST_CFLAGS_DIRECTIVE) { add_link_tokens(c->value, &cflags); continue; }
+            if (c->type != AST_PKG_CONFIG_DIRECTIVE) continue;
+            const char* ann = c->annotation ? c->annotation : "";
+            const char* def = strstr(ann, "define=");
+            if (strncmp(ann, "optional", 8) == 0) {
+                const char* line = def ? aether_internf("%s -D%s", c->value, def + 7)
+                                 : aether_internf("%s", c->value);
+                cg_strset_add(&optional, line, strlen(line));
+                continue;
+            }
+            add_link_tokens(c->value, &pkgs);
+            if (def) {
+                const char* d = aether_internf("-D%s", def + 7);
+                cg_strset_add(&cflags, d, strlen(d));
+            }
+        }
+        if (paths.count && (cflags.count || pkgs.count || optional.count)) {
+            for (int k = 0; k < paths.count; k++) {
+                const char* path = codegen_output_path(paths.items[k]);
+                size_t plen = strlen(path);
+                /* One module's line per file: a file two modules name takes
+                 * the first one's flags. */
+                if (!cg_strset_add(&done, path, plen)) continue;
+                fprintf(gen->output, "// aether-source-flags: %s\t", path);
+                for (int i = 0; i < cflags.count; i++) fprintf(gen->output, "%s%s", i ? " " : "", cflags.items[i]);
+                fputc('\t', gen->output);
+                for (int i = 0; i < pkgs.count; i++) fprintf(gen->output, "%s%s", i ? " " : "", pkgs.items[i]);
+                fputc('\t', gen->output);
+                for (int i = 0; i < optional.count; i++) fprintf(gen->output, "%s%s", i ? ";" : "", optional.items[i]);
+                fputc('\n', gen->output);
+            }
+        }
+        cg_strset_free(&cflags);
+        cg_strset_free(&pkgs);
+        cg_strset_free(&optional);
+        cg_strset_free(&paths);
+    }
+    cg_strset_free(&done);
+}
+
 /* `// aether-entry: main` when the program defines main(), nothing otherwise.
  *
  * Reported the way link, source and include requirements are: as a fact the
@@ -11043,6 +11111,7 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     emit_source_requirements(gen, program);
     emit_c_include_dirs(gen, program);
     emit_module_build_flags(gen, program);
+    emit_source_flags(gen, program);
     emit_entry_point(gen, program);
     // #2292: the entry program's constants get a reserved C name, before any
     // other pass reads or rewrites the names.
