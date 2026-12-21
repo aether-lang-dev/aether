@@ -59,7 +59,9 @@ for decl in 'uint32_t xs\[2\]' 'uint16_t hs\[3\]' 'uint8_t bs\[2\]' 'Pair ps\[2\
     fi
 done
 
-# An index expression statement keeps parsing as one.
+# An index expression statement keeps parsing as one: an element read alone
+# does nothing, so it is E0702 (#4144) at its line, and not a declaration
+# error.
 cat > "$tmp/index.ae" <<'AE'
 main() {
     int[2] xs = [ 1, 2 ]
@@ -68,9 +70,11 @@ main() {
     println("${xs[0]}")
 }
 AE
-got="$(AETHER_HOME="$ROOT" "$AE" run "$tmp/index.ae" 2>&1 | tail -1)"
-if [ "$got" != "5" ]; then
-    echo "  [FAIL] ident_typed_array_decl: an index expression statement no longer parses (got '$got')"
+got="$(AETHER_HOME="$ROOT" "$AE" check "$tmp/index.ae" 2>&1)"
+first="$(printf '%s\n' "$got" | grep -a -m1 '^error' | sed 's/:.*//')"
+at="$(printf '%s\n' "$got" | grep -a -- '-->' | sed 's/.*\.ae://; s/:.*//' | tr '\n' ' ')"
+if [ "$first" != "error[E0702]" ] || [ "$at" != "4 " ]; then
+    echo "  [FAIL] ident_typed_array_decl: an index expression statement no longer parses (expected E0702 at line 4 only, got '$first' at '$at')"
     fail=1
 fi
 

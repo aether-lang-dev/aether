@@ -1710,8 +1710,8 @@ ASTNode* parse_closure_expression(Parser* parser) {
             parser_error(parser,
                 "a line starting with `||` is read as closure parameters; "
                 "to continue a wrapped condition, put the operator at the END "
-                "of the previous line (`a == 1 ||`) or parenthesise the whole "
-                "condition");
+                "of the previous line (`a == 1 ||`); parentheses do not join "
+                "the lines");
         } else {
             parser_error(parser, "Expected '->' or '{' after closure parameters");
         }
