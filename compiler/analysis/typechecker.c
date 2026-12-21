@@ -22454,6 +22454,37 @@ int typecheck_binary_expression(ASTNode* expr, SymbolTable* table) {
         return 0;
     }
 
+    /* #4151: a string compared with a number or a bool. A string is a
+     * pointer in C, so `s == 1` compared the pointer with 1 and was never
+     * true, and `s < 3` stopped in the C compiler; only gcc warned about
+     * the first. A string equals another string, `null` or `none`; a
+     * number in it is read with `string.to_int` / `to_float` first. */
+    if ((operator == TOKEN_EQUALS || operator == TOKEN_NOT_EQUALS ||
+         operator == TOKEN_LESS || operator == TOKEN_LESS_EQUAL ||
+         operator == TOKEN_GREATER || operator == TOKEN_GREATER_EQUAL) &&
+        left_type && right_type) {
+        int l_str = left_type->kind == TYPE_STRING;
+        int r_str = right_type->kind == TYPE_STRING;
+        Type* other = l_str ? right_type : left_type;
+        if (l_str != r_str &&
+            (is_numeric_scalar(other->kind) || other->kind == TYPE_BOOL)) {
+            const char* op = expr->value ? expr->value : "==";
+            const char* msg = aether_internf(
+                "'%s' compares a string with '%s': a string compares only with a "
+                "string (or `null`)", op, type_spelled(other));
+            type_error_hint(msg,
+                other->kind == TYPE_BOOL
+                    ? "compare with a string literal, or test the string another way"
+                    : "compare with a string literal (`s == \"1\"`), or read the number "
+                      "first (`n, err = string.to_int(s)`) and compare `n`",
+                expr->line, expr->column);
+            free_type(left_type);
+            free_type(right_type);
+            set_node_type(expr, create_type(TYPE_BOOL));
+            return 0;
+        }
+    }
+
     if (operator == TOKEN_ASSIGN) {
         if (reject_const_element_write(left, table, expr) ||   /* #2516 */
             reject_string_char_write(left, table, expr) ||     /* #3022 */

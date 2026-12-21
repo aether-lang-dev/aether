@@ -4174,7 +4174,7 @@ divides integer lanes.
 | `<=` | Less or equal | `a <= b` |
 | `>=` | Greater or equal | `a >= b` |
 
-> **String comparison:** When both operands are strings, `==` and `!=` compare by content, not by pointer identity: two strings are equal when they have the same length and the same bytes, embedded NULs included, however they were allocated. `<`, `<=`, `>` and `>=` order them byte by byte over their whole length, a string after any proper prefix of it. A string comparison in a function-clause guard (`f(s) when s == "bob"`) works the same way.
+> **String comparison:** When both operands are strings, `==` and `!=` compare by content, not by pointer identity: two strings are equal when they have the same length and the same bytes, embedded NULs included, however they were allocated. `<`, `<=`, `>` and `>=` order them byte by byte over their whole length, a string after any proper prefix of it. A string comparison in a function-clause guard (`f(s) when s == "bob"`) works the same way. A string compares only with a string or `null`: `s == 1`, `s < 3` or `s == true` is a type error (E0200), since a number written in a string is text. Compare with a string literal (`s == "1"`), or read the number first (`n, err = string.to_int(s)`) and compare `n`.
 >
 > **A null string is the empty text** wherever it is read as text: `==`, `!=` and the ordering operators, `string.equals`, `string.length`, printing and interpolation (#3129). So `os.getenv("X") != ""` is false for an unset `X`, and `"[${s}]"` is `"[]"` for a null `s`, where it used to give C's `(null)`. Whether there is a string at all is `s == null` (or `s != null`), which compares the pointer: an unset variable is `null`, a variable set to the empty string is not.
 
