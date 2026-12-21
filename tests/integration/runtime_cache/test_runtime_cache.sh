@@ -43,6 +43,11 @@
 #      runtime's macro, and fails every other compile at once) is refused
 #      the archive; the next build reads that decision back without asking,
 #      keeps its key, and an edit to a runtime .c file gives it another.
+#   7. The program's module flags are not the runtime's (#4155): a program
+#      importing a module with @cflags and @c_include links the archive a
+#      program with no imports built. They were in the archive's key and
+#      compile, so every set of imports compiled the runtime again into a
+#      byte-identical archive of its own.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -246,6 +251,22 @@ else
     echo "  [SKIP] $NAME: step 6: no other C runtime to name for '${crt:-none}'"
 fi
 
+# 7. Module flags, in a cache of their own.
+AETHER_CACHE_DIR="$TMP/mcache"
+export AETHER_CACHE_DIR
+mkdir -p "$TMP/proj/lib/flagmod"
+printf '#define AE_RUNTIME_CACHE_HDR 1\n' > "$TMP/proj/lib/flagmod/flagmod_hdr.h"
+printf 'exports(k)\n@cflags("-DAE_RUNTIME_CACHE_MODFLAG=1")\n@c_include("flagmod_hdr.h")\nk() -> int { return 3 }\n' \
+    > "$TMP/proj/lib/flagmod/module.ae"
+printf 'import flagmod\nmain() {\n    n = flagmod.k()\n    println("program ${n}")\n}\n' > "$TMP/proj/p12.ae"
+tiny 11 m1.log
+(cd "$TMP/proj" && "$AE" build -v --quick --trace --lib lib p12.ae -o p12) > "$TMP/m2.log" 2>&1
+if [ "$(runtime m1.log)" != built ] || [ -z "$(slot m1.log)" ]; then
+    fail "step 7: the program with no imports built no runtime archive: $(grep '^\[cache\] runtime' "$TMP/m1.log" | tail -1 | cut -c1-160)"
+elif [ "$(runtime m2.log)" != hit ] || [ "$(slot m2.log)" != "$(slot m1.log)" ]; then
+    fail "a program whose module has @cflags and @c_include did not link the same runtime archive: '$(runtime m2.log)' $(slot m2.log), not $(slot m1.log)"
+fi
+
 [ "$fails" -eq 0 ] || exit 1
-echo "  [PASS] $NAME: two first builds at once both link and run and leave one runtime archive, reused by the next program; a flag change or a source edit makes another, and the edit gives the program another key, with --trace or on a remembered C runtime refusal; a -flto archive links; an archive the cache does not take is removed after the link"
+echo "  [PASS] $NAME: two first builds at once both link and run and leave one runtime archive, reused by the next program; a flag change or a source edit makes another, and the edit gives the program another key, with --trace or on a remembered C runtime refusal; a -flto archive links; an archive the cache does not take is removed after the link; a program's module flags do not make another runtime archive"
 exit 0
