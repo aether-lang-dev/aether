@@ -10,6 +10,11 @@
 #     of the library with a warning. A tuple now crosses as its struct and
 #     a slice as itself (the stub declares it `@aether`), so the bounds
 #     check in the library still has the length.
+#   - #4158: an export returning a slice was still left out (`squares`, a
+#     fresh buffer; `middle`, a part of its parameter), so the importer had
+#     no such function. It returns the slice itself (`-> T[] @aether` in
+#     the stub), length included. A library with its own runtime is refused
+#     for it: the buffer's count is that runtime's.
 #
 # The program prints the same against the library as against the source,
 # and a library with its own runtime is refused for a tuple or a slice
@@ -68,7 +73,9 @@ n21 42
 5
 a,b,c
 a-b-c
-3 2"
+3 2
+4 14 9
+2 2 3"
 
 OUT="$("$AE" run --lib src app.ae 2>src.log)" || fail "ae run app.ae against the source" src.log
 [ "$(printf '%s' "$OUT" | tr -d '\r')" = "$EXPECTED" ] || { echo "$OUT"; fail "the source build printed the wrong values"; }
@@ -97,5 +104,7 @@ if (cd own && "$AE" build --lib . app.ae -o "app$EXE") >refuse.log 2>&1; then
 fi
 grep -q "\`named\` passes (string, int), which holds strings" refuse.log || fail "the tuple refusal is missing" refuse.log
 grep -q "\`join\` passes string\[\], which holds strings" refuse.log || fail "the slice refusal is missing" refuse.log
+grep -q "\`squares\` returns int\[\], whose buffer the library's own copy of the runtime counts" refuse.log \
+    || fail "the slice result refusal is missing" refuse.log
 
-echo "  [PASS] $NAME: long signatures, an undotted package's structs, tuples and slices cross a compiled package"
+echo "  [PASS] $NAME: long signatures, an undotted package's structs, tuples, slice parameters and slice results cross a compiled package"

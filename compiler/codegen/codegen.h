@@ -369,6 +369,8 @@ typedef struct {
         Type* ret_type;     // #1286: the declared return type (borrowed from
                              // the extern's AST), so a call returning `T[]`
                              // can be wrapped into a slice view.
+        int ret_aether;      // #4158: `-> T[] @aether`, the AetherSlice
+                             // itself: no view is wrapped around it.
     }* extern_registry;
     int extern_registry_count;
     int extern_registry_capacity;

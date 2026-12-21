@@ -176,4 +176,35 @@ static inline const char* aether_lib_signature_string_type(const char* sig, Aeth
     }
 }
 
+/* #4158: the result type of `sig` when it is a slice (`T[]`), copied to
+ * `out`; NULL otherwise. A slice an export returns hands its caller the
+ * reference it holds when its buffer is counted (#3568), which only the
+ * runtime that counts it may give back: a library that keeps its own copy
+ * of the runtime cannot return one to the program's. Its parameters are
+ * lent, and stay its caller's. */
+static inline const char* aether_lib_signature_slice_result(const char* sig, char* out, size_t cap) {
+    if (!sig || cap == 0) return NULL;
+    int depth = 0;
+    const char* close = NULL;
+    for (const char* p = sig; *p; p++) {
+        if (*p == '"') {   /* a parameter's string default, skipped whole */
+            for (p++; *p && *p != '"'; p++)
+                if (*p == '\\' && p[1]) p++;
+            if (!*p) break;
+            continue;
+        }
+        if (*p == '(') depth++;
+        else if (*p == ')' && --depth == 0) { close = p; break; }
+    }
+    const char* arrow = close ? strstr(close, "->") : NULL;
+    if (!arrow) return NULL;
+    const char* t = arrow + 2;
+    while (*t == ' ') t++;
+    size_t len = strlen(t);
+    while (len > 0 && t[len - 1] == ' ') len--;
+    if (len < 3 || t[len - 2] != '[' || t[len - 1] != ']') return NULL;
+    snprintf(out, cap, "%.*s", (int)len, t);
+    return out;
+}
+
 #endif /* AETHER_LIB_STRINGS_H */

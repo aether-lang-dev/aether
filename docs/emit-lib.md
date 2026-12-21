@@ -342,7 +342,7 @@ public ABI:
 | `Struct` (by value) | the struct, by name | Its layout is in the catalog's struct records, which an Aether importer re-declares; an `--emit=csrc` header leaves these prototypes out and says why (#2297) |
 | `fn(A, B) -> R` | `void*` | A C function pointer |
 | `(A, B)` (a tuple result) | its `_tuple_A_B` struct, by value | Only an Aether importer declares it; an `--emit=csrc` header leaves these prototypes out, as for a struct by value (#4100) |
-| `T[]` (a slice parameter) | `AetherSlice` | The slice itself, pointer and length, so the export's bounds checks still see the length; the importer's interface declares the parameter `@aether T[]`. Only an Aether importer declares it (#4100). A slice result still crosses as a `ptr` and its length |
+| `T[]` (a slice parameter or result) | `AetherSlice` | The slice itself, pointer and length, so the export's bounds checks still see the length; the importer's interface declares the parameter `@aether T[]` (#4100) and the result `-> T[] @aether` (#4158). Only an Aether importer declares it. A slice result hands over the reference its buffer's count gives it, so only a `--shared-runtime` library returns one to its importer |
 | `fn` (a closure) | `_AeClosure` | Its function and captured environment, by value. Both ways: a library calls the closure a program passes, and a program calls one the library returns, captures included. Only an Aether importer declares `_AeClosure` and its calling convention, so an `--emit=csrc` header leaves these prototypes out, as for a struct by value (#2297) |
 
 ### Strings an export returns
@@ -372,10 +372,9 @@ the string for you, and a binary import copies it into the program's
 runtime and releases the library's reference.
 
 Functions whose parameters or returns use types outside this table
-(tuples, optionals, sums, actor refs, slices) compile but **don't get an
+(optionals, sums, actor refs) compile but **don't get an
 `aether_<name>` alias**. `aetherc` prints a warning naming the skipped
-function and whether the parameter or the result is the reason. A slice
-crosses as a `ptr` and its length. (A result of such a type used to get an
+function and whether the parameter or the result is the reason. (A result of such a type used to get an
 alias anyway, declared `int32_t`: for a slice it did not compile, and an
 actor reference was cut to 32 bits, #3808.) You can still use those types internally; they just can't
 cross the FFI boundary yet.
@@ -1321,8 +1320,12 @@ Scope of the current implementation:
   (`-> (string, int)`) is called and destructured as from source, and one
   taking a slice (`xs: int[]`) is passed the slice itself, a view
   (`xs[1..3]`) included, so the library's bounds checks still know its
-  length. A library with its own runtime is refused at the import when a
-  tuple or slice it passes holds strings, as for a struct.
+  length. One returning a slice (`-> Vec3[]`) returns it the same way,
+  length included (#4158): a `make` buffer, a part of a parameter, or a
+  view over a pointer (`p as Vec3[]`). A library with its own runtime is
+  refused at the import when a tuple or slice it passes holds strings, as
+  for a struct, and when an export returns a slice: a buffer's count is
+  that runtime's, and the program's cannot give its reference back.
 - **Long signatures** are carried whole (#4107): an export of any number of
   parameters is declared in full.
 - **Module state lives once, in the library.** A module-level `var` of a

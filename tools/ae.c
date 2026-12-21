@@ -8813,6 +8813,10 @@ static void ae_emit_string_export(FILE* out, const char* kind, const char* with,
 static const char* ae_result_attr(const char* ret) {
     if (!ret) return "";
     if (strcmp(ret, "fn") == 0) return " @heap";
+    /* #4158: a slice result is the AetherSlice the export returns, its
+     * length with it, not C's bare element pointer. */
+    size_t n = strlen(ret);
+    if (n > 2 && strcmp(ret + n - 2, "[]") == 0) return " @aether";
     if (strncmp(ret, "fn(", 3) == 0 && strchr(ret, '@')) return " @heap";
     return "";
 }
@@ -9133,10 +9137,20 @@ static int ae_refuse_split_ownership(const _AeLibInfoMeta* m, int minor, const c
         const char* sig = (minor >= 3 && m->source_signatures && m->source_signatures[i])
                           ? m->source_signatures[i] : f->signature;
         const char* st = ae_signature_string_struct(m, minor, sig, ty, sizeof(ty));
-        if (!st) continue;
-        fprintf(stderr, "Error: %s: `%s` passes %s, which holds strings, between the program "
-                        "and the library's own copy of the runtime\n", so_path, f->aether_name, st);
-        refused = 1;
+        if (st) {
+            fprintf(stderr, "Error: %s: `%s` passes %s, which holds strings, between the program "
+                            "and the library's own copy of the runtime\n", so_path, f->aether_name, st);
+            refused = 1;
+            continue;
+        }
+        /* #4158: a slice result hands over the reference its buffer's
+         * count gives it, which the program's runtime cannot give back. */
+        const char* sl = aether_lib_signature_slice_result(sig, ty, sizeof(ty));
+        if (sl) {
+            fprintf(stderr, "Error: %s: `%s` returns %s, whose buffer the library's own copy of "
+                            "the runtime counts, to the program\n", so_path, f->aether_name, sl);
+            refused = 1;
+        }
     }
     for (int i = 0; i < m->closure_count && m->closures; i++) {
         const _AeLibInfoClosure* c = &m->closures[i];
