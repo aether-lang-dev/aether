@@ -65,25 +65,35 @@ fn db(a: float, b: float) -> float {
 }
 
 // Open a headless 48 kHz engine with `kind`, play a two-tone source made
-// at `rate` at `pitch`, and render. Returns true when all of it worked.
-fn play_tones(kind: int, rate: int, pitch: float, f1: float, f2: float) -> bool {
-    if !audio.set_resampler(kind) { println("set_resampler: ${audio.last_error()}"); return false }
-    if !audio.open_headless(48000, 2) { println("open_headless: ${audio.last_error()}"); return false }
+// at `rate` at `pitch`, and render. Returns the source, for the caller to
+// unload after it has read the block, or null when any of it failed (the
+// engine is closed then).
+fn play_tones(kind: int, rate: int, pitch: float, f1: float, f2: float) -> ptr {
+    if !audio.set_resampler(kind) { println("set_resampler: ${audio.last_error()}"); return null }
+    if !audio.open_headless(48000, 2) { println("open_headless: ${audio.last_error()}"); return null }
     pcm, n = two_tones(70000, rate, f1, f2)
     src, err = audio.load_pcm(pcm, n, rate, 1, audio.FORMAT_S16)
-    if err != "" { println("load_pcm: ${err}"); return false }
+    if err != "" { println("load_pcm: ${err}"); audio.close(); return null }
     _ = audio.pitch(src, pitch)
     _ = audio.play(src)
     got = audio.render(SKIP + N)
-    return got == SKIP + N
+    if got != SKIP + N { audio.unload(src); audio.close(); return null }
+    return src
+}
+
+// Unload the source `play_tones` made and close its engine.
+fn done(src: ptr) {
+    audio.unload(src)
+    audio.close()
 }
 
 // 15 kHz over 1 kHz, in dB, from a source at `rate` read at `pitch` (a
 // pitch scales both output frequencies).
 fn top_db(kind: int, rate: int, pitch: float) -> float {
-    if !play_tones(kind, rate, pitch, 1000.0, 15000.0) { audio.close(); return 99.0 }
+    src = play_tones(kind, rate, pitch, 1000.0, 15000.0)
+    if src == null { return 99.0 }
     d = db(level(15000.0 * pitch), level(1000.0 * pitch))
-    audio.close()
+    done(src)
     return d
 }
 
@@ -114,9 +124,10 @@ fn test_top() -> int {
 // output's Nyquist, so a tone just past it (25 kHz, folding to 23 kHz) is
 // only partly filtered; what folds that way stays above 20 kHz.
 fn fold_db(kind: int, pitch: float, f2: float, fold: float) -> float {
-    if !play_tones(kind, 48000, pitch, 1000.0, f2) { audio.close(); return 99.0 }
+    src = play_tones(kind, 48000, pitch, 1000.0, f2)
+    if src == null { return 99.0 }
     d = db(level(fold), level(1000.0 * pitch))
-    audio.close()
+    done(src)
     return d
 }
 
@@ -145,6 +156,7 @@ fn test_unit_ratio() -> int {
     _ = audio.render(4096)
     k = 0
     while k < 4096 { lin[k] = audio.rendered_sample(k, 0); k = k + 1 }
+    audio.unload(a)
     audio.close()
 
     if !audio.set_resampler(audio.RESAMPLER_SINC) || !audio.open_headless(48000, 2) { return ck(false, "sinc engine opens") }
@@ -157,6 +169,7 @@ fn test_unit_ratio() -> int {
         if audio.rendered_sample(k, 0) == lin[k + 1] { same = same + 1 }
         k = k + 1
     }
+    audio.unload(b)
     audio.close()
     fails = fails + ck(e1 == "" && e2 == "", "sources load")
     fails = fails + ck(same == 4095, "sinc at ratio 1 is the linear output a frame earlier, sample for sample (${same} of 4095)")
@@ -192,6 +205,7 @@ fn test_moving_pitch() -> int {
         }
         p = p + 1
     }
+    audio.unload(src)
     audio.close()
     fails = fails + ck(err == "", "the source loads")
     fails = fails + ck(bad == 0, "every sample under a moving pitch is finite and within the source's level (${bad} not)")
