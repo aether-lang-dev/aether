@@ -8,6 +8,7 @@ import sky.depth
 held(t: quote.Tree) -> quote.Tree { return t }
 
 show(t: quote.Tree) {
+    defer quote.free(t)
     println("${quote.hash(t)} helpers ${quote.helper_count(t)}")
     println(quote.dump(t))
 }
