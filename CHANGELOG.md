@@ -14,6 +14,20 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1008.0]
+
+### Added
+
+- **Four double lanes: `f64x4` and its mask `i64x4` (#4081).** The `f64x2` surface at twice the width, in the two forms `f32x8` has: one 256-bit register where the build has AVX2 or in a module imported at `@target("avx2")`, two `f64x2` halves elsewhere, with the same lane values either way. `std.lanes` gains `f64x4(...)`, `f64splat4`, `f64load4` / `f64store4` (and `_slice` forms), `f64lane4`, `f64sum4`, `f64min4` / `f64max4`, `f64sqrt4`, `f64abs4`, `f64select4`, `f64lt4` to `f64eq4`, and the `i64x4` mask helpers. Operators, `.x` to `.w`, scalar splatting and compound assignment work as on `f32x8`. An eight-term polynomial over 64 Ki doubles runs in 8 ms with `-mavx2` against 17 ms for `f64x2`, and at parity without AVX2. No helper is a fused multiply-add, and with each float operation rounded on its own (#4092) a lane gives its scalar twin's bits, with or without FMA in the target.
+
+- **A source's acoustics in `std.audio`: two filter stages and four delayed taps (#4082).** `audio.filter(src, stage, kind, hz, q, gain_db)` sets a low-pass or a high-shelf (the RBJ cookbook's magnitudes, as a state-variable filter whose coefficients glide without overshoot) on stage 0 or 1 of the source, for air absorption by distance. `audio.tap(src, index, delay_ms, gain, pan)` adds up to four copies of the filtered source up to 2 s later, each with its own gain, equal-power pan and `audio.tap_filter` stage: the first reflections off a scene's large faces, one image source per tap. Every setting glides over 50 ms on the mixer's thread, so a delay moved each frame gives the Doppler shift; a whole-frame delay is exact and a fractional one cubic-interpolated. After `stop` or the source's end the taps drain for the longest delay: `audio.is_sounding` stays true until then, and `unload` ends it at once. Settings reach the mixer through a triple buffer, so no call waits on the mix. A source never given a filter or a tap mixes exactly as before. Per source frame: 4.1 ns plain, 9.0 ns with two stages, 39 ns with two stages and four filtered taps (`-O2`, i7-13700K).
+
+### Fixed
+
+- **A default argument resolves its names where its function is written (#4083).** `scaled(x: float, by: float = unit.one())` in a module that imports `unit` failed with "Undefined function 'unit.one'" in a caller that did not import `unit`. The error also gave the default's line and column under the caller's file name. A default is still evaluated at each call that leaves it out, but now it is checked and generated in its function's file: that file's imports (aliases too), constants, externs and unexported functions. A default that names another parameter (`b: int = a + 1`) used to read the caller's local `a` silently. It is now refused at the default, with a hint, as the language reference said.
+
+- **Diagnostics name lane types (#4090).** An error that spelled a lane type, such as one local bound as `f32x4` in one branch and `f32x8` in another, printed `UNKNOWN` for both. It now prints `f32x4`, `f64x2`, `i32x4`, `i64x2`, `i16x8`, `f32x8`, `i32x8`, `f64x4` or `i64x4`, and so does `--emit=lib` signature metadata.
+
 ## [0.1007.0]
 
 ### Added
