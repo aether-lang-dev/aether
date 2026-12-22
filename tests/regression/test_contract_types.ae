@@ -1,0 +1,170 @@
+// A contract's predicate is typed as the body is (#4172). With no types on
+// it, `ensures result == "bob"` compared two pointers and panicked on "bob",
+// an optional and a bare enum member did not compile, and a function with a
+// `result` of its own checked an uninitialised one.
+import std.string
+
+extern exit(code: int)
+
+enum Color { Red, Blue }
+struct Point { x: int name: string }
+
+check(name: string, ok: bool) {
+    if !ok {
+        println("FAIL ${name}")
+        exit(1)
+    }
+}
+
+// Text, not its address.
+joined(a: string, b: string where b == "ob") -> string
+ensures result == "bob"
+{
+    return string.concat(a, b)
+}
+
+// `result` is the clause's; the function's own keeps its value.
+of_param(result: int) -> int ensures result > 0 { return result }
+of_local(x: int) -> int
+ensures result == x + 1
+{
+    result = x + 1
+    return result
+}
+var seen = 0
+of_defer(x: int) -> int
+ensures result == x
+{
+    result = 9
+    defer { seen = result }
+    return x
+}
+
+// Each type a result may have.
+red(c: Color) -> int requires c == Red { return 1 }
+present(x: int?) -> int requires x != none { return x! }
+maybe(x: int) -> int? ensures result != none { return x }
+point(x: int) -> Point
+requires x > 0
+ensures result.x == x
+ensures result.name == "p3"
+{
+    return Point { x: x, name: "p${x}" }
+}
+ratio(x: int) -> f32 requires x > 0 ensures result > 0.5 { return 1.5 }
+three(x: int) -> int[3]
+ensures result[0] == x
+{
+    a = [x, 2, 3]
+    return a
+}
+
+// `T!`: `result` is the value, and a forwarded failure has none.
+low(x: int) -> int! {
+    if x == 0 {
+        return 0, "zero"
+    }
+    return x
+}
+forwarded(x: int) -> int! ensures result > 0 { return low(x) }
+negated(x: int) -> int! ensures result > 0 { return 0 - x }
+
+// A number is a condition here, as it was: std.string answers in ints.
+prefixed(s: string where string.starts_with(s, "x")) -> int { return 1 }
+
+above(x: int, low: int = 0) -> bool { return x > low }
+defaulted(x: int) -> int requires(above(x)) { return x }
+
+wrong(x: int) -> string ensures result == "ab" { return "ac${x}" }
+
+// The value a broken `ensures` stops is released, once: a fresh one, and a
+// reference to one the caller still holds (the leak and ASan jobs run this).
+stop_text(i: int) -> string ensures i < 0 { return "text${i}" }
+stop_held(s: string) -> string ensures result == "" { return s }
+stop_point(i: int) -> Point ensures i < 0 { return Point { x: i, name: "p${i}" } }
+stop_same(p: Point) -> Point ensures result.x < 0 { return p }
+stop_optional(i: int) -> string? ensures result == none { return "text${i}" }
+stop_fallible(i: int) -> string! ensures result == "" { return "text${i}" }
+stop_buffer(i: int) -> int[] ensures i < 0 {
+    b = make([]int, 4)
+    b[0] = i
+    return b
+}
+stop_view(b: int[]) -> int[] ensures result.len < 0 { return b }
+stop_array(i: int) -> string[2] ensures i < 0 {
+    a = ["text${i}", "more${i}"]
+    return a
+}
+
+stopped(kind: int, s: string, p: Point, b: int[]) -> bool {
+    try {
+        if kind == 0 { stop_text(kind) }
+        if kind == 1 { stop_held(s) }
+        if kind == 2 { stop_point(kind) }
+        if kind == 3 { stop_same(p) }
+        if kind == 4 { stop_optional(kind) }
+        if kind == 5 { _, _ = stop_fallible(kind) }
+        if kind == 6 { stop_buffer(kind) }
+        if kind == 7 { stop_view(b) }
+        if kind == 8 { _ = stop_array(kind) }
+    } catch e {
+        return string.contains(e, "postcondition_violation") == 1
+    }
+    return false
+}
+
+broken(which: int) -> int {
+    if which == 0 {
+        return string.length(wrong(1))
+    }
+    if which == 1 {
+        n, _ = negated(3)
+        return n
+    }
+    return prefixed("ay")
+}
+
+panics(which: int) -> bool {
+    try {
+        broken(which)
+    } catch e {
+        return string.contains(e, "violation") == 1
+    }
+    return false
+}
+
+main() {
+    check("string", joined("b", "ob") == "bob")
+    check("result param", of_param(5) == 5)
+    check("result local", of_local(5) == 6)
+    check("result in a defer", of_defer(4) == 4 && seen == 9)
+    check("enum", red(Color.Red) == 1)
+    check("optional param", present(3) == 3)
+    check("optional result", maybe(3)! == 3)
+    p = point(3)
+    check("struct result", p.name == "p3")
+    check("f32 result", ratio(1) > 1.0)
+    t = three(7)
+    check("array result", t[0] == 7)
+    v, err = forwarded(3)
+    check("fallible value", v == 3 && err == "")
+    _, err2 = forwarded(0)
+    check("fallible failure", err2 == "zero")
+    check("int condition", prefixed("xy") == 1)
+    check("default argument", defaulted(2) == 2)
+
+    check("wrong string panics", panics(0))
+    check("wrong fallible value panics", panics(1))
+    check("wrong prefix panics", panics(2))
+
+    n = 7
+    s = "held${n}"
+    held = Point { x: n, name: "point${n}" }
+    b = make([]int, 2)
+    b[0] = 42
+    for kind in 0..9 {
+        check("kind ${kind} is stopped", stopped(kind, s, held, b))
+    }
+    check("held values live on", s == "held7" && held.name == "point7" && b[0] == 42)
+    println("contract types: OK")
+}

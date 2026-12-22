@@ -6523,8 +6523,9 @@ static int td_continue_target(CodeGenerator* gen, ASTNode* stmt) {
 //                  Parameters are in scope.
 //
 //   `ensures`   → emitted before every `return <expr>;` site,
-//                  wrapped in a C block scope `{ <T> result = <expr>;
-//                  ... return result; }` so the predicate's `result`
+//                  wrapped in a C block scope `{ <T> _ae_returned = <expr>;
+//                  { <T> result = _ae_returned; ... }
+//                  return _ae_returned; }` so the predicate's `result`
 //                  identifier resolves to a fresh local that holds
 //                  the about-to-be-returned value. Each return site
 //                  gets its own copy of every check; partial-return
@@ -14545,10 +14546,12 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
             // Issue #348 — postcondition checks. When the enclosing
             // function has any `ensures` clauses AND we're emitting
             // a single-value, non-main return AND --no-contracts is
-            // off, route through a fresh C scope: assign the return
-            // expression to a local `result`, run the checks, then
-            // `return result`. Each return site gets its own copy of
-            // every check; the C scope hides any outer `result`.
+            // off, route through a fresh C scope: compute the return
+            // expression, run the checks in a scope where `result` is
+            // that value, then return it. Each return site gets its own
+            // copy of every check. The value and the defers are outside
+            // the scope of `result`, which hides any local of that name:
+            // `return result` was `int result = result;`.
             //
             // Skip when the function is `main` (the existing
             // main_exit goto chain is fine — main has no callers
@@ -14561,23 +14564,63 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 gen->current_function &&
                 function_has_ensures(gen->current_function) &&
                 !gen->no_contracts) {
+                /* The function's type first: emit_return_value coerces the
+                 * value to it (`return 3` from `-> int?`). */
                 Type* ret_type = stmt->children[0]->node_type;
                 const char* ret_c_type =
-                    (ret_type && ret_type->kind != TYPE_VOID && ret_type->kind != TYPE_UNKNOWN)
-                    ? c_result_type(ret_type)
-                    : (gen->current_func_return_type &&
-                       gen->current_func_return_type->kind != TYPE_VOID &&
-                       gen->current_func_return_type->kind != TYPE_UNKNOWN)
-                        ? c_result_type(gen->current_func_return_type)
+                    (gen->current_func_return_type &&
+                     gen->current_func_return_type->kind != TYPE_VOID &&
+                     gen->current_func_return_type->kind != TYPE_UNKNOWN)
+                    ? c_result_type(gen->current_func_return_type)
+                    : (ret_type && ret_type->kind != TYPE_VOID && ret_type->kind != TYPE_UNKNOWN)
+                        ? c_result_type(ret_type)
                         : "int";
                 print_indent(gen);
                 fprintf(gen->output, "{\n");
                 gen->indent_level++;
                 print_indent(gen);
-                fprintf(gen->output, "%s result = ", ret_c_type);
+                fprintf(gen->output, "%s _ae_returned = ", ret_c_type);
                 emit_return_value(gen, stmt);   // #340: coerces into `T?`
                 fprintf(gen->output, ";\n");
+                Type* frt = gen->current_func_return_type;
+                /* A broken clause panics with the value in hand: what the
+                 * caller would have owned is journaled while they run. */
+                const char* held = is_sized_array_param(frt) ? "_ae_returned.a" : "&_ae_returned";
+                int owned = frt && (frt->kind == TYPE_STRING ? should_uniform_heap_return(gen, stmt)
+                                                             : own_part_owns(gen, frt));
+                if (owned) emit_unwind_track_place(gen, held, own_unwind_fn(gen, frt));
+                print_indent(gen);
+                if (frt && frt->is_result && frt->tuple_count > 1) {
+                    /* `T!`: `result` is the value, and a failure forwarded
+                     * from another call has none to check. */
+                    fprintf(gen->output,
+                            "if (!(_ae_returned._1 && "
+                            "aether_string_data((const void*)_ae_returned._1)[0])) {\n");
+                    gen->indent_level++;
+                    print_indent(gen);
+                    fprintf(gen->output, "%s result = _ae_returned._0;\n",
+                            get_c_type(frt->tuple_types[0]));
+                } else {
+                    fprintf(gen->output, "{\n");
+                    gen->indent_level++;
+                    print_indent(gen);
+                    if (is_sized_array_param(frt))   /* #2894: in its struct */
+                        fprintf(gen->output, "%s* result = _ae_returned.a;\n",
+                                get_c_type(frt->element_type));
+                    else
+                        fprintf(gen->output, "%s result = _ae_returned;\n", ret_c_type);
+                }
+                /* The clause may name parameters only. */
+                print_indent(gen);
+                fprintf(gen->output, "(void)result;\n");
                 emit_contract_postconditions(gen, gen->current_function);
+                gen->indent_level--;
+                print_indent(gen);
+                fprintf(gen->output, "}\n");
+                if (owned) {
+                    print_indent(gen);
+                    fprintf(gen->output, "aether_unwind_forget((const void*)%s);\n", held);
+                }
                 /* Drain function-level defers BEFORE returning so
                  * cleanup happens between the postcondition check
                  * and the return — same ordering as the regular
@@ -14590,7 +14633,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                  * leak the panic frame. */
                 emit_try_pops_for_nonlocal_exit(gen);
                 print_indent(gen);
-                fprintf(gen->output, "return result;\n");
+                fprintf(gen->output, "return _ae_returned;\n");
                 gen->indent_level--;
                 print_indent(gen);
                 fprintf(gen->output, "}\n");

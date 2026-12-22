@@ -7433,7 +7433,10 @@ ASTNode* parse_function_definition(Parser* parser) {
                         }
                         // `off` now points just past the closing `]`.
                         Token* after_br = peek_ahead(parser, off);
-                        if (after_br && after_br->type == TOKEN_LEFT_BRACE) {
+                        if (after_br && (after_br->type == TOKEN_REQUIRES ||
+                                         after_br->type == TOKEN_ENSURES)) {
+                            is_typed_return = 1;
+                        } else if (after_br && after_br->type == TOKEN_LEFT_BRACE) {
                             Token* ab = peek_ahead(parser, off + 1);
                             Token* af = peek_ahead(parser, off + 2);
                             int looks_like_struct_literal =
@@ -7510,6 +7513,13 @@ ASTNode* parse_function_definition(Parser* parser) {
                                         after_q->type == TOKEN_REQUIRES ||
                                         after_q->type == TOKEN_ENSURES))
                             is_typed_return = 1;
+                        break;
+                    }
+                    /* A contract clause follows only a written type:
+                     * `-> Point ensures result.x > 0 { ... }`. */
+                    if (after_name && (after_name->type == TOKEN_REQUIRES ||
+                                       after_name->type == TOKEN_ENSURES)) {
+                        is_typed_return = 1;
                         break;
                     }
                     if (after_name && after_name->type == TOKEN_LEFT_BRACE) {
