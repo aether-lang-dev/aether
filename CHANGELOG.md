@@ -14,6 +14,41 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1015.0]
+
+### Fixed
+
+- **A compiled package's export can return a slice.** `--emit=lib` left
+  every export returning `T[]` out of the library with a warning ("returns
+  a type that isn't representable"), so an importer of the package library
+  had no such function (E0301): aephysics had 20 of them, hull points and
+  planes and mesh vertices among them. A slice result now crosses as the
+  `AetherSlice` itself, as a slice parameter has since #4100, length and
+  reference mark included, and the interface `ae` writes declares it
+  `-> T[] @aether`, the new result attribute for an extern that returns the
+  slice itself. A library with its own runtime is refused at the import for
+  such an export, naming the `--shared-runtime` rebuild: a buffer's count
+  is that runtime's (#4158).
+
+- **`--shared-runtime` holds when the runtime is compiled from source.** A
+  build whose compiler is refused `libaether.a` (another C runtime or
+  mingw-w64, as MSYS2 UCRT64 is with the Windows release) or that runs with
+  `--trace` linked a static runtime from source and ignored
+  `--shared-runtime`: a library and the program importing it each had a
+  runtime of their own (scheduler, config, the program's arguments), which
+  the flag exists to make one. Such a build now links a shared runtime built
+  from the same sources, once per compiler and kept in the build cache, so
+  the library and its programs share it (#4159).
+
+- **A grouped source plays on time under `RESAMPLER_SINC`.** A group ran
+  the engine's pitch resampler, though groups have no pitch. miniaudio feeds
+  a group as many input frames as it makes output, and the sinc resampler
+  reads its kernel's reach ahead. So the group pulled a second block from
+  its sources and played them a render call late: a volume or fade set
+  between two calls was heard one call later (#4160). Under linear, a
+  grouped source played a frame late. Groups now run no resampler, and a
+  grouped source plays sample for sample as a direct one.
+
 ## [0.1014.0]
 
 ### Fixed
