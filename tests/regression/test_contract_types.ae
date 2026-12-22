@@ -77,6 +77,42 @@ defaulted(x: int) -> int requires(above(x)) { return x }
 
 wrong(x: int) -> string ensures result == "ab" { return "ac${x}" }
 
+// The value a broken `ensures` stops is released, once: a fresh one, and a
+// reference to one the caller still holds (the leak and ASan jobs run this).
+stop_text(i: int) -> string ensures i < 0 { return "text${i}" }
+stop_held(s: string) -> string ensures result == "" { return s }
+stop_point(i: int) -> Point ensures i < 0 { return Point { x: i, name: "p${i}" } }
+stop_same(p: Point) -> Point ensures result.x < 0 { return p }
+stop_optional(i: int) -> string? ensures result == none { return "text${i}" }
+stop_fallible(i: int) -> string! ensures result == "" { return "text${i}" }
+stop_buffer(i: int) -> int[] ensures i < 0 {
+    b = make([]int, 4)
+    b[0] = i
+    return b
+}
+stop_view(b: int[]) -> int[] ensures result.len < 0 { return b }
+stop_array(i: int) -> string[2] ensures i < 0 {
+    a = ["text${i}", "more${i}"]
+    return a
+}
+
+stopped(kind: int, s: string, p: Point, b: int[]) -> bool {
+    try {
+        if kind == 0 { stop_text(kind) }
+        if kind == 1 { stop_held(s) }
+        if kind == 2 { stop_point(kind) }
+        if kind == 3 { stop_same(p) }
+        if kind == 4 { stop_optional(kind) }
+        if kind == 5 { _, _ = stop_fallible(kind) }
+        if kind == 6 { stop_buffer(kind) }
+        if kind == 7 { stop_view(b) }
+        if kind == 8 { _ = stop_array(kind) }
+    } catch e {
+        return string.contains(e, "postcondition_violation") == 1
+    }
+    return false
+}
+
 broken(which: int) -> int {
     if which == 0 {
         return string.length(wrong(1))
@@ -120,5 +156,15 @@ main() {
     check("wrong string panics", panics(0))
     check("wrong fallible value panics", panics(1))
     check("wrong prefix panics", panics(2))
+
+    n = 7
+    s = "held${n}"
+    held = Point { x: n, name: "point${n}" }
+    b = make([]int, 2)
+    b[0] = 42
+    for kind in 0..9 {
+        check("kind ${kind} is stopped", stopped(kind, s, held, b))
+    }
+    check("held values live on", s == "held7" && held.name == "point7" && b[0] == 42)
     println("contract types: OK")
 }

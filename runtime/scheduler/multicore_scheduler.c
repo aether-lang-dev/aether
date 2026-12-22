@@ -5053,7 +5053,10 @@ static int register_actor_ex(ActorBase* actor, int preferred_core, int expect, i
 static int actor_table_leave(ActorBase* actor) {
     for (;;) {
         int core = atomic_load_explicit(&actor->assigned_core, memory_order_acquire);
-        if (core < 0 || core >= num_cores) return 0;
+        // Not num_cores: an actor's own thread can be here while the main
+        // thread's scheduler_cleanup sets it to 0. The lock settles that
+        // race, and teardown leaves no table to find the actor in.
+        if (core < 0 || core >= MAX_CORES) return 0;
 
         Scheduler* sched = &schedulers[core];
         spinlock_lock(&sched->actor_lock);

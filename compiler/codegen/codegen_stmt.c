@@ -14582,8 +14582,14 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 fprintf(gen->output, "%s _ae_returned = ", ret_c_type);
                 emit_return_value(gen, stmt);   // #340: coerces into `T?`
                 fprintf(gen->output, ";\n");
-                print_indent(gen);
                 Type* frt = gen->current_func_return_type;
+                /* A broken clause panics with the value in hand: what the
+                 * caller would have owned is journaled while they run. */
+                const char* held = is_sized_array_param(frt) ? "_ae_returned.a" : "&_ae_returned";
+                int owned = frt && (frt->kind == TYPE_STRING ? should_uniform_heap_return(gen, stmt)
+                                                             : own_part_owns(gen, frt));
+                if (owned) emit_unwind_track_place(gen, held, own_unwind_fn(gen, frt));
+                print_indent(gen);
                 if (frt && frt->is_result && frt->tuple_count > 1) {
                     /* `T!`: `result` is the value, and a failure forwarded
                      * from another call has none to check. */
@@ -14611,6 +14617,10 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 gen->indent_level--;
                 print_indent(gen);
                 fprintf(gen->output, "}\n");
+                if (owned) {
+                    print_indent(gen);
+                    fprintf(gen->output, "aether_unwind_forget((const void*)%s);\n", held);
+                }
                 /* Drain function-level defers BEFORE returning so
                  * cleanup happens between the postcondition check
                  * and the return — same ordering as the regular
