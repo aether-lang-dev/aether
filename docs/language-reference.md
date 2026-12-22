@@ -2482,7 +2482,9 @@ add(a: int, b: int) -> int
 **Lowering**:
 
 - `requires <expr>` lowers to `if (!(<expr>)) aether_panic("precondition_violation: <expr> in <fn>");` emitted at function entry, after parameters are declared and before any user code runs. Parameters are in scope.
-- `ensures <expr>` lowers to a pre-return wrapper `{ <T> result = <return-expr>; if (!(<expr>)) aether_panic("postcondition_violation: <expr> in <fn>"); return result; }` emitted before each `return` statement. The synthetic `result` local is the return value about to be returned and is scoped to the wrapper block; it shadows any outer `result`.
+- `ensures <expr>` lowers to a pre-return wrapper `{ <T> returned = <return-expr>; { <T> result = returned; if (!(<expr>)) aether_panic("postcondition_violation: <expr> in <fn>"); } return returned; }` emitted before each `return` statement. `result` is the value about to be returned, and only the clause sees it: a parameter or local of the function's own named `result` keeps its value in the `return` and in its defers. In a `T!` function `result` is the value, and a failure forwarded from another call is not checked.
+
+**Checking**: a clause is type-checked as the body is, with `--no-contracts` too. It may name the parameters, `result` in an `ensures`, and what the file can name; a local of the body is an undefined variable there. Its expression is a `bool`, or a number or a pointer, which holds when it is not zero or null. A string, an optional or an enum member compares as it does in the body (`ensures result == "ok"`, `requires x != none`, `requires c == Red`).
 
 Clauses may appear in any number and order. Each is checked on its own, so the panic message names the predicate that failed, and the panic's stack trace names the call.
 

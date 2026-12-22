@@ -15550,6 +15550,67 @@ static int refuse_unknown_type(const char* what, const char* name, Type* t, Symb
     return 1;
 }
 
+static void condition_not_boolean(const char* msg, ASTNode* cond, Type* t, int line,
+                                  int column);
+
+/* Can a contract test a value of type `t`? A bool, and what C tests as one:
+ * a number or a pointer (`requires string.starts_with(s, "x")` is an int). */
+static int contract_can_test(const Type* t) {
+    switch (t->kind) {
+        case TYPE_VOID: case TYPE_ARRAY: case TYPE_STRUCT: case TYPE_TUPLE:
+        case TYPE_OPTIONAL: case TYPE_SUM: case TYPE_ISOLATED:
+        case TYPE_F32X4: case TYPE_F64X2: case TYPE_I32X4: case TYPE_I64X2: case TYPE_I16X8:
+        case TYPE_F32X8: case TYPE_I32X8: case TYPE_F64X4: case TYPE_I64X4:
+            return 0;
+        case TYPE_FUNCTION:
+            return t->is_fnptr;
+        default:
+            return 1;
+    }
+}
+
+/* A contract's predicate is checked as the body is: `requires` (and a
+ * parameter's `where`) in the parameters' scope, `ensures` in a scope of its
+ * own that adds `result`, the value being returned. It was never checked, so
+ * an undefined name reached the C compiler, and with no types on its nodes
+ * codegen compared a string's pointer: `ensures result == "bob"` panicked on
+ * "bob". A clause guard had the same gap (#2515).
+ *
+ * `func_table` holds the parameters and not yet the body's locals, which are
+ * not the caller's to read. */
+static void typecheck_contract_clauses(ASTNode* func, SymbolTable* func_table) {
+    for (int i = 0; i < func->child_count - 1; i++) {
+        ASTNode* clause = func->children[i];
+        if (!clause || clause->child_count == 0 ||
+            (clause->type != AST_REQUIRES_CLAUSE && clause->type != AST_ENSURES_CLAUSE)) continue;
+        ASTNode* cond = clause->children[0];
+        SymbolTable* scope = func_table;
+        if (clause->type == AST_ENSURES_CLAUSE) {
+            scope = create_symbol_table(func_table);
+            Type* rt = func->node_type;
+            /* A `T!` promises its value. Another tuple's `result` has no
+             * defined meaning yet, and its clause no check
+             * (docs/language-reference.md). */
+            if (rt && rt->is_result && rt->tuple_count > 0) rt = rt->tuple_types[0];
+            if (rt && rt->kind != TYPE_VOID)
+                add_symbol(scope, "result",
+                           rt->kind == TYPE_TUPLE ? create_type(TYPE_UNKNOWN) : clone_type(rt),
+                           0, 0, 0);
+        }
+        int errors_before = error_count;
+        typecheck_expression(cond, scope);
+        refuse_valueless(cond, scope, "check");
+        Type* t = error_count == errors_before ? infer_type(cond, scope) : NULL;
+        if (t && !contract_can_test(t))
+            condition_not_boolean(clause->type == AST_ENSURES_CLAUSE
+                                      ? "`ensures` condition must be boolean"
+                                      : "`requires` condition must be boolean",
+                                  cond, t, cond->line, cond->column);
+        if (t) free_type(t);
+        if (scope != func_table) free_symbol_table(scope);
+    }
+}
+
 int typecheck_function_definition(ASTNode* func, SymbolTable* table) {
     if (!func || (func->type != AST_FUNCTION_DEFINITION && func->type != AST_BUILDER_FUNCTION)) return 0;
 
@@ -15611,6 +15672,7 @@ int typecheck_function_definition(ASTNode* func, SymbolTable* table) {
             typecheck_expression(guard->children[0], func_table);
         }
     }
+    typecheck_contract_clauses(func, func_table);
 
     // Type check function body. Track the return type so `return Blue` can
     // resolve a bare enum member (save/restore keeps nested functions correct).
