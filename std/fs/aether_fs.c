@@ -179,6 +179,20 @@ int fs_walk_raw(const char* r, void* c) { (void)r; (void)c; return -1; }
 void* fs_watch_open_raw(const char* p) { (void)p; return NULL; }
 int fs_watch_wait(void* w, int t) { (void)w; (void)t; return -1; }
 void fs_watch_close(void* w) { (void)w; }
+_tuple_string_int_string fs_getxattr_raw(const char* p, const char* n) {
+    (void)p; (void)n;
+    _tuple_string_int_string out = { (const char*)string_empty(), AETHER_FS_KIND_UNAVAILABLE, "fs unavailable" };
+    return out;
+}
+_tuple_int_int_string fs_setxattr_raw(const char* p, const char* n, const char* v, int l) {
+    (void)p; (void)n; (void)v; (void)l; return fs_unavail_iks(0);
+}
+_tuple_int_int_string fs_removexattr_raw(const char* p, const char* n) {
+    (void)p; (void)n; return fs_unavail_iks(0);
+}
+_tuple_ptr_int_string fs_listxattr_raw(const char* p) {
+    (void)p; _tuple_ptr_int_string out = { NULL, AETHER_FS_KIND_UNAVAILABLE, "fs unavailable" }; return out;
+}
 #else
 
 #include <stdio.h>
@@ -6292,5 +6306,640 @@ _tuple_int_int_string fs_fd_pwrite_raw(int fd, const char* data, int length, int
 #endif
     return aether_fs_iks_ok(total);
 }
+
+/* ---- Extended attributes (Grove: tags that survive a rename) ----
+ *
+ * fs.getxattr / setxattr / removexattr / listxattr. A name is in the user
+ * namespace on every platform, so one name works everywhere:
+ *   Linux                      getxattr(2) and friends; "user." is put in
+ *                              front of a name that has no namespace of its
+ *                              own (user., trusted., security., system.), and
+ *                              taken off what listxattr reports for user.
+ *   macOS                      getxattr(2) with position 0; one namespace, so
+ *                              a name is used as given ("com.apple.*" too).
+ *   FreeBSD, NetBSD, DragonFly extattr_*_file(2), EXTATTR_NAMESPACE_USER; a
+ *                              leading "user." is taken off.
+ *   Windows                    NTFS alternate data streams: the value of
+ *                              `name` is the stream `path:name`; a leading
+ *                              "user." is taken off. A volume without streams
+ *                              (FAT, exFAT) is KIND_NOT_SUPPORTED.
+ *   anything else (OpenBSD)    KIND_NOT_SUPPORTED.
+ * Symlinks are followed, as stat and chmod follow them. A value is bytes,
+ * read back as a length-aware string (embedded NULs survive).
+ *
+ * Under a sandbox level the file is opened through the sandbox (fs_read on
+ * what the path resolves to) and the attribute is read or changed through
+ * that descriptor or handle, so nothing swapped in after the check is
+ * reached; a change also needs fs_write on the path. With no level in force
+ * each call is the plain call by name. */
+
+/* A header a toolchain does not ship leaves the platform without them (zig's
+ * macOS headers for a cross build have no sys/xattr.h): the calls then say
+ * KIND_NOT_SUPPORTED rather than the build failing. */
+#if defined(__has_include)
+#define AE_XATTR_HAS(h) __has_include(h)
+#else
+#define AE_XATTR_HAS(h) 1
+#endif
+#if defined(__linux__) && AE_XATTR_HAS(<sys/xattr.h>)
+#include <sys/xattr.h>
+#define AE_XATTR_LINUX 1
+#elif defined(__APPLE__) && AE_XATTR_HAS(<sys/xattr.h>)
+#include <sys/xattr.h>
+#define AE_XATTR_APPLE 1
+#elif (defined(__FreeBSD__) || defined(__NetBSD__) || defined(__DragonFly__)) && \
+    AE_XATTR_HAS(<sys/extattr.h>)
+#include <sys/extattr.h>
+#define AE_XATTR_EXTATTR 1
+#endif
+
+/* The largest value read back: past it the read fails with
+ * KIND_FILE_TOO_BIG instead of allocating without bound. */
+#define AE_XATTR_MAX_VALUE (64u * 1024u * 1024u)
+
+typedef struct { const char* _0; int _1; const char* _2; } _ae_xattr_sks;
+typedef struct { void* _0; int _1; const char* _2; } _ae_xattr_pks;
+
+static const char* ae_xattr_kind_text(int kind) {
+    switch (kind) {
+        case AETHER_FS_KIND_NO_ATTR:       return "no such attribute";
+        case AETHER_FS_KIND_NOT_SUPPORTED: return "extended attributes are not supported here";
+        default:                           return aether_fs_kind_text(kind);
+    }
+}
+
+static _ae_xattr_sks ae_xattr_sks_err(int kind, const char* msg) {
+    _ae_xattr_sks out = { (const char*)string_empty(), kind, msg };
+    return out;
+}
+
+static _ae_xattr_pks ae_xattr_pks_err(int kind, const char* msg) {
+    _ae_xattr_pks out = { NULL, kind, msg };
+    return out;
+}
+
+#if defined(_WIN32) || defined(AE_XATTR_LINUX) || defined(AE_XATTR_APPLE) || defined(AE_XATTR_EXTATTR)
+static DirList* ae_xattr_list_new(void) {
+    DirList* l = (DirList*)aether_caps_malloc(sizeof(DirList));
+    if (!l) return NULL;
+    l->entries = NULL;
+    l->count = 0;
+    l->capacity = 0;
+    l->kinds = NULL;
+    return l;
+}
+
+/* Append `n` bytes of `name` (no NUL needed). 0 when out of memory. */
+static int ae_xattr_list_add(DirList* l, const char* name, size_t n) {
+    char** grown = (char**)aether_caps_realloc(l->entries, (size_t)l->capacity * sizeof(char*),
+                                               (size_t)(l->count + 1) * sizeof(char*));
+    if (!grown) return 0;
+    l->entries = grown;
+    l->capacity = l->count + 1;
+    char* copy = (char*)aether_caps_malloc(n + 1);
+    if (!copy) return 0;
+    memcpy(copy, name, n);
+    copy[n] = '\0';
+    l->entries[l->count++] = copy;
+    return 1;
+}
+
+/* The name the user wrote without a leading "user." (BSD, Windows). */
+static const char* ae_xattr_bare(const char* name) {
+    return strncmp(name, "user.", 5) == 0 ? name + 5 : name;
+}
+
+/* A name is non-empty and carries no NUL-less surprises the platforms
+ * refuse differently; Windows refuses what a stream name cannot hold. */
+static int ae_xattr_name_ok(const char* name) {
+    if (!name || !*name) return 0;
+    const char* b = ae_xattr_bare(name);
+    if (!*b) return 0;
+#ifdef _WIN32
+    for (const char* p = b; *p; p++)
+        if (*p == ':' || *p == '\\' || *p == '/' || (unsigned char)*p < 32) return 0;
+#endif
+    return 1;
+}
+
+#endif
+
+#if defined(AE_XATTR_LINUX)
+/* "user." in front of a name that has no namespace of its own. Caller frees
+ * with free(). NULL when out of memory. */
+static char* ae_xattr_linux_name(const char* name) {
+    static const char* const ns[] = { "user.", "trusted.", "security.", "system." };
+    for (size_t i = 0; i < sizeof ns / sizeof ns[0]; i++)
+        if (strncmp(name, ns[i], strlen(ns[i])) == 0) return strdup(name);
+    size_t n = strlen(name);
+    char* out = (char*)malloc(n + 6);
+    if (!out) return NULL;
+    memcpy(out, "user.", 5);
+    memcpy(out + 5, name, n + 1);
+    return out;
+}
+#endif
+
+#if !defined(_WIN32) && (defined(AE_XATTR_LINUX) || defined(AE_XATTR_APPLE) || defined(AE_XATTR_EXTATTR))
+static int ae_xattr_errno_kind(int err) {
+#ifdef ENOATTR
+    if (err == ENOATTR) { (void)aether_fs_errno_to_kind(err); return AETHER_FS_KIND_NO_ATTR; }
+#endif
+#ifdef ENODATA
+    if (err == ENODATA) { (void)aether_fs_errno_to_kind(err); return AETHER_FS_KIND_NO_ATTR; }
+#endif
+#ifdef ENOTSUP
+    if (err == ENOTSUP) { (void)aether_fs_errno_to_kind(err); return AETHER_FS_KIND_NOT_SUPPORTED; }
+#endif
+#if defined(EOPNOTSUPP) && (!defined(ENOTSUP) || EOPNOTSUPP != ENOTSUP)
+    if (err == EOPNOTSUPP) { (void)aether_fs_errno_to_kind(err); return AETHER_FS_KIND_NOT_SUPPORTED; }
+#endif
+#ifdef E2BIG
+    if (err == E2BIG) { (void)aether_fs_errno_to_kind(err); return AETHER_FS_KIND_FILE_TOO_BIG; }
+#endif
+    return aether_fs_errno_to_kind(err);
+}
+
+/* -1 when the call is to be made by name (no sandbox level here), else a
+ * descriptor opened through the sandbox: fs_read on what `path` resolves
+ * to, and fs_write on `path` too when `write`. -2 when refused or failed,
+ * with *kind set and *msg saying why. */
+static int ae_xattr_open(const char* path, int write, int* kind, const char** msg) {
+    if (aether_sandbox_levels_here() == 0) return -1;
+    if (write && !aether_sandbox_check("fs_write", path)) {
+        *kind = AETHER_FS_KIND_PERMISSION_DENIED;
+        *msg = "sandbox: cannot change path";
+        return -2;
+    }
+    int flags = O_RDONLY | O_NONBLOCK;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+#ifdef O_NOCTTY
+    flags |= O_NOCTTY;
+#endif
+    int fd = aether_sandbox_open(path, flags, 0);
+    if (fd < 0) {
+        int refused = aether_sandbox_refused();
+        *kind = refused ? AETHER_FS_KIND_PERMISSION_DENIED : ae_xattr_errno_kind(errno);
+        *msg = refused ? "sandbox: cannot read path" : ae_xattr_kind_text(*kind);
+        return -2;
+    }
+    return fd;
+}
+
+/* The size of `name`'s value, or the bytes read into `buf` (`cap` long), by
+ * name or through `fd`; -1 with errno on a failure. */
+static ssize_t ae_xattr_get_os(const char* path, int fd, const char* name, void* buf, size_t cap) {
+#if defined(AE_XATTR_LINUX)
+    return fd >= 0 ? fgetxattr(fd, name, buf, cap) : getxattr(path, name, buf, cap);
+#elif defined(AE_XATTR_APPLE)
+    return fd >= 0 ? fgetxattr(fd, name, buf, cap, 0, 0) : getxattr(path, name, buf, cap, 0, 0);
+#else
+    return fd >= 0 ? extattr_get_fd(fd, EXTATTR_NAMESPACE_USER, name, buf, cap)
+                   : extattr_get_file(path, EXTATTR_NAMESPACE_USER, name, buf, cap);
+#endif
+}
+
+static int ae_xattr_set_os(const char* path, int fd, const char* name, const void* v, size_t n) {
+#if defined(AE_XATTR_LINUX)
+    return fd >= 0 ? fsetxattr(fd, name, v, n, 0) : setxattr(path, name, v, n, 0);
+#elif defined(AE_XATTR_APPLE)
+    return fd >= 0 ? fsetxattr(fd, name, v, n, 0, 0) : setxattr(path, name, v, n, 0, 0);
+#else
+    ssize_t w = fd >= 0 ? extattr_set_fd(fd, EXTATTR_NAMESPACE_USER, name, v, n)
+                        : extattr_set_file(path, EXTATTR_NAMESPACE_USER, name, v, n);
+    if (w < 0) return -1;
+    if ((size_t)w != n) { errno = EIO; return -1; }
+    return 0;
+#endif
+}
+
+static int ae_xattr_remove_os(const char* path, int fd, const char* name) {
+#if defined(AE_XATTR_LINUX)
+    return fd >= 0 ? fremovexattr(fd, name) : removexattr(path, name);
+#elif defined(AE_XATTR_APPLE)
+    return fd >= 0 ? fremovexattr(fd, name, 0) : removexattr(path, name, 0);
+#else
+    return fd >= 0 ? extattr_delete_fd(fd, EXTATTR_NAMESPACE_USER, name)
+                   : extattr_delete_file(path, EXTATTR_NAMESPACE_USER, name);
+#endif
+}
+
+static ssize_t ae_xattr_list_os(const char* path, int fd, char* buf, size_t cap) {
+#if defined(AE_XATTR_LINUX)
+    return fd >= 0 ? flistxattr(fd, buf, cap) : listxattr(path, buf, cap);
+#elif defined(AE_XATTR_APPLE)
+    return fd >= 0 ? flistxattr(fd, buf, cap, 0) : listxattr(path, buf, cap, 0);
+#else
+    return fd >= 0 ? extattr_list_fd(fd, EXTATTR_NAMESPACE_USER, buf, cap)
+                   : extattr_list_file(path, EXTATTR_NAMESPACE_USER, buf, cap);
+#endif
+}
+
+/* The name the OS call takes. Caller frees with free(). */
+static char* ae_xattr_os_name(const char* name) {
+#if defined(AE_XATTR_LINUX)
+    return ae_xattr_linux_name(name);
+#elif defined(AE_XATTR_APPLE)
+    return strdup(name);
+#else
+    return strdup(ae_xattr_bare(name));
+#endif
+}
+
+_ae_xattr_sks fs_getxattr_raw(const char* path, const char* name) {
+    s_last_os_error = 0;
+    if (!path) return ae_xattr_sks_err(AETHER_FS_KIND_INVALID, "null path");
+    if (!ae_xattr_name_ok(name)) return ae_xattr_sks_err(AETHER_FS_KIND_INVALID, "invalid attribute name");
+    int kind = AETHER_FS_KIND_OK;
+    const char* why = NULL;
+    int fd = ae_xattr_open(path, 0, &kind, &why);
+    if (fd == -2) return ae_xattr_sks_err(kind, why);
+    char* os_name = ae_xattr_os_name(name);
+    if (!os_name) {
+        if (fd >= 0) close(fd);
+        return ae_xattr_sks_err(AETHER_FS_KIND_NO_SPACE, "out of memory");
+    }
+    /* Ask the size, then read; a value that grew between the two is asked
+     * again (ERANGE). */
+    char* buf = NULL;
+    ssize_t got = -1;
+    for (int tries = 0; tries < 8; tries++) {
+        ssize_t want = ae_xattr_get_os(path, fd, os_name, NULL, 0);
+        if (want < 0) break;
+        if ((size_t)want > AE_XATTR_MAX_VALUE) { errno = E2BIG; break; }
+        free(buf);
+        buf = (char*)malloc((size_t)want + 1);
+        if (!buf) { errno = ENOMEM; break; }
+        got = ae_xattr_get_os(path, fd, os_name, buf, (size_t)want);
+        if (got >= 0 || errno != ERANGE) break;
+    }
+    int err = errno;
+    free(os_name);
+    if (fd >= 0) close(fd);
+    if (got < 0) {
+        free(buf);
+        int k = err == ENOMEM ? AETHER_FS_KIND_NO_SPACE : ae_xattr_errno_kind(err);
+        return ae_xattr_sks_err(k, ae_xattr_kind_text(k));
+    }
+    AetherString* s = string_new_with_length(buf ? buf : "", (size_t)got);
+    free(buf);
+    if (!s) return ae_xattr_sks_err(AETHER_FS_KIND_NO_SPACE, "out of memory");
+    _ae_xattr_sks out = { (const char*)s, AETHER_FS_KIND_OK, "" };
+    return out;
+}
+
+static _tuple_int_int_string ae_xattr_change(const char* path, const char* name,
+                                             const char* value, int len, int remove) {
+    s_last_os_error = 0;
+    if (!path) return aether_fs_iks_err(AETHER_FS_KIND_INVALID, "null path");
+    if (!ae_xattr_name_ok(name)) return aether_fs_iks_err(AETHER_FS_KIND_INVALID, "invalid attribute name");
+    if (!remove && (len < 0 || (len > 0 && !value)))
+        return aether_fs_iks_err(AETHER_FS_KIND_INVALID, "invalid value");
+    int kind = AETHER_FS_KIND_OK;
+    const char* why = NULL;
+    int fd = ae_xattr_open(path, 1, &kind, &why);
+    if (fd == -2) return aether_fs_iks_err(kind, why);
+    char* os_name = ae_xattr_os_name(name);
+    if (!os_name) {
+        if (fd >= 0) close(fd);
+        return aether_fs_iks_err(AETHER_FS_KIND_NO_SPACE, "out of memory");
+    }
+    int rc = remove ? ae_xattr_remove_os(path, fd, os_name)
+                    : ae_xattr_set_os(path, fd, os_name, len ? value : "", (size_t)len);
+    int err = errno;
+    free(os_name);
+    if (fd >= 0) close(fd);
+    if (rc < 0) {
+        int k = ae_xattr_errno_kind(err);
+        return aether_fs_iks_err(k, ae_xattr_kind_text(k));
+    }
+    _tuple_int_int_string out = { 1, AETHER_FS_KIND_OK, "" };
+    return out;
+}
+
+_tuple_int_int_string fs_setxattr_raw(const char* path, const char* name, const char* value, int len) {
+    return ae_xattr_change(path, name, value, len, 0);
+}
+
+_tuple_int_int_string fs_removexattr_raw(const char* path, const char* name) {
+    return ae_xattr_change(path, name, NULL, 0, 1);
+}
+
+_ae_xattr_pks fs_listxattr_raw(const char* path) {
+    s_last_os_error = 0;
+    if (!path) return ae_xattr_pks_err(AETHER_FS_KIND_INVALID, "null path");
+    int kind = AETHER_FS_KIND_OK;
+    const char* why = NULL;
+    int fd = ae_xattr_open(path, 0, &kind, &why);
+    if (fd == -2) return ae_xattr_pks_err(kind, why);
+    char* buf = NULL;
+    ssize_t got = -1;
+    for (int tries = 0; tries < 8; tries++) {
+        ssize_t want = ae_xattr_list_os(path, fd, NULL, 0);
+        if (want < 0) break;
+        if ((size_t)want > AE_XATTR_MAX_VALUE) { errno = E2BIG; break; }
+        free(buf);
+        buf = (char*)malloc((size_t)want + 1);
+        if (!buf) { errno = ENOMEM; break; }
+        got = ae_xattr_list_os(path, fd, buf, (size_t)want);
+        if (got >= 0 || errno != ERANGE) break;
+    }
+    int err = errno;
+    if (fd >= 0) close(fd);
+    if (got < 0) {
+        free(buf);
+        int k = err == ENOMEM ? AETHER_FS_KIND_NO_SPACE : ae_xattr_errno_kind(err);
+        return ae_xattr_pks_err(k, ae_xattr_kind_text(k));
+    }
+    DirList* l = ae_xattr_list_new();
+    if (!l) { free(buf); return ae_xattr_pks_err(AETHER_FS_KIND_NO_SPACE, "out of memory"); }
+    int ok = 1;
+#if defined(AE_XATTR_EXTATTR)
+    /* Each entry is a length byte and that many bytes, no NUL. */
+    for (ssize_t i = 0; ok && i < got; ) {
+        size_t n = (unsigned char)buf[i];
+        if ((ssize_t)(i + 1 + n) > got) break;
+        ok = ae_xattr_list_add(l, buf + i + 1, n);
+        i += 1 + (ssize_t)n;
+    }
+#else
+    /* NUL-terminated names, one after another. */
+    for (ssize_t i = 0; ok && i < got; ) {
+        size_t n = strnlen(buf + i, (size_t)(got - i));
+        const char* nm = buf + i;
+#if defined(AE_XATTR_LINUX)
+        /* The user namespace only, as the names were set: without "user.". */
+        if (n > 5 && strncmp(nm, "user.", 5) == 0) ok = ae_xattr_list_add(l, nm + 5, n - 5);
+#else
+        if (n > 0) ok = ae_xattr_list_add(l, nm, n);
+#endif
+        i += (ssize_t)n + 1;
+    }
+#endif
+    free(buf);
+    if (!ok) {
+        dir_list_free(l);
+        return ae_xattr_pks_err(AETHER_FS_KIND_NO_SPACE, "out of memory");
+    }
+    _ae_xattr_pks out = { l, AETHER_FS_KIND_OK, "" };
+    return out;
+}
+
+#elif defined(_WIN32)
+/* `path:name` as a wide path. Caller frees with aether_caps_free(*bytes). */
+static wchar_t* ae_xattr_stream_path(const char* path, const char* name, size_t* bytes) {
+    const char* b = ae_xattr_bare(name);
+    size_t pn = strlen(path), bn = strlen(b);
+    char* joined = (char*)malloc(pn + bn + 2);
+    if (!joined) return NULL;
+    memcpy(joined, path, pn);
+    joined[pn] = ':';
+    memcpy(joined + pn + 1, b, bn + 1);
+    wchar_t* w = fs_win_wide(joined, bytes);
+    free(joined);
+    return w;
+}
+
+static int ae_xattr_win_kind(DWORD err) {
+    if (err == ERROR_INVALID_NAME || err == ERROR_NOT_SUPPORTED || err == ERROR_INVALID_PARAMETER ||
+        err == ERROR_INVALID_FUNCTION) {
+        aether_fs_note_os_error((int)err);
+        return AETHER_FS_KIND_NOT_SUPPORTED;
+    }
+    return aether_fs_win_kind(err);
+}
+
+/* What the file `path` is: 1 there, 0 missing (*kind set), -1 refused. */
+static int ae_xattr_win_base(const char* path, int write, int* kind) {
+    if (aether_sandbox_levels_here() != 0) {
+        HANDLE h = (HANDLE)aether_sandbox_win_open(path, FILE_READ_ATTRIBUTES, 0, 0,
+                                                   write ? AETHER_ACCESS_WRITE : AETHER_ACCESS_READ);
+        if (h == INVALID_HANDLE_VALUE) {
+            *kind = aether_sandbox_refused() ? AETHER_FS_KIND_PERMISSION_DENIED
+                                             : ae_xattr_win_kind(GetLastError());
+            return aether_sandbox_refused() ? -1 : 0;
+        }
+        CloseHandle(h);
+        return 1;
+    }
+    size_t bytes = 0;
+    wchar_t* w = fs_win_wide(path, &bytes);
+    if (!w) { *kind = AETHER_FS_KIND_NO_SPACE; return 0; }
+    DWORD a = GetFileAttributesW(w);
+    DWORD err = GetLastError();
+    aether_caps_free(w, bytes);
+    if (a == INVALID_FILE_ATTRIBUTES) { *kind = ae_xattr_win_kind(err); return 0; }
+    return 1;
+}
+
+_ae_xattr_sks fs_getxattr_raw(const char* path, const char* name) {
+    s_last_os_error = 0;
+    if (!path) return ae_xattr_sks_err(AETHER_FS_KIND_INVALID, "null path");
+    if (!ae_xattr_name_ok(name)) return ae_xattr_sks_err(AETHER_FS_KIND_INVALID, "invalid attribute name");
+    int kind = AETHER_FS_KIND_OK;
+    int base = ae_xattr_win_base(path, 0, &kind);
+    if (base < 0) return ae_xattr_sks_err(kind, "sandbox: cannot read path");
+    if (base == 0) return ae_xattr_sks_err(kind, ae_xattr_kind_text(kind));
+    size_t bytes = 0;
+    wchar_t* w = ae_xattr_stream_path(path, name, &bytes);
+    if (!w) return ae_xattr_sks_err(AETHER_FS_KIND_NO_SPACE, "out of memory");
+    HANDLE h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    DWORD err = GetLastError();
+    aether_caps_free(w, bytes);
+    if (h == INVALID_HANDLE_VALUE) {
+        int k = (err == ERROR_FILE_NOT_FOUND) ? AETHER_FS_KIND_NO_ATTR : ae_xattr_win_kind(err);
+        if (k == AETHER_FS_KIND_NO_ATTR) aether_fs_note_os_error((int)err);
+        return ae_xattr_sks_err(k, ae_xattr_kind_text(k));
+    }
+    LARGE_INTEGER size;
+    if (!GetFileSizeEx(h, &size)) {
+        int k = ae_xattr_win_kind(GetLastError());
+        CloseHandle(h);
+        return ae_xattr_sks_err(k, ae_xattr_kind_text(k));
+    }
+    if (size.QuadPart > (LONGLONG)AE_XATTR_MAX_VALUE) {
+        CloseHandle(h);
+        return ae_xattr_sks_err(AETHER_FS_KIND_FILE_TOO_BIG, ae_xattr_kind_text(AETHER_FS_KIND_FILE_TOO_BIG));
+    }
+    size_t n = (size_t)size.QuadPart;
+    char* buf = (char*)malloc(n + 1);
+    if (!buf) { CloseHandle(h); return ae_xattr_sks_err(AETHER_FS_KIND_NO_SPACE, "out of memory"); }
+    size_t at = 0;
+    while (at < n) {
+        DWORD r = 0;
+        if (!ReadFile(h, buf + at, (DWORD)(n - at), &r, NULL)) {
+            int k = ae_xattr_win_kind(GetLastError());
+            free(buf);
+            CloseHandle(h);
+            return ae_xattr_sks_err(k, ae_xattr_kind_text(k));
+        }
+        if (r == 0) break;
+        at += r;
+    }
+    CloseHandle(h);
+    AetherString* s = string_new_with_length(buf, at);
+    free(buf);
+    if (!s) return ae_xattr_sks_err(AETHER_FS_KIND_NO_SPACE, "out of memory");
+    _ae_xattr_sks out = { (const char*)s, AETHER_FS_KIND_OK, "" };
+    return out;
+}
+
+static _tuple_int_int_string ae_xattr_change(const char* path, const char* name,
+                                             const char* value, int len, int remove) {
+    s_last_os_error = 0;
+    if (!path) return aether_fs_iks_err(AETHER_FS_KIND_INVALID, "null path");
+    if (!ae_xattr_name_ok(name)) return aether_fs_iks_err(AETHER_FS_KIND_INVALID, "invalid attribute name");
+    if (!remove && (len < 0 || (len > 0 && !value)))
+        return aether_fs_iks_err(AETHER_FS_KIND_INVALID, "invalid value");
+    int kind = AETHER_FS_KIND_OK;
+    int base = ae_xattr_win_base(path, 1, &kind);
+    if (base < 0) return aether_fs_iks_err(kind, "sandbox: cannot change path");
+    if (base == 0) return aether_fs_iks_err(kind, ae_xattr_kind_text(kind));
+    size_t bytes = 0;
+    wchar_t* w = ae_xattr_stream_path(path, name, &bytes);
+    if (!w) return aether_fs_iks_err(AETHER_FS_KIND_NO_SPACE, "out of memory");
+    if (remove) {
+        BOOL ok = DeleteFileW(w);
+        DWORD err = GetLastError();
+        aether_caps_free(w, bytes);
+        if (!ok) {
+            int k = (err == ERROR_FILE_NOT_FOUND) ? AETHER_FS_KIND_NO_ATTR : ae_xattr_win_kind(err);
+            if (k == AETHER_FS_KIND_NO_ATTR) aether_fs_note_os_error((int)err);
+            return aether_fs_iks_err(k, ae_xattr_kind_text(k));
+        }
+        _tuple_int_int_string out = { 1, AETHER_FS_KIND_OK, "" };
+        return out;
+    }
+    HANDLE h = CreateFileW(w, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, CREATE_ALWAYS, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    DWORD err = GetLastError();
+    aether_caps_free(w, bytes);
+    if (h == INVALID_HANDLE_VALUE) {
+        int k = ae_xattr_win_kind(err);
+        return aether_fs_iks_err(k, ae_xattr_kind_text(k));
+    }
+    int at = 0;
+    while (at < len) {
+        DWORD wr = 0;
+        if (!WriteFile(h, value + at, (DWORD)(len - at), &wr, NULL) || wr == 0) {
+            int k = ae_xattr_win_kind(GetLastError());
+            CloseHandle(h);
+            return aether_fs_iks_err(k, ae_xattr_kind_text(k));
+        }
+        at += (int)wr;
+    }
+    CloseHandle(h);
+    _tuple_int_int_string out = { 1, AETHER_FS_KIND_OK, "" };
+    return out;
+}
+
+_tuple_int_int_string fs_setxattr_raw(const char* path, const char* name, const char* value, int len) {
+    return ae_xattr_change(path, name, value, len, 0);
+}
+
+_tuple_int_int_string fs_removexattr_raw(const char* path, const char* name) {
+    return ae_xattr_change(path, name, NULL, 0, 1);
+}
+
+_ae_xattr_pks fs_listxattr_raw(const char* path) {
+    s_last_os_error = 0;
+    if (!path) return ae_xattr_pks_err(AETHER_FS_KIND_INVALID, "null path");
+    /* The streams through a handle: opened through the sandbox when a level
+     * is in force, so the listing is of what the check saw. */
+    HANDLE h;
+    if (aether_sandbox_levels_here() != 0) {
+        h = (HANDLE)aether_sandbox_win_open(path, FILE_READ_ATTRIBUTES, 0, 0, AETHER_ACCESS_READ);
+        if (h == INVALID_HANDLE_VALUE && aether_sandbox_refused())
+            return ae_xattr_pks_err(AETHER_FS_KIND_PERMISSION_DENIED, "sandbox: cannot read path");
+    } else {
+        size_t bytes = 0;
+        wchar_t* w = fs_win_wide(path, &bytes);
+        if (!w) return ae_xattr_pks_err(AETHER_FS_KIND_NO_SPACE, "out of memory");
+        h = CreateFileW(w, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        DWORD e = GetLastError();
+        aether_caps_free(w, bytes);
+        SetLastError(e);
+    }
+    if (h == INVALID_HANDLE_VALUE) {
+        int k = ae_xattr_win_kind(GetLastError());
+        return ae_xattr_pks_err(k, ae_xattr_kind_text(k));
+    }
+    size_t cap = 4096;
+    unsigned char* buf = NULL;
+    BOOL ok = FALSE;
+    DWORD err = 0;
+    for (int tries = 0; tries < 12; tries++) {
+        free(buf);
+        buf = (unsigned char*)malloc(cap);
+        if (!buf) { err = ERROR_NOT_ENOUGH_MEMORY; break; }
+        ok = GetFileInformationByHandleEx(h, FileStreamInfo, buf, (DWORD)cap);
+        if (ok) break;
+        err = GetLastError();
+        if (err != ERROR_MORE_DATA || cap >= AE_XATTR_MAX_VALUE) break;
+        cap *= 2;
+    }
+    CloseHandle(h);
+    DirList* l = ae_xattr_list_new();
+    if (!l) { free(buf); return ae_xattr_pks_err(AETHER_FS_KIND_NO_SPACE, "out of memory"); }
+    if (!ok) {
+        free(buf);
+        /* A directory with no named streams, or a volume without them,
+         * reports ERROR_HANDLE_EOF: nothing to list. */
+        if (err == ERROR_HANDLE_EOF) {
+            _ae_xattr_pks out = { l, AETHER_FS_KIND_OK, "" };
+            return out;
+        }
+        dir_list_free(l);
+        int k = err == ERROR_NOT_ENOUGH_MEMORY ? AETHER_FS_KIND_NO_SPACE : ae_xattr_win_kind(err);
+        return ae_xattr_pks_err(k, ae_xattr_kind_text(k));
+    }
+    int good = 1;
+    for (FILE_STREAM_INFO* fi = (FILE_STREAM_INFO*)buf; good; ) {
+        /* ":name:$DATA"; the file's own data is "::$DATA". */
+        int wn = (int)(fi->StreamNameLength / sizeof(WCHAR));
+        const WCHAR* sn = fi->StreamName;
+        if (wn > 7 && sn[0] == L':' && wcsncmp(sn + wn - 6, L":$DATA", 6) == 0 && sn[1] != L':') {
+            int u = WideCharToMultiByte(CP_UTF8, 0, sn + 1, wn - 7, NULL, 0, NULL, NULL);
+            char* nm = u > 0 ? (char*)malloc((size_t)u) : NULL;
+            if (nm && WideCharToMultiByte(CP_UTF8, 0, sn + 1, wn - 7, nm, u, NULL, NULL) == u)
+                good = ae_xattr_list_add(l, nm, (size_t)u);
+            free(nm);
+        }
+        if (fi->NextEntryOffset == 0) break;
+        fi = (FILE_STREAM_INFO*)((unsigned char*)fi + fi->NextEntryOffset);
+    }
+    free(buf);
+    if (!good) {
+        dir_list_free(l);
+        return ae_xattr_pks_err(AETHER_FS_KIND_NO_SPACE, "out of memory");
+    }
+    _ae_xattr_pks out = { l, AETHER_FS_KIND_OK, "" };
+    return out;
+}
+
+#else
+/* No extended attributes on this platform (OpenBSD, others). */
+_ae_xattr_sks fs_getxattr_raw(const char* path, const char* name) {
+    (void)path; (void)name;
+    return ae_xattr_sks_err(AETHER_FS_KIND_NOT_SUPPORTED, ae_xattr_kind_text(AETHER_FS_KIND_NOT_SUPPORTED));
+}
+_tuple_int_int_string fs_setxattr_raw(const char* path, const char* name, const char* value, int len) {
+    (void)path; (void)name; (void)value; (void)len;
+    return aether_fs_iks_err(AETHER_FS_KIND_NOT_SUPPORTED, ae_xattr_kind_text(AETHER_FS_KIND_NOT_SUPPORTED));
+}
+_tuple_int_int_string fs_removexattr_raw(const char* path, const char* name) {
+    (void)path; (void)name;
+    return aether_fs_iks_err(AETHER_FS_KIND_NOT_SUPPORTED, ae_xattr_kind_text(AETHER_FS_KIND_NOT_SUPPORTED));
+}
+_ae_xattr_pks fs_listxattr_raw(const char* path) {
+    (void)path;
+    return ae_xattr_pks_err(AETHER_FS_KIND_NOT_SUPPORTED, ae_xattr_kind_text(AETHER_FS_KIND_NOT_SUPPORTED));
+}
+#endif
+
 
 #endif // AETHER_HAS_FILESYSTEM

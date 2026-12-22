@@ -99,9 +99,35 @@ decoder accepts padded or unpadded input in either case, and rejects what no
 encoder produces: a final group of 1, 3 or 6 characters, padding that does not
 complete the last group to 8, or non-zero bits after the last byte.
 
+## Text encodings
+
+A search over a file's raw bytes finds nothing in a UTF-16 file, where every
+ASCII letter comes with a zero byte. `text_detect` names the encoding of a
+sample of the bytes (the first few KiB of a file), `text_decode` turns bytes
+in a named encoding into UTF-8, and `text_to_utf8` does both. Detection looks
+for a byte-order mark, then the zero bytes of UTF-16 and UTF-32 text, then
+valid UTF-8, and falls back to Windows-1252; bytes with zeros in no text
+pattern are `"binary"`. UTF-16 with no BOM and almost no ASCII (Chinese, say)
+has no zeros to go by and is not recognised, and other legacy encodings
+(Shift-JIS, KOI8-R) read as Windows-1252. Bad bytes decode to U+FFFD.
+
+```aether,run
+import std.encoding
+import std.string
+
+main() {
+    // "hi" in UTF-16LE: each letter and a zero byte.
+    text, name = encoding.text_to_utf8(string.bytes("h\0i\0"))
+    println("${name}: ${text}")
+}
+```
+```output
+utf-16le: hi
+```
+
 ## Exports
 
 `hex_encode`, `hex_decode`, `base64_encode`, `base64_encode_padded`,
 `base64_decode`, `base64url_encode`, `base64url_encode_padded`,
 `base64url_decode`, `base32_encode`, `base32_decode`, `csv_split`, `csv_count`,
-`csv_field`, `csv_free`.
+`csv_field`, `csv_free`, `text_detect`, `text_decode`, `text_to_utf8`.
