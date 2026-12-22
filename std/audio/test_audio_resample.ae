@@ -227,6 +227,67 @@ fn test_setting() -> int {
     return fails
 }
 
+// A source routed through a group plays as it does straight to the output,
+// sample for sample, under each resampler, and a volume set between two
+// render calls is heard in the next one (#4160). A group is a bus with a
+// volume and runs no resampler: under the sinc one, which reads its
+// kernel's reach ahead, a group played its sources a render call late.
+fn group_block(kind: int, grouped: bool, got: float[]) -> bool {
+    if !audio.set_resampler(kind) || !audio.open_headless(48000, 2) { return false }
+    pcm, n = two_tones(6000, 48000, 1000.0, 3000.0)
+    src, err = audio.load_pcm(pcm, n, 48000, 1, audio.FORMAT_S16)
+    if err != "" { audio.close(); return false }
+    g = audio.group_new() or {
+        audio.unload(src)
+        audio.close()
+        return false
+    }
+    if grouped { _ = audio.set_group(src, g) }
+    _ = audio.play(src)
+    call = 0
+    while call < 4 {
+        if call == 3 { _ = audio.volume(src, 0.25) }
+        _ = audio.render(480)
+        k = 0
+        while k < 480 { got[call * 480 + k] = audio.rendered_sample(k, 0); k = k + 1 }
+        call = call + 1
+    }
+    audio.unload(src)
+    audio.group_free(g)
+    audio.close()
+    return true
+}
+
+fn test_group() -> int {
+    fails = 0
+    kinds = [audio.RESAMPLER_LINEAR, audio.RESAMPLER_SINC]
+    names = ["linear", "sinc"]
+    i = 0
+    while i < 2 {
+        direct = make([]float, 1920)
+        bused = make([]float, 1920)
+        ok = group_block(kinds[i], false, direct) && group_block(kinds[i], true, bused)
+        fails = fails + ck(ok, "${names[i]}: the engine opens and the source and group are made")
+        same = 0
+        k = 0
+        while k < 1920 {
+            if direct[k] == bused[k] { same = same + 1 }
+            k = k + 1
+        }
+        fails = fails + ck(same == 1920, "${names[i]}: a grouped source plays as a direct one, sample for sample (${same} of 1920)")
+        peak = 0.0
+        k = 1440
+        while k < 1920 {
+            if absf(bused[k]) > peak { peak = absf(bused[k]) }
+            k = k + 1
+        }
+        fails = fails + ck(peak < 0.1, "${names[i]}: the volume set before the fourth call is heard in it (peak ${peak})")
+        i = i + 1
+    }
+    if fails == 0 { println("ok group: grouped equals direct under both resamplers") }
+    return fails
+}
+
 main() {
     fails = 0
     fails = fails + test_setting()
@@ -234,6 +295,7 @@ main() {
     fails = fails + test_images()
     fails = fails + test_unit_ratio()
     fails = fails + test_moving_pitch()
+    fails = fails + test_group()
     if fails > 0 {
         println("${fails} failure(s)")
         exit(1)

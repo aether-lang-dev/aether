@@ -235,6 +235,7 @@ void register_extern_func(CodeGenerator* gen, ASTNode* ext) {
         extern_name_is_libc_conflict(gen->extern_registry[idx].c_name
                                          ? gen->extern_registry[idx].c_name : ext->value);
     gen->extern_registry[idx].ret_type = ext->node_type;
+    gen->extern_registry[idx].ret_aether = annotation_has_marker(ext->annotation, "aether_return");
     gen->extern_registry[idx].params = NULL;
     gen->extern_registry[idx].param_full = NULL;
     gen->extern_registry[idx].params_aether = NULL;
@@ -788,6 +789,13 @@ Type* lookup_extern_return_type(CodeGenerator* gen, const char* func_name) {
     return gen->extern_registry[idx].ret_type;
 }
 
+/* #4158: was extern `func_name` declared `-> T[] @aether`, so its C
+ * function returns the AetherSlice itself? */
+int is_aether_extern_return(CodeGenerator* gen, const char* func_name) {
+    int idx = find_extern_registry_index(gen, func_name);
+    return idx >= 0 && gen->extern_registry[idx].ret_aether;
+}
+
 // Returns 1 if the nth parameter of `func_name` was declared with the
 // `@aether` annotation (`name: @aether string`), 0 otherwise. Used by
 // call-site codegen to suppress the aether_string_data() unwrap on
@@ -1115,8 +1123,12 @@ void generate_extern_declaration(CodeGenerator* gen, ASTNode* ext) {
                 break;
             case TYPE_ARRAY:
                 /* #1286: a C function hands back a bare `T*`; the call
-                 * site wraps it into an (unbounded) slice view. */
-                if (type_is_slice(ext->node_type) && ext->node_type->element_type)
+                 * site wraps it into an (unbounded) slice view.
+                 * #4158: `-> T[] @aether` is the slice itself. */
+                if (type_is_slice(ext->node_type) &&
+                    annotation_has_marker(ext->annotation, "aether_return"))
+                    fprintf(gen->output, "AetherSlice");
+                else if (type_is_slice(ext->node_type) && ext->node_type->element_type)
                     fprintf(gen->output, "%s*", get_c_type(ext->node_type->element_type));
                 else
                     generate_type(gen, ext->node_type);

@@ -2708,11 +2708,19 @@ static int audio_is_sounding_impl(void* sound) {
 
 /* ---- groups ------------------------------------------------------------ */
 
+/* A group is a bus with a volume: no position, so no spatializer, and no
+ * pitch, so no resampler. A group node is fed as many input frames as it
+ * makes output frames (miniaudio's group vtable has no required-input
+ * callback), so a resampler that reads ahead, as the sinc one does by its
+ * kernel's reach, would make fewer, and the node would pull a second
+ * block from its sources to finish: the group would then play its sources
+ * a block late (#4160). */
 static void* audio_group_new_impl(void) {
     AudioGroup* g = (AudioGroup*)aether_caps_malloc(sizeof(AudioGroup));
     if (!g) { g_audio_err = "audio: out of memory"; return NULL; }
     memset(g, 0, sizeof(*g));
-    if (ma_sound_group_init(&g_engine, MA_SOUND_FLAG_NO_SPATIALIZATION, NULL, &g->group)
+    if (ma_sound_group_init(&g_engine, MA_SOUND_FLAG_NO_SPATIALIZATION | MA_SOUND_FLAG_NO_PITCH,
+                            NULL, &g->group)
         != MA_SUCCESS) {
         aether_caps_free(g, sizeof(AudioGroup));
         g_audio_err = "audio: could not create group"; return NULL;

@@ -7336,16 +7336,22 @@ int expr_is_c_view_of_slice(CodeGenerator* gen, const ASTNode* expr) {
         const char* name = expr->value;
         if (gen->program && find_function_definition_by_name(gen->program, name)) return 0;
         Type* rt = lookup_extern_return_type(gen, name);
+        const char* found = name;
         if (!rt) {
             const char* dot = strrchr(name, '.');
             if (dot && dot[1]) {
                 const char* norm = codegen_normalise_callee(name);
                 if (gen->program && find_function_definition_by_name(gen->program, norm)) return 0;
                 rt = lookup_extern_return_type(gen, norm);
-                if (!rt) rt = lookup_extern_return_type(gen, dot + 1);
+                found = norm;
+                if (!rt) {
+                    rt = lookup_extern_return_type(gen, dot + 1);
+                    found = dot + 1;
+                }
             }
         }
-        return rt && type_is_slice(rt);
+        /* #4158: `-> T[] @aether` returns the slice itself, length and all. */
+        return rt && type_is_slice(rt) && !is_aether_extern_return(gen, found);
     }
     if (expr->type == AST_MEMBER_ACCESS && !gen->generating_lvalue) {
         return struct_def_is_extern(member_base_struct_def(gen, expr));

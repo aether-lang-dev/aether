@@ -556,6 +556,7 @@ TypeKind lookup_extern_param_kind(CodeGenerator* gen, const char* func_name, int
 Type* lookup_extern_param_type(CodeGenerator* gen, const char* func_name, int param_idx);
 /* #1286: the declared return type of a registered extern, or NULL. */
 Type* lookup_extern_return_type(CodeGenerator* gen, const char* func_name);
+int is_aether_extern_return(CodeGenerator* gen, const char* func_name);
 /* #1286: emit `expr` as a C pointer to its first element (`T*`): a slice
  * yields `(T*)(s).ptr`, anything else is emitted as-is. */
 void generate_expression_as_elem_ptr(CodeGenerator* gen, ASTNode* expr);

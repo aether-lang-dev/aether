@@ -774,10 +774,25 @@ static const char* ae_shared_runtime_file_name(void) {
 #endif
 }
 
+static int ae_src_shared_runtime_dir(char* dir, size_t dcap);   /* #4159 */
+
 /* #2297: the shared runtime's directory, `<lib dir>/shared`, into `dir`
  * (which holds a tc.lib path and 8 bytes more). Returns 0 when the
- * toolchain has no shared runtime there. */
+ * toolchain has no shared runtime there.
+ *
+ * #4159: when this build compiles the runtime from source (a compiler on
+ * another C runtime, --trace), the shared runtime is the one built from
+ * that source for this compiler, in the build cache
+ * (ae_build_src_shared_runtime): the toolchain's is libaether.a linked
+ * whole, refused for the same reason the archive is. */
 static int ae_shared_runtime(char* dir, size_t dcap) {
+    if (ae_runtime_from_source()) {
+        if (!ae_src_shared_runtime_dir(dir, dcap)) return 0;
+        char* file = ae_path_printf("%s/%s", dir, ae_shared_runtime_file_name());
+        int found = file && path_exists(file);
+        free(file);
+        return found;
+    }
     if (!tc.has_lib) return 0;
     char lib_dir[sizeof(tc.lib)];
     snprintf(lib_dir, sizeof(lib_dir), "%s", tc.lib);
@@ -7549,6 +7564,152 @@ static const char* ae_vendored_src_defs(void) {
     return defs;
 }
 
+/* #4159: a shared runtime built from the runtime's sources, for a build
+ * that compiles the runtime from source and asks for --shared-runtime. It
+ * ignored the flag: the program linked a static runtime of its own, and so
+ * did every --shared-runtime library built the same way, so each had its
+ * own scheduler, panic frames and config, which --shared-runtime is there
+ * to make one.
+ *
+ * One per compiler and runtime sources, whatever the program: compiled
+ * with the flags a default `ae build` compiles generated C with, and none
+ * of the program's (its -O level, cflags, --emit=lib flags), as `make`
+ * builds build/shared from libaether.a whatever is later built against
+ * it. A library and the programs that import it then link the same one.
+ * It is libaether.a's sources compiled into an archive (ae_cached_runtime,
+ * position-independent off Windows) and linked whole, as the Makefile's
+ * SHARED_RT_LINK does, into `<cache>/rt-<key>.shared/`, the archive's key. */
+static char* generated_c_compile_flags(const char* cc, bool optimize, const char* user_cflags);
+
+#ifndef _WIN32
+/* The libraries the runtime's own code needs, as the Makefile's
+ * AETHER_REQUIRED_LDFLAGS gives the shared runtime: std.audio's backend
+ * (frameworks on macOS, where a dylib resolves every symbol at its link).
+ * The optional libraries (OpenSSL, zlib and the rest) are stubs in a
+ * runtime compiled from source, and PCRE2 and libfyaml are compiled in. */
+static const char* ae_src_shared_runtime_libs(void) {
+#ifdef AETHER_AUDIO_LIBS
+    return AETHER_AUDIO_LIBS;
+#else
+    return "";
+#endif
+}
+#endif
+
+static char* ae_src_shared_runtime_flags(const char* cc) {
+    char* gen = generated_c_compile_flags(cc, true, "");
+    if (!gen) return NULL;
+#ifdef _WIN32
+    char* f = ae_strdup_printf("%s %s %s", ae_vendored_src_defs(), gen, tc_include_flags());
+#else
+    char* f = ae_strdup_printf("%s %s -fPIC %s %s", ae_vendored_src_defs(), gen, tc_include_flags(),
+                               macos_homebrew_flags(0));
+#endif
+    free(gen);
+    return f;
+}
+
+/* The compiler the build drives, as build_gcc_cmd chooses it. */
+static const char* ae_src_shared_runtime_cc(void) {
+#ifdef _WIN32
+    return find_gcc_windows(false) ? s_gcc_cmd : NULL;
+#else
+    return posix_driven_cc();
+#endif
+}
+
+static int ae_src_shared_runtime_dir(char* dir, size_t dcap) {
+    const char* cc = ae_src_shared_runtime_cc();
+    if (!cc) return 0;
+    char* flags = ae_src_shared_runtime_flags(cc);
+    if (!flags) return 0;
+    unsigned long long key = cache_runtime_key(cc, flags, tc.runtime_srcs);
+    free(flags);
+    if (!key) return 0;
+    init_cache_dir();
+    if (!s_cache_dir[0]) return 0;
+    snprintf(dir, dcap, "%s/rt-%016llx.shared", s_cache_dir, key);
+    return 1;
+}
+
+/* Builds it when the cache has none. 0 when it could not be made, said. */
+static int ae_build_src_shared_runtime(const char* cc) {
+    char dir[1024];
+    if (!ae_src_shared_runtime_dir(dir, sizeof(dir))) {
+        fprintf(stderr, "Error: --shared-runtime: no build cache to keep the shared runtime "
+                        "compiled from source in\n");
+        return 0;
+    }
+    char* file = ae_path_printf("%s/%s", dir, ae_shared_runtime_file_name());
+    if (!file) return 0;
+    if (path_exists(file)) {
+        if (tc.verbose) fprintf(stderr, "[cache] shared runtime: %s (hit)\n", dir);
+        free(file);
+        return 1;
+    }
+    free(file);
+    char* flags = ae_src_shared_runtime_flags(cc);
+    char* ar = flags ? ae_cached_runtime(cc, flags) : NULL;
+    free(flags);
+    if (!ar) {
+        fprintf(stderr, "Error: --shared-runtime: the runtime could not be compiled from source\n");
+        return 0;
+    }
+    /* Linked under its own name in a directory of its own, then the
+     * directory is moved into place: the import library a Windows link
+     * writes names the DLL it was linked as. */
+    char* tmp = ae_path_printf("%s.tmp.%d", dir, (int)getpid());
+    if (!tmp) { free(ar); return 0; }
+    ae_remove_tree(tmp);
+    mkdirs(tmp);
+    /* An archive is linked whole; objects, when no archive could be made,
+     * are linked as they are. */
+    size_t al = strlen(ar);
+    int is_archive = al > 3 && ar[0] == '"' && strcmp(ar + al - 3, ".a\"") == 0;
+#ifdef _WIN32
+    char* cmd = ae_strdup_printf(
+        "%s -shared -o \"%s/aether.dll\" -Wl,--out-implib,\"%s/libaether.dll.a\" %s%s%s "
+        "-static -lm -pthread %s",
+        cc, tmp, tmp, is_archive ? "-Wl,--whole-archive " : "", ar,
+        is_archive ? " -Wl,--no-whole-archive" : "", AETHER_WIN_SYSTEM_LIBS);
+#elif defined(__APPLE__)
+    char* cmd = ae_strdup_printf(
+        "%s -dynamiclib -install_name @rpath/libaether.dylib -o \"%s/libaether.dylib\" %s%s "
+        "-lm -pthread %s %s",
+        cc, tmp, is_archive ? "-Wl,-force_load," : "", ar, ae_src_shared_runtime_libs(),
+        macos_homebrew_flags(1));
+#else
+    char* cmd = ae_strdup_printf(
+        "%s -shared -Wl,-soname,libaether.so -o \"%s/libaether.so\" %s%s%s -lm -pthread %s",
+        cc, tmp, is_archive ? "-Wl,--whole-archive " : "", ar,
+        is_archive ? " -Wl,--no-whole-archive" : "", ae_src_shared_runtime_libs());
+#endif
+    free(ar);
+    int ok = cmd && run_cmd(cmd) == 0;
+    free(cmd);
+    if (ok) {
+        char* made = ae_path_printf("%s/%s", tmp, ae_shared_runtime_file_name());
+        ok = made && path_exists(made);
+        free(made);
+    }
+    if (!ok) {
+        ae_remove_tree(tmp);
+        free(tmp);
+        fprintf(stderr, "Error: --shared-runtime: the shared runtime could not be linked from "
+                        "the runtime compiled from source\n");
+        return 0;
+    }
+    /* Another build may have published one first: it is the same. */
+    if (rename(tmp, dir) != 0) ae_remove_tree(tmp);
+    free(tmp);
+    char* file2 = ae_path_printf("%s/%s", dir, ae_shared_runtime_file_name());
+    ok = file2 && path_exists(file2);
+    free(file2);
+    if (tc.verbose && ok) fprintf(stderr, "[cache] shared runtime: %s (built)\n", dir);
+    if (!ok) fprintf(stderr, "Error: --shared-runtime: %s could not be published\n", dir);
+    return ok;
+}
+
 #ifdef __APPLE__
 /* A program built here runs here. With MACOSX_DEPLOYMENT_TARGET unset, Apple's
  * toolchain targets the SDK's macOS, which a Command Line Tools or Xcode
@@ -7992,10 +8153,16 @@ void build_gcc_cmd(char* cmd, size_t size,
              * built without them, and a module's @cflags reach only its own
              * sources and the program's C. In the key they gave every set
              * of imports its own, byte-identical archive (#4155). */
-            char* rt_cflags = ae_strdup_printf("%s %s %s", vendored_src_defs, opt,
-                                               tc_include_flags());
-            if (rt_cflags) rt_objs = ae_cached_runtime(s_gcc_cmd, rt_cflags);
-            free(rt_cflags);
+            if (g_shared_runtime) {
+                /* #4159: the shared runtime built from these sources. */
+                const char* sh = ae_build_src_shared_runtime(s_gcc_cmd) ? ae_runtime_link_arg() : NULL;
+                if (!sh || !(rt_objs = strdup(sh))) { free(opt); set_failing_cmd(cmd, size); return; }
+            } else {
+                char* rt_cflags = ae_strdup_printf("%s %s %s", vendored_src_defs, opt,
+                                                   tc_include_flags());
+                if (rt_cflags) rt_objs = ae_cached_runtime(s_gcc_cmd, rt_cflags);
+                free(rt_cflags);
+            }
         }
         /* Order matters, same as the POSIX branch: the host-bridge .a
          * references runtime symbols defined in tc.runtime_srcs, so it must
@@ -8303,10 +8470,16 @@ void build_gcc_cmd(char* cmd, size_t size,
             /* The vendored defines first: their -I has to come ahead of
              * any other include directory (see ae_vendored_src_defs). No
              * module flags of the program, as on Windows (#4155). */
-            char* rt_cflags = ae_strdup_printf("%s %s %s %s", vendored_src_defs, opt,
-                                               tc_include_flags(), macos_homebrew_flags(0));
-            if (rt_cflags) rt_objs = ae_cached_runtime(cc, rt_cflags);
-            free(rt_cflags);
+            if (g_shared_runtime) {
+                /* #4159: the shared runtime built from these sources. */
+                const char* sh = ae_build_src_shared_runtime(cc) ? ae_runtime_link_arg() : NULL;
+                if (!sh || !(rt_objs = strdup(sh))) { free(opt); set_failing_cmd(cmd, size); return; }
+            } else {
+                char* rt_cflags = ae_strdup_printf("%s %s %s %s", vendored_src_defs, opt,
+                                                   tc_include_flags(), macos_homebrew_flags(0));
+                if (rt_cflags) rt_objs = ae_cached_runtime(cc, rt_cflags);
+                free(rt_cflags);
+            }
         }
         // Order matters: host-bridge .a files reference runtime
         // symbols defined in tc.runtime_srcs (aether_shared_map_*,
@@ -8813,6 +8986,10 @@ static void ae_emit_string_export(FILE* out, const char* kind, const char* with,
 static const char* ae_result_attr(const char* ret) {
     if (!ret) return "";
     if (strcmp(ret, "fn") == 0) return " @heap";
+    /* #4158: a slice result is the AetherSlice the export returns, its
+     * length with it, not C's bare element pointer. */
+    size_t n = strlen(ret);
+    if (n > 2 && strcmp(ret + n - 2, "[]") == 0) return " @aether";
     if (strncmp(ret, "fn(", 3) == 0 && strchr(ret, '@')) return " @heap";
     return "";
 }
@@ -9133,10 +9310,20 @@ static int ae_refuse_split_ownership(const _AeLibInfoMeta* m, int minor, const c
         const char* sig = (minor >= 3 && m->source_signatures && m->source_signatures[i])
                           ? m->source_signatures[i] : f->signature;
         const char* st = ae_signature_string_struct(m, minor, sig, ty, sizeof(ty));
-        if (!st) continue;
-        fprintf(stderr, "Error: %s: `%s` passes %s, which holds strings, between the program "
-                        "and the library's own copy of the runtime\n", so_path, f->aether_name, st);
-        refused = 1;
+        if (st) {
+            fprintf(stderr, "Error: %s: `%s` passes %s, which holds strings, between the program "
+                            "and the library's own copy of the runtime\n", so_path, f->aether_name, st);
+            refused = 1;
+            continue;
+        }
+        /* #4158: a slice result hands over the reference its buffer's
+         * count gives it, which the program's runtime cannot give back. */
+        const char* sl = aether_lib_signature_slice_result(sig, ty, sizeof(ty));
+        if (sl) {
+            fprintf(stderr, "Error: %s: `%s` returns %s, whose buffer the library's own copy of "
+                            "the runtime counts, to the program\n", so_path, f->aether_name, sl);
+            refused = 1;
+        }
     }
     for (int i = 0; i < m->closure_count && m->closures; i++) {
         const _AeLibInfoClosure* c = &m->closures[i];

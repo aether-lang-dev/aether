@@ -6831,6 +6831,12 @@ static void parse_extern_param_attrs_and_type(Parser* parser, ASTNode* param) {
  *             nothing past its function unless it escapes.
  *   @borrow   the unannotated default. A no-op, accepted so callers can be
  *             explicit and symmetric with the tuple form.
+ *   @aether   the `-> T[]` result is the AetherSlice itself, pointer and
+ *             length, as an Aether function returns it (#4158), not C's
+ *             bare element pointer the call wraps into an unbounded view.
+ *             The result side of a parameter's `@aether T[]` (#4100): the
+ *             interface `ae` writes for a compiled package declares an
+ *             export returning a slice so. Recorded as "aether_return".
  *   @c_import a C header owns the prototype, so codegen emits no declaration
  *             of its own (#1239). The header's exact typedef spelling ends up
  *             being the only one in the translation unit, so the two cannot
@@ -6884,6 +6890,14 @@ static void parse_extern_trailing_attrs(Parser* parser, ASTNode* ext) {
         } else if (strcmp(tag->value, "borrow") == 0) {
             advance_token(parser);  /* consume '@' */
             advance_token(parser);  /* consume 'borrow' */
+        } else if (strcmp(tag->value, "aether") == 0) {
+            advance_token(parser);  /* consume '@' */
+            if (!ext->node_type || !type_is_slice(ext->node_type)) {
+                parser_error(parser, "@aether on extern return is only valid on `-> T[]`");
+            } else {
+                ext->annotation = annotation_add_marker(ext->annotation, "aether_return");
+            }
+            advance_token(parser);  /* consume 'aether' */
         } else if (strcmp(tag->value, "c_import") == 0) {
             advance_token(parser);  /* consume '@' */
             ext->annotation =

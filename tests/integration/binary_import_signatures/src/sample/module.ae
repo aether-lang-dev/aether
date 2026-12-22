@@ -1,8 +1,8 @@
 // A package whose module name has no dot, exporting what its importer's
 // stub used to lose: a struct by name and very long signatures (#4107; the
 // two long exports are appended by the test), tuple results and slice
-// parameters (#4100).
-exports(Value, add, label, named, total, join, at, scaled)
+// parameters (#4100), and slice results (#4158).
+exports(Value, add, label, named, total, join, at, scaled, squares, middle)
 
 struct Value {
     x: int
@@ -32,3 +32,15 @@ join(parts: string[], sep: string = ",") -> string {
 at(xs: int[], i: int) -> int { return xs[i] }
 
 scaled(xs: float[], k: float) -> (float, int) { return (xs[0] * k, xs.len) }
+
+// A fresh buffer, whose reference the caller is handed (#4158).
+squares(n: int) -> int[] {
+    xs = make([]int, n)
+    for i in 0..n {
+        xs[i] = i * i
+    }
+    return xs
+}
+
+// A part of the caller's own slice.
+middle(xs: int[]) -> int[] { return xs[1..3] }

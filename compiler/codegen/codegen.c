@@ -3331,8 +3331,9 @@ static const char* get_abi_type(Type* type) {
 
 /* #4100: a tuple result crosses as its `_tuple_...` struct, by value,
  * when every element would cross on its own; a slice parameter as the
- * AetherSlice itself, which an Aether importer's `@aether T[]` passes. Only
- * an Aether importer declares either (abi_is_struct_value). */
+ * AetherSlice itself, which an Aether importer's `@aether T[]` passes, and
+ * a slice result too (#4158), which its `-> T[] @aether` takes. Only an
+ * Aether importer declares either (abi_is_struct_value). */
 static int abi_tuple_crosses(Type* t) {
     if (!t || t->c_alias || t->kind != TYPE_TUPLE || t->tuple_count <= 0) return 0;
     for (int i = 0; i < t->tuple_count; i++) {
@@ -3462,14 +3463,16 @@ static int lib_fn_signature(CodeGenerator* gen, ASTNode* fn, LibSig* sig, const 
         *why = "tuple";
         return 0;
     }
-    /* #3808: a result of a type the ABI does not carry (a slice, an
-     * optional, a sum, an actor reference) is refused as a parameter of one
-     * is. Decided here, so the alias, the catalog's record of it and the
-     * function's linkage (lib_fn_is_local) agree: decided in the alias
+    /* #3808: a result of a type the ABI does not carry (an optional, a
+     * sum, an actor reference) is refused as a parameter of one is. A
+     * slice crosses as the AetherSlice (#4158). Decided here, so the alias,
+     * the catalog's record of it and the function's linkage
+     * (lib_fn_is_local) agree: decided in the alias
      * emitter alone, the catalog advertised a c_symbol that did not exist.
      * An untyped result keeps the int32_t fallback. */
     if (sig->result && sig->result->kind != TYPE_UNKNOWN && sig->result->kind != TYPE_VOID &&
-        sig->result->kind != TYPE_TUPLE && !get_abi_type(sig->result)) {
+        sig->result->kind != TYPE_TUPLE && !abi_slice_crosses(sig->result) &&
+        !get_abi_type(sig->result)) {
         *why = "result";
         return 0;
     }
@@ -4023,6 +4026,7 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
         /* #2931: a string result is the counted string's handle. */
         const char* ret_abi = result && result->kind == TYPE_STRING ? "const void*"
                               : abi_tuple_crosses(result) ? get_c_type(result)
+                              : abi_slice_crosses(result) ? "AetherSlice"   /* #4158 */
                                                           : get_abi_type(result);
         int returns_value = result != NULL;
         if (!ok && strcmp(why, "result") == 0) {
@@ -4032,8 +4036,8 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
                      "skipping alias stub", fn->value);
             AetherError w = {NULL, NULL, fn->line, fn->column, msg,
                              "return int, long, uint64, float, bool, byte, string, ptr, a *Struct, a "
-                             "struct by value, or a fn(...) -> R function pointer from public API "
-                             "functions; a slice crosses as a ptr and its length",
+                             "struct by value, a tuple, a slice, or a fn(...) -> R function pointer "
+                             "from public API functions",
                              NULL, AETHER_ERR_NONE};
             aether_warning_report(&w);
             lib_sig_free(&sig);
@@ -5313,7 +5317,8 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
             ASTNode* fn = fns[i];
             Type* rt = fn_result_type(gen, fn);
             if (rt && ((rt->kind == TYPE_PTR && rt->element_type) || rt->kind == TYPE_STRUCT ||
-                       rt->kind == TYPE_FUNCTION || rt->kind == TYPE_TUPLE)) src_sig_needed = 1;
+                       rt->kind == TYPE_FUNCTION || rt->kind == TYPE_TUPLE ||
+                       type_is_slice(rt))) src_sig_needed = 1;   /* #4158 */
             for (int pos = 0; pos < fn_param_count(fn) && !src_sig_needed; pos++) {
                 Type* t = fn_param_type_at(gen, fn, pos);
                 if (t && ((t->kind == TYPE_PTR && t->element_type) ||
@@ -5937,7 +5942,8 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
              * carries them, the display one otherwise. */
             char* disp = src_sig_needed ? NULL : fn_signature_string(gen, fns[i]);
             const char* sig = disp ? disp : (src_sigs[i] ? src_sigs[i] : "");
-            if (aether_lib_signature_string_type(sig, lib_catalog_field_type, &cs, oty, sizeof(oty)))
+            if (aether_lib_signature_string_type(sig, lib_catalog_field_type, &cs, oty, sizeof(oty)) ||
+                aether_lib_signature_slice_result(sig, oty, sizeof(oty)))   /* #4158 */
                 needs_own_runtime = 1;
             free(disp);
         }

@@ -15,4 +15,8 @@ main() {
     fs = [1.5, 2.0]
     f, n = sample.scaled(fs, 2.0)
     println("${f} ${n}")
+    sq = sample.squares(4)
+    println("${sq.len} ${sample.total(sq)} ${sq[3]}")
+    m = sample.middle(xs)
+    println("${m.len} ${m[0]} ${m[1]}")
 }

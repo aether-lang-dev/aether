@@ -96,6 +96,27 @@ OUT="$(./app)" || fail "the built program failed"
 # The cache: what pkg-config answers is part of the key. Unchanged, the run
 # is served from the cache; with the optional package gone, it is rebuilt
 # without that package's define.
+#
+# From a toolchain tree and a cache of the test's own, as
+# cache_key_runtime_headers does: the key covers build/contrib's archives,
+# which install_contrib_resolves rebuilds in the shared tree during the
+# sweep, and a run between two of them rightly missed (the v0.1014.0 macOS
+# release build failed on it).
+. "$ROOT/tests/lib/portable.sh"
+TREE="$WORK/tree"
+mkdir -p "$TREE/build" || fail "could not make the tree"
+for f in ae aetherc libaether.a libaether.crt aether_manifest.o; do
+    if [ -f "$ROOT/build/$f" ]; then
+        cp "$ROOT/build/$f" "$TREE/build/" || fail "could not copy build/$f"
+    fi
+done
+(cd "$ROOT" && find runtime std include -name '*.h' 2>/dev/null | copy_listed "$TREE") \
+    || fail "could not copy the headers"
+SHARED_AE="$AE"
+AE="$TREE/build/ae"
+export AETHER_HOME="$TREE" AETHER_CACHE_DIR="$WORK/cache"
+OUT="$("$AE" run --lib lib app.ae 2>cold.log)" || fail "ae run (cold)" cold.log
+[ "$(printf '%s' "$OUT" | tr -d '\r')" = "$EXPECTED" ] || fail "ae run (cold) printed: $OUT (expected $EXPECTED)"
 "$AE" run --verbose --lib lib app.ae > warm.out 2> warm.log || fail "ae run (warm)" warm.log
 grep -q "\[cache\] hit" warm.log || fail "an unchanged run was not served from the cache" warm.log
 mv pc/aetest-opt.pc pc/aetest-opt.off
@@ -104,6 +125,9 @@ WANT="cflags=7 req=11 lib=42 opt=0 absent=0 android=0"
 [ "$(printf '%s' "$OUT" | tr -d '\r')" = "$WANT" ] \
     || fail "with the optional package removed, ae run printed: $OUT (expected $WANT)"
 mv pc/aetest-opt.off pc/aetest-opt.pc
+AE="$SHARED_AE"
+export AETHER_HOME="$ROOT"
+unset AETHER_CACHE_DIR
 
 # A required package pkg-config cannot find fails the build, by name.
 "$AE" build --lib lib needs.ae -o needs > needs.log 2>&1 && fail "a missing required package built"
