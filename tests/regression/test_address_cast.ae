@@ -1,0 +1,45 @@
+// The address casts (`p as T[]`, `p as *T`) of everything that is an address:
+// a pointer, a long and a uint64 that hold one, and a slice, an array and a
+// function pointer through their `ptr`. What is refused is in
+// tests/integration/address_cast_reject.
+import std.mem
+
+extern calloc(n: int, size: int) -> ptr
+extern free(p: ptr)
+extern exit(code: int)
+
+struct Pair { a: int b: int }
+
+check(name: string, got: int, want: int) {
+    if got != want {
+        println("FAIL ${name}: got ${got}, want ${want}")
+        exit(1)
+    }
+}
+
+main() {
+    raw = calloc(4, 4)
+    ints = raw as int[]
+    ints[0] = 77
+    ints[1] = 78
+
+    check("ptr", (raw as int[])[1], 78)
+    addr = mem.ptr_to_long(raw)
+    check("long", (addr as int[])[1], 78)
+    check("long as *T", (addr as *Pair).b, 78)
+    bits = addr as uint64
+    check("uint64", (bits as int[])[1], 78)
+    check("uint64 as *T", (bits as *Pair).b, 78)
+    view = bits as int[]
+    check("uint64 bound", view[1], 78)
+
+    part = ints[0..2]
+    check("slice through ptr", ((part as ptr) as int[])[1], 78)
+    arr = [5, 6, 7]
+    check("array through ptr", ((arr[0..] as ptr) as int[])[2], 7)
+    f = raw as fn(int) -> int
+    check("fn pointer through ptr", ((f as ptr) as int[])[0], 77)
+
+    free(raw)
+    println("address casts: OK")
+}

@@ -916,7 +916,7 @@ main() {
 
 **Semantics**
 
-- The operand of `as` must be a `ptr` value (or `int` / `int64`, since Aether already coerces ptr-shaped integers to and from `ptr`). A struct value, string, or other type produces a typecheck error.
+- The operand of `as` must be a `ptr` value (or `int` / `int64` / `uint64`, an integer that holds an address). A struct value, string, or other type produces a typecheck error.
 - The named struct must be defined and visible at the cast site. Unknown struct names produce a typecheck error.
 - The cast itself is a view, **it does not allocate, refcount, or auto-free**. The operand pointer's lifetime is the caller's problem (the same contract as raw `extern` interaction). If the underlying memory is freed while a struct view still references it, you have a use-after-free; Aether does not track this.
 - Two views of the same memory alias each other (writes through one are visible through the other). This is the whole point.
@@ -985,6 +985,7 @@ main() {
 - Covered element types: `int`, `long`, `byte`, `ptr`, `float` (and struct types, though for those you usually want `*Struct` member-access instead).
 - The `[]` syntax (no size) reads as "I don't know the bound, trust me to index inside it." A fixed-size `as int[10]` parses too but adds no extra checking; useful only as documentation.
 - Like `as *StructName`, this is a **view**. It does NOT allocate, free, or bounds-check. The buffer's lifetime stays with whoever produced the original `ptr`.
+- The operand is an address, as for `as *StructName`: a slice, an array or a string is a typecheck error, indexed at once or not. To view a slice's memory as another element type, take its pointer first, `(s as ptr) as byte[]`; for an array, `(arr[0..] as ptr) as byte[]`. A string is indexed as it is, `s[i]`.
 - Aliasing: two views of the same memory alias each other. `arr = raw as int[]` and `arr_b = raw as byte[]` see the same bytes, that's the point.
 
 **When to reach for it**

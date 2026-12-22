@@ -5701,6 +5701,23 @@ static int resolve_builtin_card(ASTNode* call, SymbolTable* table) {
 }
 
 // Type inference functions
+
+/* A function NAME under `as fn(...)` is the function's address. Marked so
+ * codegen emits the definition's C spelling: a user function whose name is a
+ * libc symbol (`read`, `time`, ...) is defined as `ae_<name>`, and the bare
+ * name under the cast used to reach libc's function instead (#2064). */
+static int cast_names_function(ASTNode* cast, SymbolTable* table) {
+    ASTNode* operand = cast->child_count > 0 ? cast->children[0] : NULL;
+    if (!operand || operand->type != AST_IDENTIFIER || !operand->value) return 0;
+    Symbol* fsym = lookup_symbol(table, operand->value);
+    if (!fsym || !fsym->is_function || !fsym->node ||
+        (fsym->node->type != AST_FUNCTION_DEFINITION &&
+         fsym->node->type != AST_BUILDER_FUNCTION)) return 0;
+    if (operand->annotation) free(operand->annotation);
+    operand->annotation = strdup("fn_addr");
+    return 1;
+}
+
 Type* infer_type(ASTNode* expr, SymbolTable* table) {
     if (!expr) return NULL;
     if (expr->default_arg && expr != g_tc_default_in_scope) {
@@ -5889,23 +5906,6 @@ Type* infer_type(ASTNode* expr, SymbolTable* table) {
             if (!expr->value) return create_type(TYPE_UNKNOWN);
             if (expr->child_count == 0 || !expr->children[0])
                 return create_type(TYPE_UNKNOWN);
-            Type* operand = infer_type(expr->children[0], table);
-            if (operand) {
-                /* Aether already coerces int<->ptr in places, so we
-                 * accept ptr OR int64 OR int as the operand. anything
-                 * else is a type error (a struct value isn't a ptr;
-                 * neither is a string). */
-                int operand_ok = operand->kind == TYPE_PTR ||
-                                 operand->kind == TYPE_INT ||
-                                 operand->kind == TYPE_INT64 ||
-                                 operand->kind == TYPE_UNKNOWN;
-                free_type(operand);
-                if (!operand_ok) {
-                    type_error("`as *T` cast operand must be a `ptr` value",
-                               expr->line, expr->column);
-                    return create_type(TYPE_UNKNOWN);
-                }
-            }
             /* Validate the named struct exists — or is a #891 @c_struct
              * overlay (no struct symbol; it's a pure-offset lens). */
             if (!is_c_struct_name(expr->value)) {
@@ -5997,19 +5997,6 @@ Type* infer_type(ASTNode* expr, SymbolTable* table) {
              * sizeof(T) via C semantics. */
             if (expr->child_count == 0 || !expr->children[0])
                 return create_type(TYPE_UNKNOWN);
-            Type* operand = infer_type(expr->children[0], table);
-            if (operand) {
-                int operand_ok = operand->kind == TYPE_PTR ||
-                                 operand->kind == TYPE_INT ||
-                                 operand->kind == TYPE_INT64 ||
-                                 operand->kind == TYPE_UNKNOWN;
-                free_type(operand);
-                if (!operand_ok) {
-                    type_error("`as T[]` cast operand must be a `ptr` value",
-                               expr->line, expr->column);
-                    return create_type(TYPE_UNKNOWN);
-                }
-            }
             if (expr->node_type) return clone_type(expr->node_type);
             return create_type(TYPE_UNKNOWN);
         }
@@ -6022,45 +6009,7 @@ Type* infer_type(ASTNode* expr, SymbolTable* table) {
              * the parser populated on expr->node_type. */
             if (expr->child_count == 0 || !expr->children[0])
                 return create_type(TYPE_UNKNOWN);
-            /* A function NAME under the cast is the function's address.
-             * Marked so codegen emits the definition's C spelling: a user
-             * function whose name is a libc symbol (`read`, `time`, ...)
-             * is defined as `ae_<name>`, and the bare name under the cast
-             * used to reach libc's function instead (#2064). */
-            int operand_is_fn_addr = 0;
-            {
-                ASTNode* operand_node = expr->children[0];
-                if (operand_node->type == AST_IDENTIFIER && operand_node->value) {
-                    Symbol* fsym = lookup_symbol(table, operand_node->value);
-                    if (fsym && fsym->is_function && fsym->node &&
-                        (fsym->node->type == AST_FUNCTION_DEFINITION ||
-                         fsym->node->type == AST_BUILDER_FUNCTION)) {
-                        if (operand_node->annotation) free(operand_node->annotation);
-                        operand_node->annotation = strdup("fn_addr");
-                        operand_is_fn_addr = 1;
-                    }
-                }
-            }
-            /* A function's address is always a valid operand. Inferring the
-             * bare name yields the function's RETURN type, so the pointer
-             * check below passed `-> int` and `-> *T` functions by accident
-             * and rejected `-> float` / `-> string` ones as "must be a ptr
-             * value" (#2200: a `scale_impl as Scale` fallback for a float-
-             * returning GL entry point). */
-            Type* operand = operand_is_fn_addr ? NULL : infer_type(expr->children[0], table);
-            if (operand) {
-                int operand_ok = operand->kind == TYPE_PTR ||
-                                 operand->kind == TYPE_INT ||
-                                 operand->kind == TYPE_INT64 ||
-                                 operand->kind == TYPE_UINT64 ||
-                                 operand->kind == TYPE_UNKNOWN;
-                free_type(operand);
-                if (!operand_ok) {
-                    type_error("`as fn(...)` cast operand must be a `ptr` value",
-                               expr->line, expr->column);
-                    return create_type(TYPE_UNKNOWN);
-                }
-            }
+            cast_names_function(expr, table);
             /* The parser stashed the TYPE_FUNCTION (with signature) on
              * the node; the caller owns what infer_type returns and frees
              * it, so hand back a full clone. A hand-rolled shallow copy
@@ -19650,6 +19599,44 @@ static int resolve_purity_query_name(ASTNode* q, SymbolTable* table) {
     return 0;
 }
 
+/* `p as *T`, `p as T[]` and `p as fn(...)` view an address: a pointer, or an
+ * integer that holds one. Refused here, by the walk, where each cast is
+ * checked once, not by infer_type, which answers wherever a type is asked:
+ * `(xs as float[])[1]` never asks for its base's, so a slice reached the C
+ * compiler as "cannot convert to a pointer type", and a string's header was
+ * read as its first bytes. */
+static void check_address_cast(ASTNode* cast, SymbolTable* table) {
+    if (cast->child_count == 0 || !cast->children[0]) return;
+    const char* form = cast->type == AST_PTR_AS_STRUCT_CAST ? "*T"
+                     : cast->type == AST_PTR_AS_ARRAY_CAST  ? "T[]" : "fn(...)";
+    /* A function's address is always a valid operand. Inferring the bare name
+     * yields the function's RETURN type, which says nothing of it (#2200). */
+    if (cast->type == AST_PTR_AS_FN_CAST && cast_names_function(cast, table)) return;
+    Type* operand = infer_type(cast->children[0], table);
+    if (!operand) return;
+    TypeKind k = operand->kind;
+    if (k == TYPE_PTR || k == TYPE_INT || k == TYPE_INT64 || k == TYPE_UINT64 ||
+        k == TYPE_UNKNOWN) {
+        free_type(operand);
+        return;
+    }
+    const char* msg = aether_internf("`as %s` cast operand must be a `ptr` value", form);
+    const char* hint = "";
+    if (type_is_slice(operand) || (k == TYPE_FUNCTION && operand->is_fnptr))
+        hint = aether_internf("to view the memory it points at, take the pointer first, "
+                              "`(v as ptr) as %s`", form);
+    else if (k == TYPE_ARRAY)
+        hint = aether_internf("to view the array's memory, take its pointer first, "
+                              "`(v[0..] as ptr) as %s`", form);
+    else if (k == TYPE_STRING && cast->type == AST_PTR_AS_ARRAY_CAST)
+        hint = "a string is indexed as it is, `s[i]`; `string.bytes(s)` is its bytes as a slice";
+    free_type(operand);
+    if (hint[0])
+        type_error_code_hint(msg, hint, cast->line, cast->column, AETHER_ERR_TYPE_MISMATCH);
+    else
+        type_error(msg, cast->line, cast->column);
+}
+
 int typecheck_expression(ASTNode* expr, SymbolTable* table) {
     if (!expr) return 0;
     if (expr->default_arg && expr != g_tc_default_in_scope) {
@@ -20336,6 +20323,7 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
             if (expr->child_count > 0) {
                 typecheck_expression(expr->children[0], table);
             }
+            check_address_cast(expr, table);
             if (expr->node_type) free_type(expr->node_type);
             expr->node_type = infer_type(expr, table);
             return 1;
@@ -20372,6 +20360,7 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
             if (expr->child_count > 0) {
                 typecheck_expression(expr->children[0], table);
             }
+            check_address_cast(expr, table);
             return 1;
 
         case AST_VALUE_CAST: {
@@ -20498,6 +20487,7 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
             if (expr->child_count > 0) {
                 typecheck_expression(expr->children[0], table);
             }
+            check_address_cast(expr, table);
             /* #2980: the cast makes a C function pointer, whose parameters
              * borrow; a parameter's mode belongs to a closure's type. */
             if (expr->node_type && fn_type_has_modes(expr->node_type)) {
