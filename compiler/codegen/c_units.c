@@ -28,6 +28,7 @@
  * What every unit has its own copy of: types, constants, and the inline and
  * small functions, so they are inlined as they were. */
 #include <ctype.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
