@@ -1,0 +1,140 @@
+// #4174: a program whose C compiles as several units. The functions are long
+// enough to be written once each, so they call each other across units and
+// share the module's variables.
+import std.string
+
+var calls = 0
+var log_text = ""
+
+const NAMES[] = ["ada", "bob", "cy"]
+
+message Add { n: int }
+message Total {}
+
+actor Counter {
+    state sum = 0
+    receive {
+        Add(n) -> { sum = sum + n calls = calls + 1 }
+        Total() -> { reply sum }
+    }
+}
+
+struct Point { x: int y: int }
+
+@c_callback on_event(v: int) -> int {
+    calls = calls + 1
+    return v + calls
+}
+
+step0(p: Point, n: int) -> int {
+    calls = calls + 1
+    a = string.concat(NAMES[0], "-${p.x + 0}")
+    b = string.concat(a, "-${p.y * 1}")
+    log_text = string.concat(log_text, "${b};")
+    if string.length(b) > 100 {
+        println("never ${b}")
+        return -1
+    }
+    return step1(p, n - 1) + p.x * 0
+}
+
+step1(p: Point, n: int) -> int {
+    calls = calls + 1
+    a = string.concat(NAMES[1], "-${p.x + 1}")
+    b = string.concat(a, "-${p.y * 2}")
+    log_text = string.concat(log_text, "${b};")
+    if string.length(b) > 100 {
+        println("never ${b}")
+        return -1
+    }
+    return step2(p, n - 1) + p.x * 1
+}
+
+step2(p: Point, n: int) -> int {
+    calls = calls + 1
+    a = string.concat(NAMES[2], "-${p.x + 2}")
+    b = string.concat(a, "-${p.y * 3}")
+    log_text = string.concat(log_text, "${b};")
+    if string.length(b) > 100 {
+        println("never ${b}")
+        return -1
+    }
+    return step3(p, n - 1) + p.x * 2
+}
+
+step3(p: Point, n: int) -> int {
+    calls = calls + 1
+    a = string.concat(NAMES[0], "-${p.x + 3}")
+    b = string.concat(a, "-${p.y * 4}")
+    log_text = string.concat(log_text, "${b};")
+    if string.length(b) > 100 {
+        println("never ${b}")
+        return -1
+    }
+    return step4(p, n - 1) + p.x * 3
+}
+
+step4(p: Point, n: int) -> int {
+    calls = calls + 1
+    a = string.concat(NAMES[1], "-${p.x + 4}")
+    b = string.concat(a, "-${p.y * 5}")
+    log_text = string.concat(log_text, "${b};")
+    if string.length(b) > 100 {
+        println("never ${b}")
+        return -1
+    }
+    return step5(p, n - 1) + p.x * 4
+}
+
+step5(p: Point, n: int) -> int {
+    calls = calls + 1
+    a = string.concat(NAMES[2], "-${p.x + 5}")
+    b = string.concat(a, "-${p.y * 6}")
+    log_text = string.concat(log_text, "${b};")
+    if string.length(b) > 100 {
+        println("never ${b}")
+        return -1
+    }
+    return step6(p, n - 1) + p.x * 5
+}
+
+step6(p: Point, n: int) -> int {
+    calls = calls + 1
+    a = string.concat(NAMES[0], "-${p.x + 6}")
+    b = string.concat(a, "-${p.y * 7}")
+    log_text = string.concat(log_text, "${b};")
+    if string.length(b) > 100 {
+        println("never ${b}")
+        return -1
+    }
+    return step7(p, n - 1) + p.x * 6
+}
+
+step7(p: Point, n: int) -> int {
+    calls = calls + 1
+    a = string.concat(NAMES[1], "-${p.x + 7}")
+    b = string.concat(a, "-${p.y * 8}")
+    log_text = string.concat(log_text, "${b};")
+    if string.length(b) > 100 {
+        println("never ${b}")
+        return -1
+    }
+    return n + p.x * 7
+}
+
+twice(v: int) -> int { return v * 2 }
+
+apply(f: fn, v: int) -> int { return call(f, v) }
+
+main() {
+    p = Point { x: 3, y: 4 }
+    println("steps ${step0(p, 20)}")
+    println(log_text)
+    println("closure ${apply(|v: int| { return v + calls }, 1)}")
+    println("function ${apply(twice, 21)}")
+    println("callback ${on_event(5)}")
+    c = spawn(Counter())
+    for i in 0..10 { c ! Add { n: i } }
+    println("actor ${c ? Total {}}")
+    println("calls ${calls}")
+}

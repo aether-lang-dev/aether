@@ -72,6 +72,7 @@ extern char** environ;
  * array with the same cap the compiler enforces. Lives in
  * `compiler/aether_lib_path.h` (a tiny no-AST-deps header) so this
  * include is light. Issue #413. */
+#include "../compiler/codegen/c_units.h"      /* #4174: C_UNITS_MAX */
 #include "../compiler/aether_lib_path.h"
 #include "../compiler/aether_lib_strings.h"   /* #3481: what a library value holds, read as codegen reads it */
 #include "../compiler/aether_source_text.h"
@@ -753,6 +754,10 @@ static char g_emit_deps_path[1200] = "";
  * one library, and the aetherc flag that says so. */
 static char g_build_package[256] = "";
 static char g_lib_package_flag[300] = "";
+/* #4174: --units: how many units the generated C is compiled as, and the
+ * flag that tells aetherc. */
+static int g_units = 1;
+static char g_units_flag[32] = "";
 
 /* #2931: a namespace library's name, as the aetherc flag that passes it,
  * since its source is a generated file: it names the release a string one
@@ -923,8 +928,8 @@ void build_aetherc_cmd(char* cmd, size_t cmd_size, const char* input, const char
         snprintf(obj_exports_flag, sizeof(obj_exports_flag), " --obj-exports=%s", g_wasm_exports);
     }
     const char* lib_actors_flag = g_binimport_actors ? " --lib-actors" : "";
-    int w = snprintf(cmd, cmd_size, "\"%s\"%s%s%s%s%s%s%s%s%s%s%s%s%s%s \"%s\" \"%s\"",
-                     tc.compiler, emit_flag, obj_exports_flag, csrc_hdr_flag, csrc_json_flag, with_flag, stub_flags,
+    int w = snprintf(cmd, cmd_size, "\"%s\"%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s \"%s\" \"%s\"",
+                     tc.compiler, g_units_flag, emit_flag, obj_exports_flag, csrc_hdr_flag, csrc_json_flag, with_flag, stub_flags,
                      g_lib_package_flag, g_lib_id_flag, shared_rt_flag,
                      lib_actors_flag, defines_flags(), lib_flags, deps_flag,
                      g_bce_lines ? " --bce-lines" : "", input, output);
@@ -6796,6 +6801,13 @@ static int ae_cpu_count(void) {
     return (int)n;
 }
 
+/* --units=auto: a unit a processor, up to 8; each one reads the whole file,
+ * so more gain little and take memory each. */
+static int auto_units(void) {
+    int n = ae_cpu_count();
+    return n < 1 ? 1 : n > 8 ? 8 : n;
+}
+
 /* Runs the commands `cmds[0..n)` at most `jobs` at a time, each one's
  * stdout and stderr in the file `logs[i]`. Starts nothing more after a
  * failure, waits for what is running, and returns the index of the first
@@ -7069,6 +7081,80 @@ static char* ae_precompile_runtime_srcs(const char* cc, const char* cflags, cons
     return ok ? list : NULL;
 }
 
+/* The output a compile that failed left in its log, on stderr. */
+static void print_compile_log(const char* log) {
+    FILE* lf = fopen(log, "r");
+    if (!lf) return;
+    char buf[4096];
+    size_t got;
+    while ((got = fread(buf, 1, sizeof(buf), lf)) > 0) fwrite(buf, 1, got, stderr);
+    fclose(lf);
+}
+
+/* #4174: the units the generated C at `c_file` is divided into, as one of the
+ * comment lines it begins with says; 1 when it is not divided. */
+static int generated_c_units(const char* c_file) {
+    FILE* f = fopen(c_file, "r");
+    if (!f) return 1;
+    char* line = NULL;
+    size_t cap = 0;
+    int units = 1;
+    while (ae_read_line(f, &line, &cap) > 0 && strncmp(line, "//", 2) == 0) {
+        if (strncmp(line, C_UNITS_MARK, strlen(C_UNITS_MARK)) == 0)
+            units = atoi(line + strlen(C_UNITS_MARK));
+    }
+    free(line);
+    fclose(f);
+    return units > 1 && units <= C_UNITS_MAX ? units : 1;
+}
+
+/* The generated C as the link command names it: the file, quoted, or the
+ * objects of its units, compiled here in parallel with `cc` and the compile
+ * flags `flags` (#4174). Heap, the caller frees. NULL after printing why. */
+static char* generated_c_link_arg(const char* cc, const char* flags, const char* c_file) {
+    int n = generated_c_units(c_file);
+    if (n < 2) return ae_strdup_printf("\"%s\"", c_file);
+    if (!ae_make_rt_obj_dir()) {
+        fprintf(stderr, "Error: could not make a directory for the units' objects.\n");
+        return NULL;
+    }
+    char** cmds = calloc((size_t)n, sizeof(char*));
+    char** logs = calloc((size_t)n, sizeof(char*));
+    char* list = strdup("");
+    int ok = cmds && logs && list;
+    for (int i = 0; ok && i < n; i++) {
+        logs[i] = ae_path_printf("%s/unit%d.log", g_rt_obj_dir, i);
+        cmds[i] = ae_strdup_printf("%s %s -DAETHER_UNIT=%d -c \"%s\" -o \"%s/unit%d.o\"",
+                                   cc, flags, i, c_file, g_rt_obj_dir, i);
+        char* more = ae_strdup_printf("%s%s\"%s/unit%d.o\"", list, i ? " " : "", g_rt_obj_dir, i);
+        free(list);
+        list = more;
+        ok = logs[i] && cmds[i] && list;
+        if (ok && tc.verbose) fprintf(stderr, "[cmd] %s\n", cmds[i]);
+    }
+    if (!ok) fprintf(stderr, "Error: out of memory compiling the program's units.\n");
+    if (ok) {
+        int jobs = ae_cpu_count();
+        int failed = ae_run_parallel(cmds, logs, n, jobs < 1 ? 1 : jobs);
+        if (failed >= 0) {
+            fprintf(stderr, "Error: compiling unit %d of %d of the generated C failed:\n", failed, n);
+            print_compile_log(logs[failed]);
+            ok = 0;
+        }
+        /* The compiler's warnings, as a compile of one unit shows them. */
+        for (int i = 0; ok && i < n; i++) print_compile_log(logs[i]);
+    }
+    for (int i = 0; i < n; i++) {
+        if (cmds) free(cmds[i]);
+        if (logs) free(logs[i]);
+    }
+    free(cmds);
+    free(logs);
+    if (ok) return list;
+    free(list);
+    return NULL;
+}
+
 /* Compiles each module @source file of `srcs` (the quoted list
  * get_aether_source_files reads) with `cc`, the program's compile flags
  * `base`, and its own module's flags only (source_file_module_flags), in
@@ -7116,13 +7202,7 @@ char* compile_module_sources_apart(const char* cc, const char* base,
         int failed = ae_run_parallel(cmds, logs, n, jobs);
         if (failed >= 0) {
             fprintf(stderr, "Error: compiling %s failed:\n", src[failed]);
-            FILE* lf = fopen(logs[failed], "r");
-            if (lf) {
-                char buf[4096];
-                size_t got;
-                while ((got = fread(buf, 1, sizeof(buf), lf)) > 0) fwrite(buf, 1, got, stderr);
-                fclose(lf);
-            }
+            print_compile_log(logs[failed]);
             ok = 0;
         }
     }
@@ -8050,7 +8130,7 @@ void build_gcc_cmd(char* cmd, size_t size,
      * be true there, so a native `ae build --emit=lib` linked an executable
      * and failed with "undefined reference to WinMain". -static stays: the
      * DLL carries its own libgcc/libwinpthread, like the executables. */
-    const char* emit_lib_flags = (g_emit_lib && !g_emit_exe)
+    const char* lib_defines = (g_emit_lib && !g_emit_exe)
         /* #2297: aether_lib_meta is emitted weak so N --emit=lib TUs can
          * share one link (#1590), but PE cannot export a weak definition
          * (--export-all-symbols skips it; an explicit dllexport is "symbol
@@ -8063,10 +8143,12 @@ void build_gcc_cmd(char* cmd, size_t size,
          * the annotation, yet GetProcAddress found none in a Windows DLL:
          * std.http.script_gateway could not reach a script's
          * aether_script_handle. Strong here too, for the same one-TU reason. */
-        ? "-shared -Wl,--export-all-symbols -DAETHER_LIB_META_WEAK= -DAETHER_WEAK_DEF= -DAETHER_NO_LIB_MAIN " : "";
+        ? "-DAETHER_LIB_META_WEAK= -DAETHER_WEAK_DEF= -DAETHER_NO_LIB_MAIN " : "";
     /* The link side, then the compile flags --emit=obj compiles with too. */
     char* compile_flags = generated_c_compile_flags(s_gcc_cmd, optimize, user_cflags);
-    opt = compile_flags ? ae_strdup_printf("-static %s%s %s", emit_lib_flags, harden_ldflags(),
+    opt = compile_flags ? ae_strdup_printf("-static %s%s%s %s",
+                                           lib_defines[0] ? "-shared -Wl,--export-all-symbols " : "",
+                                           lib_defines, harden_ldflags(),
                                            compile_flags)
                         : NULL;
     if (compile_flags && scoped_sources) {
@@ -8075,21 +8157,30 @@ void build_gcc_cmd(char* cmd, size_t size,
         if (!scoped_extra) { free(compile_flags); free(opt); set_failing_cmd(cmd, size); return; }
         extra = scoped_extra;
     }
-    free(compile_flags);
     if (!opt) {
+        free(compile_flags);
         fprintf(stderr, "Error: out of memory building the compiler command.\n");
         set_failing_cmd(cmd, size);
         return;
     }
+    /* The program's C, or its units compiled here (#4174). */
+    char* unit_flags = ae_strdup_printf("%s%s %s %s", lib_defines, compile_flags,
+        tc.has_lib ? program_include_flags(s_gcc_cmd, c_file, include_scan_extra, config_c,
+                                           user_cflags, ae_includes)
+                   : tc_include_flags(), ae_includes);
+    free(compile_flags);
+    char* c_arg = unit_flags ? generated_c_link_arg(s_gcc_cmd, unit_flags, c_file) : NULL;
+    free(unit_flags);
+    if (!c_arg) { free(opt); set_failing_cmd(cmd, size); return; }
     /* See AETHER_WIN_SYSTEM_LIBS: one list, shared with `ae cflags --libs`
      * so the two cannot drift apart again. */
     const char* win_link_libs = AETHER_WIN_SYSTEM_LIBS;
     /* contrib.sqlite and contrib.xmp with no archive here: compile them
      * (see vendored_sqlite_link, vendored_xmp_link). */
     ae_link = vendored_sqlite_link(s_gcc_cmd, ae_link, user_cflags);
-    if (!ae_link) { free(opt); set_failing_cmd(cmd, size); return; }
+    if (!ae_link) { free(opt); free(c_arg); set_failing_cmd(cmd, size); return; }
     ae_link = vendored_xmp_link(s_gcc_cmd, ae_link, user_cflags);
-    if (!ae_link) { free(opt); set_failing_cmd(cmd, size); return; }
+    if (!ae_link) { free(opt); free(c_arg); set_failing_cmd(cmd, size); return; }
     char lib_dir[1024];
     if (tc.has_lib) {
         strncpy(lib_dir, tc.lib, sizeof(lib_dir) - 1);
@@ -8132,15 +8223,15 @@ void build_gcc_cmd(char* cmd, size_t size,
          * linker, so a bridge import failed with undefined symbols while the
          * .a sat in build/contrib. */
         const char* rt_arg = ae_runtime_link_arg();
-        if (!rt_arg) { free(opt); set_failing_cmd(cmd, size); return; }
+        if (!rt_arg) { free(opt); free(c_arg); set_failing_cmd(cmd, size); return; }
         int w = snprintf(cmd, size,
-            "%s %s %s %s \"%s\"%s %s %s-L\"%s\" %s%s%s %s -o \"%s\" %s %s %s %s %s %s %s %s %s %s %s",
-            s_gcc_cmd, opt, program_include_flags(s_gcc_cmd, c_file, include_scan_extra, config_c, user_cflags, ae_includes), ae_includes, c_file, config_c, extra, manifest_obj, lib_dir, contrib_L, g_host_bridge_link, binimport_link(), rt_arg, out_file, openssl_libs, zlib_libs, nghttp2_libs, pcre2_libs, brotli_libs, zstd_libs, audio_libs, yaml_libs, win_link_libs, ae_link, link_flags);
+            "%s %s %s %s %s%s %s %s-L\"%s\" %s%s%s %s -o \"%s\" %s %s %s %s %s %s %s %s %s %s %s",
+            s_gcc_cmd, opt, program_include_flags(s_gcc_cmd, c_file, include_scan_extra, config_c, user_cflags, ae_includes), ae_includes, c_arg, config_c, extra, manifest_obj, lib_dir, contrib_L, g_host_bridge_link, binimport_link(), rt_arg, out_file, openssl_libs, zlib_libs, nghttp2_libs, pcre2_libs, brotli_libs, zstd_libs, audio_libs, yaml_libs, win_link_libs, ae_link, link_flags);
         if (w >= (int)size) {
             cmd_too_long(cmd, size, w);
         }
     } else {
-        if (!ae_runtime_srcs_ready()) { free(opt); set_failing_cmd(cmd, size); return; }
+        if (!ae_runtime_srcs_ready()) { free(opt); free(c_arg); set_failing_cmd(cmd, size); return; }
         /* The runtime archive this compiler and these flags made before (#3813),
          * else (#2757) the runtime sources compiled to objects in parallel, when
          * that can be done; else the sources, compiled by this command. */
@@ -8156,7 +8247,7 @@ void build_gcc_cmd(char* cmd, size_t size,
             if (g_shared_runtime) {
                 /* #4159: the shared runtime built from these sources. */
                 const char* sh = ae_build_src_shared_runtime(s_gcc_cmd) ? ae_runtime_link_arg() : NULL;
-                if (!sh || !(rt_objs = strdup(sh))) { free(opt); set_failing_cmd(cmd, size); return; }
+                if (!sh || !(rt_objs = strdup(sh))) { free(opt); free(c_arg); set_failing_cmd(cmd, size); return; }
             } else {
                 char* rt_cflags = ae_strdup_printf("%s %s %s", vendored_src_defs, opt,
                                                    tc_include_flags());
@@ -8176,8 +8267,8 @@ void build_gcc_cmd(char* cmd, size_t size,
          * on every build with a compiler whose C runtime is not the
          * archive's (the release's archive and a newer MSYS2 GCC). */
         int w = snprintf(cmd, size,
-            "%s %s%s %s %s \"%s\"%s %s %s%s %s -o \"%s\" %s %s %s %s %s %s %s %s %s %s %s",
-            s_gcc_cmd, vendored_src_defs, opt, tc_include_flags(), ae_includes, c_file, config_c, extra, g_host_bridge_link, binimport_link(), rt_objs ? rt_objs : tc.runtime_srcs, out_file, openssl_libs, zlib_libs, nghttp2_libs, pcre2_libs, brotli_libs, zstd_libs, audio_libs, yaml_libs, win_link_libs, ae_link, link_flags);
+            "%s %s%s %s %s %s%s %s %s%s %s -o \"%s\" %s %s %s %s %s %s %s %s %s %s %s",
+            s_gcc_cmd, vendored_src_defs, opt, tc_include_flags(), ae_includes, c_arg, config_c, extra, g_host_bridge_link, binimport_link(), rt_objs ? rt_objs : tc.runtime_srcs, out_file, openssl_libs, zlib_libs, nghttp2_libs, pcre2_libs, brotli_libs, zstd_libs, audio_libs, yaml_libs, win_link_libs, ae_link, link_flags);
         free(rt_objs);
         if (w >= (int)size) {
             cmd_too_long(cmd, size, w);
@@ -8317,12 +8408,24 @@ void build_gcc_cmd(char* cmd, size_t size,
         if (!scoped_extra) { free(compile_flags); free(opt); set_failing_cmd(cmd, size); return; }
         extra = scoped_extra;
     }
-    free(compile_flags);
     if (!opt) {
+        free(compile_flags);
         fprintf(stderr, "Error: out of memory building the compiler command.\n");
         set_failing_cmd(cmd, size);
         return;
     }
+    /* The program's C, or its units compiled here (#4174), as position
+     * independent as the library or the executable they go into. */
+    const char* unit_pic = (g_emit_lib && !g_emit_exe) ? "-fPIC -DAETHER_NO_LIB_MAIN "
+                         : harden_pie[0] ? "-fPIE " : "";
+    char* unit_flags = ae_strdup_printf("%s%s -pthread %s %s%s", unit_pic, compile_flags,
+        tc.has_lib ? program_include_flags(cc, c_file, include_scan_extra, config_c,
+                                           user_cflags, ae_includes)
+                   : tc_include_flags(), ae_includes, macos_homebrew_flags(0));
+    free(compile_flags);
+    char* c_arg = unit_flags ? generated_c_link_arg(cc, unit_flags, c_file) : NULL;
+    free(unit_flags);
+    if (!c_arg) { free(opt); set_failing_cmd(cmd, size); return; }
 
     // Optional OpenSSL linker flags — baked in at `ae` build time from
     // pkg-config. When OpenSSL wasn't detected, this is an empty string
@@ -8452,16 +8555,16 @@ void build_gcc_cmd(char* cmd, size_t size,
         else
             contrib_L[0] = '\0';
         const char* rt_arg = ae_runtime_link_arg();
-        if (!rt_arg) { free(opt); set_failing_cmd(cmd, size); return; }
+        if (!rt_arg) { free(opt); free(c_arg); set_failing_cmd(cmd, size); return; }
         int w = snprintf(cmd, size,
-            "%s %s %s %s \"%s\"%s %s -rdynamic -L%s %s%s %s -o \"%s\" -pthread -lm %s %s %s %s %s %s %s %s %s %s %s %s%s",
-            cc, opt, program_include_flags(cc, c_file, include_scan_extra, config_c, user_cflags, ae_includes), ae_includes, c_file, config_c, extra, lib_dir, contrib_L, g_host_bridge_link, rt_arg, out_file, openssl_libs, zlib_libs, nghttp2_libs, pcre2_libs, brotli_libs, zstd_libs, casper_libs, audio_libs, yaml_libs, ae_link, link_flags, binimport_link(),
+            "%s %s %s %s %s%s %s -rdynamic -L%s %s%s %s -o \"%s\" -pthread -lm %s %s %s %s %s %s %s %s %s %s %s %s%s",
+            cc, opt, program_include_flags(cc, c_file, include_scan_extra, config_c, user_cflags, ae_includes), ae_includes, c_arg, config_c, extra, lib_dir, contrib_L, g_host_bridge_link, rt_arg, out_file, openssl_libs, zlib_libs, nghttp2_libs, pcre2_libs, brotli_libs, zstd_libs, casper_libs, audio_libs, yaml_libs, ae_link, link_flags, binimport_link(),
             macos_homebrew_flags(!g_emit_obj && !g_emit_csrc));
         if (w >= (int)size) {
             cmd_too_long(cmd, size, w);
         }
     } else {
-        if (!ae_runtime_srcs_ready()) { free(opt); set_failing_cmd(cmd, size); return; }
+        if (!ae_runtime_srcs_ready()) { free(opt); free(c_arg); set_failing_cmd(cmd, size); return; }
         /* The runtime archive this compiler and these flags made before (#3813),
          * else (#2757) the runtime sources compiled to objects in parallel, when
          * that can be done; else the sources, compiled by this command. */
@@ -8473,7 +8576,7 @@ void build_gcc_cmd(char* cmd, size_t size,
             if (g_shared_runtime) {
                 /* #4159: the shared runtime built from these sources. */
                 const char* sh = ae_build_src_shared_runtime(cc) ? ae_runtime_link_arg() : NULL;
-                if (!sh || !(rt_objs = strdup(sh))) { free(opt); set_failing_cmd(cmd, size); return; }
+                if (!sh || !(rt_objs = strdup(sh))) { free(opt); free(c_arg); set_failing_cmd(cmd, size); return; }
             } else {
                 char* rt_cflags = ae_strdup_printf("%s %s %s %s", vendored_src_defs, opt,
                                                    tc_include_flags(), macos_homebrew_flags(0));
@@ -8485,8 +8588,8 @@ void build_gcc_cmd(char* cmd, size_t size,
         // symbols defined in tc.runtime_srcs (aether_shared_map_*,
         // etc.), so they appear BEFORE the runtime source list.
         int w = snprintf(cmd, size,
-            "%s %s%s %s %s \"%s\"%s %s %s %s -rdynamic -o \"%s\" -pthread -lm %s %s %s %s %s %s %s %s %s %s %s %s%s",
-            cc, vendored_src_defs, opt, tc_include_flags(), ae_includes, c_file, config_c, extra, g_host_bridge_link, rt_objs ? rt_objs : tc.runtime_srcs, out_file, openssl_libs, zlib_libs, nghttp2_libs, pcre2_libs, brotli_libs, zstd_libs, casper_libs, audio_libs, yaml_libs, ae_link, link_flags, binimport_link(),
+            "%s %s%s %s %s %s%s %s %s %s -rdynamic -o \"%s\" -pthread -lm %s %s %s %s %s %s %s %s %s %s %s %s%s",
+            cc, vendored_src_defs, opt, tc_include_flags(), ae_includes, c_arg, config_c, extra, g_host_bridge_link, rt_objs ? rt_objs : tc.runtime_srcs, out_file, openssl_libs, zlib_libs, nghttp2_libs, pcre2_libs, brotli_libs, zstd_libs, casper_libs, audio_libs, yaml_libs, ae_link, link_flags, binimport_link(),
             macos_homebrew_flags(!g_emit_obj && !g_emit_csrc));
         free(rt_objs);
         if (w >= (int)size) {
@@ -8495,6 +8598,7 @@ void build_gcc_cmd(char* cmd, size_t size,
     }
 #endif
     free(opt);
+    free(c_arg);
     free(scoped_extra);
     free(scoped_srcs);
     free(src_include_dirs);
@@ -10913,6 +11017,8 @@ static void build_usage(FILE* out) {
     fprintf(out, "  --export=<name>    Export one symbol from a library (repeatable);\n");
     fprintf(out, "                     --exports=a,b names several\n");
     fprintf(out, "  --package <name>   Build every module of a package into one library\n");
+    fprintf(out, "  --units=<n>        Compile the generated C as n units in parallel, for a large\n");
+    fprintf(out, "                     program or library (auto: from this machine's processors)\n");
     fprintf(out, "  --namespace <dir>  Build a namespace and its per-language SDKs\n");
     fprintf(out, "  --shared-runtime   Link against the shared runtime\n");
     fprintf(out, "  --extra <file.c>   Compile and link a C file too (repeatable)\n");
@@ -13746,6 +13852,17 @@ static int cmd_build(int argc, char** argv) {
         } else if (strcmp(argv[i], "--shared-runtime") == 0) {
             // #2297: link against the shared runtime.
             g_shared_runtime = true;
+        } else if (strncmp(argv[i], "--units=", 8) == 0) {
+            // #4174: compile the generated C as this many units, in parallel.
+            const char* val = argv[i] + 8;
+            char* end = NULL;
+            long n = strcmp(val, "auto") == 0 ? auto_units() : strtol(val, &end, 10);
+            if ((end && (!isdigit((unsigned char)*val) || *end)) || n < 1 || n > C_UNITS_MAX) {
+                fprintf(stderr, "Error: --units takes auto or a number from 1 to %d (got '%s')\n",
+                        C_UNITS_MAX, val);
+                return 1;
+            }
+            g_units = (int)n;
         } else if (strcmp(argv[i], "--package") == 0 && i + 1 < argc) {
             // #2297: build every module of a package into one library.
             // Whole or refused (#2862): cut, it named another package.
@@ -13897,6 +14014,17 @@ static int cmd_build(int argc, char** argv) {
             "  Build it on the target with `ae build --emit=lib --shared-runtime`, "
             "or leave the flag out for a library with a runtime of its own.\n");
         return 1;
+    }
+
+    if (g_units > 1) {
+        /* Units are linked together here, by the native build. */
+        const char* with = is_cross || is_wasm ? "--target" : g_emit_obj ? "--emit=obj"
+                         : g_emit_csrc ? "--emit=csrc" : g_coverage ? "--coverage" : NULL;
+        if (with) {
+            fprintf(stderr, "Error: --units is not available with %s.\n", with);
+            return 1;
+        }
+        snprintf(g_units_flag, sizeof(g_units_flag), " --units=%d", g_units);
     }
 
     /* #2297: --package <pkg> builds the package's modules into one library:
@@ -14360,7 +14488,8 @@ static int cmd_build(int argc, char** argv) {
          * the cached uninstrumented binary: it ran, produced no .gcno and no
          * .gcda, and reported zero coverage for code that was in fact tested.
          * --profile and --size had the same silent hole. */
-        char build_mode[64] = "build";
+        char build_mode[96] = "build";
+        if (g_units > 1) snprintf(build_mode, sizeof(build_mode), "build+units%d", g_units);
         if (g_trace)    strncat(build_mode, "+trace",    sizeof(build_mode) - strlen(build_mode) - 1);
         if (g_coverage) strncat(build_mode, "+coverage", sizeof(build_mode) - strlen(build_mode) - 1);
         if (g_profile)  strncat(build_mode, "+profile",  sizeof(build_mode) - strlen(build_mode) - 1);

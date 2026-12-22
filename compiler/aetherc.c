@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root.
  */
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +31,7 @@
 #include "codegen/optimizer.h"
 #include "codegen/codegen.h"
 #include "codegen/codegen_layout.h"
+#include "codegen/c_units.h"
 #include "aether_defines.h"
 #include "aether_compile_stack.h"
 #include "aether_error.h"
@@ -37,6 +39,8 @@
 #include "aether_source_text.h"
 #include "aether_toolchain_asan.h"  // leak checks are the sweep's programs', not ours (#3539)
 
+/* #4174: --units=N, how many units the C is divided into. */
+static int g_c_units = 1;
 /* #2297: --shared-runtime (with --emit=lib): recorded in the catalog. */
 static int g_lib_shared_runtime = 0;
 /* #2297: --lib-actors: a binary library this build imports runs actors. */
@@ -2175,6 +2179,19 @@ int compile_source(const char* input_path, const char* output_path) {
         return 0;
     }
 
+    if (g_c_units > 1 && !check_only_mode && output_path) {
+        int line = 0;
+        if (!c_units_divide(output_path, g_c_units, &line)) {
+            if (line)
+                fprintf(stderr, "note: --units=%d: the C is compiled as one unit "
+                                "(its line %d cannot be divided)\n", g_c_units, line);
+            else
+                fprintf(stderr, "note: --units=%d: the C is compiled as one unit "
+                                "(no memory, or '%s' could not be rewritten)\n", g_c_units, output_path);
+        }
+        phase_mark("units");
+    }
+
     /* --emit=layout: the report reads the generator's decisions, so it is
      * written here, after the C, from the same generator. Its output stream
      * is closed by now; the report writes only to stdout. */
@@ -2495,6 +2512,8 @@ void print_help(const char* program_name) {
     printf("                                   the scheduler, a library's catalog says so (#2297)\n");
     printf("  --lib-package=<pkg>              With --emit=lib: export every <pkg>.* module the build\n");
     printf("                                   imports, as one package library (#2297)\n");
+    printf("  --units=<n>                      Write C that compiles as <n> units in parallel, each\n");
+    printf("                                   with -DAETHER_UNIT=0..<n>-1, linked together (#4174)\n");
     printf("  --lib-id=<name>                  With --emit=lib: the library's name, which names the\n");
     printf("                                   release its exports' strings go back through (#2931)\n");
     printf("  --emit-main=<func>               With --emit=lib: also emit a thin main(argc,argv) shim\n");
@@ -2891,6 +2910,19 @@ static int aetherc_main(int argc, char *argv[]) {
                 return 1;
             }
             module_set_lib_package(val);
+            arg_offset++;
+        } else if (strncmp(argv[arg_offset], "--units=", 8) == 0) {
+            // #4174: --units=N: C that N compiles, each with its own
+            // -DAETHER_UNIT=k, build in parallel (codegen/c_units.c).
+            const char* val = argv[arg_offset] + 8;
+            char* end = NULL;
+            long n = strtol(val, &end, 10);
+            if (!isdigit((unsigned char)*val) || *end || n < 1 || n > C_UNITS_MAX) {
+                fprintf(stderr, "Error: --units= takes a number from 1 to %d (got '%s')\n",
+                        C_UNITS_MAX, val);
+                return 1;
+            }
+            g_c_units = (int)n;
             arg_offset++;
         } else if (strncmp(argv[arg_offset], "--lib-id=", 9) == 0) {
             g_lib_id = argv[arg_offset] + 9;
