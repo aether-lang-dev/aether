@@ -2,7 +2,7 @@
   `fs.removexattr` and `fs.listxattr` keep small named values with a file or
   directory, in the filesystem, so they survive a rename (a file explorer's
   tags, say). One name works everywhere: it is in the user namespace on Linux,
-  FreeBSD, NetBSD and DragonFly; macOS takes it as given; Windows keeps the
+  FreeBSD, NetBSD and DragonFly; macOS takes it without a leading `user.`; Windows keeps the
   value in an NTFS alternate data stream. They return `(value, KIND_*, msg)`
   like `fs.chmod`, with two new kinds: `KIND_NO_ATTR` (15) for a file without
   the attribute, and `KIND_NOT_SUPPORTED` (16) for OpenBSD and filesystems

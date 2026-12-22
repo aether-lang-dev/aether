@@ -10151,9 +10151,14 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
     }
 
     /* #3568: a call's fresh slice read in place is held to its statement's
-     * end (slice_own.c's `slice_stmt_temp`). */
+     * end (slice_own.c's `slice_stmt_temp`). A call already evaluated
+     * ahead (`f()[f().len - 1]`: the indexed call runs before the index's)
+     * was held when it ran, and is read here as the temporary it went into
+     * (order_lookup, below); a second statement temporary would hold the
+     * same reference again, and both were released. */
     if (expr->type == AST_FUNCTION_CALL && expr != g_slice_stmt_inner &&
-        annotation_has_marker(expr->annotation, "slice_stmt_temp") && hoist_ready(gen)) {
+        annotation_has_marker(expr->annotation, "slice_stmt_temp") && hoist_ready(gen) &&
+        !order_bound(expr)) {
         emit_slice_stmt_temp(gen, expr);
         return;
     }
