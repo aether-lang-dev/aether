@@ -53,7 +53,12 @@ main() {
     took = os.now_monotonic_ms() - t0
     list.free(av)
     fails = fails + check("spawn_detached starts the program", err == "" && pid > 0)
-    fails = fails + check("and returns before the program is done (${took} ms)", took < 250)
+    // Values that change from run to run print only on failure: the opt-diff
+    // gate compares this program's output at -O0 and -O2.
+    fails = fails + check("and returns before the program is done", took < 250)
+    if took >= 250 {
+        println("     took ${took} ms")
+    }
 
     if os.platform() != "windows" {
         _code, werr = os.wait_pid(pid)
@@ -77,7 +82,10 @@ main() {
     if nl > 0 {
         rpid = string.substring(text, 0, nl)
         rcwd = string.substring(text, nl + 1, string.length(text))
-        fails = fails + check("it ran as the pid returned (${rpid} vs ${pid})", rpid == "${pid}")
+        fails = fails + check("it ran as the pid returned", rpid == "${pid}")
+        if rpid != "${pid}" {
+            println("     reported ${rpid}, returned ${pid}")
+        }
         fails = fails + check("it started in the cwd asked for",
             real(rcwd) == real(dir))
     } else {

@@ -731,8 +731,9 @@ make_temp_file(dir: string, prefix: string) -> {
 // same volume (a tag, a source URL, a checksum). A name is in the user
 // namespace on every platform, so one name works everywhere: on Linux
 // "user." is put in front of a name without a namespace of its own (and
-// taken off what `listxattr` reports); macOS takes the name as given
-// ("com.apple.metadata:_kMDItemUserTags" reads Finder's tags); FreeBSD,
+// taken off what `listxattr` reports); macOS takes the name without a
+// leading "user." ("com.apple.metadata:_kMDItemUserTags" reads Finder's
+// tags); FreeBSD,
 // NetBSD and DragonFly use the USER namespace; Windows keeps the value in
 // the NTFS alternate data stream `path:name`. A leading "user." is
 // accepted everywhere. Symlinks are followed. OpenBSD has no extended

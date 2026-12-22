@@ -6404,7 +6404,7 @@ static int ae_xattr_list_add(DirList* l, const char* name, size_t n) {
     return 1;
 }
 
-/* The name the user wrote without a leading "user." (BSD, Windows). */
+/* The name the user wrote without a leading "user." (macOS, BSD, Windows). */
 static const char* ae_xattr_bare(const char* name) {
     return strncmp(name, "user.", 5) == 0 ? name + 5 : name;
 }
@@ -6541,8 +6541,6 @@ static ssize_t ae_xattr_list_os(const char* path, int fd, char* buf, size_t cap)
 static char* ae_xattr_os_name(const char* name) {
 #if defined(AE_XATTR_LINUX)
     return ae_xattr_linux_name(name);
-#elif defined(AE_XATTR_APPLE)
-    return strdup(name);
 #else
     return strdup(ae_xattr_bare(name));
 #endif

@@ -140,7 +140,7 @@ with a file or a directory, in the filesystem, so they follow the file
 through a rename or a move on the same volume, made by this program or any
 other. One name works on every platform: it is in the user namespace (Linux
 puts `user.` in front, BSD uses `EXTATTR_NAMESPACE_USER`, Windows an NTFS
-alternate data stream `path:name`; macOS takes it as given). A value is
+alternate data stream `path:name`; macOS takes it without a leading `user.`). A value is
 bytes. A copy to another volume, an archive or a download may drop them, and
 OpenBSD and some filesystems (FAT, exFAT) have none: `KIND_NOT_SUPPORTED`.
 
