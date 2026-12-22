@@ -1012,7 +1012,11 @@ parameter, as it refuses freeing a string one (E0901).
 **C memory owns nothing.** A string stored into C memory viewed as
 `string[]` (`(names as string[])[i] = s`) gives C its characters and takes
 no reference: the program keeps the string alive while C reads it, as for
-any `ptr` slot. The checker refuses a string built in the statement itself
+any `ptr` slot. A view derived from the cast is the same memory: a
+sub-slice of it (`(names as string[])[0..n][i] = s`) and a local bound only
+to such views store the characters and are checked the same way. Until
+ae3d#1607 they stored the counted string, so C read its header where it
+looked for characters. The checker refuses a string built in the statement itself
 (a call, an interpolation), which nothing would keep (E0902). A local lives
 long enough only when C's use of the memory ends with the function, so a
 string that is not pinned (anything but a literal or a `const` bound to

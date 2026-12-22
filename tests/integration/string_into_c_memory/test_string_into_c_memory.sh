@@ -11,7 +11,9 @@
 # block allocates and does not let escape (an argv array handed to C) still
 # takes a local, and the help for a string built in the statement says
 # which form fits which case. A literal, or a `const` bound to one, is
-# pinned and fits both. prog.ae runs both forms, as it is and under the
+# pinned and fits both. A view derived from the cast (a local bound to it,
+# a sub-slice of it) is the same memory and is checked and stored as the
+# cast is (ae3d#1607). prog.ae runs both forms, as it is and under the
 # poisoning allocator, and checks the keeps are given back.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -132,6 +134,55 @@ run(name: string) {
 main() { run("x") }
 AE
 refused built_here 8:35 "$BUILT_HERE" "if C's use of the memory ends in this block, bind the string to a local here and store the local; if the memory outlives the function, $KEEP"
+
+# ae3d#1607: a view derived from the cast is the same C memory. A local
+# bound to it, a local bound to a sub-slice of it, and a sub-slice itself
+# are checked as the cast is (and store the characters, as prog.ae runs).
+cat > "$TMP/view_param.ae" <<'AE'
+import std.string
+
+extern calloc(n: int, size: int) -> ptr
+
+fill(names: ptr, name: string) {
+    kept = string.copy(name)
+    v = (names as string[])[0..2]
+    v[0] = kept
+}
+
+main() { fill(calloc(2, 8), "x") }
+AE
+refused view_param 8:12 "$LOCAL" "$KEEP"
+
+cat > "$TMP/view_global.ae" <<'AE'
+import std.string
+
+var names: ptr = null
+
+fill(name: string) {
+    kept = string.copy(name)
+    v = names as string[]
+    v[0] = kept
+}
+
+main() { fill("x") }
+AE
+refused view_global 8:12 "$LOCAL" "$KEEP"
+
+cat > "$TMP/view_built.ae" <<'AE'
+import std.string
+
+extern calloc(n: int, size: int) -> ptr
+extern free(p: ptr)
+
+run(name: string) {
+    argv = calloc(2, 8)
+    (argv as string[])[0..2][0] = string.copy(name)
+    free(argv)
+}
+
+main() { run("x") }
+AE
+refused view_built 8:41 "$BUILT_HERE" "if C's use of the memory ends in this block"
 
 # A local into block-local memory, and string.keep into memory that outlives
 # the function: built, run, and run again under the poisoning allocator.

@@ -3959,6 +3959,67 @@ static int emit_composite_field_store(CodeGenerator* gen, ASTNode* lhs, ASTNode*
     return 1;
 }
 
+static int slice_views_c_memory(CodeGenerator* gen, const ASTNode* e, int depth);
+
+/* 1 when every node in `n` that binds `name` (a declaration, `name = v`)
+ * binds it to a view of C memory, and nothing else binds it: a loop or
+ * closure variable, a pattern, a compound assignment. *found counts the
+ * bindings. */
+static int c_view_bindings(CodeGenerator* gen, const ASTNode* n, const char* name, int depth,
+                           int* found) {
+    if (!n) return 1;
+    const ASTNode* v = NULL;
+    if (n->type == AST_VARIABLE_DECLARATION && n->value && !strcmp(n->value, name)) {
+        if (!n->child_count) return 0;
+        v = n->children[n->child_count - 1];
+    } else if (n->type == AST_BINARY_EXPRESSION && n->value && !strcmp(n->value, "=") &&
+               n->child_count == 2 && n->children[0] && n->children[0]->type == AST_IDENTIFIER &&
+               n->children[0]->value && !strcmp(n->children[0]->value, name)) {
+        v = n->children[1];
+    } else if (n->type != AST_IDENTIFIER && n->type != AST_MEMBER_ACCESS &&
+               n->type != AST_ASSIGNMENT && n->type != AST_FIELD_INIT &&
+               n->value && !strcmp(n->value, name)) {
+        return 0;
+    }
+    if (v) {
+        (*found)++;
+        if (!slice_views_c_memory(gen, v, depth + 1)) return 0;
+    }
+    for (int i = 0; i < n->child_count; i++)
+        if (!c_view_bindings(gen, n->children[i], name, depth, found)) return 0;
+    return 1;
+}
+
+/* ae3d#1607: is the slice `e` a view of C memory? A raw pointer viewed as
+ * `T[]` (`p as string[]`), a C function's or an extern struct's `T[]`, a
+ * sub-slice of one (`(p as string[])[0..n]`, `v[1..]`), and a local of the
+ * function bound only to such views. Its elements are C's (R4), so a store
+ * of a string gives C the characters, as a store through the cast itself
+ * does. A parameter is not followed: the caller's slice may be an array's. */
+static int slice_views_c_memory(CodeGenerator* gen, const ASTNode* e, int depth) {
+    if (!e || depth > 8) return 0;
+    if (e->type == AST_PTR_AS_ARRAY_CAST || expr_is_c_view_of_slice(gen, e)) return 1;
+    if (e->type == AST_SLICE_EXPR && e->child_count > 0)
+        return slice_views_c_memory(gen, e->children[0], depth + 1);
+    /* The slice ownership pass wraps a view a local takes (slice_own.c). */
+    if (e->type == AST_FUNCTION_CALL && e->value && e->child_count == 1 &&
+        (!strcmp(e->value, "__slice_copy") || !strcmp(e->value, "__slice_lend")))
+        return slice_views_c_memory(gen, e->children[0], depth + 1);
+    if (e->type != AST_IDENTIFIER || !e->value || !gen->current_function ||
+        is_module_global_var(gen, e->value))
+        return 0;
+    ASTNode* fn = gen->current_function;
+    ASTNode* body = NULL;
+    for (int i = 0; i < fn->child_count; i++) {
+        ASTNode* c = fn->children[i];
+        if (!c) continue;
+        if (c->type == AST_BLOCK) { body = c; break; }
+        if (c->value && !strcmp(c->value, e->value)) return 0;   /* a parameter */
+    }
+    int found = 0;
+    return body && c_view_bindings(gen, body, e->value, depth, &found) && found > 0;
+}
+
 /* #2921: `p[i] = v` through a slice: the element is a place of the array the
  * slice views, which owns it, so the store takes `v` and drops what the
  * element held. Returns 0 for any other store. */
@@ -3969,12 +4030,12 @@ static int emit_slice_element_store(CodeGenerator* gen, ASTNode* lhs, ASTNode* r
     if (!at || at->kind != TYPE_ARRAY || at->array_size > 0 || !at->element_type ||
         at->element_type->kind == TYPE_ARRAY || !own_type_owns(gen, at->element_type))
         return 0;
-    /* A view of C memory (`p as string[]`, an extern's slice) owns nothing
+    /* A view of C memory (`p as string[]`, an extern's slice, a sub-slice of
+     * either or a local bound to one) owns nothing
      * (R4): a string stored into it gives C its characters, and the program
      * keeps the string alive while C reads them (the checker refuses one
      * built in the statement, which nothing would keep, E0902). */
-    if (lhs->children[0]->type == AST_PTR_AS_ARRAY_CAST ||
-        expr_is_c_view_of_slice(gen, lhs->children[0])) {
+    if (slice_views_c_memory(gen, lhs->children[0], 0)) {
         if (at->element_type->kind != TYPE_STRING) return 0;
         print_indent(gen);
         generate_expression(gen, lhs);
@@ -9926,9 +9987,21 @@ static int range_integer(const Type* type) {
 /* 1 when something in the current function may bind `name`: a parameter,
  * a local, a loop or closure variable. Any node other than a use that
  * carries the name counts, as in range_stable. */
+/* 1 when `n` itself carries `name` as something other than a use: a
+ * parameter, a declaration, a loop or closure variable. A field name is
+ * not one: `p.n`, `P { n: 1 }` and the pattern `P { n: x }` name a field
+ * of P, never the local `n` (ae3d#1607). A literal's field and a struct
+ * pattern's are the only AST_ASSIGNMENT nodes with a value; an assignment
+ * to a local is a declaration, or names its target in children[0]. */
+static int range_carries(ASTNode* n, const char* name) {
+    return n->type != AST_IDENTIFIER && n->type != AST_MEMBER_ACCESS &&
+           n->type != AST_ASSIGNMENT && n->type != AST_FIELD_INIT &&
+           n->value && !strcmp(n->value, name);
+}
+
 static int range_binds(ASTNode* n, const char* name) {
     if (!n) return 0;
-    if (n->type != AST_IDENTIFIER && n->value && !strcmp(n->value, name)) return 1;
+    if (range_carries(n, name)) return 1;
     for (int i = 0; i < n->child_count; i++)
         if (range_binds(n->children[i], name)) return 1;
     return 0;
@@ -10009,8 +10082,7 @@ static int range_stable(ASTNode* n, const IndexRange* r) {
         n->type == AST_TUPLE_DESTRUCTURE || n->type == AST_MATCH_STATEMENT) return 0;
     /* Inspect nested headers (including the initializer and step) as
      * well as their bodies before carrying an outer fact into them. */
-    if (n->type != AST_IDENTIFIER && n->value &&
-        (!strcmp(n->value, r->index) || (r->slice && !strcmp(n->value, r->slice)))) return 0;
+    if (range_carries(n, r->index) || (r->slice && range_carries(n, r->slice))) return 0;
     if (n->child_count && range_name(n->children[0], r->index) &&
         (n->type == AST_UNARY_EXPRESSION || n->type == AST_ASSIGNMENT ||
          n->type == AST_COMPOUND_ASSIGNMENT || range_op(n, "="))) return 0;
@@ -10027,7 +10099,7 @@ static int range_stable(ASTNode* n, const IndexRange* r) {
  * declaration or assignment, a loop or closure variable (as range_binds). */
 static int range_bind_count(ASTNode* n, const char* name) {
     if (!n) return 0;
-    int count = n->type != AST_IDENTIFIER && n->value && !strcmp(n->value, name);
+    int count = range_carries(n, name);
     for (int i = 0; i < n->child_count; i++) count += range_bind_count(n->children[i], name);
     return count;
 }
