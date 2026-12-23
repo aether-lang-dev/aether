@@ -1,0 +1,12 @@
+// A call with `{` on the next line, outside a contract: still warned.
+limit() -> int {
+    return 3
+}
+
+main() {
+    x = limit()
+    {
+        y = x + 1
+        println("${y}")
+    }
+}

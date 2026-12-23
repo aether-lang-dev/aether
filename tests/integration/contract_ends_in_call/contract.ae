@@ -1,0 +1,24 @@
+// #4121: a contract that ends in a call, the function's body after it.
+limit() -> int {
+    return 3
+}
+
+// The body's brace on the next line: no "separate block" warning.
+read_slot(i: int) -> int
+requires i >= 0 && i < limit()
+{
+    return i
+}
+
+// On the same line: the body, not the call's trailing closure.
+pos(i: int) -> int ensures result >= limit() {
+    return i + 3
+}
+
+both(i: int) -> int requires i < limit() ensures result > limit() {
+    return i + 10
+}
+
+main() {
+    println("${read_slot(2)} ${pos(1)} ${both(0)}")
+}
