@@ -5503,6 +5503,21 @@ void emit_closure_definitions(CodeGenerator* gen) {
         /* #2501: a multi-value return builds the closure's tuple. */
         Type* closure_ret_tuple = closure_tuple_return_type(closure);
         gen->current_func_return_type = closure_ret_tuple;
+        /* An optional result is its caller's as a function's is: each
+         * return hands over a reference of its own (emit_opt_string_return,
+         * emit_composite_passthrough_return). With no result type here, a
+         * `return r` of an optional local was copied bare and then dropped
+         * by the local's exit release, and the caller read a freed string
+         * or slice. Only an optional: the closures' other results keep the
+         * lowering they had. The type is the AST's, not freed here. */
+        if (!closure_ret_tuple && body) {
+            ASTNode* first_ret = find_first_return_expr(body);
+            if (first_ret && first_ret->node_type &&
+                first_ret->node_type->kind == TYPE_OPTIONAL &&
+                first_ret->node_type->element_type &&
+                first_ret->node_type->element_type->kind != TYPE_UNKNOWN)
+                gen->current_func_return_type = first_ret->node_type;
+        }
 
         // Partition captures into mutated (env-backed), promoted (heap cell
         // alias), and read-only (value alias).
