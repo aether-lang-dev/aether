@@ -133,12 +133,30 @@ fn utf8(data: byte[]) -> bool {
     return true
 }
 
+// Nothing at `path`: absent if the nearest parent that exists is a folder.
+// Windows says "path not found" under a file where POSIX says "not a
+// directory", so the file in the way is looked for here.
+fn nearest_folder(path: string) -> (int, string, string) {
+    d = fs.path_dirname(path)
+    while true {
+        st, kind, serr = fs.stat(d, 1)
+        if kind == fs.KIND_OK {
+            if st.kind == fs.STAT_KIND_DIR { return absent, "", "" }
+            return failed, "", "${path}: ${d} is not a folder"
+        }
+        if kind != fs.KIND_NOT_FOUND { return failed, "", "${path}: ${serr}" }
+        up = fs.path_dirname(d)
+        if up == d { return absent, "", "" }
+        d = up
+    }
+}
+
 // One copy: (what it is, its text, an error for `failed`).
 fn load(path: string, check: fn) -> (int, string, string) {
     // Only "nothing is there" is absent. fs.exists would say the same of a
     // path it was refused: no permission, a sandbox, a file for a parent.
     st, kind, serr = fs.stat(path, 1)
-    if kind == fs.KIND_NOT_FOUND { return absent, "", "" }
+    if kind == fs.KIND_NOT_FOUND { return nearest_folder(path) }
     if kind != fs.KIND_OK { return failed, "", "${path}: ${serr}" }
     if st.kind != fs.STAT_KIND_FILE { return failed, "", "${path}: not a file" }
     size = st.size
