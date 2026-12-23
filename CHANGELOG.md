@@ -14,6 +14,43 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1020.0]
+
+### Fixed
+
+- **A `requires` or `ensures` clause that ends in a call is followed by the
+  function's body (#4121).** With the body's `{` on the next line the parser
+  warned it was "parsed as a separate block, not as a trailing closure"; on
+  the same line it took the body as the call's trailing closure and the
+  function failed to parse. A contract is now parsed as an `if` condition
+  is. A call with `{` on the next line outside a contract is still warned
+  about. Test: `tests/integration/contract_ends_in_call`.
+
+- **A closure returning an optional local no longer hands back freed
+  memory.** `take(|| { let r: string? = none; r = "abc ${n}"; return r })`
+  gave its caller a string the closure had already released (garbage on
+  output; ASan: heap-use-after-free), and an `int[]?` local the same. A
+  function's `return r` takes a reference of its own for the caller; a
+  closure's body was lowered without a result type, so it did not. An
+  optional result is now the caller's as a function's is. Regression test:
+  `tests/regression/test_closure_optional_result.ae`.
+
+- **A local named like a function keeps its own type.** `for item in ts`
+  (or `item = ts[0]`, or `let item: T = ...`) beside a function
+  `item(k) -> T?` typed the local `T?`, and `item.id` was refused as a field
+  of an optional: the rule that keeps a re-bound optional local optional
+  took the function for an earlier binding. A function, actor, module alias
+  or type is now never a binding a local re-binds; the local hides it.
+  Regression test: `tests/regression/test_local_named_like_function.ae`.
+
+- **`-> Doc[]?` is accepted as a return type for a struct `Doc`.** After a
+  struct name and `[]`, only `{`, `requires` or `ensures` marked a typed
+  return, so the `?` sent the signature to the expression-body path
+  ("Expected actor, struct, function, or main"). A further `[]` and a `?` or
+  `!` suffix are now part of the type; `-> xs[k]` and `-> opt(k)!` bodies
+  are still expressions. Regression test:
+  `tests/regression/test_return_type_slice_optional.ae`.
+
 ## [0.1019.0]
 
 ### Added
