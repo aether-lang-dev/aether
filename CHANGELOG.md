@@ -14,6 +14,21 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1021.0]
+
+### Added
+
+- **`std.csv`: CSV with quoted fields, read a record at a time and written.**
+  `csv.reader(bytes, sep)` and `csv.read(&r)` give each record as a
+  `string[]?`: quoted fields may hold the delimiter, a quote written twice
+  and line breaks; records end in CR, LF or CRLF; the input is checked as
+  UTF-8. The reader is strict, and an error says which record and field it
+  stopped at (`csv: row 2, column 3: unterminated quoted field`).
+  `write_row` quotes only what needs it; `write_safe_row` is for a file a
+  spreadsheet will open, and makes text of anything it might run as a
+  formula. `std.encoding`'s `csv_split`, which knows no quotes, is
+  unchanged. A port of moi-csv (MIT).
+
 ## [0.1020.0]
 
 ### Fixed
