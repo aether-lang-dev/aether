@@ -23,6 +23,7 @@
 1000 std/cryptography/ct/test_ct.ae
 8000 std/cryptography/ecc/test_ecc.ae
 2000 std/cryptography/shield/test_shield.ae
+3000 std/csv/test_csv.ae
 9000 std/decimal/test_decimal_arithmetic.ae
 3000 std/decimal/test_decimal_parse_render.ae
 5000 std/decimal/test_decimal_rounding.ae

@@ -7,7 +7,7 @@ cannot leave the index behind. The sections after it cover the most-used
 modules in depth; for the others the index links to the module source, whose
 header comment is the authoritative description.
 
-## Module index (94 modules)
+## Module index (95 modules)
 
 | Module | Purpose | Exports | Detail |
 |---|---|---:|---|
@@ -28,6 +28,7 @@ header comment is the authoritative description.
 | `std.collections` | Dynamic list, hash map and packed int array, with the raw externs the alias modules re-export. | 44 | [guide](../std/collections/README.md) · [source](../std/collections/module.ae) |
 | `std.config` | Process-global immutable string to string store. | 6 | [guide](../std/config/README.md) · [source](../std/config/module.ae) |
 | `std.cryptography` | Cryptographic hashes, HMAC, and the Base64 codec. | 29 | [full section](#cryptography-stdcryptography) |
+| `std.csv` | CSV with quoted fields, read a record at a time and written. | 10 | [guide](../std/csv/README.md) · [source](../std/csv/module.ae) |
 | `std.decimal` | Arbitrary-precision decimal fixed-point arithmetic with explicit rounding modes, for money math. | 43 | [guide](../std/decimal/README.md) · [source](../std/decimal/module.ae) |
 | `std.deque` | Fixed-capacity double-ended queue over `long` values. | 16 | [guide](../std/deque/README.md) · [source](../std/deque/module.ae) |
 | `std.dir` | Directory operations, re-exported from `std.fs`. | 11 | [guide](../std/dir/README.md) · [source](../std/dir/module.ae) |
@@ -1655,10 +1656,12 @@ Each of these has its own section below:
 - **YAML** ([`std.yaml`](#yaml-stdyaml)), YAML 1.2 parsing and emitting.
 - **XML** ([`std.xml`](#xml-stdxml)), a pull reader and an escaping builder.
   XSD, XPath, namespaces and DTD validation are outside it.
-- **CSV** ([`std.encoding`](#encodings-stdencoding)), `csv_split` splits one
-  record on a separator you choose and trims a `\r\n` line ending. It does
-  not interpret quotes, so a field holding the separator inside quotes
-  splits there.
+- **CSV** ([`std.csv`](../std/csv/README.md)) reads a file a record at a
+  time, with quoted fields, any line ending and errors that say where, and
+  writes records back. `csv_split` in
+  [`std.encoding`](#encodings-stdencoding) only splits one line on a
+  separator you choose: it does not interpret quotes, so a field holding the
+  separator inside quotes splits there.
 
 What every one of them shares with `std.json`: values are built and walked
 by hand. Aether has no runtime reflection, so no codec maps a struct to an
