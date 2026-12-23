@@ -87,7 +87,10 @@ the limits and takes a `stop` closure, asked before each record and every
 a `std.strbuilder`. Only fields that need quotes get them, so what is read
 back is what was written, for fields that are UTF-8: the writer copies a
 field's bytes as they are, and the reader refuses bytes that are not UTF-8. `csv.write_row_by(out, cells, sep)` takes another
-delimiter. A record has at least one field.
+delimiter. A record has at least one field. A bad delimiter or an empty
+record panics, as in `reader`, and leaves the builder unfinished: code that
+recovers from the panic still owns it, and frees it with `strbuilder.free`
+(not `finish`, which would hand back a partial record).
 
 `csv.write_safe_row(out, cells)` is for a file a spreadsheet will open. It
 quotes every field and puts an apostrophe before any a spreadsheet might run
