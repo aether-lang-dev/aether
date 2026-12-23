@@ -1,0 +1,109 @@
+// Regression: a closure returning an optional local that owns memory handed
+// its caller a freed value.
+//
+// A function's `return r` of a `string?` (or `int[]?`) local hands over a
+// reference of its own, and the local's exit release then gives back the
+// local's. A closure's body was lowered with no result type, so its return
+// copied `r` bare, the exit release freed what it held, and the caller read
+// freed memory: `take(|| { let r: string? = none; r = "abc ${n}"; return r })`
+// printed garbage (ASan: heap-use-after-free), for `string?` and `int[]?`
+// alike. An optional result is now the caller's as a function's is.
+//
+// Each shape checks its value over many rounds, and where the heap count is
+// exact (mem.heap_in_use_exact) the rounds leave the heap as they found it.
+
+import std.mem
+import std.string
+
+extern exit(code: int)
+
+struct P { name: string }
+
+take_s(next: fn) -> string {
+    let xs: string? = call(next)
+    if xs == none { return "none" }
+    return xs!
+}
+
+take_a(next: fn) -> int {
+    let xs: int[]? = call(next)
+    if xs == none { return -1 }
+    v = xs!
+    return v.len * 100 + v[v.len - 1]
+}
+
+take_i(next: fn) -> int {
+    let x: int? = call(next)
+    return x ?? -5
+}
+
+fn check(ok: bool, what: string) {
+    if !ok {
+        println("FAIL: ${what}")
+        exit(1)
+    }
+}
+
+fn round() {
+    n = 7
+    i = 0
+    while i < 20 {
+        // a string? local
+        if take_s(|| {
+                let r: string? = none
+                r = "abc ${n}"
+                return r
+            }) != "abc 7" { exit(1) }
+        // an int[]? local
+        if take_a(|| {
+                let r: int[]? = none
+                xs = make([]int, 0)
+                xs.push(n)
+                xs.push(n + 1)
+                r = xs
+                return r
+            }) != 208 { exit(2) }
+        // none, from a local
+        if take_s(|| {
+                let r: string? = none
+                return r
+            }) != "none" { exit(3) }
+        // a value-only optional
+        if take_i(|| {
+                let r: int? = none
+                r = n * 2
+                return r
+            }) != 14 { exit(6) }
+        // a captured optional, returned (the env keeps its own)
+        let cap: string? = "kept ${n}"
+        if take_s(|| {
+                return cap
+            }) != "kept 7" { exit(7) }
+        i = i + 1
+    }
+}
+
+fn steady(what: string, shape: fn) {
+    if !mem.heap_in_use_exact() {
+        return
+    }
+    i = 0
+    while i < 3 {
+        call(shape)
+        i = i + 1
+    }
+    grown = mem.steady_growth(shape, 6)
+    check(grown == 0, "${what} grew the heap by ${grown} bytes in every round")
+}
+
+main() {
+    k = 0
+    while k < 5 {
+        round()
+        k = k + 1
+    }
+    steady("closures returning optionals", || {
+            round()
+        })
+    println("PASS closure_optional_result")
+}

@@ -1,0 +1,79 @@
+// Regression: a local named like a function took the function's type.
+//
+// `for item in ts` (or `item = ts[0]`, or even `let item: T = ...`) beside a
+// function `item(k) -> T?` typed the local `T?`: the rule that keeps an
+// optional local optional when it is bound again (`z = 5` after
+// `let z: int? = ...`) found the function under the name and took its
+// result type, and `item.id` was refused as a field of an optional. A
+// function, an actor, a module alias or a type is not a binding the local
+// re-binds; the local hides it. A real optional local bound again keeps its
+// optional type, and the function is still called where no local hides it.
+
+extern exit(code: int)
+
+struct T {
+    id: int
+}
+
+item(k: int) -> T? {
+    if k > 0 { return T { id: k } }
+    return none
+}
+
+small(k: int) -> byte {
+    return k
+}
+
+fn check(ok: bool, what: string) {
+    if !ok {
+        println("FAIL: ${what}")
+        exit(1)
+    }
+}
+
+fn loop_var() -> int {
+    ts = make([]T, 0)
+    ts.push(T { id: 4 })
+    ts.push(T { id: 5 })
+    total = 0
+    for item in ts {
+        total = total + item.id
+    }
+    return total
+}
+
+fn plain_local() -> int {
+    ts = make([]T, 0)
+    ts.push(T { id: 6 })
+    item = ts[0]
+    return item.id
+}
+
+fn typed_local() -> int {
+    let item: T = T { id: 7 }
+    return item.id
+}
+
+// A local named like a function returning a byte holds an int as an int.
+fn wider_local() -> int {
+    small = 999
+    return small
+}
+
+fn optional_rebound() -> int {
+    let z: int? = 5
+    z = none
+    if z == none { z = 8 }
+    return z ?? -1
+}
+
+main() {
+    check(loop_var() == 9, "a for variable named like a function")
+    check(plain_local() == 6, "a local named like a function")
+    check(typed_local() == 7, "a typed local named like a function")
+    check(wider_local() == 999, "a local named like a byte function")
+    check(optional_rebound() == 8, "an optional local bound again")
+    check((item(3)?.id ?? 0) == 3, "the function, where no local hides it")
+    check(small(7) == 7, "the byte function, where no local hides it")
+    println("PASS local_named_like_function")
+}

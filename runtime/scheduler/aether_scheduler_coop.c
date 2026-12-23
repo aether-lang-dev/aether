@@ -322,6 +322,11 @@ int scheduler_released_actors_pending(void) {
     return g_coop_released_count;
 }
 
+// For tests (#4166): this scheduler carves no actor chunks.
+int scheduler_thread_chunk_current(void) {
+    return -1;
+}
+
 // ============================================================================
 // Initialization
 // ============================================================================

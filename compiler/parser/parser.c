@@ -7431,7 +7431,28 @@ ASTNode* parse_function_definition(Parser* parser) {
                             }
                             off++;
                         }
-                        // `off` now points just past the closing `]`.
+                        // `off` now points just past the closing `]`. A
+                        // further group (`Doc[][]`) and an optional or
+                        // fallible suffix (`-> Doc[]? { ... }`) are part of
+                        // the type: what follows them decides, as it does
+                        // after a bare `]`. Without this, `-> Doc[]?` was
+                        // read as an expression body and failed at the top
+                        // level; `-> xs[k]!` followed by the next definition
+                        // still has no `{` after it, so stays an expression.
+                        while (peek_ahead(parser, off) &&
+                               peek_ahead(parser, off)->type == TOKEN_LEFT_BRACKET) {
+                            int d = 0;
+                            while (peek_ahead(parser, off)) {
+                                AeTokenType tt = peek_ahead(parser, off)->type;
+                                off++;
+                                if (tt == TOKEN_LEFT_BRACKET) d++;
+                                else if (tt == TOKEN_RIGHT_BRACKET && --d == 0) break;
+                            }
+                        }
+                        if (peek_ahead(parser, off) &&
+                            (peek_ahead(parser, off)->type == TOKEN_QUESTION ||
+                             peek_ahead(parser, off)->type == TOKEN_EXCLAIM))
+                            off++;
                         Token* after_br = peek_ahead(parser, off);
                         if (after_br && (after_br->type == TOKEN_REQUIRES ||
                                          after_br->type == TOKEN_ENSURES)) {
@@ -7570,7 +7591,16 @@ ASTNode* parse_function_definition(Parser* parser) {
                 int line = clause_peek->line;
                 int col  = clause_peek->column;
                 advance_token(parser);  // consume the keyword
+                /* #4121: the `{` after a contract opens the function's
+                 * body, so a call that ends the predicate takes no trailing
+                 * block, as in an `if` condition (the in_condition guard).
+                 * On the same line the body was taken as the call's
+                 * trailing closure ("Expected LEFT_BRACE"); on the next, a
+                 * false "parsed as a separate block" warning. */
+                int saved_in_condition = parser->in_condition;
+                parser->in_condition = 1;
                 ASTNode* expr = parse_expression(parser);
+                parser->in_condition = saved_in_condition;
                 if (!expr) {
                     parser_error(parser,
                         kind == AST_REQUIRES_CLAUSE

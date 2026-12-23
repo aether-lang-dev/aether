@@ -1,0 +1,54 @@
+// Regression: `-> Doc[]?` was refused as a return type for a struct `Doc`.
+//
+// A function's typed return is told from an expression body by what follows
+// it. After a struct name and a bracket group (`-> Doc[]`) only `{`,
+// `requires` or `ensures` counted, so the `?` of `-> Doc[]?` sent the
+// signature down the expression-body path: "Expected actor, struct,
+// function, or main". `-> string[]?` and `let r: Doc[]? = none` were
+// accepted. An expression body that indexes or unwraps (`-> xs[k]`,
+// `-> opt(k)!`) is still an expression.
+
+extern exit(code: int)
+
+struct Doc {
+    n: int
+}
+
+docs(k: int) -> Doc[]? {
+    if k == 0 { return none }
+    xs = make([]Doc, k)
+    xs[0] = Doc { n: 41 + k }
+    return xs
+}
+
+checked(k: int) -> Doc[]? requires k >= 0 {
+    return docs(k)
+}
+
+pick(xs: int[], k: int) -> int -> xs[k]
+
+opt(k: int) -> int? {
+    if k > 0 { return k }
+    return none
+}
+
+forced(k: int) -> int -> opt(k)!
+
+fn check(ok: bool, what: string) {
+    if !ok {
+        println("FAIL: ${what}")
+        exit(1)
+    }
+}
+
+main() {
+    r = docs(2)
+    check(r != none, "a Doc[]? with a value")
+    d = r!
+    check(d.len == 2 && d[0].n == 43, "its elements")
+    check(docs(0) == none, "a Doc[]? that is none")
+    check(checked(1)!.len == 1, "a Doc[]? return with a contract")
+    check(pick([5, 6], 1) == 6, "an arrow body that indexes")
+    check(forced(9) == 9, "an arrow body that unwraps")
+    println("PASS return_type_slice_optional")
+}
