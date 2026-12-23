@@ -108,6 +108,9 @@ something to mend by hand.
 
 ## Limits
 
+`path` is replaced by a rename, so where it is a symbolic link the link is
+replaced by a file, and what it pointed at is left as it was.
+
 One writer for a file. Two processes writing the same path can each
 replace the other's copy before. The files are plain text that anyone who
 can read the directory can read: keep secrets elsewhere.

@@ -189,6 +189,33 @@ main() {
             spec.assert_str_eq(got(p), "error", "it cannot be read")
             spec.assert_true(put(p, "v1 new") != "", "nor written")
         }
+
+        spec.it("takes a path it cannot look at for an error, not a first run") callback {
+            // The parent is a file, so nothing can be looked up under it.
+            fs.write("${dir}/a_file", "v1 in the way")
+            p = "${dir}/a_file/prefs.txt"
+            spec.assert_str_eq(got(p), "error", "under a file: an error")
+            spec.assert_true(put(p, "v1 new") != "", "and no write")
+            spec.assert_str_eq(on_disk("${dir}/a_file"), "v1 in the way", "the file in the way is as it was")
+        }
+
+        spec.it("takes a file in a directory it may not search for an error, not a first run") callback {
+            locked = "${dir}/locked"
+            fs.mkdir_p(locked)
+            p = "${locked}/prefs.txt"
+            put(p, "v1 volume=3")
+            put(p, "v1 volume=7")
+            fs.chmod(locked, 0)
+            // Where the mode does not stop this process (Windows, root),
+            // there is nothing to check.
+            _st, kind, _serr = fs.stat(p, 1)
+            if kind == fs.KIND_PERMISSION_DENIED {
+                spec.assert_str_eq(got(p), "error", "a file that is there and cannot be reached")
+                spec.assert_true(put(p, "v1 volume=0") != "", "is not written either")
+            }
+            fs.chmod(locked, 448)
+            spec.assert_str_eq(got(p), "${recoverable.CURRENT}:v1 volume=7", "and is as it was once it can be reached")
+        }
     }
 
     fs.remove_tree(dir)
