@@ -134,6 +134,7 @@ static void test_fan_out_spreads(void) {
 static atomic_int chunk_phase;
 static ActorBase* chunk_first;
 static ActorBase* chunk_second;
+static int chunk_current_after;   // scheduler_thread_chunk_current() after the second spawn
 
 static void* chunk_spawner(void* arg) {
     (void)arg;
@@ -141,6 +142,7 @@ static void* chunk_spawner(void* arg) {
     atomic_store(&chunk_phase, 1);
     while (atomic_load(&chunk_phase) != 2) spread_sleep_ms(1);
     chunk_second = scheduler_spawn_actor(-1, (void (*)(void*))spread_child_step, sizeof(SpreadChild));
+    chunk_current_after = scheduler_thread_chunk_current();
     atomic_store(&chunk_phase, 3);
     return NULL;
 }
@@ -148,6 +150,7 @@ static void* chunk_spawner(void* arg) {
 static void test_thread_chunk_outlives_no_scheduler(void) {
     atomic_store(&chunk_phase, 0);
     chunk_first = chunk_second = NULL;
+    chunk_current_after = 0;
     scheduler_init(2);
     scheduler_start();
     pthread_t t;
@@ -163,12 +166,14 @@ static void test_thread_chunk_outlives_no_scheduler(void) {
     scheduler_shutdown();
     scheduler_cleanup();
 
-    size_t block = (sizeof(SpreadChild) + AETHER_ACTOR_ALIGN - 1) & ~(size_t)(AETHER_ACTOR_ALIGN - 1);
     ASSERT_TRUE(started);
     ASSERT_TRUE(chunk_first != NULL);
     ASSERT_TRUE(chunk_second != NULL);
-    // Carved on from where it stopped, it was the block after the first.
-    ASSERT_TRUE((char*)chunk_second != (char*)chunk_first + block);
+    // The second spawn carved from a chunk of the new lifetime. Carved on
+    // from where it stopped, its point stayed in the freed chunk. The
+    // addresses say nothing either way (#4166): the allocator may hand the
+    // freed region back, so a correct carve can land just past the first.
+    if (chunk_current_after != -1) ASSERT_EQ(1, chunk_current_after);
 }
 
 /* An actor with nothing to step stays on the core it was placed on (#3967).
