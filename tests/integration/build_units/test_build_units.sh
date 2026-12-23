@@ -15,6 +15,7 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 . "$ROOT/tests/lib/portable.sh"
+. "$ROOT/tests/lib/same_bytes.sh"
 AE="$ROOT/build/ae"
 [ -x "$AE" ] || { echo "  [SKIP] build_units: ae not built"; exit 0; }
 export AETHER_HOME="$ROOT"
@@ -47,7 +48,7 @@ for how in "" --quick; do
     grep -q "compiled as one unit" four.log && fail "the program was not divided" four.log
     [ "$(grep -c 'DAETHER_UNIT=' four.log)" -eq 4 ] || fail "not four compiles" four.log
     ./four$EXE >four.out 2>&1 || fail "the program as four units ($how)" four.out
-    cmp -s one.out four.out || { diff one.out four.out || true; fail "four units print something else ($how)"; }
+    same_bytes one.out four.out || fail "four units print something else ($how)" four.out
 done
 
 # 2.
@@ -64,7 +65,7 @@ done
 if command -v gcc >/dev/null 2>&1; then
     gcc units.c -o whole $("$AE" cflags | sed "s/-laether_main//") >whole.log 2>&1 || fail "the divided C as one file" whole.log
     ./whole$EXE >whole.out 2>&1 || fail "the divided C as one program" whole.out
-    cmp -s one.out whole.out || fail "the divided C as one file prints something else" whole.out
+    same_bytes one.out whole.out || fail "the divided C as one file prints something else" whole.out
 fi
 
 # 3.
@@ -84,7 +85,7 @@ if command -v nm >/dev/null 2>&1; then
     exports "./libone$SO_EXT" >one.sym
     exports "./libgamekit$SO_EXT" >three.sym
     grep -q aether_gamekit_core__create one.sym || fail "the exports could not be read" one.sym
-    cmp -s one.sym three.sym || { diff one.sym three.sym | head; fail "the library's exports differ"; }
+    same_bytes one.sym three.sym || fail "the library's exports differ" three.sym
 fi
 rm -rf src "libone$SO_EXT"
 "$AE" run app.ae >app.out 2>&1 || fail "a program importing the library" app.out
@@ -107,6 +108,6 @@ if "$AE" build --emit=obj --units=2 -o no.o units.ae >no.log 2>&1; then fail "--
 grep -q "not available with --emit=obj" no.log || fail "--emit=obj: no reason given" no.log
 "$AE" build --units=auto -o auto units.ae >auto.log 2>&1 || fail "ae build --units=auto" auto.log
 ./auto$EXE >auto.out 2>&1
-cmp -s one.out auto.out || fail "--units=auto prints something else" auto.out
+same_bytes one.out auto.out || fail "--units=auto prints something else" auto.out
 
 echo "  [PASS] build_units: units of the generated C build one program and one library"
