@@ -23,6 +23,7 @@
 185 std/cryptography/ct/test_ct.ae
 1598 std/cryptography/ecc/test_ecc.ae
 591 std/cryptography/shield/test_shield.ae
+485 std/csv/test_csv.ae
 1820 std/decimal/test_decimal_arithmetic.ae
 1584 std/decimal/test_decimal_parse_render.ae
 1575 std/decimal/test_decimal_rounding.ae

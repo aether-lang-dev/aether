@@ -1,0 +1,194 @@
+// std.csv unit tests — co-located with the module.
+//
+// MIT License (https://opensource.org/licenses/MIT)
+//
+// Portions copyright (c) 2026 Mohammadreza Hajianpour (moi-csv,
+// https://github.com/moi-meta/moi-csv).
+//
+// Portions copyright (c) 2026 Aether Developers.
+//
+// The cases are moi-csv's own (tests/check.ss at 913b964), in its order:
+// line ends and quotes, a round trip in UTF-8 with another delimiter, where
+// an error says it is, what is not UTF-8, the limits and the stop, and the
+// writer for spreadsheets. Each record is joined with "|" to compare, with
+// its count checked beside it, since a field may hold a "|".
+
+import std.spec
+import std.csv
+import std.string
+import std.strbuilder
+
+// A record as one string, fields between bars; "<none>" at the end, and
+// "<error>" where the reader stopped.
+fn next(r: *csv.Reader) -> string {
+    record, err = csv.read(r)
+    if err != "" { return "<error>" }
+    if record == none { return "<none>" }
+    cells = record!
+    out = ""
+    for (i = 0; i < cells.len; i++) {
+        if i > 0 { out = "${out}|" }
+        out = "${out}${cells[i]}"
+    }
+    return "${cells.len}:${out}"
+}
+
+fn first_error(text: string) -> string {
+    r = csv.reader(string.bytes(text), 44)
+    record, err = csv.read(&r)
+    while err == "" && record != none {
+        record, err = csv.read(&r)
+    }
+    return err
+}
+
+fn bytes_error(data: @keep byte[]) -> string {
+    r = csv.reader(data, 44)
+    _record, err = csv.read(&r)
+    return err
+}
+
+fn written(cells: string[], sep: int, safe: bool) -> string {
+    out = strbuilder.new(0)
+    if safe { csv.write_safe_row_by(out, cells, sep) } else { csv.write_row_by(out, cells, sep) }
+    return strbuilder.finish(out)
+}
+
+main() {
+    fw = spec.init()
+
+    spec.describe(fw, "std.csv reading") {
+        spec.it("reads CRLF, empty cells, doubled quotes, embedded line breaks and the end") callback {
+            r = csv.reader(string.bytes("\u{FEFF}a,,\"b\"\"c\r\nd\"\r\n\rx,\nlast,"), 44)
+            spec.assert_str_eq(next(&r), "3:a||b\"c\r\nd", "a BOM is passed over; a quoted field keeps its line break")
+            spec.assert_str_eq(next(&r), "1:", "a blank line is one empty field")
+            spec.assert_str_eq(next(&r), "2:x|", "a delimiter at a line's end has an empty field after it")
+            spec.assert_str_eq(next(&r), "2:last|", "and at the end of the input")
+            spec.assert_str_eq(next(&r), "<none>", "then no more")
+            spec.assert_str_eq(next(&r), "<none>", "and still no more")
+            empty = csv.reader(string.bytes(""), 44)
+            spec.assert_str_eq(next(&empty), "<none>", "nothing has no records")
+        }
+
+        spec.it("reads a lone CR, a lone LF and CRLF as one line end each") callback {
+            r = csv.reader(string.bytes("a\rb\nc\r\nd"), 44)
+            spec.assert_str_eq(next(&r), "1:a", "CR")
+            spec.assert_str_eq(next(&r), "1:b", "LF")
+            spec.assert_str_eq(next(&r), "1:c", "CRLF")
+            spec.assert_str_eq(next(&r), "1:d", "the end")
+            spec.assert_str_eq(next(&r), "<none>", "no record after a last line with no line end")
+        }
+
+        spec.it("says where an error is, by record and field, though a quoted field spans lines") callback {
+            // moi-csv: the second record's second field, three ways.
+            spec.assert_str_eq(first_error("a,b\n\"long\nline\",bad\""),
+                "csv: row 2, column 2: unexpected quote in unquoted field", "a quote in a field with none")
+            spec.assert_str_eq(first_error("a,b\n\"long\nline\",\"bad\" x"),
+                "csv: row 2, column 2: expected delimiter or line break after closing quote", "text after a closing quote")
+            spec.assert_str_eq(first_error("a,b\n\"long\nline\",\"never ends"),
+                "csv: row 2, column 2: unterminated quoted field", "a quote never closed")
+            r = csv.reader(string.bytes("a,b\nc\"d\ne,f"), 44)
+            spec.assert_str_eq(next(&r), "2:a|b", "the record before is read")
+            spec.assert_str_eq(next(&r), "<error>", "the bad one is not")
+            spec.assert_str_eq(next(&r), "<none>", "and nothing after an error")
+        }
+
+        spec.it("takes an error apart") callback {
+            e = csv.error_of("csv: row 12, column 3: unterminated quoted field")
+            spec.assert_true(e != none, "it is a reader's error")
+            spec.assert_eq(e!.row, 12, "row")
+            spec.assert_eq(e!.column, 3, "column")
+            spec.assert_false(e!.cancelled, "not cancelled")
+            spec.assert_str_eq(e!.reason, "unterminated quoted field", "reason")
+            spec.assert_true(csv.error_of("no such file") == none, "another error is not one")
+        }
+
+        spec.it("refuses what is not UTF-8") callback {
+            // moi-csv: overlong, a surrogate, cut short, past U+10FFFF, a
+            // continuation byte alone.
+            spec.assert_str_eq(bytes_error([192 as byte, 128 as byte]), "csv: row 1, column 1: invalid UTF-8", "overlong")
+            spec.assert_str_eq(bytes_error([237 as byte, 160 as byte, 128 as byte]), "csv: row 1, column 1: invalid UTF-8", "a surrogate")
+            spec.assert_str_eq(bytes_error([226 as byte]), "csv: row 1, column 1: invalid UTF-8", "cut short")
+            spec.assert_str_eq(bytes_error([244 as byte, 144 as byte, 128 as byte, 128 as byte]), "csv: row 1, column 1: invalid UTF-8", "past U+10FFFF")
+            spec.assert_str_eq(bytes_error([128 as byte]), "csv: row 1, column 1: invalid UTF-8", "a continuation byte alone")
+        }
+
+        spec.it("holds a field, a count of fields and a record to their limits") callback {
+            // moi-csv: limits of 3 characters a field, 2 fields, 6 a record.
+            never = || {
+                return false
+            }
+            a = csv.reader_within(string.bytes("abcd"), 44, never, 3, 2, 6)
+            _ra, ea = csv.read(&a)
+            spec.assert_str_eq(ea, "csv: row 1, column 1: field character limit exceeded", "a field too long")
+            b = csv.reader_within(string.bytes(",,"), 44, never, 3, 2, 6)
+            _rb, eb = csv.read(&b)
+            spec.assert_str_eq(eb, "csv: row 1, column 3: column limit exceeded", "too many fields")
+            c = csv.reader_within(string.bytes("abc,def"), 44, never, 3, 2, 6)
+            _rc, ec = csv.read(&c)
+            spec.assert_str_eq(ec, "csv: row 1, column 2: record character limit exceeded", "a record too long")
+            ok = csv.reader_within(string.bytes("abc,de"), 44, never, 3, 2, 6)
+            spec.assert_str_eq(next(&ok), "2:abc|de", "just inside all three")
+        }
+
+        spec.it("asks whether to stop before a record and every 1024 characters") callback {
+            // moi-csv: 3000 characters, and a stop that says yes the second
+            // time it is asked, is asked twice.
+            calls = 0
+            sb = strbuilder.new(3000)
+            for (i = 0; i < 3000; i++) { strbuilder.append(sb, "a") }
+            many = strbuilder.finish(sb)
+            twice = || {
+                calls = calls + 1
+                return calls > 1
+            }
+            r = csv.reader_within(string.bytes(many), 44, twice, 1048576, 4096, 4194304)
+            _record, err = csv.read(&r)
+            spec.assert_str_eq(err, "csv: row 1, column 1: cancelled", "stopped")
+            spec.assert_eq(calls, 2, "asked twice")
+            e = csv.error_of(err)
+            spec.assert_true(e!.cancelled, "and the error says cancelled")
+        }
+    }
+
+    spec.describe(fw, "std.csv writing") {
+        spec.it("round trips UTF-8 with another delimiter and a BOM that is data") callback {
+            // moi-csv's row, with a semicolon between.
+            cells = ["\u{FEFF}id", "روز", "🥁", "A;B", "\"", "", "a\rb"]
+            text = written(cells, 59, false)
+            r = csv.reader(string.bytes(text), 59)
+            record, err = csv.read(&r)
+            spec.assert_ok(err, "what was written is read")
+            got = record!
+            spec.assert_eq(got.len, 7, "seven fields")
+            for (i = 0; i < 7; i++) {
+                spec.assert_str_eq(got[i], cells[i], "field ${i}")
+            }
+        }
+
+        spec.it("quotes only what needs it, and ends a record with CRLF") callback {
+            spec.assert_str_eq(written(["-42", "=1"], 44, false), "-42,=1\r\n", "moi-csv: nothing here needs quotes")
+            spec.assert_str_eq(written(["a,b", "c\"d", "e\nf", ""], 44, false), "\"a,b\",\"c\"\"d\",\"e\nf\",\r\n",
+                "the delimiter, a quote and a line break do")
+            spec.assert_str_eq(written(["a,b", "c;d"], 59, false), "a,b;\"c;d\"\r\n", "it is the delimiter in use that counts")
+        }
+
+        spec.it("protects every cell a spreadsheet might run") callback {
+            // moi-csv: after anything unseen, = + - @ (full width too), a tab.
+            cells = [" =1", "+2", "＠SUM", "ok\",\"=BAD", "\ttext", "-3", "\u{200E}@a"]
+            want = ["' =1", "'+2", "'＠SUM", "ok\",\"=BAD", "'\ttext", "'-3", "'\u{200E}@a"]
+            text = written(cells, 44, true)
+            r = csv.reader(string.bytes(text), 44)
+            record, err = csv.read(&r)
+            spec.assert_ok(err, "what was written is read")
+            got = record!
+            spec.assert_eq(got.len, 7, "seven fields")
+            for (i = 0; i < 7; i++) {
+                spec.assert_str_eq(got[i], want[i], "field ${i}")
+            }
+            spec.assert_str_eq(written(["plain"], 44, true), "\"plain\"\r\n", "every field is quoted, one that is safe too")
+        }
+    }
+
+    return spec.run_summary(fw)
+}
