@@ -1,0 +1,223 @@
+// std.recoverable unit tests — co-located with the module.
+//
+// MIT License (https://opensource.org/licenses/MIT)
+//
+// Portions copyright (c) 2026 Mohammadreza Hajianpour (moi-settings,
+// https://github.com/moi-meta/moi-settings).
+//
+// Portions copyright (c) 2026 Aether Developers.
+//
+// The first spec is moi-settings' own probe (tests/probe/main.moi at
+// ca094a5), step for step: a first run, a save read back, a damaged file
+// recovered from the copy before it, and a newer file neither read past
+// nor written over. The rest are the cases its contract names that the
+// probe does not reach.
+
+import std.spec
+import std.recoverable
+import std.string
+import std.fs
+import std.strbuilder
+
+// A file here is good as "v1 <anything>", from a later version as "v2 …".
+fn verdict(text: string) -> int {
+    if string.starts_with(text, "v1 ") == 1 { return recoverable.GOOD }
+    if string.starts_with(text, "v2 ") == 1 { return recoverable.NEWER }
+    return recoverable.DAMAGED
+}
+
+// What a read gave, as one string: "<origin>:<text>" or "error".
+fn got(path: string) -> string {
+    check = | text: string | {
+        return verdict(text)
+    }
+    text, origin, err = recoverable.read(path, check)
+    if err != "" { return "error" }
+    return "${origin}:${text}"
+}
+
+fn put(path: string, text: string) -> string {
+    check = | t: string | {
+        return verdict(t)
+    }
+    return recoverable.write(path, text, check)
+}
+
+fn raw(path: string, data: byte[]) {
+    fs.write_atomic(path, data)
+}
+
+// n letters x.
+fn xs(n: int) -> string {
+    b = strbuilder.new(n)
+    for (i = 0; i < n; i++) {
+        strbuilder.append_byte(b, 120)
+    }
+    return strbuilder.finish(b)
+}
+
+fn on_disk(path: string) -> string {
+    if fs.exists(path) == 0 { return "<absent>" }
+    text, err = fs.read(path)
+    if err != "" { return "<unreadable>" }
+    return text
+}
+
+main() {
+    fw = spec.init()
+    dir, _made = fs.make_temp_dir("", "recoverable")
+
+    spec.describe(fw, "std.recoverable") {
+        spec.it("survives a reopen, recovers the copy before, and leaves a newer file alone") callback {
+            p = "${dir}/probe.txt"
+            spec.assert_str_eq(got(p), "${recoverable.MISSING}:", "no file is a first run, not an error")
+            spec.assert_str_eq(put(p, "v1 dark"), "", "a first write")
+            spec.assert_str_eq(got(p), "${recoverable.CURRENT}:v1 dark", "read back")
+            spec.assert_str_eq(put(p, "v1 default"), "", "a second write")
+            spec.assert_str_eq(on_disk(recoverable.previous_path(p)), "v1 dark", "the first is the copy before")
+            fs.write(p, "(bad")
+            spec.assert_str_eq(got(p), "${recoverable.PREVIOUS}:v1 dark", "a damaged file gives the copy before it")
+            fs.write(p, "v2 later")
+            spec.assert_str_eq(got(p), "error", "a newer file is not read past")
+            spec.assert_true(put(p, "v1 default") != "", "nor written over")
+            spec.assert_str_eq(on_disk(p), "v2 later", "it is as it was")
+            spec.assert_str_eq(on_disk(recoverable.previous_path(p)), "v1 dark", "and so is the copy before")
+        }
+
+        spec.it("refuses to write over a file from a newer version, and leaves both files alone") callback {
+            p = "${dir}/newer.txt"
+            put(p, "v1 one")
+            put(p, "v1 two")
+            fs.write(p, "v2 from the next release")
+            spec.assert_str_eq(put(p, "v1 three"), "${p}: from a newer version, left as it is", "the write says why")
+            spec.assert_str_eq(on_disk(p), "v2 from the next release", "the newer file is as it was")
+            spec.assert_str_eq(on_disk(recoverable.previous_path(p)), "v1 one", "and the copy before")
+            // with no copy before, the same
+            q = "${dir}/newer_alone.txt"
+            fs.write(q, "v2 alone")
+            spec.assert_true(put(q, "v1 three") != "", "refused with no copy before too")
+            spec.assert_str_eq(on_disk(q), "v2 alone", "the newer file is as it was")
+            spec.assert_str_eq(on_disk(recoverable.previous_path(q)), "<absent>", "and no copy before was made")
+        }
+
+        spec.it("gives origins that no verdict equals") callback {
+            spec.assert_true(recoverable.MISSING != recoverable.GOOD && recoverable.MISSING != recoverable.DAMAGED && recoverable.MISSING != recoverable.NEWER, "MISSING")
+            spec.assert_true(recoverable.CURRENT != recoverable.GOOD && recoverable.CURRENT != recoverable.DAMAGED && recoverable.CURRENT != recoverable.NEWER, "CURRENT")
+            spec.assert_true(recoverable.PREVIOUS != recoverable.GOOD && recoverable.PREVIOUS != recoverable.DAMAGED && recoverable.PREVIOUS != recoverable.NEWER, "PREVIOUS")
+        }
+
+        spec.it("keeps the good copy before when it writes over a damaged file") callback {
+            p = "${dir}/mend.txt"
+            put(p, "v1 one")
+            put(p, "v1 two")
+            fs.write(p, "torn")
+            spec.assert_str_eq(put(p, "v1 three"), "", "the write goes through")
+            spec.assert_str_eq(got(p), "${recoverable.CURRENT}:v1 three", "and is what is read")
+            spec.assert_str_eq(on_disk(recoverable.previous_path(p)), "v1 one", "the damaged file did not become the copy before")
+        }
+
+        spec.it("reads the copy before when the file itself is gone") callback {
+            p = "${dir}/gone.txt"
+            put(p, "v1 one")
+            put(p, "v1 two")
+            fs.delete(p)
+            spec.assert_str_eq(got(p), "${recoverable.PREVIOUS}:v1 one", "the copy before")
+            spec.assert_str_eq(put(p, "v1 three"), "", "and a write puts the file back")
+            spec.assert_str_eq(on_disk(recoverable.previous_path(p)), "v1 one", "over the same copy before")
+        }
+
+        spec.it("changes nothing when no copy is good") callback {
+            p = "${dir}/both.txt"
+            fs.write(p, "torn")
+            spec.assert_str_eq(got(p), "error", "damaged with no copy before: an error, not a first run")
+            spec.assert_true(put(p, "v1 new") != "", "and not written over")
+            spec.assert_str_eq(on_disk(p), "torn", "the file is as it was")
+            fs.write(recoverable.previous_path(p), "also torn")
+            spec.assert_str_eq(got(p), "error", "both damaged")
+            spec.assert_true(put(p, "v1 new") != "", "still not written over")
+            spec.assert_str_eq(on_disk(p), "torn", "the file is as it was")
+            spec.assert_str_eq(on_disk(recoverable.previous_path(p)), "also torn", "and the copy before")
+            fs.delete(p)
+            spec.assert_str_eq(got(p), "error", "only a damaged copy before: still an error")
+        }
+
+        spec.it("refuses text that does not pass its own check, and writes nothing") callback {
+            p = "${dir}/refuse.txt"
+            spec.assert_true(put(p, "nonsense") != "", "damaged by its own check")
+            spec.assert_true(put(p, "v2 ahead") != "", "from a newer version by its own check")
+            spec.assert_str_eq(on_disk(p), "<absent>", "no file was made")
+            put(p, "v1 kept")
+            spec.assert_true(put(p, "nonsense") != "", "refused over a good file too")
+            spec.assert_str_eq(on_disk(p), "v1 kept", "which stays")
+            spec.assert_str_eq(on_disk(recoverable.previous_path(p)), "<absent>", "with no copy before made of it")
+        }
+
+        spec.it("takes bytes that are not UTF-8, or hold a NUL, for damage") callback {
+            p = "${dir}/bytes.txt"
+            put(p, "v1 one")
+            put(p, "v1 two")
+            // "v1 " then a lone continuation byte; an overlong slash; a surrogate
+            raw(p, [118 as byte, 49 as byte, 32 as byte, 0x80 as byte])
+            spec.assert_str_eq(got(p), "${recoverable.PREVIOUS}:v1 one", "a lone continuation byte")
+            raw(p, [118 as byte, 49 as byte, 32 as byte, 0xC0 as byte, 0xAF as byte])
+            spec.assert_str_eq(got(p), "${recoverable.PREVIOUS}:v1 one", "an overlong form")
+            raw(p, [118 as byte, 49 as byte, 32 as byte, 0xED as byte, 0xA0 as byte, 0x80 as byte])
+            spec.assert_str_eq(got(p), "${recoverable.PREVIOUS}:v1 one", "a surrogate")
+            raw(p, [118 as byte, 49 as byte, 32 as byte, 0xE2 as byte, 0x82 as byte])
+            spec.assert_str_eq(got(p), "${recoverable.PREVIOUS}:v1 one", "a character cut short at the end")
+            raw(p, [118 as byte, 49 as byte, 32 as byte, 0 as byte, 65 as byte])
+            spec.assert_str_eq(got(p), "${recoverable.PREVIOUS}:v1 one", "a NUL")
+            spec.assert_str_eq(put(p, "v1 caf\u{E9} \u{20AC} \u{1F600}"), "", "two, three and four byte characters are written")
+            spec.assert_str_eq(got(p), "${recoverable.CURRENT}:v1 caf\u{E9} \u{20AC} \u{1F600}", "and read")
+        }
+
+        spec.it("holds to its limit of 1 MiB, in both directions") callback {
+            p = "${dir}/limit.txt"
+            body = xs(recoverable.LIMIT - 3)
+            spec.assert_str_eq(put(p, "v1 ${body}"), "", "exactly the limit is written")
+            spec.assert_str_eq(got(p), "${recoverable.CURRENT}:v1 ${body}", "and read")
+            spec.assert_true(put(p, "v1 ${body}x") != "", "one byte more is refused")
+            put(p, "v1 small")
+            fs.write(p, "v1 ${body}x")
+            spec.assert_str_eq(got(p), "error", "a file past the limit is an error, not damage to recover from")
+            spec.assert_true(put(p, "v1 new") != "", "and is not written over")
+        }
+
+        spec.it("takes a directory where the file should be for an error, not a first run") callback {
+            p = "${dir}/a_directory"
+            fs.mkdir_p(p)
+            spec.assert_str_eq(got(p), "error", "it cannot be read")
+            spec.assert_true(put(p, "v1 new") != "", "nor written")
+        }
+
+        spec.it("takes a path it cannot look at for an error, not a first run") callback {
+            // The parent is a file, so nothing can be looked up under it.
+            fs.write("${dir}/a_file", "v1 in the way")
+            p = "${dir}/a_file/prefs.txt"
+            spec.assert_str_eq(got(p), "error", "under a file: an error")
+            spec.assert_true(put(p, "v1 new") != "", "and no write")
+            spec.assert_str_eq(on_disk("${dir}/a_file"), "v1 in the way", "the file in the way is as it was")
+        }
+
+        spec.it("takes a file in a directory it may not search for an error, not a first run") callback {
+            locked = "${dir}/locked"
+            fs.mkdir_p(locked)
+            p = "${locked}/prefs.txt"
+            put(p, "v1 volume=3")
+            put(p, "v1 volume=7")
+            fs.chmod(locked, 0)
+            // Where the mode does not stop this process (Windows, root),
+            // there is nothing to check.
+            _st, kind, _serr = fs.stat(p, 1)
+            if kind == fs.KIND_PERMISSION_DENIED {
+                spec.assert_str_eq(got(p), "error", "a file that is there and cannot be reached")
+                spec.assert_true(put(p, "v1 volume=0") != "", "is not written either")
+            }
+            fs.chmod(locked, 448)
+            spec.assert_str_eq(got(p), "${recoverable.CURRENT}:v1 volume=7", "and is as it was once it can be reached")
+        }
+    }
+
+    fs.remove_tree(dir)
+    return spec.run_summary(fw)
+}

@@ -48,7 +48,9 @@ csv: row 2, column 2: unexpected quote in unquoted field
 ## Reading
 
 `csv.reader(data, sep)` takes the bytes and the delimiter's code point (44
-for a comma, 59 for a semicolon, 9 for a tab). `csv.read(&r)` gives the next
+for a comma, 59 for a semicolon, 9 for a tab). The delimiter is any Unicode
+character but a quote, CR, LF, NUL and the byte order mark; another
+panics, as it is a mistake in the program and not in the data. `csv.read(&r)` gives the next
 record as a `string[]?` and an error string: `none` and `""` at the end.
 
 - Records end in CR, LF or CRLF. Inside quotes any of them is part of the
@@ -83,8 +85,12 @@ the limits and takes a `stop` closure, asked before each record and every
 
 `csv.write_row(out, cells)` puts one record, ended with CRLF, on the end of
 a `std.strbuilder`. Only fields that need quotes get them, so what is read
-back is what was written. `csv.write_row_by(out, cells, sep)` takes another
-delimiter. A record has at least one field.
+back is what was written, for fields that are UTF-8: the writer copies a
+field's bytes as they are, and the reader refuses bytes that are not UTF-8. `csv.write_row_by(out, cells, sep)` takes another
+delimiter. A record has at least one field. A bad delimiter or an empty
+record panics, as in `reader`, and leaves the builder unfinished: code that
+recovers from the panic still owns it, and frees it with `strbuilder.free`
+(not `finish`, which would hand back a partial record).
 
 `csv.write_safe_row(out, cells)` is for a file a spreadsheet will open. It
 quotes every field and puts an apostrophe before any a spreadsheet might run

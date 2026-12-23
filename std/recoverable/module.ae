@@ -1,0 +1,223 @@
+// std.recoverable — a small text file kept with the copy before it.
+//
+// MIT License (https://opensource.org/licenses/MIT)
+//
+// Portions copyright (c) 2026 Mohammadreza Hajianpour (moi,
+// https://github.com/moi-meta/moi).
+//
+// Portions copyright (c) 2026 Aether Developers.
+//
+// A port of read-snapshot and write-snapshot! in moi 2.0.0
+// (scheme/moi/files.sls), with what moi-settings 0.4.0 adds for a file
+// from a newer version (src/moi-settings/store.sls); THIRD_PARTY_LICENSES.md
+// has the licence. For what a program must not lose to a crash or a bad
+// write: its preferences, a save game, the list of what is open.
+//
+//   check = |text: string| {
+//       if parses(text) { return recoverable.GOOD }
+//       return recoverable.DAMAGED
+//   }
+//   text, origin, err = recoverable.read(path, check)
+//   if err != "" { /* use the defaults and do not save */ }
+//   if origin == recoverable.MISSING { /* first run: the defaults */ }
+//   ...
+//   err = recoverable.write(path, changed, check)
+//
+// Beside `path` is `path.prev`, the last good copy before the one there
+// now. write puts the new text in a temporary file and renames it over
+// `path` (fs.write_atomic), so a crash leaves the old file or the new one,
+// never part of each; before that, the copy it is about to replace goes to
+// `path.prev` the same way. read gives `path` when it is good and
+// `path.prev` when only that is.
+//
+// "The old file or the new one" is what holds, on Linux, macOS and the
+// BSDs: the data is synced before the rename, the directory is not synced
+// after it. So a write that has returned may be undone by a power cut,
+// leaving the file before it, and `path` may come back new with
+// `path.prev` a version older than the one it replaced. Each file is still
+// whole. On Windows the data is not synced before the rename, so there a
+// power cut may leave a file that is not whole: that is what the check and
+// the copy before are for, and it is best effort.
+//
+// Only the check chooses the copy. A file that cannot be read (no
+// permission, a failing disk) is an error, not a missing file: a program
+// that took it for a first run would save its defaults over what the user
+// had. When neither copy is good, both are left as they are and both read
+// and write are errors, so there is something left to mend by hand.
+//
+// The check is a closure of the text that returns GOOD, DAMAGED or NEWER.
+// It is the caller's parser: recoverable knows only that the bytes are
+// UTF-8 with no NUL and at most LIMIT of them. NEWER is for a file that
+// is whole but written by a later version of the program: it is not read
+// past (the copy before it would be older still) and not written over.
+
+import std.fs
+import std.string
+
+exports(
+    GOOD, DAMAGED, NEWER, MISSING, CURRENT, PREVIOUS, LIMIT,
+    read, write, previous_path
+)
+
+// What a check returns.
+const GOOD = 0
+const DAMAGED = 1
+const NEWER = 2
+
+// Where read's text came from. No value is also a verdict's, so one
+// compared with the other is never true by chance.
+const MISSING = 10
+const CURRENT = 11
+const PREVIOUS = 12
+
+// The most bytes a copy may have: 1 MiB.
+const LIMIT = 1048576
+
+// What load found at one path.
+const absent = 0
+const good = 1
+const invalid = 2
+const newer = 3
+const failed = 4
+
+// previous_path(path) — where the copy before `path` is kept.
+previous_path(path: string) -> string { return "${path}.prev" }
+
+// Whether the bytes are UTF-8: no overlong form, no surrogate, nothing
+// above U+10FFFF, and no NUL.
+fn utf8(data: byte[]) -> bool {
+    i = 0
+    n = data.len
+    while i < n {
+        b = data[i] as int
+        if b == 0 { return false }
+        if b < 0x80 {
+            i = i + 1
+        } else {
+            more = 0
+            low = 0x80
+            high = 0xBF
+            if b >= 0xC2 && b <= 0xDF {
+                more = 1
+            } else if b == 0xE0 {
+                more = 2
+                low = 0xA0
+            } else if b == 0xED {
+                more = 2
+                high = 0x9F
+            } else if b >= 0xE1 && b <= 0xEF {
+                more = 2
+            } else if b == 0xF0 {
+                more = 3
+                low = 0x90
+            } else if b == 0xF4 {
+                more = 3
+                high = 0x8F
+            } else if b >= 0xF1 && b <= 0xF3 {
+                more = 3
+            } else {
+                return false
+            }
+            if i + more >= n { return false }
+            c = data[i + 1] as int
+            if c < low || c > high { return false }
+            k = 2
+            while k <= more {
+                c = data[i + k] as int
+                if c < 0x80 || c > 0xBF { return false }
+                k = k + 1
+            }
+            i = i + more + 1
+        }
+    }
+    return true
+}
+
+// Nothing at `path`: absent if the nearest parent that exists is a folder.
+// Windows says "path not found" under a file where POSIX says "not a
+// directory", so the file in the way is looked for here.
+fn nearest_folder(path: string) -> (int, string, string) {
+    d = fs.path_dirname(path)
+    while true {
+        st, kind, serr = fs.stat(d, 1)
+        if kind == fs.KIND_OK {
+            if st.kind == fs.STAT_KIND_DIR { return absent, "", "" }
+            return failed, "", "${path}: ${d} is not a folder"
+        }
+        if kind != fs.KIND_NOT_FOUND { return failed, "", "${path}: ${serr}" }
+        up = fs.path_dirname(d)
+        if up == d { return absent, "", "" }
+        d = up
+    }
+}
+
+// One copy: (what it is, its text, an error for `failed`).
+fn load(path: string, check: fn) -> (int, string, string) {
+    // Only "nothing is there" is absent. fs.exists would say the same of a
+    // path it was refused: no permission, a sandbox, a file for a parent.
+    st, kind, serr = fs.stat(path, 1)
+    if kind == fs.KIND_NOT_FOUND { return nearest_folder(path) }
+    if kind != fs.KIND_OK { return failed, "", "${path}: ${serr}" }
+    if st.kind != fs.STAT_KIND_FILE { return failed, "", "${path}: not a file" }
+    size = st.size
+    if size > LIMIT { return failed, "", "${path}: more than ${LIMIT} bytes" }
+    text, rerr = fs.read(path)
+    if rerr != "" { return failed, "", string.copy(rerr) }
+    data = string.bytes(text)
+    // it may have grown since its size was taken
+    if data.len > LIMIT { return failed, "", "${path}: more than ${LIMIT} bytes" }
+    if !utf8(data) { return invalid, "", "" }
+    let verdict: int = call(check, text)
+    if verdict == GOOD { return good, text, "" }
+    if verdict == NEWER { return newer, "", "" }
+    return invalid, "", ""
+}
+
+// The copy to use: (origin, text, error).
+fn choose(path: string, check: fn) -> (int, string, string) {
+    state, text, err = load(path, check)
+    if state == failed { return MISSING, "", err }
+    if state == good { return CURRENT, text, "" }
+    if state == newer { return MISSING, "", "${path}: from a newer version, left as it is" }
+    before = previous_path(path)
+    pstate, ptext, perr = load(before, check)
+    if pstate == failed { return MISSING, "", perr }
+    if pstate == good { return PREVIOUS, ptext, "" }
+    if state == absent && pstate == absent { return MISSING, "", "" }
+    return MISSING, "", "${path}: no good copy, both left as they are"
+}
+
+// read(path, check) — the text of `path`, or of the copy before it when
+// `path` is damaged or gone: (text, origin, error). origin is CURRENT,
+// PREVIOUS, or MISSING with "" when there is neither file. An error (a
+// file that cannot be read, one past LIMIT, one from a newer version, no
+// good copy) comes with "" and MISSING; nothing is changed on disk by a
+// read, whatever it finds.
+read(path: string, check: fn) -> (string, int, string) {
+    origin, text, err = choose(path, check)
+    return text, origin, err
+}
+
+// write(path, text, check) — `text` as the new `path`, the copy it
+// replaces kept as `path.prev`. "" or an error. `text` must pass the
+// check itself, and is refused past LIMIT. Where read would be an error
+// so is write, and it writes nothing: a damaged pair or a newer file is
+// not written over. Where `path` is damaged and the copy before it is
+// good, that copy stays and only `path` is written.
+write(path: string, text: string, check: fn) -> string {
+    data = string.bytes(text)
+    if data.len > LIMIT { return "${path}: more than ${LIMIT} bytes" }
+    if !utf8(data) { return "${path}: the text to write is not UTF-8 without NUL" }
+    let verdict: int = call(check, text)
+    if verdict != GOOD { return "${path}: the text to write does not pass its own check" }
+    origin, current, err = choose(path, check)
+    if err != "" { return err }
+    if origin == CURRENT {
+        // `path` stays readable until its copy is in place.
+        kerr = fs.write_atomic(previous_path(path), string.bytes(current))
+        if kerr != "" { return string.copy(kerr) }
+    }
+    werr = fs.write_atomic(path, data)
+    if werr != "" { return string.copy(werr) }
+    return ""
+}

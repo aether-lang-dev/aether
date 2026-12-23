@@ -151,6 +151,41 @@ main() {
         }
     }
 
+    spec.describe(fw, "std.csv delimiters") {
+        spec.it("refuses a delimiter that could not be one") callback {
+            // A quote, a line end, NUL and the BOM are moi-csv's; a number
+            // that is no Unicode character is refused here too.
+            for bad in [34, 13, 10, 0, 0xFEFF, -1, 0x110000, 0xD800, 0xDFFF] {
+                refused = ""
+                try {
+                    _r = csv.reader(string.bytes("a"), bad)
+                } catch why {
+                    refused = why
+                }
+                spec.assert_contains(refused, "csv: expected", "delimiter ${bad} is refused")
+            }
+            for good in [44, 59, 9, 124, 0x1F, 0xD7FF, 0xE000, 0x10FFFF] {
+                r = csv.reader(string.bytes("a"), good)
+                spec.assert_str_eq(next(&r), "1:a", "delimiter ${good} is taken")
+            }
+        }
+
+        spec.it("refuses the same delimiters when writing") callback {
+            // The builder is made out here and let go after: a panic
+            // inside a helper would leave the helper's own behind.
+            out = strbuilder.new(0)
+            refused = ""
+            try {
+                csv.write_row_by(out, ["a"], 0x110000)
+            } catch why {
+                refused = why
+            }
+            spec.assert_contains(refused, "Unicode character", "past U+10FFFF")
+            spec.assert_eq(strbuilder.length(out), 0, "and nothing was written")
+            strbuilder.free(out)
+        }
+    }
+
     spec.describe(fw, "std.csv writing") {
         spec.it("round trips UTF-8 with another delimiter and a BOM that is data") callback {
             // moi-csv's row, with a semicolon between.

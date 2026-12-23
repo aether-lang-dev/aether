@@ -68,6 +68,7 @@
 2053 std/posix/regex/test_posix_regex_att.ae
 2283 std/posix/regex/test_posix_regex_freebsd.ae
 919 std/pqueue/test_pqueue.ae
+4860 std/recoverable/test_recoverable.ae
 1218 std/regex/test_regex.ae
 2239 std/resp/test_resp.ae
 9203 std/sandbox/test_sandbox.ae

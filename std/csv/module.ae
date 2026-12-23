@@ -28,7 +28,8 @@
 // at, counted from 1. After an error it gives no more records.
 //
 // Writing. write_row quotes only the fields that need it, so what is read
-// back is what was written. write_safe_row is for a file a spreadsheet will
+// back is what was written, for fields that are UTF-8 (the reader refuses
+// any other). write_safe_row is for a file a spreadsheet will
 // open: every field is quoted, and one a spreadsheet might take for a
 // formula has an apostrophe put before it. That changes the data (a
 // negative number too), which is why it is a separate word.
@@ -87,6 +88,11 @@ reader_within(data: @keep byte[], sep: int, stop: @keep fn, field_limit: int, co
 check_separator(c: int) {
     if c == quote || c == cr || c == lf || c == 0 || c == bom {
         panic("csv: expected one delimiter other than quote, newline, NUL or BOM")
+    }
+    // one character of Unicode: no reader would meet any other, and a
+    // writer would put down bytes that are not UTF-8
+    if c < 0 || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF) {
+        panic("csv: expected a delimiter that is a Unicode character")
     }
 }
 
