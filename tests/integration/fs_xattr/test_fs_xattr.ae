@@ -1,0 +1,128 @@
+// fs.getxattr / setxattr / removexattr / listxattr (Grove: a file's tags,
+// kept with the file so they survive a rename done outside the app).
+//
+// A value set reads back byte for byte (a NUL inside it too), "user." in
+// front of a name names the same attribute, a missing attribute and a
+// missing file are told apart by kind, the list holds what was set and not
+// what was removed, a directory takes one as a file does, and the value is
+// still there after the file is renamed. Inside sandbox.enforce, a grant
+// of fs_read lets it be read and not changed. Where the platform or the
+// filesystem has no extended attributes (OpenBSD, FAT) every call says
+// KIND_NOT_SUPPORTED, and the rest is skipped.
+import std.fs
+import std.string
+import std.sandbox
+
+extern exit(code: int)
+
+check(label: string, ok: bool) -> int {
+    if ok {
+        println("ok   ${label}")
+        return 0
+    }
+    println("FAIL ${label}")
+    return 1
+}
+
+// Does the DirList `l` hold `name`?
+holds(l: ptr, name: string) -> bool {
+    i = 0
+    n = fs.dir_list_count(l)
+    while i < n {
+        if fs.dir_list_get(l, i) == name { return true }
+        i = i + 1
+    }
+    return false
+}
+
+main() {
+    fails = 0
+    dir, derr = fs.make_temp_dir("", "xattr")
+    if derr != "" {
+        println("FAIL temp dir: ${derr}")
+        exit(1)
+    }
+    p = fs.path_join(dir, "tagged.txt")
+    fs.write(p, "contents")
+
+    ok, kind, err = fs.setxattr(p, "aether.test.tags", string.bytes("red,work"))
+    if kind == fs.KIND_NOT_SUPPORTED {
+        println("SKIP fs_xattr: no extended attributes here (${err})")
+        fs.remove_tree(dir)
+        return
+    }
+    fails = fails + check("set (${kind} ${err})", ok == 1 && kind == fs.KIND_OK && err == "")
+    v, gk, ge = fs.getxattr(p, "aether.test.tags")
+    fails = fails + check("get it back (${gk} ${ge})", v == "red,work" && gk == fs.KIND_OK)
+    v2, _, _ = fs.getxattr(p, "user.aether.test.tags")
+    fails = fails + check("\"user.\" in front names the same attribute", v2 == "red,work")
+
+    // Bytes, NUL included, and a replacement.
+    fs.setxattr(p, "aether.test.bin", string.bytes("a\0b"))
+    b, _, _ = fs.getxattr(p, "aether.test.bin")
+    fails = fails + check("a value with a NUL reads back whole", string.length(b) == 3)
+    fs.setxattr(p, "aether.test.tags", string.bytes("blue"))
+    v3, _, _ = fs.getxattr(p, "aether.test.tags")
+    fails = fails + check("a set replaces the value", v3 == "blue")
+    fs.setxattr(p, "aether.test.empty", string.bytes(""))
+    ev, ek, _ = fs.getxattr(p, "aether.test.empty")
+    fails = fails + check("an empty value is a value", ev == "" && ek == fs.KIND_OK)
+
+    // Missing attribute, missing file, a bad name.
+    _, mk, me = fs.getxattr(p, "aether.test.none")
+    fails = fails + check("a missing attribute is KIND_NO_ATTR (${me})", mk == fs.KIND_NO_ATTR)
+    _, fk, _ = fs.getxattr(fs.path_join(dir, "nope.txt"), "aether.test.tags")
+    fails = fails + check("a missing file is KIND_NOT_FOUND", fk == fs.KIND_NOT_FOUND)
+    _, nk, _ = fs.setxattr(p, "", string.bytes("x"))
+    fails = fails + check("an empty name is KIND_INVALID", nk == fs.KIND_INVALID)
+
+    // The list.
+    l, lk, le = fs.listxattr(p)
+    fails = fails + check("list (${lk} ${le})", lk == fs.KIND_OK && l != null)
+    fails = fails + check("the list holds what was set",
+        holds(l, "aether.test.tags") && holds(l, "aether.test.bin") && holds(l, "aether.test.empty"))
+    fs.dir_list_free(l)
+
+    // Remove.
+    rok, rk, _ = fs.removexattr(p, "aether.test.bin")
+    fails = fails + check("remove", rok == 1 && rk == fs.KIND_OK)
+    _, gone, _ = fs.getxattr(p, "aether.test.bin")
+    fails = fails + check("removed is gone", gone == fs.KIND_NO_ATTR)
+    _, again, _ = fs.removexattr(p, "aether.test.bin")
+    fails = fails + check("removing it again is KIND_NO_ATTR", again == fs.KIND_NO_ATTR)
+    l2, _, _ = fs.listxattr(p)
+    fails = fails + check("the list no longer holds it",
+        !holds(l2, "aether.test.bin") && holds(l2, "aether.test.tags"))
+    fs.dir_list_free(l2)
+
+    // A directory, and a rename.
+    _, dk, _ = fs.setxattr(dir, "aether.test.dir", string.bytes("folder"))
+    dv, _, _ = fs.getxattr(dir, "aether.test.dir")
+    fails = fails + check("a directory takes one", dk == fs.KIND_OK && dv == "folder")
+    moved = fs.path_join(dir, "renamed.txt")
+    fs.rename(p, moved)
+    mv, _, _ = fs.getxattr(moved, "aether.test.tags")
+    fails = fails + check("it survives a rename", mv == "blue")
+
+    // Under a sandbox that grants reading the file and not writing it.
+    g = sandbox.new("xattr") {
+        grant_fs_read(moved)
+    }
+    sandbox.enforce(g) callback {
+        sv, sk, _ = fs.getxattr(moved, "aether.test.tags")
+        fails = fails + check("read under an fs_read grant", sk == fs.KIND_OK && sv == "blue")
+        _, wk, we = fs.setxattr(moved, "aether.test.tags", string.bytes("green"))
+        fails = fails + check("set refused without fs_write (${we})", wk == fs.KIND_PERMISSION_DENIED)
+        _, xk, _ = fs.getxattr(dir, "aether.test.dir")
+        fails = fails + check("read refused outside the grant", xk == fs.KIND_PERMISSION_DENIED)
+    }
+    sandbox.free(g)
+    after, _, _ = fs.getxattr(moved, "aether.test.tags")
+    fails = fails + check("the refused set changed nothing", after == "blue")
+
+    fs.remove_tree(dir)
+    if fails > 0 {
+        exit(1)
+    }
+    println("PASS fs_xattr")
+}

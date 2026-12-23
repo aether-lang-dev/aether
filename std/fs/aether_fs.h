@@ -27,6 +27,8 @@
 #define AETHER_FS_KIND_READ_ONLY_FS     12
 #define AETHER_FS_KIND_BUSY             13
 #define AETHER_FS_KIND_FILE_TOO_BIG     14
+#define AETHER_FS_KIND_NO_ATTR         15
+#define AETHER_FS_KIND_NOT_SUPPORTED   16
 #define AETHER_FS_KIND_UNAVAILABLE      99
 
 // File operations

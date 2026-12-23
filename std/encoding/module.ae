@@ -27,7 +27,8 @@ exports(
     base64_encode, base64_encode_padded, base64_decode,
     base64url_encode, base64url_encode_padded, base64url_decode,
     base32_encode, base32_decode,
-    csv_split, csv_count, csv_field, csv_free
+    csv_split, csv_count, csv_field, csv_free,
+    text_detect, text_decode, text_to_utf8
 )
 
 // ---------------------------------------------------------------------------
@@ -349,4 +350,339 @@ csv_field(handle: ptr, i: int) -> string {
 // Release a handle returned by csv_split.
 csv_free(handle: @frees ptr) {
     string.array_free(handle)
+}
+
+// ---------------------------------------------------------------------------
+// Text encodings: which one a file's bytes are in, and those bytes as UTF-8.
+//
+// A search over raw bytes finds nothing in a UTF-16 file, where every ASCII
+// letter is followed (or preceded) by a zero byte. `text_detect` names the
+// encoding of a sample of the bytes (the first few KiB of a file is enough),
+// `text_decode` turns bytes in a named encoding into UTF-8, and
+// `text_to_utf8` does both.
+//
+// Names (as `text_detect` gives them; `text_decode` takes them in any case):
+//   "utf-8", "utf-16le", "utf-16be", "utf-32le", "utf-32be",
+//   "windows-1252", "latin-1" (ISO-8859-1), and "binary" from text_detect
+//   for bytes that are not text (zero bytes in no UTF-16 or UTF-32 pattern).
+//
+// Detection, in order: a byte-order mark (UTF-8, UTF-32LE/BE, UTF-16LE/BE);
+// zero bytes, which in text mean UTF-32 (three of every four zero, in
+// place) or UTF-16 (zeros at odd positions for little-endian, even for
+// big-endian) and otherwise binary; then valid UTF-8 (a sequence cut off at
+// the end of the sample is allowed); and Windows-1252 for anything else, the
+// superset of Latin-1 that Western text which is not UTF-8 is almost always
+// in. UTF-16 text with no BOM and almost no ASCII (Chinese, say) has no
+// zero bytes to see and is not recognised; nor is any other legacy
+// encoding (Shift-JIS, KOI8-R), which reads as Windows-1252.
+//
+// Decoding never fails on bad bytes: an invalid UTF-8 sequence, an unpaired
+// UTF-16 surrogate, an out-of-range UTF-32 value or an odd byte left at the
+// end each becomes U+FFFD. A leading byte-order mark of the named encoding
+// is dropped.
+// ---------------------------------------------------------------------------
+
+// Windows-1252's 0x80..0x9F. The five bytes it leaves undefined (0x81,
+// 0x8D, 0x8F, 0x90, 0x9D) map to the C1 control of the same value, as the
+// WHATWG Encoding Standard decodes them.
+const CP1252_C1[] = [
+    0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+    0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D, 0x017D, 0x8F,
+    0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178
+]
+
+fn byte_at(data: byte[], i: int) -> int {
+    return data[i] & 255
+}
+
+fn is_cont(data: byte[], i: int, lo: int, hi: int) -> bool {
+    c = data[i] & 255
+    return c >= lo && c <= hi
+}
+
+// The length of the valid UTF-8 sequence at `i` (RFC 3629: no overlong
+// form, no surrogate, nothing past U+10FFFF); 0 when invalid; -1 when the
+// bytes so far are valid and the input ends before the sequence does.
+fn utf8_seq(data: byte[], i: int, n: int) -> int {
+    c = data[i] & 255
+    if c < 0x80 { return 1 }
+    need = 0
+    lo = 0x80
+    hi = 0xBF
+    if c >= 0xC2 && c <= 0xDF {
+        need = 1
+    } else if c == 0xE0 {
+        need = 2
+        lo = 0xA0
+    } else if c >= 0xE1 && c <= 0xEC || c == 0xEE || c == 0xEF {
+        need = 2
+    } else if c == 0xED {
+        need = 2
+        hi = 0x9F
+    } else if c == 0xF0 {
+        need = 3
+        lo = 0x90
+    } else if c >= 0xF1 && c <= 0xF3 {
+        need = 3
+    } else if c == 0xF4 {
+        need = 3
+        hi = 0x8F
+    } else {
+        return 0
+    }
+    k = 1
+    while k <= need {
+        if i + k >= n { return -1 }
+        if k == 1 {
+            if !is_cont(data, i + 1, lo, hi) { return 0 }
+        } else if !is_cont(data, i + k, 0x80, 0xBF) {
+            return 0
+        }
+        k = k + 1
+    }
+    return need + 1
+}
+
+// Every sequence valid; one cut off by the end of the sample is allowed.
+fn utf8_valid(data: byte[], n: int) -> bool {
+    i = 0
+    while i < n {
+        k = utf8_seq(data, i, n)
+        if k < 0 { return true }
+        if k == 0 { return false }
+        i = i + k
+    }
+    return true
+}
+
+// Name the encoding of `data`, a sample of a file's bytes (see above).
+// Empty input is "utf-8".
+text_detect(data: byte[]) -> string {
+    if data.len < 0 { unbounded("text_detect") }
+    n = data.len
+    if n >= 3 && byte_at(data, 0) == 0xEF && byte_at(data, 1) == 0xBB && byte_at(data, 2) == 0xBF {
+        return "utf-8"
+    }
+    if n >= 4 && byte_at(data, 0) == 0xFF && byte_at(data, 1) == 0xFE && byte_at(data, 2) == 0 &&
+    byte_at(data, 3) == 0 {
+        return "utf-32le"
+    }
+    if n >= 4 && byte_at(data, 0) == 0 && byte_at(data, 1) == 0 && byte_at(data, 2) == 0xFE &&
+    byte_at(data, 3) == 0xFF {
+        return "utf-32be"
+    }
+    if n >= 2 && byte_at(data, 0) == 0xFF && byte_at(data, 1) == 0xFE { return "utf-16le" }
+    if n >= 2 && byte_at(data, 0) == 0xFE && byte_at(data, 1) == 0xFF { return "utf-16be" }
+    // Zero bytes by position: in each group of four (UTF-32), and even or
+    // odd (UTF-16), over the whole units the sample holds.
+    units4 = n / 4
+    pairs = n / 2
+    z0 = 0
+    z1 = 0
+    z2 = 0
+    z3 = 0
+    even = 0
+    odd = 0
+    zeros = 0
+    i = 0
+    while i < n {
+        if byte_at(data, i) == 0 {
+            zeros = zeros + 1
+            if i < units4 * 4 {
+                r = i % 4
+                if r == 0 { z0 = z0 + 1 }
+                if r == 1 { z1 = z1 + 1 }
+                if r == 2 { z2 = z2 + 1 }
+                if r == 3 { z3 = z3 + 1 }
+            }
+            if i < pairs * 2 {
+                if i % 2 == 0 { even = even + 1 } else { odd = odd + 1 }
+            }
+        }
+        i = i + 1
+    }
+    if zeros == 0 {
+        if utf8_valid(data, n) { return "utf-8" }
+        return "windows-1252"
+    }
+    // UTF-32: the top byte of every unit is zero (nothing is past
+    // U+10FFFF), and the next one nearly always is (the BMP); the lowest
+    // byte mostly is not.
+    if units4 >= 2 {
+        if z3 == units4 && z2 * 10 >= units4 * 9 && z0 * 2 < units4 { return "utf-32le" }
+        if z0 == units4 && z1 * 10 >= units4 * 9 && z3 * 2 < units4 { return "utf-32be" }
+    }
+    // UTF-16: an ASCII-range character is the byte and a zero, so a
+    // quarter or more of the units with a zero on one side and at most a
+    // quarter as many on the other.
+    if pairs >= 2 {
+        if odd * 4 >= pairs && even * 4 <= odd { return "utf-16le" }
+        if even * 4 >= pairs && odd * 4 <= even { return "utf-16be" }
+    }
+    return "binary"
+}
+
+// Append code point `cp` to `buf` at `at` as UTF-8; the new end.
+fn put_utf8(buf: ptr, at: int, cp: int) -> int {
+    if cp < 0x80 {
+        bytes.set(buf, at, cp)
+        return at + 1
+    }
+    if cp < 0x800 {
+        bytes.set(buf, at, 0xC0 | (cp >> 6))
+        bytes.set(buf, at + 1, 0x80 | (cp & 0x3F))
+        return at + 2
+    }
+    if cp < 0x10000 {
+        bytes.set(buf, at, 0xE0 | (cp >> 12))
+        bytes.set(buf, at + 1, 0x80 | ((cp >> 6) & 0x3F))
+        bytes.set(buf, at + 2, 0x80 | (cp & 0x3F))
+        return at + 3
+    }
+    bytes.set(buf, at, 0xF0 | (cp >> 18))
+    bytes.set(buf, at + 1, 0x80 | ((cp >> 12) & 0x3F))
+    bytes.set(buf, at + 2, 0x80 | ((cp >> 6) & 0x3F))
+    bytes.set(buf, at + 3, 0x80 | (cp & 0x3F))
+    return at + 4
+}
+
+const REPLACEMENT = 0xFFFD
+
+fn decode_utf8(data: byte[], n: int) -> string {
+    start = 0
+    if n >= 3 && byte_at(data, 0) == 0xEF && byte_at(data, 1) == 0xBB && byte_at(data, 2) == 0xBF {
+        start = 3
+    }
+    // An invalid byte (1 in) becomes U+FFFD (3 out).
+    buf = bytes.new(n * 3 + 1)
+    at = 0
+    i = start
+    while i < n {
+        k = utf8_seq(data, i, n)
+        if k > 0 {
+            j = 0
+            while j < k {
+                bytes.set(buf, at + j, byte_at(data, i + j))
+                j = j + 1
+            }
+            at = at + k
+            i = i + k
+        } else {
+            at = put_utf8(buf, at, REPLACEMENT)
+            i = i + 1
+        }
+    }
+    return bytes.finish(buf, at)
+}
+
+fn unit16(data: byte[], i: int, big: bool) -> int {
+    if big { return (byte_at(data, i) << 8) | byte_at(data, i + 1) }
+    return byte_at(data, i) | (byte_at(data, i + 1) << 8)
+}
+
+fn decode_utf16(data: byte[], n: int, big: bool) -> string {
+    start = 0
+    if n >= 2 && unit16(data, 0, big) == 0xFEFF { start = 2 }
+    // A unit (2 in) is at most 3 out; a pair (4 in) is 4 out.
+    buf = bytes.new(n * 2 + 4)
+    at = 0
+    i = start
+    while i + 1 < n {
+        u = unit16(data, i, big)
+        if u >= 0xD800 && u <= 0xDBFF && i + 3 < n {
+            v = unit16(data, i + 2, big)
+            if v >= 0xDC00 && v <= 0xDFFF {
+                at = put_utf8(buf, at, 0x10000 + ((u - 0xD800) << 10) + (v - 0xDC00))
+                i = i + 4
+                continue
+            }
+        }
+        if u >= 0xD800 && u <= 0xDFFF {
+            at = put_utf8(buf, at, REPLACEMENT)
+        } else {
+            at = put_utf8(buf, at, u)
+        }
+        i = i + 2
+    }
+    if i < n { at = put_utf8(buf, at, REPLACEMENT) }
+    return bytes.finish(buf, at)
+}
+
+fn decode_utf32(data: byte[], n: int, big: bool) -> string {
+    start = 0
+    // A unit (4 in) is at most 4 out.
+    buf = bytes.new(n + 4)
+    at = 0
+    i = 0
+    while i + 3 < n {
+        long cp = 0
+        if big {
+            cp = (byte_at(data, i) << 24) | (byte_at(data, i + 1) << 16) |
+            (byte_at(data, i + 2) << 8) | byte_at(data, i + 3)
+        } else {
+            cp = byte_at(data, i) | (byte_at(data, i + 1) << 8) |
+            (byte_at(data, i + 2) << 16) | (byte_at(data, i + 3) << 24)
+        }
+        if i == start && cp == 0xFEFF {
+            i = i + 4
+            continue
+        }
+        if cp > 0x10FFFF || cp < 0 || (cp >= 0xD800 && cp <= 0xDFFF) {
+            at = put_utf8(buf, at, REPLACEMENT)
+        } else {
+            at = put_utf8(buf, at, cp as int)
+        }
+        i = i + 4
+    }
+    if i < n { at = put_utf8(buf, at, REPLACEMENT) }
+    return bytes.finish(buf, at)
+}
+
+fn decode_single(data: byte[], n: int, cp1252: bool) -> string {
+    buf = bytes.new(n * 3 + 1)
+    at = 0
+    i = 0
+    while i < n {
+        c = byte_at(data, i)
+        if cp1252 && c >= 0x80 && c <= 0x9F {
+            at = put_utf8(buf, at, CP1252_C1[c - 0x80])
+        } else {
+            at = put_utf8(buf, at, c)
+        }
+        i = i + 1
+    }
+    return bytes.finish(buf, at)
+}
+
+// The bytes of `data`, in the encoding named, as UTF-8. Fails only for a
+// name it does not know (and for "binary").
+text_decode(data: byte[], name: string) -> string! {
+    if data.len < 0 { unbounded("text_decode") }
+    n = data.len
+    match string.to_lower(name) {
+        "utf-8" -> { return decode_utf8(data, n) }
+        "utf8" -> { return decode_utf8(data, n) }
+        "utf-16le" -> { return decode_utf16(data, n, false) }
+        "utf-16be" -> { return decode_utf16(data, n, true) }
+        "utf-32le" -> { return decode_utf32(data, n, false) }
+        "utf-32be" -> { return decode_utf32(data, n, true) }
+        "windows-1252" -> { return decode_single(data, n, true) }
+        "cp1252" -> { return decode_single(data, n, true) }
+        "latin-1" -> { return decode_single(data, n, false) }
+        "latin1" -> { return decode_single(data, n, false) }
+        "iso-8859-1" -> { return decode_single(data, n, false) }
+        "binary" -> { return "", "encoding.text_decode: the bytes are not text" }
+        _ -> { return "", "encoding.text_decode: unknown encoding '${name}'" }
+    }
+}
+
+// Detect and decode in one: (the text as UTF-8, the encoding it was in).
+// Bytes that are not text give ("", "binary").
+text_to_utf8(data: byte[]) -> (string, string) {
+    if data.len < 0 { unbounded("text_to_utf8") }
+    name = text_detect(data)
+    if name == "binary" { return "", name }
+    text = text_decode(data, name) or { return "", "binary" }
+    return text, name
 }

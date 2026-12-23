@@ -1,0 +1,135 @@
+// Regression: an `or` block handler that leaves released nothing.
+//
+// `v = f() or { ... }` with a block handler binds `err` to the failed call's
+// error message and releases it (and, for a string result, the failed
+// call's value) once the handler is done. The releases were written after
+// the handler's statements, so a handler that leaves (`or { return "ERR" }`,
+// `or { return err }`, a `break` or a `continue`) went past them, and every
+// failure leaked the message: an interpolated one (`"unknown '${name}'"`)
+// is a fresh string. The handler now has a scope of its own whose every
+// exit releases them. `or { return err }` and `or { return "", err }` still
+// hand over a live message (a return takes a reference of its own), a
+// handler that falls through still yields its value, and a non-heap error
+// slot (`string.to_long`'s) is still left alone.
+//
+// Each shape checks its value over many rounds, and where the heap count is
+// exact (mem.heap_in_use_exact) the rounds leave the heap as they found it.
+
+import std.mem
+import std.string
+
+extern exit(code: int)
+
+g(name: string) -> string! {
+    if name == "ok" { return string.concat("fi", "ne") }
+    return "", "unknown '${name}'"
+}
+
+n(name: string) -> int! {
+    if name == "ok" { return 7 }
+    return 0, "bad '${name}'"
+}
+
+ret_lit(name: string) -> string {
+    v = g(name) or { return "ERR" }
+    return v
+}
+
+ret_err(name: string) -> string {
+    v = g(name) or { return err }
+    return v
+}
+
+pass_on(name: string) -> string! {
+    v = g(name) or { return "", err }
+    return v
+}
+
+int_ret(name: string) -> int {
+    v = n(name) or { return -1 }
+    return v
+}
+
+loop_break() -> int {
+    c = 0
+    while c < 5 {
+        _v = g("x${c}") or { break }
+        c = c + 1
+    }
+    return c
+}
+
+loop_continue() -> int {
+    c = 0
+    hits = 0
+    while c < 5 {
+        c = c + 1
+        _v = g("x${c}") or { continue }
+        hits = hits + 1
+    }
+    return c + hits
+}
+
+fallthrough(name: string) -> string {
+    v = g(name) or {
+        _seen = string.length(err)
+        "dflt"
+    }
+    return v
+}
+
+yields_err(name: string) -> string {
+    v = g(name) or { err }
+    return v
+}
+
+no_heap_err(s: string) -> long {
+    v = string.to_long(s) or { return -2 }
+    return v
+}
+
+fn check(ok: bool, what: string) {
+    if !ok {
+        println("FAIL: ${what}")
+        exit(1)
+    }
+}
+
+fn round() {
+    i = 0
+    while i < 20 {
+        if ret_lit("a") != "ERR" { exit(1) }
+        if ret_lit("ok") != "fine" { exit(2) }
+        if ret_err("b") != "unknown 'b'" { exit(3) }
+        p, e = pass_on("c")
+        if p != "" || e != "unknown 'c'" { exit(4) }
+        if int_ret("d") != -1 || int_ret("ok") != 7 { exit(5) }
+        if loop_break() != 0 { exit(6) }
+        if loop_continue() != 5 { exit(7) }
+        if yields_err("f") != "unknown 'f'" { exit(9) }
+        if no_heap_err("zz") != -2 || no_heap_err("12") != 12 { exit(10) }
+        i = i + 1
+    }
+}
+
+fn steady(what: string, shape: fn) {
+    if !mem.heap_in_use_exact() {
+        return
+    }
+    i = 0
+    while i < 3 {
+        call(shape)
+        i = i + 1
+    }
+    grown = mem.steady_growth(shape, 6)
+    check(grown == 0, "${what} grew the heap by ${grown} bytes in every round")
+}
+
+main() {
+    round()
+    check(fallthrough("e") == "dflt", "a handler that falls through yields its value")
+    steady("or handlers that leave", || {
+            round()
+        })
+    println("PASS or_handler_leaves_releases")
+}

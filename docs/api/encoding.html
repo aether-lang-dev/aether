@@ -29,6 +29,9 @@
     <li><a href="#csv_count">csv_count</a></li>
     <li><a href="#csv_field">csv_field</a></li>
     <li><a href="#csv_free">csv_free</a></li>
+    <li><a href="#text_detect">text_detect</a></li>
+    <li><a href="#text_decode">text_decode</a></li>
+    <li><a href="#text_to_utf8">text_to_utf8</a></li>
   </ul>
   <hr>
   <h2>Modules</h2>
@@ -219,6 +222,24 @@
       <pre class="usage"><code>csv_free(handle)</code></pre>
       <p class="signature"><span class="sig-params">handle: ptr</span></p>
       <p class="doc">Release a handle returned by csv_split.</p>
+    </div>
+    <div class="function" id="text_detect" data-name="text_detect">
+      <h3 class="function-name">text_detect <span class="kind">fn</span></h3>
+      <pre class="usage"><code>text_detect(data) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">data: byte[]</span></p>
+      <p class="doc">Name the encoding of `data`, a sample of a file's bytes (see above). Empty input is &quot;utf-8&quot;.</p>
+    </div>
+    <div class="function" id="text_decode" data-name="text_decode">
+      <h3 class="function-name">text_decode <span class="kind">fn</span></h3>
+      <pre class="usage"><code>text_decode(data, name) <span class="arrow">-&gt;</span> string!</code></pre>
+      <p class="signature"><span class="sig-params">data: byte[], name: string</span></p>
+      <p class="doc">The bytes of `data`, in the encoding named, as UTF-8. Fails only for a name it does not know (and for &quot;binary&quot;).</p>
+    </div>
+    <div class="function" id="text_to_utf8" data-name="text_to_utf8">
+      <h3 class="function-name">text_to_utf8 <span class="kind">fn</span></h3>
+      <pre class="usage"><code>text_to_utf8(data) <span class="arrow">-&gt;</span> (string, string)</code></pre>
+      <p class="signature"><span class="sig-params">data: byte[]</span></p>
+      <p class="doc">Detect and decode in one: (the text as UTF-8, the encoding it was in). Bytes that are not text give (&quot;&quot;, &quot;binary&quot;).</p>
     </div>
   </div>
 </main>

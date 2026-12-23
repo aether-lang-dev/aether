@@ -104,6 +104,11 @@ _tuple_int_string os_spawn_raw(const char* p, void* a, void* e) {
     _tuple_int_string out = { -1, "os.spawn unavailable" };
     return out;
 }
+_tuple_int_string os_spawn_detached_raw(const char* p, void* a, void* e, const char* c) {
+    (void)p; (void)a; (void)e; (void)c;
+    _tuple_int_string out = { -1, "os.spawn_detached unavailable" };
+    return out;
+}
 _tuple_int_string os_spawn_to_raw(const char* p, void* a, void* e, const char* path) {
     (void)p; (void)a; (void)e; (void)path;
     _tuple_int_string out = { -1, "os.spawn unavailable" };
@@ -215,6 +220,12 @@ int os_tree_token_raw(void* t) { (void)t; return -1; }
 int os_tree_pid_raw(void* t) { (void)t; return -1; }
 int os_tree_kill_raw(void* t) { (void)t; return -1; }
 void os_tree_free_raw(void* t) { (void)t; }
+typedef struct { int _0; const char* _1; } _tuple_int_string_detached;
+_tuple_int_string_detached os_spawn_detached_raw(const char* p, void* a, void* e, const char* c) {
+    (void)p; (void)a; (void)e; (void)c;
+    _tuple_int_string_detached out = { -1, "os.spawn_detached unavailable" };
+    return out;
+}
 
 #define AETHER_OS_PROCESS_STUBBED 1
 
@@ -2760,6 +2771,105 @@ _tuple_int_string os_spawn_raw(const char* prog, void* argv_list, void* env_list
     return out;
 }
 
+/* os.spawn_detached (Grove: an "open with" that does not wait, and leaves
+ * nothing to reap). The child is started and let go: nothing waits for it
+ * and nothing is left to reap. POSIX forks twice. The first child starts a
+ * session of its own (setsid: no controlling terminal, so a hangup or a
+ * Ctrl-C at the parent's terminal does not reach it), forks the program's
+ * process and exits at once; this process reaps that first child here, and
+ * the program, now an orphan, is reaped by init (or the nearest subreaper).
+ * Its stdin is /dev/null; stdout and stderr are this process's. A non-empty
+ * `cwd` is the directory it starts in, checked as os.chdir is. A program
+ * that cannot start, or a working directory it cannot enter, fails the call
+ * as os.spawn_proc's does (the error pipe reaches the grandchild too).
+ * Returns (pid, err): the program's pid, to show or to signal, not a token
+ * to wait on. */
+_tuple_int_string os_spawn_detached_raw(const char* prog, void* argv_list, void* env_list,
+                                        const char* cwd) {
+    _tuple_int_string out = { -1, "" };
+    if (!prog) { out._1 = "null prog"; return out; }
+    if (!aether_sandbox_check("exec", prog)) { out._1 = "denied by sandbox"; return out; }
+    int has_cwd = cwd && cwd[0];
+    if (has_cwd && !aether_sandbox_check("fs", cwd)) { out._1 = "denied by sandbox"; return out; }
+
+    int errp[2], pidp[2];
+    if (aether_pipe_cloexec(errp) != 0) { out._1 = "pipe failed"; return out; }
+    if (aether_pipe_cloexec(pidp) != 0) {
+        close(errp[0]); close(errp[1]);
+        out._1 = "pipe failed";
+        return out;
+    }
+    AetherExec x;
+    const char* xerr = aether_exec_prepare(&x, prog, argv_list, env_list);
+    if (xerr) {
+        close(errp[0]); close(errp[1]); close(pidp[0]); close(pidp[1]);
+        out._1 = xerr;
+        return out;
+    }
+
+    pid_t mid = aether_os_fork();
+    if (mid < 0) {
+        close(errp[0]); close(errp[1]); close(pidp[0]); close(pidp[1]);
+        aether_exec_release(&x);
+        out._1 = "fork failed";
+        return out;
+    }
+    if (mid == 0) {
+        /* The first child: a session of its own, then the program's
+         * process, whose pid goes up the pid pipe; then gone. Only
+         * async-signal-safe calls from here to the exec. */
+        aether_child_reset_signals();
+        close(errp[0]);
+        close(pidp[0]);
+        int ef = aether_child_lift_fd(errp[1]);
+        int pf = aether_child_lift_fd(pidp[1]);
+        setsid();
+        pid_t pid = fork();
+        if (pid < 0) _exit(1);
+        if (pid > 0) {
+            ssize_t w;
+            do { w = write(pf, &pid, sizeof pid); } while (w < 0 && errno == EINTR);
+            _exit(0);
+        }
+        close(pf);
+        aether_child_keep_stdio();
+        int nul = open("/dev/null", O_RDONLY);
+        if (nul < 0 || aether_child_fd(nul, 0) < 0) aether_child_exec_failed(ef);
+        if (nul > 0) close(nul);
+        if (has_cwd && chdir(cwd) != 0) {
+            errno = (1 << 16) | (errno & 0xffff);
+            aether_child_exec_failed(ef);
+        }
+        aether_child_exec(&x);
+        aether_child_exec_failed(ef);
+    }
+    aether_exec_release(&x);
+    close(pidp[1]);
+    pid_t pid = -1;
+    ssize_t n;
+    do { n = read(pidp[0], &pid, sizeof pid); } while (n < 0 && errno == EINTR);
+    close(pidp[0]);
+    /* The first child exits straight after writing; reaped here, so it is
+     * no zombie. */
+    int st = 0;
+    while (aether_waitpid(mid, &st, 0) < 0 && errno == EINTR) {}
+    if (n != (ssize_t)sizeof pid || pid <= 0) {
+        close(errp[0]); close(errp[1]);
+        out._1 = "fork failed";
+        return out;
+    }
+    int exec_err = aether_exec_errno(errp);
+    if (exec_err) {
+        out._1 = (exec_err >> 16) == 1
+                     ? aether_os_strerror_msg("os.spawn_detached: cannot enter the working directory",
+                                              exec_err & 0xffff)
+                     : aether_exec_failure(exec_err);
+        return out;
+    }
+    out._0 = (int)pid;
+    return out;
+}
+
 /* The children os_spawn_to_raw started, each the leader of a process group
  * of its own: os_kill_raw signals the whole group for them, so a kill ends
  * the child's tree. A child leaves the table when it is reaped. */
@@ -5118,6 +5228,55 @@ _tuple_int_string os_spawn_raw(const char* prog, void* argv_list, void* env_list
         return out;
     }
     out._0 = tok;
+    return out;
+}
+
+/* os.spawn_detached on Windows: CreateProcessW with DETACHED_PROCESS (no
+ * console of its own and none of ours) and CREATE_NEW_PROCESS_GROUP (a
+ * Ctrl+C at our console does not reach it), inheriting no handle; both
+ * handles closed at once, so nothing is left to wait for. A non-empty `cwd`
+ * is the directory it starts in. Returns (pid, err). */
+_tuple_int_string os_spawn_detached_raw(const char* prog, void* argv_list, void* env_list,
+                                        const char* cwd) {
+    _tuple_int_string out = { -1, "" };
+    if (!prog) { out._1 = "null prog"; return out; }
+    if (!aether_sandbox_check("exec", prog)) { out._1 = "denied by sandbox"; return out; }
+    if (cwd && cwd[0] && !aether_sandbox_check("fs", cwd)) { out._1 = "denied by sandbox"; return out; }
+    wchar_t* wcwd = NULL;
+    if (cwd && cwd[0]) {
+        wcwd = utf8_to_wide(cwd);
+        DWORD attrs = wcwd ? GetFileAttributesW(wcwd) : INVALID_FILE_ATTRIBUTES;
+        if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+            free(wcwd);
+            out._1 = "os.spawn_detached: cannot enter the working directory: not a directory";
+            return out;
+        }
+    }
+    wchar_t* app = NULL;
+    wchar_t* cmdline = win_prepare_launch(prog, argv_list, &app);
+    if (!cmdline) {
+        free(wcwd);
+        out._1 = win_launch_error();
+        return out;
+    }
+    wchar_t* wenv = build_environ_block(env_list);
+    STARTUPINFOW si;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi;
+    memset(&pi, 0, sizeof pi);
+    BOOL ok = win_create_process_inheriting(app, cmdline,
+                                            CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS |
+                                                CREATE_NEW_PROCESS_GROUP,
+                                            wenv, wcwd, &si, NULL, 0, &pi);
+    free(app);
+    free(cmdline);
+    free(wenv);
+    free(wcwd);
+    if (!ok) { out._1 = "spawn failed"; return out; }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    out._0 = (int)pi.dwProcessId;
     return out;
 }
 
