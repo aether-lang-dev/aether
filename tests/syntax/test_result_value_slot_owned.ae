@@ -1,0 +1,72 @@
+// `return v` from a `-> T!` function builds the value slot `return v, ""`
+// builds. It used to be emitted bare: a struct or a sum with a slice in it was
+// handed over without a reference of its own, so the caller and the owner both
+// released it (a use after free, silent without a sanitizer), and a variant
+// returned where `T` is a sum did not compile.
+import std.spec
+
+struct Leaf { v: int }
+struct Batch { label: string  items: Cmd[] }
+type Cmd = Leaf | Batch
+
+struct Small { v: int }
+struct Wide { w: float }
+type Plain = Small | Wide
+
+lend(c: Cmd) -> Cmd! { return c }
+lend_struct(c: Batch) -> Batch! { return c }
+
+leaf(v: int) -> Cmd! {
+    if v < 0 { return Leaf { v: 0 }, "negative" }
+    return Leaf { v: v }
+}
+
+plain(wide: int) -> Plain! {
+    if wide == 1 { return Wide { w: 2.5 } }
+    return Small { v: 7 }
+}
+
+two() -> Batch {
+    Cmd[] items = []
+    items.push(Leaf { v: 1 })
+    items.push(Leaf { v: 2 })
+    return Batch { label: "two", items: items }
+}
+
+size(c: Cmd) -> int {
+    return match c { Leaf -> 0 Batch -> c.items.len }
+}
+
+main() {
+    fw = spec.init()
+    spec.describe(fw, "the value slot of a T! return") {
+        spec.it("lends a sum many times and the owner still has it") callback {
+            let owner: Cmd = two()
+            for i in 0..50 {
+                got, err = lend(owner)
+                spec.assert_ok(err, "lent")
+                spec.assert_eq(size(got), 2, "what was lent is whole")
+            }
+            spec.assert_eq(size(owner), 2, "what was kept is whole")
+        }
+        spec.it("lends a struct holding a slice") callback {
+            owner = two()
+            got, _e = lend_struct(owner)
+            a = got.items
+            b = owner.items
+            spec.assert_eq(a.len + b.len, 4, "both whole")
+        }
+        spec.it("wraps a variant into its sum") callback {
+            got, err = leaf(5)
+            spec.assert_ok(err, "a leaf")
+            match got { Leaf -> spec.assert_eq(got.v, 5, "its value") Batch -> spec.assert_true(false, "a leaf, not a batch") }
+            _none, refused = leaf(-1)
+            spec.assert_str_eq(refused, "negative", "the two-value return is as it was")
+        }
+        spec.it("wraps a variant into a sum that owns nothing") callback {
+            got, _e = plain(1)
+            match got { Small -> spec.assert_true(false, "wide, not small") Wide -> spec.assert_true(got.w == 2.5, "its value") }
+        }
+    }
+    return spec.run_summary(fw)
+}

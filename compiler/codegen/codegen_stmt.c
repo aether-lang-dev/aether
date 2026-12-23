@@ -4450,6 +4450,8 @@ static void emit_tuple_return_position(CodeGenerator* gen, ASTNode* expr,
         emit_composite_take(gen, expr, pt);   /* a closure: emit_closure_take */
     } else if (return_moves_string_local(gen, expr, pt ? pt : expr->node_type)) {
         emit_string_local_moved_out(gen, expr);
+    } else if (pt && pt->kind == TYPE_SUM && needs_sum_coerce(expr, pt)) {
+        emit_sum_coerced(gen, expr, pt);   /* a sum that owns nothing */
     } else {
         generate_expression(gen, expr);
     }
@@ -8573,8 +8575,15 @@ static void emit_return_value(CodeGenerator* gen, ASTNode* stmt) {
                           function_def_returns_heap_at(gen, gen->current_function, 0);
             if (wrap_v0) {
                 emit_uniform_heap_return_expr(gen, v);
-            } else {
+            } else if (tuple_return_array_at(gen, 0)) {
                 generate_expression(gen, v);
+            } else {
+                /* The value slot of `return v` is the one `return v, ""`
+                 * builds: a struct or a sum takes a reference of its own
+                 * (R3) and a variant is wrapped into its sum. Emitted bare,
+                 * the caller released what it was only lent, and a variant
+                 * did not compile. */
+                emit_tuple_return_position(gen, v, 0);
             }
             /* The success sentinel is a string the caller owns when the
              * error position is heap (some return builds its error), as
