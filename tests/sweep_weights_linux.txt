@@ -59,6 +59,7 @@
 193 std/path/test_path_clean_separator.ae
 530 std/plural/test_plural.ae
 180 std/pqueue/test_pqueue.ae
+485 std/recoverable/test_recoverable.ae
 276 std/regex/test_regex.ae
 686 std/resp/test_resp.ae
 1436 std/sandbox/test_sandbox.ae
