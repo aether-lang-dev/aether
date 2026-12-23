@@ -17552,6 +17552,14 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                  * before stmt->node_type gets overwritten with the int
                  * init type below. */
                 Symbol* existing = stmt->value ? lookup_symbol(table, stmt->value) : NULL;
+                /* Only a variable is bound again. A function, an actor, a
+                 * module alias or a type the local is named like is one the
+                 * local hides: `item = ts[0]` beside `item(k) -> T?` took
+                 * the function's `T?` (the optional re-bind rule below), and
+                 * `item.id` was refused as a field of an optional. */
+                if (existing && (existing->is_function || existing->is_actor ||
+                                 existing->is_module_alias || symbol_is_type_decl(existing)))
+                    existing = NULL;
 
                 /* A local has one type, the one its first binding gave it.
                  * A bare re-bind with a value of another kind used to
