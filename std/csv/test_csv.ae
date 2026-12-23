@@ -171,13 +171,18 @@ main() {
         }
 
         spec.it("refuses the same delimiters when writing") callback {
+            // The builder is made out here and let go after: a panic
+            // inside a helper would leave the helper's own behind.
+            out = strbuilder.new(0)
             refused = ""
             try {
-                _t = written(["a"], 0x110000, false)
+                csv.write_row_by(out, ["a"], 0x110000)
             } catch why {
                 refused = why
             }
             spec.assert_contains(refused, "Unicode character", "past U+10FFFF")
+            spec.assert_eq(strbuilder.length(out), 0, "and nothing was written")
+            strbuilder.free(out)
         }
     }
 
