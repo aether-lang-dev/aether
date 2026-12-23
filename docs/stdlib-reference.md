@@ -7,7 +7,7 @@ cannot leave the index behind. The sections after it cover the most-used
 modules in depth; for the others the index links to the module source, whose
 header comment is the authoritative description.
 
-## Module index (94 modules)
+## Module index (95 modules)
 
 | Module | Purpose | Exports | Detail |
 |---|---|---:|---|
@@ -28,14 +28,15 @@ header comment is the authoritative description.
 | `std.collections` | Dynamic list, hash map and packed int array, with the raw externs the alias modules re-export. | 44 | [guide](../std/collections/README.md) · [source](../std/collections/module.ae) |
 | `std.config` | Process-global immutable string to string store. | 6 | [guide](../std/config/README.md) · [source](../std/config/module.ae) |
 | `std.cryptography` | Cryptographic hashes, HMAC, and the Base64 codec. | 29 | [full section](#cryptography-stdcryptography) |
+| `std.csv` | CSV with quoted fields, read a record at a time and written. | 10 | [guide](../std/csv/README.md) · [source](../std/csv/module.ae) |
 | `std.decimal` | Arbitrary-precision decimal fixed-point arithmetic with explicit rounding modes, for money math. | 43 | [guide](../std/decimal/README.md) · [source](../std/decimal/module.ae) |
 | `std.deque` | Fixed-capacity double-ended queue over `long` values. | 16 | [guide](../std/deque/README.md) · [source](../std/deque/module.ae) |
 | `std.dir` | Directory operations, re-exported from `std.fs`. | 11 | [guide](../std/dir/README.md) · [source](../std/dir/module.ae) |
 | `std.dl` | Dynamic library loader over dlopen and LoadLibrary. | 8 | [guide](../std/dl/README.md) · [source](../std/dl/module.ae) |
-| `std.encoding` | Hex, Base64, Base32 and CSV field codecs. | 14 | [guide](../std/encoding/README.md) · [source](../std/encoding/module.ae) |
+| `std.encoding` | Hex, Base64, Base32 and CSV field codecs. | 17 | [guide](../std/encoding/README.md) · [source](../std/encoding/module.ae) |
 | `std.file` | File operations, re-exported from `std.fs`. | 16 | [guide](../std/file/README.md) · [source](../std/file/module.ae) |
 | `std.floatarr` | Fixed-size packed-double buffer. | 15 | [guide](../std/floatarr/README.md) · [source](../std/floatarr/module.ae) |
-| `std.fs` | Files, directories, metadata, recursive walk, and change watching. | 178 | [guide](../std/fs/README.md) · [source](../std/fs/module.ae) |
+| `std.fs` | Files, directories, metadata, recursive walk, and change watching. | 188 | [guide](../std/fs/README.md) · [source](../std/fs/module.ae) |
 | `std.guest` | A guest in a sandboxed child process and the protocol to it: the host's side, with the worker's side in `std.guest.child`. | 36 | [guide](../std/guest/README.md) · [source](../std/guest/module.ae) |
 | `std.hash` | Fast non-cryptographic hashes and checksums: FNV, MurmurHash3, SipHash, CRC-32. | 6 | [guide](../std/hash/README.md) · [source](../std/hash/module.ae) |
 | `std.host` | Primitives for Aether scripts embedded in a host application. | 33 | [guide](../std/host/README.md) · [source](../std/host/module.ae) |
@@ -64,7 +65,7 @@ header comment is the authoritative description.
 | `std.net` | TCP sockets and the HTTP client and server externs. | 64 | [guide](../std/net/README.md) · [source](../std/net/module.ae) |
 | `std.number` | Locale-aware number, percent and currency formatting. | 15 | [guide](../std/number/README.md) · [source](../std/number/module.ae) |
 | `std.observe` | Observable struct models: run closures after every field store on a `struct T @observable` value. | 9 | [guide](../std/observe/README.md) · [source](../std/observe/module.ae) |
-| `std.os` | Shell and process execution: run, capture, spawn, pipes, wait. | 107 | [full section](#os-stdos) |
+| `std.os` | Shell and process execution: run, capture, spawn, pipes, wait. | 109 | [full section](#os-stdos) |
 | `std.path` | Lexical path manipulation, with no filesystem access. | 11 | [guide](../std/path/README.md) · [source](../std/path/module.ae) |
 | `std.plural` | CLDR plural-rule categories. | 2 | [guide](../std/plural/README.md) · [source](../std/plural/module.ae) |
 | `std.pqueue` | Priority queue over (priority, item) pairs, backed by a binary heap. | 9 | [guide](../std/pqueue/README.md) · [source](../std/pqueue/module.ae) |
@@ -1351,6 +1352,8 @@ if kind == fs.KIND_OK {
 | `KIND_READ_ONLY_FS` | 12 | `EROFS`; Windows `ERROR_WRITE_PROTECT` |
 | `KIND_BUSY` | 13 | `EBUSY`, `ETXTBSY`; Windows sharing and lock violations (the file is in use) |
 | `KIND_FILE_TOO_BIG` | 14 | `EFBIG`; Windows `ERROR_FILE_TOO_LARGE` |
+| `KIND_NO_ATTR` | 15 | `ENOATTR`, `ENODATA`: the file is there, the extended attribute is not |
+| `KIND_NOT_SUPPORTED` | 16 | `ENOTSUP`: no extended attributes on this platform (OpenBSD) or filesystem (FAT, exFAT) |
 | `KIND_UNAVAILABLE` | 99 | platform feature compiled out |
 
 **Functions:**
@@ -1364,6 +1367,8 @@ if kind == fs.KIND_OK {
 - `fs.realpath(path)` → `(string, int, string)` OS-canonicalise the path: every symlink is followed; `.` and `..` components are folded out. POSIX `realpath(3)`; on Windows `CreateFileW(FILE_FLAG_BACKUP_SEMANTICS)` + `GetFinalPathNameByHandleW(FILE_NAME_NORMALIZED)`, with the `\\?\` prefix stripped before returning. Common kinds: `KIND_NOT_FOUND` for a missing component, `KIND_LOOP` for symlink cycles, `KIND_NAME_TOO_LONG` if the resolved form exceeds the OS limit.
 
 - `fs.chmod(path, mode)` → `(int, int, string)` Change permission bits. POSIX `chmod(2)` follows symlinks (matches what shell `chmod` does); `mode` is masked with `07777` internally so set-uid/sgid/sticky high-bits are honoured. On Windows only the user-write bit (`0o200`) is meaningful, read-only is toggled via `SetFileAttributesW(FILE_ATTRIBUTE_READONLY)`; every other bit is silently ignored, matching Python's `os.chmod` documented behaviour.
+
+- `fs.getxattr(path, name)` → `(string, int, string)`, `fs.setxattr(path, name, value: byte[])` → `(int, int, string)`, `fs.removexattr(path, name)` → `(int, int, string)`, `fs.listxattr(path)` → `(ptr, int, string)` Extended attributes: small named values the filesystem keeps with a file or directory, so they follow it through a rename (a tag, a source URL). A name is in the user namespace everywhere: Linux puts `user.` in front of a name with no namespace of its own and takes it off what `listxattr` reports; macOS uses the name without a leading `user.`; FreeBSD, NetBSD and DragonFly use `EXTATTR_NAMESPACE_USER`; Windows keeps the value in the NTFS alternate data stream `path:name`. A leading `user.` is accepted everywhere. A value is bytes (pass a string as `string.bytes(s)`), read back as a length-aware string. `KIND_NO_ATTR` is a file without the attribute, `KIND_NOT_SUPPORTED` a platform or filesystem without extended attributes (OpenBSD, FAT). The list is a DirList (`dir_list_count`, `dir_list_get`, `dir_list_free`). Inside `sandbox.enforce` reading needs `fs_read` on the file and a change `fs_write` as well.
 
 ---
 
@@ -1651,10 +1656,12 @@ Each of these has its own section below:
 - **YAML** ([`std.yaml`](#yaml-stdyaml)), YAML 1.2 parsing and emitting.
 - **XML** ([`std.xml`](#xml-stdxml)), a pull reader and an escaping builder.
   XSD, XPath, namespaces and DTD validation are outside it.
-- **CSV** ([`std.encoding`](#encodings-stdencoding)), `csv_split` splits one
-  record on a separator you choose and trims a `\r\n` line ending. It does
-  not interpret quotes, so a field holding the separator inside quotes
-  splits there.
+- **CSV** ([`std.csv`](../std/csv/README.md)) reads a file a record at a
+  time, with quoted fields, any line ending and errors that say where, and
+  writes records back. `csv_split` in
+  [`std.encoding`](#encodings-stdencoding) only splits one line on a
+  separator you choose: it does not interpret quotes, so a field holding the
+  separator inside quotes splits there.
 
 What every one of them shares with `std.json`: values are built and walked
 by hand. Aether has no runtime reflection, so no codec maps a struct to an
@@ -2123,6 +2130,9 @@ fields 3: name
 - `encoding.csv_split(record, sep)` → `ptr` - Split ONE record on `sep`; a trailing carriage return is trimmed
 - `encoding.csv_count(h)` → `int`, `encoding.csv_field(h, i)` → `string` - Field count and field `i`, borrowed from the handle
 - `encoding.csv_free(h)` - Release a split record
+- `encoding.text_detect(data: byte[])` → `string` - The encoding of a sample of a file's bytes: `"utf-8"`, `"utf-16le"`, `"utf-16be"`, `"utf-32le"`, `"utf-32be"`, `"windows-1252"`, or `"binary"`. A byte-order mark first, then the zero-byte pattern of UTF-16 and UTF-32, then UTF-8 validity, then Windows-1252
+- `encoding.text_decode(data: byte[], name)` → `(string, string)` - The bytes in that encoding (also `"latin-1"`) as UTF-8. Bad bytes become U+FFFD; only an unknown name, or `"binary"`, is an error
+- `encoding.text_to_utf8(data: byte[])` → `(string, string)` - Detect and decode: the text and the encoding it was in; `("", "binary")` for bytes that are not text
 
 `csv_split` is deliberately simple: there is no embedded-quote handling, so
 a field containing the separator is not reassembled. Split multi-row input
@@ -3190,6 +3200,7 @@ spawned child exited 5
 - `os_run(prog, argv, env)` → `int` - Run to completion with this process's stdio; the exit status, or -1 when it could not start
 - `os.spawn_proc(prog, argv, env)` → `(int, string)` - Start without waiting. The first value is a reap token: the pid on POSIX, a handle-table key on Windows, so pass it back to the calls below rather than treating it as a pid. On Windows a token is never a pid: once reaped, `os.kill` and `os.wait_pid_timeout` report it gone rather than reaching whatever process has that number. A program that cannot start fails the spawn: token -1 and the reason
 - `os.spawn_proc_to(prog, argv, env, out_path)` → `(int, string)` - Start without waiting, the child's stdout and stderr written to the file `out_path` (created or truncated) and its stdin empty. The token works with every call below. The child runs in a Job Object of its own on Windows and leads a process group of its own on POSIX, so `os.kill(token, sig)` ends its whole tree, the compilers a build tool started included. The file is the only handle it inherits. What the child leaves running when it exits on its own is not ended. A child that crashes ends at once, with its exception code on Windows (its job keeps the error-reporting dialog, and the seconds Windows spends reporting, away whatever error mode the parent has) and 128 plus the signal on POSIX. With `os.wait_any_timeout` this is a parallel runner in one thread: start N, wait for the first, kill whichever passes its deadline, read each one's file. A program that cannot start fails the spawn, as for `spawn_proc`
+- `os.spawn_detached(prog, argv, env, cwd: "")` → `(int, string)` - Start a program and let it go (a GUI's "open with"): the call does not wait and there is nothing to reap. Returns the program's pid, to show or to `os.kill`, not a token for the calls below. POSIX forks twice, the first child in a session of its own and reaped at once, so init reaps the program; its stdin is `/dev/null`, its stdout and stderr ours. Windows: `DETACHED_PROCESS` in a process group of its own, inheriting no handle. A program that cannot start, or a `cwd` it cannot enter, fails the call
 - `os.spawn_tree_to(prog, argv, env, out_path, grace_ms: 2000)` → `(ptr, string)` - `spawn_proc_to`'s child with its whole process tree bound to this process: the tree ends when this process ends however it ends (SIGKILL included), when the handle asks (`os.tree_kill(tree)`, or `os.tree_free(tree)` while it runs), and when the program exits on its own, so once the token reaps nothing it started is running, a descendant that left its process group with `setsid` included. SIGTERM first, `grace_ms` for the tree to go, then SIGKILL. Reap `os.tree_token(tree)` with the calls below; `os.tree_pid(tree)` is the program's own pid. Linux and FreeBSD: a supervisor process that is a child subreaper; macOS has no subreaper, so a descendant that leaves the group and is orphaned within one 50 ms poll is missed; Windows: a Job Object with kill-on-close. The module's comment has the details
 - `os.wait(token)` → `(int, string)` - Wait for one child: exit status, error
 - `os.wait_any(tokens)` → `(int, int, string)` - Wait for whichever of a list finishes first: its token, exit status, error. Box each token into the list with `mem.long_to_ptr(token)`

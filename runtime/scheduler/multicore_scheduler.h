@@ -702,6 +702,11 @@ void scheduler_release_actor(ActorBase* actor);
 int scheduler_reclaim_released(void);
 /* Released actors not reclaimed yet, for tests and diagnostics (#2509). */
 int scheduler_released_actors_pending(void);
+
+/* For tests (#4166): whether the calling thread's actor-chunk carving point
+ * is of the scheduler's current lifetime (1) or not (0); -1 where actors are
+ * not carved from chunks. */
+int scheduler_thread_chunk_current(void);
 /* Messages dropped because their target had been released (#2517): each is
  * a send made against the release contract. */
 uint64_t scheduler_released_sends(void);

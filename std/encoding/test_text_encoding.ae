@@ -1,0 +1,103 @@
+// std.encoding text_detect / text_decode / text_to_utf8: which encoding a
+// file's bytes are in, and those bytes as UTF-8 (Grove's content search
+// matched raw bytes, so a UTF-16 file matched nothing). Every expectation
+// is checked byte for byte, as hex.
+
+import std.encoding
+import std.string
+import std.bytes
+
+extern exit(code: int)
+
+fn check(cond: bool, msg: string) -> int {
+    if !cond { println("FAIL: ${msg}"); return 1 }
+    return 0
+}
+
+// The bytes `v` as a string.
+fn raw(v: int[]) -> string {
+    n = v.len
+    buf = bytes.new(n + 1)
+    i = 0
+    while i < n {
+        bytes.set(buf, i, v[i])
+        i = i + 1
+    }
+    return bytes.finish(buf, n)
+}
+
+fn detect(v: int[]) -> string {
+    return encoding.text_detect(string.bytes(raw(v)))
+}
+
+// text_decode's output as hex, or "ERR".
+fn decoded(v: int[], name: string) -> string {
+    out = encoding.text_decode(string.bytes(raw(v)), name) or { return "ERR" }
+    return encoding.hex_encode(string.bytes(out))
+}
+
+main() {
+    fails = 0
+
+    // ---- byte-order marks ----
+    fails = fails + check(detect([0xEF, 0xBB, 0xBF, 0x61]) == "utf-8", "UTF-8 BOM")
+    fails = fails + check(decoded([0xEF, 0xBB, 0xBF, 0x61], "utf-8") == "61", "UTF-8 BOM dropped")
+    fails = fails + check(detect([0xFF, 0xFE, 0x61, 0x00]) == "utf-16le", "UTF-16LE BOM")
+    fails = fails + check(decoded([0xFF, 0xFE, 0x61, 0x00], "utf-16le") == "61", "UTF-16LE BOM dropped")
+    fails = fails + check(detect([0xFE, 0xFF, 0x00, 0x61]) == "utf-16be", "UTF-16BE BOM")
+    fails = fails + check(decoded([0xFE, 0xFF, 0x00, 0x61], "utf-16be") == "61", "UTF-16BE BOM dropped")
+    fails = fails + check(detect([0xFF, 0xFE, 0, 0, 0x61, 0, 0, 0]) == "utf-32le", "UTF-32LE BOM (not UTF-16LE)")
+    fails = fails + check(decoded([0xFF, 0xFE, 0, 0, 0x61, 0, 0, 0], "utf-32le") == "61", "UTF-32LE BOM dropped")
+    fails = fails + check(detect([0, 0, 0xFE, 0xFF, 0, 0, 0, 0x61]) == "utf-32be", "UTF-32BE BOM")
+    fails = fails + check(decoded([0, 0, 0xFE, 0xFF, 0, 0, 0, 0x61], "utf-32be") == "61", "UTF-32BE BOM dropped")
+
+    // ---- no BOM: the zero-byte pattern ----
+    fails = fails + check(detect([0x68, 0, 0x69, 0, 0x21, 0]) == "utf-16le", "UTF-16LE by its zeros")
+    fails = fails + check(detect([0, 0x68, 0, 0x69, 0, 0x21]) == "utf-16be", "UTF-16BE by its zeros")
+    fails = fails + check(detect([0x68, 0, 0, 0, 0x69, 0, 0, 0]) == "utf-32le", "UTF-32LE by its zeros")
+    fails = fails + check(detect([0, 0, 0, 0x68, 0, 0, 0, 0x69]) == "utf-32be", "UTF-32BE by its zeros")
+    // An ELF header: zeros in no text pattern.
+    elf = [0x7F, 0x45, 0x4C, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 3, 0, 0x3E, 0, 1, 0, 0, 0]
+    fails = fails + check(detect(elf) == "binary", "binary")
+    t, name = encoding.text_to_utf8(string.bytes(raw(elf)))
+    fails = fails + check(t == "" && name == "binary", "text_to_utf8 of binary")
+    fails = fails + check(decoded(elf, "binary") == "ERR", "binary does not decode")
+
+    // ---- UTF-8, and the fallback ----
+    fails = fails + check(detect([]) == "utf-8", "empty is UTF-8")
+    fails = fails + check(detect([0x61, 0x62]) == "utf-8", "ASCII is UTF-8")
+    fails = fails + check(detect([0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0xF0, 0x9F, 0x98, 0x80]) == "utf-8",
+        "valid multi-byte UTF-8")
+    fails = fails + check(detect([0x61, 0xE2, 0x82]) == "utf-8", "a sequence cut off by the sample's end")
+    fails = fails + check(detect([0xC3, 0x28]) == "windows-1252", "invalid UTF-8 is Windows-1252")
+    fails = fails + check(detect([0xC0, 0x80]) == "windows-1252", "an overlong form is not UTF-8")
+    fails = fails + check(detect([0xED, 0xA0, 0x80]) == "windows-1252", "a surrogate is not UTF-8")
+    fails = fails + check(detect([0xF4, 0x90, 0x80, 0x80]) == "windows-1252", "past U+10FFFF is not UTF-8")
+    fails = fails + check(detect([0x63, 0x61, 0x66, 0xE9, 0x21]) == "windows-1252", "Latin-1 text")
+
+    // ---- decoding, bad bytes to U+FFFD (efbfbd) ----
+    fails = fails + check(decoded([0xC3, 0x28], "utf-8") == "efbfbd28", "invalid UTF-8 byte")
+    fails = fails + check(decoded([0x3D, 0xD8, 0x00, 0xDE], "utf-16le") == "f09f9880", "a surrogate pair")
+    fails = fails + check(decoded([0xD8, 0x3D, 0xDE, 0x00], "utf-16be") == "f09f9880", "a pair, big-endian")
+    fails = fails + check(decoded([0x00, 0xD8, 0x61, 0x00], "utf-16le") == "efbfbd61", "a lone high surrogate")
+    fails = fails + check(decoded([0x00, 0xDC], "utf-16le") == "efbfbd", "a lone low surrogate")
+    fails = fails + check(decoded([0x61, 0x00, 0x62], "utf-16le") == "61efbfbd", "an odd byte at the end")
+    fails = fails + check(decoded([0x00, 0xF6, 0x01, 0x00], "utf-32le") == "f09f9880", "UTF-32LE astral")
+    fails = fails + check(decoded([0, 0, 0x11, 0], "utf-32le") == "efbfbd", "UTF-32 past U+10FFFF")
+    fails = fails + check(decoded([0x80, 0x93, 0x81, 0xE9], "windows-1252") == "e282ace2809cc281c3a9",
+        "Windows-1252: euro, curly quote, undefined 0x81, e-acute")
+    fails = fails + check(decoded([0x80, 0xE9], "latin-1") == "c280c3a9", "Latin-1 maps bytes to U+0000..U+00FF")
+    fails = fails + check(decoded([0x61, 0x00], "UTF-16LE") == "61", "names in any case")
+    fails = fails + check(decoded([0x61], "ebcdic") == "ERR", "an unknown name fails")
+
+    // ---- the round trip a search wants ----
+    u16 = [0xFF, 0xFE, 0x63, 0x00, 0x61, 0x00, 0x66, 0x00, 0xE9, 0x00]
+    s, n = encoding.text_to_utf8(string.bytes(raw(u16)))
+    fails = fails + check(n == "utf-16le" && s == "café", "text_to_utf8 of UTF-16LE")
+
+    if fails > 0 {
+        println("text encoding: ${fails} failure(s)")
+        exit(1)
+    }
+    println("text encoding: all passed")
+}

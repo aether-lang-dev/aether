@@ -1,0 +1,338 @@
+// std.csv — CSV read a record at a time, strictly, and written.
+//
+// MIT License (https://opensource.org/licenses/MIT)
+//
+// Portions copyright (c) 2026 Mohammadreza Hajianpour (moi-csv,
+// https://github.com/moi-meta/moi-csv).
+//
+// Portions copyright (c) 2026 Aether Developers.
+//
+// A port of moi-csv 0.4.0 (src/moi-csv.sls); THIRD_PARTY_LICENSES.md has
+// its licence. std.encoding's csv_split is a split at the delimiter and
+// knows no quotes; this is for files that people and spreadsheets made.
+//
+//   r = csv.reader(string.bytes(text), 44)       // 44 is a comma
+//   record, err = csv.read(&r)
+//   while err == "" && record != none {
+//       use(record!)                              // a string[]
+//       record, err = csv.read(&r)
+//   }
+//
+// Reading. Records end in CR, LF or CRLF. A quoted field may hold any of
+// them, the delimiter, and a quote written twice. A blank line is a record
+// of one empty field, and a delimiter at the end of a line is followed by
+// an empty one. The input is UTF-8, with a byte order mark allowed before
+// it. The reader is strict: bytes that are not UTF-8, a quote out of place,
+// a quoted field that never ends, and a field, a record or a count of
+// fields past its limit each stop it, with the record and the field it was
+// at, counted from 1. After an error it gives no more records.
+//
+// Writing. write_row quotes only the fields that need it, so what is read
+// back is what was written. write_safe_row is for a file a spreadsheet will
+// open: every field is quoted, and one a spreadsheet might take for a
+// formula has an apostrophe put before it. That changes the data (a
+// negative number too), which is why it is a separate word.
+
+import std.strbuilder
+import std.string
+
+exports(
+    Reader, CsvError, reader, reader_within, read, error_of,
+    write_row, write_row_by, write_safe_row, write_safe_row_by
+)
+
+const quote = 34
+const cr = 13
+const lf = 10
+const bom = 0xFEFF
+const eof = -1
+const bad = -2
+
+// Where a reader is. stop is asked before each record and every 1024
+// characters whether to give up.
+struct Reader {
+    data: byte[], at: int, sep: int, stop: fn,
+    field_limit: int, columns: int, row_limit: int,
+    row: int, col: int, skip_lf: bool, initial: bool, finished: bool
+}
+
+// What stopped a reader: the record and the field of it, from 1
+struct CsvError { row: int, column: int, cancelled: bool, reason: string }
+
+// reader(data, sep) — a reader of the bytes, with moi-csv's limits: a
+// megabyte of characters to a field, 4096 fields to a record, and four
+// megabytes of characters to a record. sep is the delimiter's code point.
+reader(data: @keep byte[], sep: int) -> Reader {
+    never = || {
+        return false
+    }
+    return reader_within(data, sep, never, 1048576, 4096, 4194304)
+}
+
+// reader_within(data, sep, stop, field_limit, columns, row_limit) — the
+// same with limits of the caller's own, and a `stop` that is asked before
+// each record and every 1024 characters whether to give up: a closure of
+// no arguments that returns true to stop, for a Cancel button or a
+// deadline. A reader that is stopped reports "cancelled".
+reader_within(data: @keep byte[], sep: int, stop: @keep fn, field_limit: int, columns: int, row_limit: int) -> Reader {
+    check_separator(sep)
+    if field_limit <= 0 || columns <= 0 || row_limit <= 0 { panic("csv: expected positive limits") }
+    return Reader {
+        data: data, at: 0, sep: sep, stop: stop,
+        field_limit: field_limit, columns: columns, row_limit: row_limit,
+        row: 1, col: 1, skip_lf: false, initial: true, finished: false
+    }
+}
+
+check_separator(c: int) {
+    if c == quote || c == cr || c == lf || c == 0 || c == bom {
+        panic("csv: expected one delimiter other than quote, newline, NUL or BOM")
+    }
+}
+
+// read(&r) — the next record, or none when there are no more. The error is
+// "" for none, and otherwise "csv: row R, column C: reason", which error_of
+// takes apart. After an error the reader gives no more records.
+read(r: *Reader) -> (string[]?, string) {
+    let nothing: string[]? = none
+    if r.finished { return nothing, "" }
+    let cells: string[] = []
+    size = 0
+    total = 0
+    r.col = 1
+    if stopped(r) { return nothing, reject(r, "cancelled") }
+    // in a field: 0 at its start, 1 with no quotes, 2 in quotes, 3 after them
+    state = 0
+    out = strbuilder.new(0)
+    why = ""
+    c = first_char(r)
+    while why == "" {
+        if c == bad {
+            why = "invalid UTF-8"
+            break
+        }
+        if c != eof {
+            total = total + 1
+            if total % 1024 == 0 && stopped(r) {
+                why = "cancelled"
+                break
+            }
+            if total > r.row_limit {
+                why = "record character limit exceeded"
+                break
+            }
+        }
+        if c == eof && total == 0 {
+            r.finished = true
+            strbuilder.free(out)
+            return nothing, ""
+        }
+        if state == 2 {
+            if c == eof { why = "unterminated quoted field" }
+            else if c == quote { state = 3 }
+            else if size >= r.field_limit { why = "field character limit exceeded" }
+            else {
+                size = size + 1
+                strbuilder.append_codepoint(out, c)
+            }
+        } else if c == eof || c == lf || c == cr {
+            r.skip_lf = c == cr
+            r.finished = c == eof
+            cells.push(strbuilder.finish(out))
+            r.row = r.row + 1
+            let record: string[]? = cells
+            return record, ""
+        } else if c == r.sep {
+            cells.push(strbuilder.finish(out))
+            out = strbuilder.new(0)
+            size = 0
+            state = 0
+            r.col = r.col + 1
+            if r.col > r.columns { why = "column limit exceeded" }
+        } else if c == quote && state == 0 { state = 2 }
+        else if c == quote && state == 1 { why = "unexpected quote in unquoted field" }
+        else if c != quote && state == 3 { why = "expected delimiter or line break after closing quote" }
+        else if size >= r.field_limit { why = "field character limit exceeded" }
+        else {
+            // a quote after a closing one is one of the field's own
+            state = if c == quote { 2 } else { 1 }
+            size = size + 1
+            strbuilder.append_codepoint(out, c)
+        }
+        if why == "" { c = next_char(r) }
+    }
+    strbuilder.free(out)
+    return nothing, reject(r, why)
+}
+
+stopped(r: *Reader) -> bool {
+    let s: bool = call(r.stop)
+    return s
+}
+
+reject(r: *Reader, why: string) -> string {
+    r.finished = true
+    return "csv: row ${r.row}, column ${r.col}: ${why}"
+}
+
+// error_of(text) — a reader's error as its parts, or none for text that is
+// not one.
+error_of(text: string) -> CsvError? {
+    head = "csv: row "
+    middle = ", column "
+    if string.starts_with(text, head) == 0 { return none }
+    a = string.index_of(text, middle)
+    if a < 0 { return none }
+    b = string.index_of_from(text, ": ", a)
+    if b < 0 { return none }
+    why = string.substring(text, b + 2, string.length(text))
+    return CsvError {
+        row: string.get_int(string.substring(text, string.length(head), a)),
+        column: string.get_int(string.substring(text, a + string.length(middle), b)),
+        cancelled: why == "cancelled", reason: why
+    }
+}
+
+// ---- one character of UTF-8, or eof, or bad ----
+
+first_char(r: *Reader) -> int {
+    c = next_char(r)
+    if r.initial {
+        r.initial = false
+        if c == bom { return next_char(r) }
+        return c
+    }
+    if r.skip_lf {
+        r.skip_lf = false
+        if c == lf { return next_char(r) }
+    }
+    return c
+}
+
+next_char(r: *Reader) -> int {
+    if r.at >= r.data.len { return eof }
+    v = r.data[r.at] as int
+    r.at = r.at + 1
+    if v < 128 { return v }
+    if v >= 194 && v <= 223 { return tail(r, v - 192, 128, 191, 1) }
+    if v >= 224 && v <= 239 {
+        return tail(r, v - 224, if v == 224 { 160 } else { 128 }, if v == 237 { 159 } else { 191 }, 2)
+    }
+    if v >= 240 && v <= 244 {
+        return tail(r, v - 240, if v == 240 { 144 } else { 128 }, if v == 244 { 143 } else { 191 }, 3)
+    }
+    return bad
+}
+
+// The bytes after the first, of which the next is from low to high
+tail(r: *Reader, start: int, low: int, high: int, count: int) -> int {
+    n = start
+    lo = low
+    hi = high
+    for i in 0..count {
+        if r.at >= r.data.len { return bad }
+        v = r.data[r.at] as int
+        if v < lo || v > hi { return bad }
+        r.at = r.at + 1
+        n = n * 64 + v - 128
+        lo = 128
+        hi = 191
+    }
+    return n
+}
+
+// ---- writing: a record, on the end of a string being built ----
+
+// write_row(out, cells) — one record on the end of a std.strbuilder, ended
+// with CRLF, with quotes only where a field needs them. write_row_by takes
+// a delimiter other than the comma. A record has at least one field.
+write_row(out: ptr, cells: string[]) { emit(out, cells, 44, false) }
+write_row_by(out: ptr, cells: string[], sep: int) { emit(out, cells, sep, false) }
+
+// write_safe_row(out, cells) — for a spreadsheet: every field in quotes,
+// and an apostrophe before one it might take for a formula (one that begins,
+// after anything unseen, with = + - @, a tab or a line's end).
+write_safe_row(out: ptr, cells: string[]) { emit(out, cells, 44, true) }
+write_safe_row_by(out: ptr, cells: string[], sep: int) { emit(out, cells, sep, true) }
+
+emit(out: ptr, cells: string[], sep: int, safe: bool) {
+    check_separator(sep)
+    if cells.len == 0 { panic("csv: expected a nonempty list of strings") }
+    for i in 0..cells.len {
+        if i > 0 { strbuilder.append_codepoint(out, sep) }
+        s = cells[i]
+        if !safe && !needs_quotes(s, sep) { strbuilder.append(out, s) }
+        else {
+            strbuilder.append(out, if safe && formula(s) { "\"'" } else { "\"" })
+            for b in string.bytes(s) {
+                if b == quote { strbuilder.append_byte(out, quote) }
+                strbuilder.append_byte(out, b as int)
+            }
+            strbuilder.append_byte(out, quote)
+        }
+    }
+    strbuilder.append(out, "\r\n")
+}
+
+needs_quotes(s: string, sep: int) -> bool {
+    at = 0
+    data = string.bytes(s)
+    while at < data.len {
+        c, wide = char_at(data, at)
+        if c == sep || c == quote || c == lf || c == cr || c == bom { return true }
+        at = at + wide
+    }
+    return false
+}
+
+// Whether a spreadsheet might run it: quotes alone do not stop that. What
+// goes before the operator, unseen, is looked past: spaces, controls, marks.
+formula(s: string) -> bool {
+    at = 0
+    data = string.bytes(s)
+    while at < data.len {
+        c, wide = char_at(data, at)
+        // + - = @, a tab, a line's end, and the four operators full width
+        if c == 43 || c == 45 || c == 61 || c == 64 || c == 9 || c == cr || c == lf { return true }
+        if c == 0xFF0B || c == 0xFF0D || c == 0xFF1D || c == 0xFF20 { return true }
+        if !unseen(c) { return false }
+        at = at + wide
+    }
+    return false
+}
+
+// The character that starts there, of text that is UTF-8, and its bytes
+char_at(data: byte[], at: int) -> (int, int) {
+    b = data[at] as int
+    wide = 1
+    c = b
+    if b >= 240 {
+        wide = 4
+        c = b & 7
+    } else if b >= 224 {
+        wide = 3
+        c = b & 15
+    } else if b >= 192 {
+        wide = 2
+        c = b & 31
+    }
+    for i in 1..wide { if at + i < data.len { c = c * 64 + ((data[at + i] as int) & 63) } }
+    return c, wide
+}
+
+// White space, and the categories Cc and Cf: from and to, in turn
+const unseen_ranges[] = [
+    0x0, 0x20, 0x7f, 0xa0, 0xad, 0xad, 0x600, 0x605, 0x61c, 0x61c, 0x6dd, 0x6dd,
+    0x70f, 0x70f, 0x890, 0x891, 0x8e2, 0x8e2, 0x1680, 0x1680, 0x180e, 0x180e,
+    0x2000, 0x200f, 0x2028, 0x202f, 0x205f, 0x2064, 0x2066, 0x206f, 0x3000, 0x3000,
+    0xfeff, 0xfeff, 0xfff9, 0xfffb, 0x110bd, 0x110bd, 0x110cd, 0x110cd,
+    0x13430, 0x1343f, 0x1bca0, 0x1bca3, 0x1d173, 0x1d17a, 0xe0001, 0xe0001,
+    0xe0020, 0xe007f
+]
+
+unseen(c: int) -> bool {
+    for i in 0.. (unseen_ranges.len / 2) {
+        if c >= unseen_ranges[2 * i] && c <= unseen_ranges[2 * i + 1] { return true }
+    }
+    return false
+}

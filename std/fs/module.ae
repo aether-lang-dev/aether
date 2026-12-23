@@ -73,12 +73,14 @@ exports(
     write_binary, write_atomic, rename, file_stat, read_binary, read_bytes,
     fs_copy_raw, fs_move_raw, fs_realpath_raw, fs_chmod_raw,
     copy, move, realpath, chmod,
+    fs_getxattr_raw, fs_setxattr_raw, fs_removexattr_raw, fs_listxattr_raw,
+    getxattr, setxattr, removexattr, listxattr,
     copy_tree, remove_tree,
     find_ext, find_ext_excluding,
     KIND_OK, KIND_NOT_FOUND, KIND_PERMISSION_DENIED, KIND_EXISTS,
     KIND_CROSS_DEVICE, KIND_IO, KIND_INVALID, KIND_LOOP,
     KIND_NAME_TOO_LONG, KIND_NO_SPACE, KIND_IS_DIR, KIND_NOT_DIR,
-    KIND_READ_ONLY_FS, KIND_BUSY, KIND_FILE_TOO_BIG,
+    KIND_READ_ONLY_FS, KIND_BUSY, KIND_FILE_TOO_BIG, KIND_NO_ATTR, KIND_NOT_SUPPORTED,
     KIND_UNAVAILABLE,
     last_os_error, fs_error_message
 )
@@ -112,6 +114,8 @@ const KIND_NOT_DIR = 11 // ENOTDIR — component of path is not a directory
 const KIND_READ_ONLY_FS = 12 // EROFS; Windows ERROR_WRITE_PROTECT
 const KIND_BUSY = 13 // EBUSY, ETXTBSY; Windows sharing/lock violations: the file is in use
 const KIND_FILE_TOO_BIG = 14 // EFBIG; Windows ERROR_FILE_TOO_LARGE
+const KIND_NO_ATTR = 15 // ENOATTR / ENODATA: the file is there, the extended attribute is not
+const KIND_NOT_SUPPORTED = 16 // ENOTSUP: no extended attributes on this platform or filesystem
 const KIND_UNAVAILABLE = 99 // platform feature compiled out (reserved for follow-up modules; fs primitives never return this)
 
 // File operations - raw externs
@@ -360,6 +364,13 @@ extern fs_realpath_raw(path: string) -> (string @heap, int, string)
 // owner-only DACL (see `chmod`). Returns (1, KIND_OK, "") or
 // (0, KIND_*, msg).
 extern fs_chmod_raw(path: string, mode: int) -> (int, int, string)
+
+// Extended attributes (see `getxattr` below). The value comes back as a
+// counted, length-aware string; the list is a DirList of names.
+extern fs_getxattr_raw(path: string, name: string) -> (string @heap, int, string)
+extern fs_setxattr_raw(path: string, name: string, value: ptr, length: int) -> (int, int, string)
+extern fs_removexattr_raw(path: string, name: string) -> (int, int, string)
+extern fs_listxattr_raw(path: string) -> (ptr, int, string)
 
 extern dir_list_count(list: ptr) -> int
 extern dir_list_get(list: ptr, index: int) -> string
@@ -713,6 +724,56 @@ make_temp_file(dir: string, prefix: string) -> {
     // p is @heap-owned; hand it straight back (string_concat here would leak
     // the original and double-allocate).
     return p, ""
+}
+
+// Extended attributes: small named values kept with a file or directory
+// by the filesystem, so they follow it through a rename or a move on the
+// same volume (a tag, a source URL, a checksum). A name is in the user
+// namespace on every platform, so one name works everywhere: on Linux
+// "user." is put in front of a name without a namespace of its own (and
+// taken off what `listxattr` reports); macOS takes the name without a
+// leading "user." ("com.apple.metadata:_kMDItemUserTags" reads Finder's
+// tags); FreeBSD,
+// NetBSD and DragonFly use the USER namespace; Windows keeps the value in
+// the NTFS alternate data stream `path:name`. A leading "user." is
+// accepted everywhere. Symlinks are followed. OpenBSD has no extended
+// attributes, nor do some filesystems (FAT, exFAT, a tmpfs without user
+// xattrs): those calls fail with KIND_NOT_SUPPORTED. A copy to another
+// volume, an archive or a download may drop them.
+//
+//     _, kind, err = fs.setxattr(path, "grove.tags", string.bytes("red,work"))
+//     tags, kind, err = fs.getxattr(path, "grove.tags")   // ("red,work", KIND_OK, "")
+//     if kind == fs.KIND_NO_ATTR { ... }                   // the file has none
+//
+// getxattr gives (value, KIND_OK, "") or ("", KIND_*, msg); a value is
+// bytes, read back as a length-aware string (embedded NULs survive). A file
+// without the attribute is KIND_NO_ATTR, a missing file KIND_NOT_FOUND.
+getxattr(path: string, name: string) -> {
+    return fs_getxattr_raw(path, name)
+}
+
+// Set `name` to `value` (bytes; for a string pass `string.bytes(s)`),
+// replacing what it held. (1, KIND_OK, "") or (0, KIND_*, msg).
+setxattr(path: string, name: string, value: byte[]) -> {
+    if value.len < 0 {
+        unbounded_write("setxattr")
+    }
+    return fs_setxattr_raw(path, name, value, value.len)
+}
+
+// Remove `name`. (1, KIND_OK, "") or (0, KIND_*, msg); KIND_NO_ATTR when
+// the file has no such attribute.
+removexattr(path: string, name: string) -> {
+    return fs_removexattr_raw(path, name)
+}
+
+// The names of the file's extended attributes in the user namespace, as a
+// DirList (read with `dir_list_count` / `dir_list_get`, release with
+// `dir_list_free`): (list, KIND_OK, "") or (null, KIND_*, msg). On macOS
+// that is every name, "com.apple.*" included; on Windows, the alternate
+// data streams.
+listxattr(path: string) -> {
+    return fs_listxattr_raw(path)
 }
 
 // Remove a file or symlink. Refuses to remove a directory — use

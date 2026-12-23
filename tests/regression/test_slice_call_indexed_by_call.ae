@@ -1,0 +1,103 @@
+// Regression: a call's slice indexed by an expression that calls again
+// (`f()[f().len - 1]`) was released twice.
+//
+// A call's slice used in place is held in a statement temporary that its
+// block releases (slice_stmt_temp). When the index calls something, the
+// indexed call is evaluated ahead of it, in source order, and the
+// temporary it was evaluated into is what the index reads. Emitting that
+// operand again took the statement-temporary path a second time: a second
+// temporary was handed the same slice without a reference of its own, and
+// both were released at the statement's end. Run a few times, the buffer
+// was freed twice ("double free detected in tcache", a malloc trap, or an
+// ASan heap-use-after-free in aether_slice_unref).
+//
+// The near shapes are here too: a string[] result, a struct of slices, the
+// read inside a larger expression, and `f()[g(f())]`. Each reads back its
+// values over many rounds, and where the heap count is exact
+// (mem.heap_in_use_exact) the rounds leave the heap as they found it.
+
+import std.mem
+import std.string
+
+extern exit(code: int)
+
+fn check(ok: bool, what: string) {
+    if !ok {
+        println("FAIL: ${what}")
+        exit(1)
+    }
+}
+
+struct Pair {
+    xs: int[]
+    ws: string[]
+}
+
+f() -> int[] {
+    n = make([]int, 0)
+    n.push(1)
+    n.push(2)
+    return n
+}
+
+words() -> string[] {
+    out = make([]string, 3)
+    for i in 0..3 {
+        out[i] = string.concat("w", "${i}")
+    }
+    return out
+}
+
+pair() -> Pair {
+    return Pair { xs: f(), ws: words() }
+}
+
+last_index(l: int[]) -> int {
+    return l.len - 1
+}
+
+// One round of every shape; the sum of what each read.
+round() -> int {
+    total = 0
+    x = f()[f().len - 1]
+    total = total + x // 2
+    w = words()[words().len - 1]
+    total = total + string.length(w) // "w2": 2
+    total = total + pair().xs[pair().xs.len - 1] // 2
+    pw = pair().ws[pair().ws.len - 2]
+    total = total + string.length(pw) // "w1": 2
+    total = total + 10 * f()[f().len - 1] + 1 // 21
+    total = total + f()[last_index(f())] // 2
+    total = total + f()[f()[0]] // f()[1]: 2
+    return total
+}
+
+fn steady(what: string, shape: fn) {
+    if !mem.heap_in_use_exact() {
+        return
+    }
+    i = 0
+    while i < 3 {
+        call(shape)
+        i = i + 1
+    }
+    grown = mem.steady_growth(shape, 6)
+    check(grown == 0, "${what} grew the heap by ${grown} bytes in every round")
+}
+
+main() {
+    // Many rounds: a buffer freed twice traps within a few hundred.
+    i = 0
+    while i < 2000 {
+        check(round() == 2 + 2 + 2 + 2 + 21 + 2 + 2, "the values read (round ${i})")
+        i = i + 1
+    }
+    steady("a call's slice indexed by a call", || {
+            n = 0
+            while n < 50 {
+                _v = round()
+                n = n + 1
+            }
+        })
+    println("PASS slice_call_indexed_by_call")
+}

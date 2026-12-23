@@ -28,6 +28,7 @@ exports(
     os_run_stdio_raw, run_stdio, STDERR_INHERIT, STDERR_DISCARD, STDERR_FILE,
     spawn_proc, wait, wait_any, wait_any_timeout,
     os_spawn_to_raw, spawn_proc_to,
+    os_spawn_detached_raw, spawn_detached,
     os_spawn_tree_to_raw, os_tree_token_raw, os_tree_pid_raw, os_tree_kill_raw, os_tree_free_raw,
     spawn_tree_to, tree_token, tree_pid, tree_kill, tree_free,
     os_kill_raw, os_wait_pid_timeout_raw, os_run_supervised_raw,
@@ -194,6 +195,10 @@ extern os_spawn_raw(prog: string, argv: ptr, env: ptr) -> (int, string)
 // not ended. A program that cannot start is (-1, reason), as for
 // os_spawn_raw.
 extern os_spawn_to_raw(prog: string, argv: ptr, env: ptr, out_path: string) -> (int, string)
+
+// Start a child and let it go: nothing waits for it, and nothing is left to
+// reap (see `spawn_detached`). Returns (pid, err).
+extern os_spawn_detached_raw(prog: string, argv: ptr, env: ptr, cwd: string) -> (int, string)
 
 // os_spawn_to_raw's child, with its whole tree bound to this process: the
 // tree ends when this process ends however it ends (SIGKILL included), when
@@ -494,6 +499,29 @@ spawn_proc(prog: string, argv: ptr, env: ptr) -> {
 // on POSIX). See os_spawn_to_raw.
 spawn_proc_to(prog: string, argv: ptr, env: ptr, out_path: string) -> {
     return os_spawn_to_raw(prog, argv, env, out_path)
+}
+
+// Start a program and let it go, for a GUI's "open with" or "open a terminal
+// here": the call does not wait, and the program is left to run on its own
+// with nothing to reap. Returns (pid, err); the pid is to show or to signal
+// (`os.kill`), not a token for `wait`. A program that cannot start, or a
+// `cwd` it cannot enter, fails the call, "program not found" for a missing
+// program, as spawn_proc does. A non-empty `cwd` is the directory it starts
+// in; `env` null is this process's environment.
+//
+// On POSIX it is forked twice: the first child starts a session of its own
+// (no controlling terminal, so a hangup or Ctrl-C at ours does not reach the
+// program) and exits at once, reaped here, and the program is reaped by
+// init. Its stdin is /dev/null; its stdout and stderr are ours. On Windows
+// it is a DETACHED_PROCESS in a process group of its own, inheriting no
+// handle, and both its handles are closed at once.
+//
+//     argv = list.new()
+//     list.add(argv, path)
+//     pid, err = os.spawn_detached("xdg-open", argv, null)
+//     list.free(argv)
+spawn_detached(prog: string, argv: ptr, env: ptr, cwd: string = "") -> {
+    return os_spawn_detached_raw(prog, argv, env, cwd)
 }
 
 // spawn_proc_to's child, with its whole process tree bound to this process.

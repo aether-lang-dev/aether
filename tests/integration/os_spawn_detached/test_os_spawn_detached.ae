@@ -1,0 +1,107 @@
+// os.spawn_detached (Grove's "open with"): the call returns at once, the
+// program runs on with nothing for this process to reap, it starts in the
+// `cwd` asked for, and a program that cannot start or a `cwd` it cannot
+// enter fails the call.
+//
+// "Nothing to reap" is checked directly on POSIX: waitpid on the pid it
+// returns must fail, because the program is not this process's child (a
+// spawn with one fork leaves it ours, running or a zombie, and waitpid
+// succeeds). The program's own report, written to a file, gives the pid it
+// ran as and the directory it ran in.
+import std.os
+import std.list
+import std.fs
+import std.string
+
+check(label: string, ok: bool) -> int {
+    if ok {
+        println("ok   ${label}")
+        return 0
+    }
+    println("FAIL ${label}")
+    return 1
+}
+
+// The path with every symlink resolved (macOS's /tmp is /private/tmp).
+real(p: string) -> string {
+    r, kind, _ = fs.realpath(p)
+    if kind != 0 {
+        return p
+    }
+    return r
+}
+
+main() {
+    // Re-run as the detached program: wait, then report pid and cwd.
+    if os.args_count() > 2 && os.args_get(1) == "report" {
+        sleep(300)
+        fs.write(os.args_get(2), "${os.getpid()}\n${os.getcwd()}")
+        exit(0)
+    }
+    fails = 0
+    dir, derr = fs.make_temp_dir("", "spawn_detached")
+    if derr != "" {
+        println("FAIL temp dir: ${derr}")
+        exit(1)
+    }
+    marker = fs.path_join(dir, "report.txt")
+    av = list.new()
+    _ = list.add(av, "report")
+    _ = list.add(av, marker)
+    t0 = os.now_monotonic_ms()
+    pid, err = os.spawn_detached(os.argv0(), av, null, dir)
+    took = os.now_monotonic_ms() - t0
+    list.free(av)
+    fails = fails + check("spawn_detached starts the program", err == "" && pid > 0)
+    // Values that change from run to run print only on failure: the opt-diff
+    // gate compares this program's output at -O0 and -O2.
+    fails = fails + check("and returns before the program is done", took < 250)
+    if took >= 250 {
+        println("     took ${took} ms")
+    }
+
+    if os.platform() != "windows" {
+        _code, werr = os.wait_pid(pid)
+        fails = fails + check("the program is not this process's child to reap", werr != "")
+    }
+
+    // The program's report: its pid and the directory it started in.
+    waited = 0
+    while !fs.exists(marker) && waited < 200 {
+        sleep(50)
+        waited = waited + 1
+    }
+    text, rerr = fs.read(marker)
+    // Written whole by one call; read again if caught mid-write.
+    if rerr == "" && string.contains(text, "\n") == 0 {
+        sleep(200)
+        text, rerr = fs.read(marker)
+    }
+    fails = fails + check("the program ran and reported", rerr == "")
+    nl = string.index_of(text, "\n")
+    if nl > 0 {
+        rpid = string.substring(text, 0, nl)
+        rcwd = string.substring(text, nl + 1, string.length(text))
+        fails = fails + check("it ran as the pid returned", rpid == "${pid}")
+        if rpid != "${pid}" {
+            println("     reported ${rpid}, returned ${pid}")
+        }
+        fails = fails + check("it started in the cwd asked for",
+            real(rcwd) == real(dir))
+    } else {
+        fails = fails + check("the report holds a pid and a cwd: '${text}'", false)
+    }
+
+    // A program that cannot start, and a cwd that is not there, fail the call.
+    mpid, merr = os.spawn_detached("this_program_does_not_exist_xyz", null, null)
+    fails = fails + check("a missing program fails: ${merr}", mpid == -1 && merr == "program not found")
+    cpid, cerr = os.spawn_detached(os.argv0(), null, null, fs.path_join(dir, "nope"))
+    fails = fails + check("a missing cwd fails: ${cerr}",
+        cpid == -1 && string.contains(cerr, "working directory") == 1)
+
+    fs.remove_tree(dir)
+    if fails > 0 {
+        exit(1)
+    }
+    println("PASS os_spawn_detached")
+}

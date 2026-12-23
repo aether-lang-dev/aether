@@ -171,6 +171,14 @@
     <li><a href="#move">move</a></li>
     <li><a href="#realpath">realpath</a></li>
     <li><a href="#chmod">chmod</a></li>
+    <li><a href="#getxattr_raw">getxattr_raw</a></li>
+    <li><a href="#setxattr_raw">setxattr_raw</a></li>
+    <li><a href="#removexattr_raw">removexattr_raw</a></li>
+    <li><a href="#listxattr_raw">listxattr_raw</a></li>
+    <li><a href="#getxattr">getxattr</a></li>
+    <li><a href="#setxattr">setxattr</a></li>
+    <li><a href="#removexattr">removexattr</a></li>
+    <li><a href="#listxattr">listxattr</a></li>
     <li><a href="#copy_tree">copy_tree</a></li>
     <li><a href="#remove_tree">remove_tree</a></li>
     <li><a href="#find_ext">find_ext</a></li>
@@ -190,6 +198,8 @@
     <li><a href="#KIND_READ_ONLY_FS">KIND_READ_ONLY_FS</a></li>
     <li><a href="#KIND_BUSY">KIND_BUSY</a></li>
     <li><a href="#KIND_FILE_TOO_BIG">KIND_FILE_TOO_BIG</a></li>
+    <li><a href="#KIND_NO_ATTR">KIND_NO_ATTR</a></li>
+    <li><a href="#KIND_NOT_SUPPORTED">KIND_NOT_SUPPORTED</a></li>
     <li><a href="#KIND_UNAVAILABLE">KIND_UNAVAILABLE</a></li>
     <li><a href="#last_os_error">last_os_error</a></li>
     <li><a href="#error_message">error_message</a></li>
@@ -214,6 +224,7 @@
     <li><a href="collections.html">collections</a></li>
     <li><a href="config.html">config</a></li>
     <li><a href="cryptography.html">cryptography</a></li>
+    <li><a href="csv.html">csv</a></li>
     <li><a href="decimal.html">decimal</a></li>
     <li><a href="deque.html">deque</a></li>
     <li><a href="dir.html">dir</a></li>
@@ -1138,6 +1149,51 @@
       <p class="signature"><span class="sig-params">path: string, mode: int</span></p>
       <p class="doc">Change the permission bits at `path`. POSIX chmod(2) — follows symlinks. `mode` is masked with 07777 internally. Returns (1, KIND_OK, &quot;&quot;) or (0, KIND_*, msg). Windows has no mode bits, so two things are emulated there. The user-write bit (0o200) clears or sets the read-only attribute, as Python's os.chmod does. And a mode with no group or other bit (0o600, 0o700, 0o400) makes the file owner-only: a protected DACL, inheriting nothing from its folder, that admits the current user, SYSTEM and the Administrators group (OpenSSH for Windows' rule for a private key; the counterpart of &quot;the owner, and root&quot;), so another user is refused. A mode with any group or other bit (0o644) puts back what the folder grants. On a volume with no ACLs (FAT, exFAT) an owner-only mode fails with KIND_IO rather than leave the file readable. The execute bits mean nothing there.</p>
     </div>
+    <div class="function" id="getxattr_raw" data-name="getxattr_raw">
+      <h3 class="function-name">getxattr_raw <span class="kind">extern</span></h3>
+      <pre class="usage"><code>getxattr_raw(path, name) <span class="arrow">-&gt;</span> (string, int, string)</code></pre>
+      <p class="signature"><span class="sig-params">path: string, name: string</span></p>
+      <p class="doc">Extended attributes (see `getxattr` below). The value comes back as a counted, length-aware string; the list is a DirList of names.</p>
+    </div>
+    <div class="function" id="setxattr_raw" data-name="setxattr_raw">
+      <h3 class="function-name">setxattr_raw <span class="kind">extern</span></h3>
+      <pre class="usage"><code>setxattr_raw(path, name, value, length) <span class="arrow">-&gt;</span> (int, int, string)</code></pre>
+      <p class="signature"><span class="sig-params">path: string, name: string, value: ptr, length: int</span></p>
+    </div>
+    <div class="function" id="removexattr_raw" data-name="removexattr_raw">
+      <h3 class="function-name">removexattr_raw <span class="kind">extern</span></h3>
+      <pre class="usage"><code>removexattr_raw(path, name) <span class="arrow">-&gt;</span> (int, int, string)</code></pre>
+      <p class="signature"><span class="sig-params">path: string, name: string</span></p>
+    </div>
+    <div class="function" id="listxattr_raw" data-name="listxattr_raw">
+      <h3 class="function-name">listxattr_raw <span class="kind">extern</span></h3>
+      <pre class="usage"><code>listxattr_raw(path) <span class="arrow">-&gt;</span> (ptr, int, string)</code></pre>
+      <p class="signature"><span class="sig-params">path: string</span></p>
+    </div>
+    <div class="function" id="getxattr" data-name="getxattr">
+      <h3 class="function-name">getxattr <span class="kind">fn</span></h3>
+      <pre class="usage"><code>getxattr(path, name) <span class="arrow">-&gt;</span> (string, int, string)</code></pre>
+      <p class="signature"><span class="sig-params">path: string, name: string</span></p>
+      <p class="doc">Extended attributes: small named values kept with a file or directory by the filesystem, so they follow it through a rename or a move on the same volume (a tag, a source URL, a checksum). A name is in the user namespace on every platform, so one name works everywhere: on Linux &quot;user.&quot; is put in front of a name without a namespace of its own (and taken off what `listxattr` reports); macOS takes the name without a leading &quot;user.&quot; (&quot;com.apple.metadata:_kMDItemUserTags&quot; reads Finder's tags); FreeBSD, NetBSD and DragonFly use the USER namespace; Windows keeps the value in the NTFS alternate data stream `path:name`. A leading &quot;user.&quot; is accepted everywhere. Symlinks are followed. OpenBSD has no extended attributes, nor do some filesystems (FAT, exFAT, a tmpfs without user xattrs): those calls fail with KIND_NOT_SUPPORTED. A copy to another volume, an archive or a download may drop them. _, kind, err = fs.setxattr(path, &quot;grove.tags&quot;, string.bytes(&quot;red,work&quot;)) tags, kind, err = fs.getxattr(path, &quot;grove.tags&quot;)   // (&quot;red,work&quot;, KIND_OK, &quot;&quot;) if kind == fs.KIND_NO_ATTR { ... }                   // the file has none getxattr gives (value, KIND_OK, &quot;&quot;) or (&quot;&quot;, KIND_*, msg); a value is bytes, read back as a length-aware string (embedded NULs survive). A file without the attribute is KIND_NO_ATTR, a missing file KIND_NOT_FOUND.</p>
+    </div>
+    <div class="function" id="setxattr" data-name="setxattr">
+      <h3 class="function-name">setxattr <span class="kind">fn</span></h3>
+      <pre class="usage"><code>setxattr(path, name, value)</code></pre>
+      <p class="signature"><span class="sig-params">path: string, name: string, value: byte[]</span></p>
+      <p class="doc">Set `name` to `value` (bytes; for a string pass `string.bytes(s)`), replacing what it held. (1, KIND_OK, &quot;&quot;) or (0, KIND_*, msg).</p>
+    </div>
+    <div class="function" id="removexattr" data-name="removexattr">
+      <h3 class="function-name">removexattr <span class="kind">fn</span></h3>
+      <pre class="usage"><code>removexattr(path, name) <span class="arrow">-&gt;</span> (int, int, string)</code></pre>
+      <p class="signature"><span class="sig-params">path: string, name: string</span></p>
+      <p class="doc">Remove `name`. (1, KIND_OK, &quot;&quot;) or (0, KIND_*, msg); KIND_NO_ATTR when the file has no such attribute.</p>
+    </div>
+    <div class="function" id="listxattr" data-name="listxattr">
+      <h3 class="function-name">listxattr <span class="kind">fn</span></h3>
+      <pre class="usage"><code>listxattr(path) <span class="arrow">-&gt;</span> (ptr, int, string)</code></pre>
+      <p class="signature"><span class="sig-params">path: string</span></p>
+      <p class="doc">The names of the file's extended attributes in the user namespace, as a DirList (read with `dir_list_count` / `dir_list_get`, release with `dir_list_free`): (list, KIND_OK, &quot;&quot;) or (null, KIND_*, msg). On macOS that is every name, &quot;com.apple.*&quot; included; on Windows, the alternate data streams.</p>
+    </div>
     <div class="function" id="copy_tree" data-name="copy_tree">
       <h3 class="function-name">copy_tree <span class="kind">fn</span></h3>
       <pre class="usage"><code>copy_tree(src, dst) <span class="arrow">-&gt;</span> string</code></pre>
@@ -1220,6 +1276,14 @@
     <div class="function" id="KIND_FILE_TOO_BIG" data-name="KIND_FILE_TOO_BIG">
       <h3 class="function-name">KIND_FILE_TOO_BIG <span class="kind">const</span></h3>
       <pre class="usage"><code>KIND_FILE_TOO_BIG = 14</code></pre>
+    </div>
+    <div class="function" id="KIND_NO_ATTR" data-name="KIND_NO_ATTR">
+      <h3 class="function-name">KIND_NO_ATTR <span class="kind">const</span></h3>
+      <pre class="usage"><code>KIND_NO_ATTR = 15</code></pre>
+    </div>
+    <div class="function" id="KIND_NOT_SUPPORTED" data-name="KIND_NOT_SUPPORTED">
+      <h3 class="function-name">KIND_NOT_SUPPORTED <span class="kind">const</span></h3>
+      <pre class="usage"><code>KIND_NOT_SUPPORTED = 16</code></pre>
     </div>
     <div class="function" id="KIND_UNAVAILABLE" data-name="KIND_UNAVAILABLE">
       <h3 class="function-name">KIND_UNAVAILABLE <span class="kind">const</span></h3>

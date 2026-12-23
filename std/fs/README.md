@@ -133,11 +133,41 @@ main() {
 }
 ```
 
+## Extended attributes
+
+`setxattr`, `getxattr`, `removexattr` and `listxattr` keep small named values
+with a file or a directory, in the filesystem, so they follow the file
+through a rename or a move on the same volume, made by this program or any
+other. One name works on every platform: it is in the user namespace (Linux
+puts `user.` in front, BSD uses `EXTATTR_NAMESPACE_USER`, Windows an NTFS
+alternate data stream `path:name`; macOS takes it without a leading `user.`). A value is
+bytes. A copy to another volume, an archive or a download may drop them, and
+OpenBSD and some filesystems (FAT, exFAT) have none: `KIND_NOT_SUPPORTED`.
+
+```aether
+import std.fs
+import std.string
+
+main() {
+    path = "/tmp/report.pdf"
+    fs.write(path, "...")
+    _, kind, err = fs.setxattr(path, "grove.tags", string.bytes("red,work"))
+    if kind != fs.KIND_OK {
+        println("cannot tag: ${err}")
+        return
+    }
+    fs.rename(path, "/tmp/q3-report.pdf")
+    tags, _, _ = fs.getxattr("/tmp/q3-report.pdf", "grove.tags")
+    println(tags) // red,work
+}
+```
+
 ## Exports
 
 `read`, `write`, `write_binary`, `write_atomic`, `read_binary`, `read_bytes`, `pread`,
 `pwrite`, `pread_into`, `copy`, `move`, `rename`, `delete`, `unlink`,
-`exists`, `size`, `mtime`, `file_stat`, `stat` (and `Stat`), `realpath`, `chmod`, `ftruncate`,
+`exists`, `size`, `mtime`, `file_stat`, `stat` (and `Stat`), `realpath`, `chmod`,
+`getxattr`, `setxattr`, `removexattr`, `listxattr`, `ftruncate`,
 `fsync`, `symlink`, `hard_link`, `readlink`; `create_dir`, `create_dir_with_mode`,
 `mkdir_p`, `delete_dir`, `list_dir`, `glob`, `glob_multi`, `walk`;
 `watch_open`, `watch_wait`, `watch_close`; `statvfs`, `mounts`, `block_info`;

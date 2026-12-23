@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>csv - Aether</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav class="sidebar">
+  <div class="sidebar-header">
+    <h1><a href="index.html">Aether</a></h1>
+    <p class="tagline">Standard Library</p>
+  </div>
+  <input type="text" id="search" placeholder="Search csv..." onkeyup="searchModule()">
+  <h2>Exports</h2>
+  <ul class="function-nav">
+    <li><a href="#Reader">Reader</a></li>
+    <li><a href="#CsvError">CsvError</a></li>
+    <li><a href="#reader">reader</a></li>
+    <li><a href="#reader_within">reader_within</a></li>
+    <li><a href="#read">read</a></li>
+    <li><a href="#error_of">error_of</a></li>
+    <li><a href="#write_row">write_row</a></li>
+    <li><a href="#write_row_by">write_row_by</a></li>
+    <li><a href="#write_safe_row">write_safe_row</a></li>
+    <li><a href="#write_safe_row_by">write_safe_row_by</a></li>
+  </ul>
+  <hr>
+  <h2>Modules</h2>
+  <ul class="module-list">
+    <li><a href="actors.html">actors</a></li>
+    <li><a href="alloc.html">alloc</a></li>
+    <li><a href="arena.html">arena</a></li>
+    <li><a href="audio.html">audio</a></li>
+    <li><a href="audit.html">audit</a></li>
+    <li><a href="bignum.html">bignum</a></li>
+    <li><a href="bits.html">bits</a></li>
+    <li><a href="brotli.html">brotli</a></li>
+    <li><a href="bytes.html">bytes</a></li>
+    <li><a href="capsicum.html">capsicum</a></li>
+    <li><a href="cas.html">cas</a></li>
+    <li><a href="casper.html">casper</a></li>
+    <li><a href="cbor.html">cbor</a></li>
+    <li><a href="clapae.html">clapae</a></li>
+    <li><a href="collections.html">collections</a></li>
+    <li><a href="config.html">config</a></li>
+    <li><a href="cryptography.html">cryptography</a></li>
+    <li class="active"><a href="csv.html">csv</a></li>
+    <li><a href="decimal.html">decimal</a></li>
+    <li><a href="deque.html">deque</a></li>
+    <li><a href="dir.html">dir</a></li>
+    <li><a href="dl.html">dl</a></li>
+    <li><a href="encoding.html">encoding</a></li>
+    <li><a href="file.html">file</a></li>
+    <li><a href="floatarr.html">floatarr</a></li>
+    <li><a href="fs.html">fs</a></li>
+    <li><a href="guest.html">guest</a></li>
+    <li><a href="hash.html">hash</a></li>
+    <li><a href="host.html">host</a></li>
+    <li><a href="http.html">http</a></li>
+    <li><a href="http1.html">http1</a></li>
+    <li><a href="intarr.html">intarr</a></li>
+    <li><a href="intmap.html">intmap</a></li>
+    <li><a href="io.html">io</a></li>
+    <li><a href="ipc.html">ipc</a></li>
+    <li><a href="json.html">json</a></li>
+    <li><a href="jsonpath.html">jsonpath</a></li>
+    <li><a href="ksuid.html">ksuid</a></li>
+    <li><a href="lanes.html">lanes</a></li>
+    <li><a href="language.html">language</a></li>
+    <li><a href="list.html">list</a></li>
+    <li><a href="log.html">log</a></li>
+    <li><a href="longarr.html">longarr</a></li>
+    <li><a href="lzf.html">lzf</a></li>
+    <li><a href="map.html">map</a></li>
+    <li><a href="math.html">math</a></li>
+    <li><a href="mem.html">mem</a></li>
+    <li><a href="message.html">message</a></li>
+    <li><a href="msgpack.html">msgpack</a></li>
+    <li><a href="mutation.html">mutation</a></li>
+    <li><a href="nanoid.html">nanoid</a></li>
+    <li><a href="net.html">net</a></li>
+    <li><a href="number.html">number</a></li>
+    <li><a href="observe.html">observe</a></li>
+    <li><a href="os.html">os</a></li>
+    <li><a href="path.html">path</a></li>
+    <li><a href="plural.html">plural</a></li>
+    <li><a href="pqueue.html">pqueue</a></li>
+    <li><a href="quote.html">quote</a></li>
+    <li><a href="reflect.html">reflect</a></li>
+    <li><a href="regex.html">regex</a></li>
+    <li><a href="resp.html">resp</a></li>
+    <li><a href="sandbox.html">sandbox</a></li>
+    <li><a href="schema.html">schema</a></li>
+    <li><a href="sed.html">sed</a></li>
+    <li><a href="set.html">set</a></li>
+    <li><a href="sharedmap.html">sharedmap</a></li>
+    <li><a href="signal.html">signal</a></li>
+    <li><a href="snapshot.html">snapshot</a></li>
+    <li><a href="sort.html">sort</a></li>
+    <li><a href="spec.html">spec</a></li>
+    <li><a href="strarr.html">strarr</a></li>
+    <li><a href="strbuilder.html">strbuilder</a></li>
+    <li><a href="stream.html">stream</a></li>
+    <li><a href="string.html">string</a></li>
+    <li><a href="supervise.html">supervise</a></li>
+    <li><a href="sync.html">sync</a></li>
+    <li><a href="tar.html">tar</a></li>
+    <li><a href="tcp.html">tcp</a></li>
+    <li><a href="time.html">time</a></li>
+    <li><a href="tracking.html">tracking</a></li>
+    <li><a href="truetype.html">truetype</a></li>
+    <li><a href="tsid.html">tsid</a></li>
+    <li><a href="udp.html">udp</a></li>
+    <li><a href="ulid.html">ulid</a></li>
+    <li><a href="unicode.html">unicode</a></li>
+    <li><a href="url.html">url</a></li>
+    <li><a href="uuid.html">uuid</a></li>
+    <li><a href="verify.html">verify</a></li>
+    <li><a href="worker.html">worker</a></li>
+    <li><a href="xml.html">xml</a></li>
+    <li><a href="yaml.html">yaml</a></li>
+    <li><a href="zip.html">zip</a></li>
+    <li><a href="zlib.html">zlib</a></li>
+    <li><a href="zstd.html">zstd</a></li>
+  </ul>
+</nav>
+<main class="content">
+  <div class="module-header">
+    <h1>csv</h1>
+    <p class="module-desc">std.csv — CSV read a record at a time, strictly, and written.</p>
+    <p class="import-line"><code>import std.csv</code></p>
+  </div>
+  <div class="functions" id="functions">
+    <div class="function" id="Reader" data-name="Reader">
+      <h3 class="function-name">Reader <span class="kind">struct</span></h3>
+      <pre class="usage"><code>struct Reader</code></pre>
+      <p class="doc">Where a reader is. stop is asked before each record and every 1024 characters whether to give up.</p>
+    </div>
+    <div class="function" id="CsvError" data-name="CsvError">
+      <h3 class="function-name">CsvError <span class="kind">struct</span></h3>
+      <pre class="usage"><code>struct CsvError</code></pre>
+      <p class="doc">What stopped a reader: the record and the field of it, from 1</p>
+    </div>
+    <div class="function" id="reader" data-name="reader">
+      <h3 class="function-name">reader <span class="kind">fn</span></h3>
+      <pre class="usage"><code>reader(data, sep) <span class="arrow">-&gt;</span> Reader</code></pre>
+      <p class="signature"><span class="sig-params">data: byte[], sep: int</span></p>
+      <p class="doc">reader(data, sep) — a reader of the bytes, with moi-csv's limits: a megabyte of characters to a field, 4096 fields to a record, and four megabytes of characters to a record. sep is the delimiter's code point.</p>
+    </div>
+    <div class="function" id="reader_within" data-name="reader_within">
+      <h3 class="function-name">reader_within <span class="kind">fn</span></h3>
+      <pre class="usage"><code>reader_within(data, sep, stop, field_limit, columns, row_limit) <span class="arrow">-&gt;</span> Reader</code></pre>
+      <p class="signature"><span class="sig-params">data: byte[], sep: int, stop: fn, field_limit: int, columns: int, row_limit: int</span></p>
+      <p class="doc">reader_within(data, sep, stop, field_limit, columns, row_limit) — the same with limits of the caller's own, and a `stop` that is asked before each record and every 1024 characters whether to give up: a closure of no arguments that returns true to stop, for a Cancel button or a deadline. A reader that is stopped reports &quot;cancelled&quot;.</p>
+    </div>
+    <div class="function" id="read" data-name="read">
+      <h3 class="function-name">read <span class="kind">fn</span></h3>
+      <pre class="usage"><code>read(r) <span class="arrow">-&gt;</span> (string[]?, string)</code></pre>
+      <p class="signature"><span class="sig-params">r: *Reader</span></p>
+      <p class="doc">read(&amp;r) — the next record, or none when there are no more. The error is &quot;&quot; for none, and otherwise &quot;csv: row R, column C: reason&quot;, which error_of takes apart. After an error the reader gives no more records.</p>
+    </div>
+    <div class="function" id="error_of" data-name="error_of">
+      <h3 class="function-name">error_of <span class="kind">fn</span></h3>
+      <pre class="usage"><code>error_of(text) <span class="arrow">-&gt;</span> CsvError?</code></pre>
+      <p class="signature"><span class="sig-params">text: string</span></p>
+      <p class="doc">error_of(text) — a reader's error as its parts, or none for text that is not one.</p>
+    </div>
+    <div class="function" id="write_row" data-name="write_row">
+      <h3 class="function-name">write_row <span class="kind">fn</span></h3>
+      <pre class="usage"><code>write_row(out, cells)</code></pre>
+      <p class="signature"><span class="sig-params">out: ptr, cells: string[]</span></p>
+      <p class="doc">write_row(out, cells) — one record on the end of a std.strbuilder, ended with CRLF, with quotes only where a field needs them. write_row_by takes a delimiter other than the comma. A record has at least one field.</p>
+    </div>
+    <div class="function" id="write_row_by" data-name="write_row_by">
+      <h3 class="function-name">write_row_by <span class="kind">fn</span></h3>
+      <pre class="usage"><code>write_row_by(out, cells, sep)</code></pre>
+      <p class="signature"><span class="sig-params">out: ptr, cells: string[], sep: int</span></p>
+    </div>
+    <div class="function" id="write_safe_row" data-name="write_safe_row">
+      <h3 class="function-name">write_safe_row <span class="kind">fn</span></h3>
+      <pre class="usage"><code>write_safe_row(out, cells)</code></pre>
+      <p class="signature"><span class="sig-params">out: ptr, cells: string[]</span></p>
+      <p class="doc">write_safe_row(out, cells) — for a spreadsheet: every field in quotes, and an apostrophe before one it might take for a formula (one that begins, after anything unseen, with = + - @, a tab or a line's end).</p>
+    </div>
+    <div class="function" id="write_safe_row_by" data-name="write_safe_row_by">
+      <h3 class="function-name">write_safe_row_by <span class="kind">fn</span></h3>
+      <pre class="usage"><code>write_safe_row_by(out, cells, sep)</code></pre>
+      <p class="signature"><span class="sig-params">out: ptr, cells: string[], sep: int</span></p>
+    </div>
+  </div>
+</main>
+<script src="search.js"></script>
+</body>
+</html>

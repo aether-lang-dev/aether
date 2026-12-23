@@ -5503,6 +5503,21 @@ void emit_closure_definitions(CodeGenerator* gen) {
         /* #2501: a multi-value return builds the closure's tuple. */
         Type* closure_ret_tuple = closure_tuple_return_type(closure);
         gen->current_func_return_type = closure_ret_tuple;
+        /* An optional result is its caller's as a function's is: each
+         * return hands over a reference of its own (emit_opt_string_return,
+         * emit_composite_passthrough_return). With no result type here, a
+         * `return r` of an optional local was copied bare and then dropped
+         * by the local's exit release, and the caller read a freed string
+         * or slice. Only an optional: the closures' other results keep the
+         * lowering they had. The type is the AST's, not freed here. */
+        if (!closure_ret_tuple && body) {
+            ASTNode* first_ret = find_first_return_expr(body);
+            if (first_ret && first_ret->node_type &&
+                first_ret->node_type->kind == TYPE_OPTIONAL &&
+                first_ret->node_type->element_type &&
+                first_ret->node_type->element_type->kind != TYPE_UNKNOWN)
+                gen->current_func_return_type = first_ret->node_type;
+        }
 
         // Partition captures into mutated (env-backed), promoted (heap cell
         // alias), and read-only (value alias).
@@ -10151,9 +10166,14 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
     }
 
     /* #3568: a call's fresh slice read in place is held to its statement's
-     * end (slice_own.c's `slice_stmt_temp`). */
+     * end (slice_own.c's `slice_stmt_temp`). A call already evaluated
+     * ahead (`f()[f().len - 1]`: the indexed call runs before the index's)
+     * was held when it ran, and is read here as the temporary it went into
+     * (order_lookup, below); a second statement temporary would hold the
+     * same reference again, and both were released. */
     if (expr->type == AST_FUNCTION_CALL && expr != g_slice_stmt_inner &&
-        annotation_has_marker(expr->annotation, "slice_stmt_temp") && hoist_ready(gen)) {
+        annotation_has_marker(expr->annotation, "slice_stmt_temp") && hoist_ready(gen) &&
+        !order_bound(expr)) {
         emit_slice_stmt_temp(gen, expr);
         return;
     }
@@ -10536,6 +10556,25 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
              * get here the last child is one or the other. */
             fprintf(gen->output, "const char* err = _oe%d._%d; (void)err;\n",
                     id, err_idx);
+            /* The handler's own scope: the slots it replaces are released at
+             * its every exit, not only where it falls through. A handler
+             * that leaves (`or { return "ERR" }`, a break, a continue) went
+             * past the releases written after it, and leaked the error
+             * message and, when boxed, the failed call's value. A return
+             * takes a reference of its own to what it hands the caller (R3),
+             * so `or { return err }` still hands over a live string.
+             *   - the error slot `err`, dead once the handler is done, if
+             *     statically heap;
+             *   - the failed call's VALUE slot `_oe._0`, when it is a
+             *     uniformly-heap string (box_val): the handler produces a
+             *     fresh `_oer` value, so `_oe._0` (the failed call's own
+             *     value, itself uniform-heap-wrapped, e.g. json's `("", err)`
+             *     empty sentinel) is discarded and aliases nothing. Without
+             *     box_val the value slot's ownership is unknown, so it is
+             *     left alone. */
+            enter_scope(gen);
+            if (box_val) push_scoped_temp_free(gen, cg_internf("_oe%d._0", id));
+            if (err_slot_heap) push_scoped_temp_free(gen, cg_internf("_oe%d._%d", id, err_idx));
             int last = handler->child_count - 1;
             for (int j = 0; j < last; j++) {
                 generate_statement(gen, handler->children[j]);
@@ -10560,25 +10599,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 generate_statement(gen, handler->children[last]);
             }
             fprintf(gen->output, "\n");
-            /* Error path done. Free the discarded slots the handler
-             * replaced:
-             *   - the error slot `err`, now dead, if statically heap;
-             *   - the failed call's VALUE slot `_oe._0`, when it is a
-             *     uniformly-heap string (box_val): the handler produced a
-             *     fresh `_oer` value, so `_oe._0` (the failed call's own
-             *     value, itself uniform-heap-wrapped — e.g. json's
-             *     `("", err)` empty sentinel) is genuinely discarded and
-             *     non-aliasing here, so it must be reclaimed. Without
-             *     box_val the value slot's ownership is unknown, so it is
-             *     left alone (as before). */
-            if (box_val) {
-                fprintf(gen->output, "aether_heap_str_free((void*)_oe%d._0);\n",
-                        id);
-            }
-            if (err_slot_heap) {
-                fprintf(gen->output, "aether_heap_str_free((void*)_oe%d._%d);\n",
-                        id, err_idx);
-            }
+            exit_scope(gen);   /* the releases, where the handler falls through */
             /* Success path: yield the value slot as the result (must NOT be
              * freed — it is what the expression evaluates to); free only the
              * discarded success-sentinel error slot, again only when heap. */

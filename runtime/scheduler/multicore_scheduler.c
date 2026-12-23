@@ -2059,6 +2059,17 @@ static ActorBase* actor_block_from_chunk(size_t size, int node) {
     return block;
 }
 
+// For tests (#4166): whether this thread's carving point is a chunk of the
+// scheduler's current lifetime, 1 or 0; -1 where actors are not carved from
+// chunks. What a spawn after a restart must leave true: the point it had
+// named a chunk the cleanup freed. An address test of the same property
+// flaked, the allocator handing the freed region back.
+int scheduler_thread_chunk_current(void) {
+    if (!AETHER_ACTOR_CHUNKS) return -1;
+    return t_chunk_at != NULL &&
+           t_chunk_gen == atomic_load_explicit(&g_chunk_gen, memory_order_acquire);
+}
+
 static int chunk_cmp(const void* a, const void* b) {
     const char* x = ((const ActorChunk*)a)->base;
     const char* y = ((const ActorChunk*)b)->base;

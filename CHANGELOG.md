@@ -14,6 +14,132 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1021.0]
+
+### Added
+
+- **`std.csv`: CSV with quoted fields, read a record at a time and written.**
+  `csv.reader(bytes, sep)` and `csv.read(&r)` give each record as a
+  `string[]?`: quoted fields may hold the delimiter, a quote written twice
+  and line breaks; records end in CR, LF or CRLF; the input is checked as
+  UTF-8. The reader is strict, and an error says which record and field it
+  stopped at (`csv: row 2, column 3: unterminated quoted field`).
+  `write_row` quotes only what needs it; `write_safe_row` is for a file a
+  spreadsheet will open, and makes text of anything it might run as a
+  formula. `std.encoding`'s `csv_split`, which knows no quotes, is
+  unchanged. A port of moi-csv (MIT).
+
+## [0.1020.0]
+
+### Fixed
+
+- **A `requires` or `ensures` clause that ends in a call is followed by the
+  function's body (#4121).** With the body's `{` on the next line the parser
+  warned it was "parsed as a separate block, not as a trailing closure"; on
+  the same line it took the body as the call's trailing closure and the
+  function failed to parse. A contract is now parsed as an `if` condition
+  is. A call with `{` on the next line outside a contract is still warned
+  about. Test: `tests/integration/contract_ends_in_call`.
+
+- **A closure returning an optional local no longer hands back freed
+  memory.** `take(|| { let r: string? = none; r = "abc ${n}"; return r })`
+  gave its caller a string the closure had already released (garbage on
+  output; ASan: heap-use-after-free), and an `int[]?` local the same. A
+  function's `return r` takes a reference of its own for the caller; a
+  closure's body was lowered without a result type, so it did not. An
+  optional result is now the caller's as a function's is. Regression test:
+  `tests/regression/test_closure_optional_result.ae`.
+
+- **A local named like a function keeps its own type.** `for item in ts`
+  (or `item = ts[0]`, or `let item: T = ...`) beside a function
+  `item(k) -> T?` typed the local `T?`, and `item.id` was refused as a field
+  of an optional: the rule that keeps a re-bound optional local optional
+  took the function for an earlier binding. A function, actor, module alias
+  or type is now never a binding a local re-binds; the local hides it.
+  Regression test: `tests/regression/test_local_named_like_function.ae`.
+
+- **`-> Doc[]?` is accepted as a return type for a struct `Doc`.** After a
+  struct name and `[]`, only `{`, `requires` or `ensures` marked a typed
+  return, so the `?` sent the signature to the expression-body path
+  ("Expected actor, struct, function, or main"). A further `[]` and a `?` or
+  `!` suffix are now part of the type; `-> xs[k]` and `-> opt(k)!` bodies
+  are still expressions. Regression test:
+  `tests/regression/test_return_type_slice_optional.ae`.
+
+## [0.1019.0]
+
+### Added
+
+- **Extended attributes in `std.fs`.** `fs.getxattr`, `fs.setxattr`,
+  `fs.removexattr` and `fs.listxattr` keep small named values with a file or
+  directory, in the filesystem, so they survive a rename (a file explorer's
+  tags, say). One name works everywhere: it is in the user namespace on Linux,
+  FreeBSD, NetBSD and DragonFly; macOS takes it without a leading `user.`; Windows keeps the
+  value in an NTFS alternate data stream. They return `(value, KIND_*, msg)`
+  like `fs.chmod`, with two new kinds: `KIND_NO_ATTR` (15) for a file without
+  the attribute, and `KIND_NOT_SUPPORTED` (16) for OpenBSD and filesystems
+  without them. Inside `sandbox.enforce` they go through a descriptor or
+  handle the sandbox opened.
+- **Text-encoding detection in `std.encoding`.** `encoding.text_detect` names
+  the encoding of a sample of a file's bytes (BOM, then the UTF-16/UTF-32
+  zero-byte pattern, then UTF-8 validity, then Windows-1252, or `"binary"`).
+  `encoding.text_decode` turns UTF-16LE/BE, UTF-32LE/BE, Windows-1252 and
+  Latin-1 into UTF-8, with bad bytes as U+FFFD, and `encoding.text_to_utf8`
+  does both. A search over a UTF-16 file's raw bytes matched nothing.
+- **`os.spawn_detached(prog, argv, env, cwd)`** starts a program and lets it
+  go: the call does not wait, and there is no child left to reap. POSIX
+  forks twice with `setsid`, so init reaps the program; Windows uses
+  `DETACHED_PROCESS`. It returns the program's pid.
+
+### Fixed
+
+- **A call's slice indexed by an index that calls again is no longer
+  released twice.** In `f()[f().len - 1]` (or `f()[g(f())]`, or such a read
+  inside a larger expression), the indexed call is evaluated ahead of the
+  index, into a temporary the statement releases; the read then wrapped that
+  temporary in a second one, without a reference of its own, and both were
+  released at the statement's end. Run a few times it trapped in malloc
+  ("double free detected in tcache") or, under ASan, reported a
+  heap-use-after-free in `aether_slice_unref`; `int[]` and `string[]`
+  results alike. Naming the slice first (`a = f()` then `a[a.len - 1]`), a
+  literal index, or passing the call to a function that indexes it were
+  right, and still are. Regression test:
+  `tests/regression/test_slice_call_indexed_by_call.ae`.
+
+- **An `or` block handler that leaves no longer leaks the error.** In
+  `v = f() or { return "ERR" }` (or `or { return err }`, `or { break }`,
+  `or { continue }`) the failed call's error message, and for a string
+  result its value, were released only after the handler's statements, so
+  a handler that left skipped the release: every failure leaked the message,
+  which an interpolated one (`"unknown '${name}'"`) makes a fresh string.
+  The handler now has a scope of its own whose every exit releases them;
+  `or { return err }` still hands over a live message. Regression test:
+  `tests/regression/test_or_handler_leaves_releases.ae`.
+
+## [0.1018.0]
+
+### Fixed
+
+- **A contract is type-checked.** The predicate of a `requires`, an
+  `ensures` or a parameter's `where` was never checked. An undefined name or
+  a wrong argument in one failed in the C compiler, and with no types to go
+  by the generated check was wrong: `ensures result == "bob"` compared two
+  pointers and panicked on `"bob"`. Optionals and bare enum members did not
+  compile in one. A clause is now checked as the body is, with the
+  parameters, and `result` in an `ensures`, in scope (#4172). An `ensures`
+  that named a local of the body is an undefined variable.
+- **`ensures` on a function with a `result` of its own.** `return result`
+  checked an uninitialised copy, and a defer read the returned value for the
+  local. `result` now means the value of a `T!` too, and works for an
+  optional and a fixed-size array. A value a broken `ensures` stops is
+  released as the panic unwinds; a string was leaked (#4172).
+- **A contract may follow a bare type name.** `-> Point ensures ...` and
+  `-> f32 requires ...` were parse errors (#4172).
+- **A data race between `scheduler_cleanup` and an actor's own thread.** A
+  thread ending its actor read `num_cores` while the main thread set it to
+  0. The core's lock, which both take, already settled the outcome; the
+  thread now relies on it alone.
+
 ## [0.1017.0]
 
 ### Fixed

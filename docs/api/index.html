@@ -32,6 +32,7 @@
     <li><a href="collections.html">collections</a></li>
     <li><a href="config.html">config</a></li>
     <li><a href="cryptography.html">cryptography</a></li>
+    <li><a href="csv.html">csv</a></li>
     <li><a href="decimal.html">decimal</a></li>
     <li><a href="deque.html">deque</a></li>
     <li><a href="dir.html">dir</a></li>
@@ -202,6 +203,11 @@
       <p>std.cryptography - Cryptographic hash primitives + Base64 codec Import with: import std.cryptography Pure functions: bytes in, hex digest or Base64 string out.</p>
       <span class="count">29 exports</span>
     </a>
+    <a href="csv.html" class="module-card">
+      <h3>csv</h3>
+      <p>std.csv — CSV read a record at a time, strictly, and written.</p>
+      <span class="count">10 exports</span>
+    </a>
     <a href="decimal.html" class="module-card">
       <h3>decimal</h3>
       <p>MIT License (https://opensource.org/licenses/MIT) Portions copyright (c) 2015 Spring, Inc.</p>
@@ -225,7 +231,7 @@
     <a href="encoding.html" class="module-card">
       <h3>encoding</h3>
       <p>std.encoding — general-purpose binary/text encodings.</p>
-      <span class="count">14 exports</span>
+      <span class="count">17 exports</span>
     </a>
     <a href="file.html" class="module-card">
       <h3>file</h3>
@@ -240,7 +246,7 @@
     <a href="fs.html" class="module-card">
       <h3>fs</h3>
       <p>std.fs - File System Module Import with: import std.fs Note: fs is otherwise extern-only (no std.string import) to stay a thin syscall layer.</p>
-      <span class="count">178 exports</span>
+      <span class="count">188 exports</span>
     </a>
     <a href="guest.html" class="module-card">
       <h3>guest</h3>
@@ -385,7 +391,7 @@
     <a href="os.html" class="module-card">
       <h3>os</h3>
       <p>std.os - Shell &amp; Process Execution Import with: import std.os</p>
-      <span class="count">107 exports</span>
+      <span class="count">109 exports</span>
     </a>
     <a href="path.html" class="module-card">
       <h3>path</h3>
@@ -1009,6 +1015,16 @@
       <li class="function-item" data-name="digest_final_hex"><a href="cryptography.html#digest_final_hex"><span class="fn-name">digest_final_hex</span><span class="fn-module">cryptography</span></a></li>
       <li class="function-item" data-name="digest_final_bytes"><a href="cryptography.html#digest_final_bytes"><span class="fn-name">digest_final_bytes</span><span class="fn-module">cryptography</span></a></li>
       <li class="function-item" data-name="digest_free"><a href="cryptography.html#digest_free"><span class="fn-name">digest_free</span><span class="fn-module">cryptography</span></a></li>
+      <li class="function-item" data-name="Reader"><a href="csv.html#Reader"><span class="fn-name">Reader</span><span class="fn-module">csv</span></a></li>
+      <li class="function-item" data-name="CsvError"><a href="csv.html#CsvError"><span class="fn-name">CsvError</span><span class="fn-module">csv</span></a></li>
+      <li class="function-item" data-name="reader"><a href="csv.html#reader"><span class="fn-name">reader</span><span class="fn-module">csv</span></a></li>
+      <li class="function-item" data-name="reader_within"><a href="csv.html#reader_within"><span class="fn-name">reader_within</span><span class="fn-module">csv</span></a></li>
+      <li class="function-item" data-name="read"><a href="csv.html#read"><span class="fn-name">read</span><span class="fn-module">csv</span></a></li>
+      <li class="function-item" data-name="error_of"><a href="csv.html#error_of"><span class="fn-name">error_of</span><span class="fn-module">csv</span></a></li>
+      <li class="function-item" data-name="write_row"><a href="csv.html#write_row"><span class="fn-name">write_row</span><span class="fn-module">csv</span></a></li>
+      <li class="function-item" data-name="write_row_by"><a href="csv.html#write_row_by"><span class="fn-name">write_row_by</span><span class="fn-module">csv</span></a></li>
+      <li class="function-item" data-name="write_safe_row"><a href="csv.html#write_safe_row"><span class="fn-name">write_safe_row</span><span class="fn-module">csv</span></a></li>
+      <li class="function-item" data-name="write_safe_row_by"><a href="csv.html#write_safe_row_by"><span class="fn-name">write_safe_row_by</span><span class="fn-module">csv</span></a></li>
       <li class="function-item" data-name="new"><a href="decimal.html#new"><span class="fn-name">new</span><span class="fn-module">decimal</span></a></li>
       <li class="function-item" data-name="from_int"><a href="decimal.html#from_int"><span class="fn-name">from_int</span><span class="fn-module">decimal</span></a></li>
       <li class="function-item" data-name="from_string"><a href="decimal.html#from_string"><span class="fn-name">from_string</span><span class="fn-module">decimal</span></a></li>
@@ -1101,6 +1117,9 @@
       <li class="function-item" data-name="csv_count"><a href="encoding.html#csv_count"><span class="fn-name">csv_count</span><span class="fn-module">encoding</span></a></li>
       <li class="function-item" data-name="csv_field"><a href="encoding.html#csv_field"><span class="fn-name">csv_field</span><span class="fn-module">encoding</span></a></li>
       <li class="function-item" data-name="csv_free"><a href="encoding.html#csv_free"><span class="fn-name">csv_free</span><span class="fn-module">encoding</span></a></li>
+      <li class="function-item" data-name="text_detect"><a href="encoding.html#text_detect"><span class="fn-name">text_detect</span><span class="fn-module">encoding</span></a></li>
+      <li class="function-item" data-name="text_decode"><a href="encoding.html#text_decode"><span class="fn-name">text_decode</span><span class="fn-module">encoding</span></a></li>
+      <li class="function-item" data-name="text_to_utf8"><a href="encoding.html#text_to_utf8"><span class="fn-name">text_to_utf8</span><span class="fn-module">encoding</span></a></li>
       <li class="function-item" data-name="open_raw"><a href="file.html#open_raw"><span class="fn-name">open_raw</span><span class="fn-module">file</span></a></li>
       <li class="function-item" data-name="close_raw"><a href="file.html#close_raw"><span class="fn-name">close_raw</span><span class="fn-module">file</span></a></li>
       <li class="function-item" data-name="read_all_raw"><a href="file.html#read_all_raw"><span class="fn-name">read_all_raw</span><span class="fn-module">file</span></a></li>
@@ -1288,6 +1307,14 @@
       <li class="function-item" data-name="move"><a href="fs.html#move"><span class="fn-name">move</span><span class="fn-module">fs</span></a></li>
       <li class="function-item" data-name="realpath"><a href="fs.html#realpath"><span class="fn-name">realpath</span><span class="fn-module">fs</span></a></li>
       <li class="function-item" data-name="chmod"><a href="fs.html#chmod"><span class="fn-name">chmod</span><span class="fn-module">fs</span></a></li>
+      <li class="function-item" data-name="getxattr_raw"><a href="fs.html#getxattr_raw"><span class="fn-name">getxattr_raw</span><span class="fn-module">fs</span></a></li>
+      <li class="function-item" data-name="setxattr_raw"><a href="fs.html#setxattr_raw"><span class="fn-name">setxattr_raw</span><span class="fn-module">fs</span></a></li>
+      <li class="function-item" data-name="removexattr_raw"><a href="fs.html#removexattr_raw"><span class="fn-name">removexattr_raw</span><span class="fn-module">fs</span></a></li>
+      <li class="function-item" data-name="listxattr_raw"><a href="fs.html#listxattr_raw"><span class="fn-name">listxattr_raw</span><span class="fn-module">fs</span></a></li>
+      <li class="function-item" data-name="getxattr"><a href="fs.html#getxattr"><span class="fn-name">getxattr</span><span class="fn-module">fs</span></a></li>
+      <li class="function-item" data-name="setxattr"><a href="fs.html#setxattr"><span class="fn-name">setxattr</span><span class="fn-module">fs</span></a></li>
+      <li class="function-item" data-name="removexattr"><a href="fs.html#removexattr"><span class="fn-name">removexattr</span><span class="fn-module">fs</span></a></li>
+      <li class="function-item" data-name="listxattr"><a href="fs.html#listxattr"><span class="fn-name">listxattr</span><span class="fn-module">fs</span></a></li>
       <li class="function-item" data-name="copy_tree"><a href="fs.html#copy_tree"><span class="fn-name">copy_tree</span><span class="fn-module">fs</span></a></li>
       <li class="function-item" data-name="remove_tree"><a href="fs.html#remove_tree"><span class="fn-name">remove_tree</span><span class="fn-module">fs</span></a></li>
       <li class="function-item" data-name="find_ext"><a href="fs.html#find_ext"><span class="fn-name">find_ext</span><span class="fn-module">fs</span></a></li>
@@ -1307,6 +1334,8 @@
       <li class="function-item" data-name="KIND_READ_ONLY_FS"><a href="fs.html#KIND_READ_ONLY_FS"><span class="fn-name">KIND_READ_ONLY_FS</span><span class="fn-module">fs</span></a></li>
       <li class="function-item" data-name="KIND_BUSY"><a href="fs.html#KIND_BUSY"><span class="fn-name">KIND_BUSY</span><span class="fn-module">fs</span></a></li>
       <li class="function-item" data-name="KIND_FILE_TOO_BIG"><a href="fs.html#KIND_FILE_TOO_BIG"><span class="fn-name">KIND_FILE_TOO_BIG</span><span class="fn-module">fs</span></a></li>
+      <li class="function-item" data-name="KIND_NO_ATTR"><a href="fs.html#KIND_NO_ATTR"><span class="fn-name">KIND_NO_ATTR</span><span class="fn-module">fs</span></a></li>
+      <li class="function-item" data-name="KIND_NOT_SUPPORTED"><a href="fs.html#KIND_NOT_SUPPORTED"><span class="fn-name">KIND_NOT_SUPPORTED</span><span class="fn-module">fs</span></a></li>
       <li class="function-item" data-name="KIND_UNAVAILABLE"><a href="fs.html#KIND_UNAVAILABLE"><span class="fn-name">KIND_UNAVAILABLE</span><span class="fn-module">fs</span></a></li>
       <li class="function-item" data-name="last_os_error"><a href="fs.html#last_os_error"><span class="fn-name">last_os_error</span><span class="fn-module">fs</span></a></li>
       <li class="function-item" data-name="error_message"><a href="fs.html#error_message"><span class="fn-name">error_message</span><span class="fn-module">fs</span></a></li>
@@ -2362,6 +2391,8 @@
       <li class="function-item" data-name="wait_any_timeout"><a href="os.html#wait_any_timeout"><span class="fn-name">wait_any_timeout</span><span class="fn-module">os</span></a></li>
       <li class="function-item" data-name="spawn_to_raw"><a href="os.html#spawn_to_raw"><span class="fn-name">spawn_to_raw</span><span class="fn-module">os</span></a></li>
       <li class="function-item" data-name="spawn_proc_to"><a href="os.html#spawn_proc_to"><span class="fn-name">spawn_proc_to</span><span class="fn-module">os</span></a></li>
+      <li class="function-item" data-name="spawn_detached_raw"><a href="os.html#spawn_detached_raw"><span class="fn-name">spawn_detached_raw</span><span class="fn-module">os</span></a></li>
+      <li class="function-item" data-name="spawn_detached"><a href="os.html#spawn_detached"><span class="fn-name">spawn_detached</span><span class="fn-module">os</span></a></li>
       <li class="function-item" data-name="spawn_tree_to_raw"><a href="os.html#spawn_tree_to_raw"><span class="fn-name">spawn_tree_to_raw</span><span class="fn-module">os</span></a></li>
       <li class="function-item" data-name="tree_token_raw"><a href="os.html#tree_token_raw"><span class="fn-name">tree_token_raw</span><span class="fn-module">os</span></a></li>
       <li class="function-item" data-name="tree_pid_raw"><a href="os.html#tree_pid_raw"><span class="fn-name">tree_pid_raw</span><span class="fn-module">os</span></a></li>

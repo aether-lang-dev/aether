@@ -90,6 +90,8 @@
     <li><a href="#wait_any_timeout">wait_any_timeout</a></li>
     <li><a href="#spawn_to_raw">spawn_to_raw</a></li>
     <li><a href="#spawn_proc_to">spawn_proc_to</a></li>
+    <li><a href="#spawn_detached_raw">spawn_detached_raw</a></li>
+    <li><a href="#spawn_detached">spawn_detached</a></li>
     <li><a href="#spawn_tree_to_raw">spawn_tree_to_raw</a></li>
     <li><a href="#tree_token_raw">tree_token_raw</a></li>
     <li><a href="#tree_pid_raw">tree_pid_raw</a></li>
@@ -143,6 +145,7 @@
     <li><a href="collections.html">collections</a></li>
     <li><a href="config.html">config</a></li>
     <li><a href="cryptography.html">cryptography</a></li>
+    <li><a href="csv.html">csv</a></li>
     <li><a href="decimal.html">decimal</a></li>
     <li><a href="deque.html">deque</a></li>
     <li><a href="dir.html">dir</a></li>
@@ -617,6 +620,18 @@
       <pre class="usage"><code>spawn_proc_to(prog, argv, env, out_path) <span class="arrow">-&gt;</span> (int, string)</code></pre>
       <p class="signature"><span class="sig-params">prog: string, argv: ptr, env: ptr, out_path: string</span></p>
       <p class="doc">Start a child without waiting, its stdout and stderr written to the file `out_path` (created or truncated). Returns (token, err) like spawn_proc; the token works with wait, wait_any and wait_any_timeout, and kill(token, sig) ends the child's whole tree (a Job Object on Windows, a process group on POSIX). See os_spawn_to_raw.</p>
+    </div>
+    <div class="function" id="spawn_detached_raw" data-name="spawn_detached_raw">
+      <h3 class="function-name">spawn_detached_raw <span class="kind">extern</span></h3>
+      <pre class="usage"><code>spawn_detached_raw(prog, argv, env, cwd) <span class="arrow">-&gt;</span> (int, string)</code></pre>
+      <p class="signature"><span class="sig-params">prog: string, argv: ptr, env: ptr, cwd: string</span></p>
+      <p class="doc">Start a child and let it go: nothing waits for it, and nothing is left to reap (see `spawn_detached`). Returns (pid, err).</p>
+    </div>
+    <div class="function" id="spawn_detached" data-name="spawn_detached">
+      <h3 class="function-name">spawn_detached <span class="kind">fn</span></h3>
+      <pre class="usage"><code>spawn_detached(prog, argv, env, cwd) <span class="arrow">-&gt;</span> (int, string)</code></pre>
+      <p class="signature"><span class="sig-params">prog: string, argv: ptr, env: ptr, cwd: string = &quot;&quot;</span></p>
+      <p class="doc">Start a program and let it go, for a GUI's &quot;open with&quot; or &quot;open a terminal here&quot;: the call does not wait, and the program is left to run on its own with nothing to reap. Returns (pid, err); the pid is to show or to signal (`os.kill`), not a token for `wait`. A program that cannot start, or a `cwd` it cannot enter, fails the call, &quot;program not found&quot; for a missing program, as spawn_proc does. A non-empty `cwd` is the directory it starts in; `env` null is this process's environment. On POSIX it is forked twice: the first child starts a session of its own (no controlling terminal, so a hangup or Ctrl-C at ours does not reach the program) and exits at once, reaped here, and the program is reaped by init. Its stdin is /dev/null; its stdout and stderr are ours. On Windows it is a DETACHED_PROCESS in a process group of its own, inheriting no handle, and both its handles are closed at once. argv = list.new() list.add(argv, path) pid, err = os.spawn_detached(&quot;xdg-open&quot;, argv, null) list.free(argv)</p>
     </div>
     <div class="function" id="spawn_tree_to_raw" data-name="spawn_tree_to_raw">
       <h3 class="function-name">spawn_tree_to_raw <span class="kind">extern</span></h3>
