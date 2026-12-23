@@ -14,6 +14,32 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1022.0]
+
+### Added
+
+- **`std.recoverable`: a small text file kept with the copy before it.**
+  `recoverable.write(path, text, check)` moves the file it replaces to
+  `path.prev` and puts the new text at `path`, each by a rename, so a crash
+  leaves the old file or the new one (on Linux, macOS and the BSDs; best
+  effort on Windows). `recoverable.read(path, check)` gives the text and
+  where it came from: `CURRENT`, `PREVIOUS` when `path` is damaged or gone
+  and the copy before it is good, or `MISSING` on a first run. `check` is
+  the caller's parser, a closure that returns `GOOD`, `DAMAGED` or `NEWER`.
+  A file that cannot be read is an error and never a first run; a pair with
+  no good copy, and a file from a newer version, are neither read past nor
+  written over. For preferences and saves, at most 1 MiB. A port of moi's
+  `read-snapshot` and `write-snapshot!` (MIT).
+
+### Fixed
+
+- **`std.csv` refuses a delimiter that is not a Unicode character.**
+  `csv.reader` and the writers took any integer as the delimiter; one below
+  0, above U+10FFFF or a surrogate matched nothing when read, and made a
+  writer put down bytes that are not UTF-8. It now panics with `csv: expected
+  a delimiter that is a Unicode character`. The documentation says that what
+  is read back is what was written for fields that are UTF-8.
+
 ## [0.1021.0]
 
 ### Added
