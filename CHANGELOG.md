@@ -14,6 +14,56 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1019.0]
+
+### Added
+
+- **Extended attributes in `std.fs`.** `fs.getxattr`, `fs.setxattr`,
+  `fs.removexattr` and `fs.listxattr` keep small named values with a file or
+  directory, in the filesystem, so they survive a rename (a file explorer's
+  tags, say). One name works everywhere: it is in the user namespace on Linux,
+  FreeBSD, NetBSD and DragonFly; macOS takes it without a leading `user.`; Windows keeps the
+  value in an NTFS alternate data stream. They return `(value, KIND_*, msg)`
+  like `fs.chmod`, with two new kinds: `KIND_NO_ATTR` (15) for a file without
+  the attribute, and `KIND_NOT_SUPPORTED` (16) for OpenBSD and filesystems
+  without them. Inside `sandbox.enforce` they go through a descriptor or
+  handle the sandbox opened.
+- **Text-encoding detection in `std.encoding`.** `encoding.text_detect` names
+  the encoding of a sample of a file's bytes (BOM, then the UTF-16/UTF-32
+  zero-byte pattern, then UTF-8 validity, then Windows-1252, or `"binary"`).
+  `encoding.text_decode` turns UTF-16LE/BE, UTF-32LE/BE, Windows-1252 and
+  Latin-1 into UTF-8, with bad bytes as U+FFFD, and `encoding.text_to_utf8`
+  does both. A search over a UTF-16 file's raw bytes matched nothing.
+- **`os.spawn_detached(prog, argv, env, cwd)`** starts a program and lets it
+  go: the call does not wait, and there is no child left to reap. POSIX
+  forks twice with `setsid`, so init reaps the program; Windows uses
+  `DETACHED_PROCESS`. It returns the program's pid.
+
+### Fixed
+
+- **A call's slice indexed by an index that calls again is no longer
+  released twice.** In `f()[f().len - 1]` (or `f()[g(f())]`, or such a read
+  inside a larger expression), the indexed call is evaluated ahead of the
+  index, into a temporary the statement releases; the read then wrapped that
+  temporary in a second one, without a reference of its own, and both were
+  released at the statement's end. Run a few times it trapped in malloc
+  ("double free detected in tcache") or, under ASan, reported a
+  heap-use-after-free in `aether_slice_unref`; `int[]` and `string[]`
+  results alike. Naming the slice first (`a = f()` then `a[a.len - 1]`), a
+  literal index, or passing the call to a function that indexes it were
+  right, and still are. Regression test:
+  `tests/regression/test_slice_call_indexed_by_call.ae`.
+
+- **An `or` block handler that leaves no longer leaks the error.** In
+  `v = f() or { return "ERR" }` (or `or { return err }`, `or { break }`,
+  `or { continue }`) the failed call's error message, and for a string
+  result its value, were released only after the handler's statements, so
+  a handler that left skipped the release: every failure leaked the message,
+  which an interpolated one (`"unknown '${name}'"`) makes a fresh string.
+  The handler now has a scope of its own whose every exit releases them;
+  `or { return err }` still hands over a live message. Regression test:
+  `tests/regression/test_or_handler_leaves_releases.ae`.
+
 ## [0.1018.0]
 
 ### Fixed
