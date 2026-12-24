@@ -14,6 +14,163 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1027.0]
+
+### Added
+
+- **`worker.shares(n, part)`: one loop shared among threads.** Runs
+  `part(i)` for every `i` in `0..n-1` on the pool and the calling thread,
+  and returns once all have finished. It delivers nothing, so it joins with
+  a main-thread poster installed, where `wait()` refuses: a UI program no
+  longer counts its own shares. Called from inside a worker job it doesn't
+  wait on itself, as the calling thread takes shares too.
+
+- **Slices of optionals and of struct pointers: `T?[]` and `*T[]`.** Both
+  were parse errors, so a program held optionals or pointers in a `ptr[]`
+  and cast each element. They now work in any type position (a parameter, a
+  result, a field, a typed local), with literals (`[1, none, 3]`, each
+  element wrapped as the optional; `[&a, &b]`), element stores (`xs[1] =
+  none`), `xs[i] == none`, `.len`, `for` and `match`. A wrong element (a `P`
+  in a `*P[]`, a `string` in an `int?[]`) is refused at the element.
+
+- **`std.audio` records, and says how much the device takes at a time.**
+  `capture_open` / `capture_read` / `capture_close` take frames from an
+  input on a ring its thread fills (`capture_devices`, `capture_channels`,
+  `capture_available`, `capture_overruns`), and `capture_taken_at` with
+  `stream_heard_at` line a recording up with what was playing.
+  `set_period(ms)` / `period()` choose the device's period before `open`.
+
+- **`contrib.avcodec` seeks.** `seek` and `duration_ms` move a decoder
+  within a file; it decoded forward from the start only. And frames the
+  decoder holds back until the end of a file now carry their own times in
+  `pts_ms`.
+
+- **`contrib.midi`: MIDI keyboard input** through the ALSA sequencer on
+  Linux (loaded at run time, so nothing to build against), with each
+  message's arrival time. Elsewhere it has no inputs. `fake_seq.c` stands
+  in for the sequencer in its tests.
+
+- **`std.sync` has a mutex** (`mutex_new`, `mutex_lock`, `mutex_unlock`,
+  `mutex_free`) for state two threads take turns with when one of them is
+  not an actor and cannot wait for a message, such as an audio thread
+  sharing a player with a window. Actors remain the way to coordinate
+  mutable state.
+
+- **`fs.Stat` has `allocated`, the bytes a file takes on the disk**, beside
+  `size`, its length: `st_blocks * 512` on a Unix, `GetCompressedFileSizeW`
+  on Windows. A sparse or compressed file's is below its length, so a file
+  explorer no longer shows it as big as its length. Struct literals that
+  list the old fields still build (a field left out is 0).
+
+- **`std.recoverable` takes options: a size limit, and setting damage
+  aside.** `read_with` / `write_with` take a `recoverable.Options`
+  (`options()` gives the defaults `read` and `write` use): `limit` replaces
+  the 1 MiB `LIMIT` for the file, the copy before and the text, and
+  `set_aside_damaged` lets a write that finds no good copy move a damaged
+  file to `path.damaged` (then `.damaged-2` and on) and save, rather than
+  refuse until someone mends it by hand. A file that cannot be read, is past
+  the limit or is from a newer version is still an error with nothing
+  touched. `read` and `write` and their error texts are unchanged.
+
+### Changed
+
+- **An erased call's untyped result can't go where a pointer goes.** `r =
+  call(f)` through an erased `fn` binds an int (with a warning). Returned
+  from a function that gives a `ptr`, a string, a struct, an array or an
+  optional, or passed to a parameter of a pointer type other than a plain
+  `ptr` (a string, a `*Struct`, an array, an optional), it was the low half
+  of a pointer and the program crashed somewhere unrelated, or worked only
+  while the address fitted in 32 bits. That use is now a compile error at
+  the use, saying to write `let r: string = call(...)` (or the type meant).
+  An int given to a plain `ptr` parameter (a list of ints) is unchanged.
+
+### Fixed
+
+- **`match (a % 8) / 3 { … }` parses.** `match` took parentheses after it as
+  its own and then wanted the `{`, so an operator after the `)` was a parse
+  error. The parentheses are now part of the expression, as in any other
+  place; `match (x) { … }` reads as before.
+
+- **Windows release zips carry the UTF-8 manifest.** `ae build` links
+  `lib/aether_manifest.o` into every program so it reads its UTF-8 strings
+  as UTF-8, but the release archive left the object out (install.sh copied
+  it; the release staging did not). Programs built with a release ran in
+  the machine's legacy code page: a file called `café.txt` could not be
+  opened, and one made came out with another name.
+  `make test-release-archive` now fails when the object is missing.
+
+- **`fs.statvfs` works on Windows.** It always failed there ("cannot
+  statvfs path"). It now asks GetDiskFreeSpaceExW for the volume the path
+  is on, so `fs.statvfs("C:/")`, a folder or a file give total, free and
+  available bytes; a path that does not exist is still an error.
+
+- **A slice literal bound to a local owns its strings.** `let a: string[] =
+  ["a ${i}", "b"]` leaked the fresh string: the literal's hidden array took
+  no reference to its elements and released none, though a store through
+  the slice released the element it replaced. Its elements are now taken as
+  a fixed-size array's are and released at the end of the scope; so are a
+  `string?[]` literal's. A slice literal written inside a loop body or as an
+  argument is not covered yet.
+
+- **`fs.path_dirname`, `path_basename` and `path_extension` follow the
+  platform.** A backslash separated on every platform, so on a Unix, where
+  it is an ordinary letter, `a\b.txt` came out as `b.txt`; it is now a
+  separator on Windows only. And on Windows `path_dirname("C:/a")` gave
+  `C:`, which Windows reads as the current folder on drive C; it now gives
+  the drive's root, `C:/`.
+
+- **`fs.file_stat` reports a link as a link on Windows.** It used the CRT's
+  `_stati64`, which follows a link, so a link to a file read as a file and
+  a link whose target was gone read as missing, where on a Unix it reads
+  the link itself (lstat). It now looks at the directory entry first and
+  reports a symbolic link or a junction as `STAT_KIND_SYMLINK`, with the
+  link's own size and time.
+
+- **`os.spawn_detached` runs console programs on Windows.** It started
+  them with no console at all (DETACHED_PROCESS), and some end at once
+  without one: PowerShell started that way did nothing and reported
+  nothing. A console program now gets a console of its own that is never
+  shown (CREATE_NO_WINDOW); a GUI program is started as before.
+
+- **A variable called `linux` or `unix` builds.** gcc defines both as `1`
+  in its GNU modes on Linux and the BSDs (and `i386` on 32-bit x86), and
+  the name went into the C as it was, so `linux = 3` did not compile
+  ("expected identifier or '(' before numeric constant"). These names are
+  now renamed in the generated C as keywords are. And a quote capturing a
+  global with such a name, or a C keyword's (`var short`), takes the
+  renamed global's address: it took the name as written and did not
+  compile.
+
+- **The build cache sees `lib/aether_manifest.o`.** `ae build` links it
+  into every Windows program when it is there, but the cache key did not
+  cover it, so a toolchain given the object went on serving programs built
+  without it (still in the legacy code page) until the cache was emptied.
+
+- **`total([1, 2][..])` compiles.** An array literal sliced right in a
+  call's argument was emitted as a bare brace list, which C accepts only as
+  an initializer, so gcc refused the program. It is now a compound literal,
+  as an array literal already was everywhere else a slice is taken.
+
+- **`for (long i = 0; i < n; i++)` parses.** A C-style `for` took a typed
+  counter only for `int`, `string`, `float`, `bool` and `byte`; `long`,
+  `uint64` and `duration` were parse errors, and a type spelled as a name
+  (`uint32 i = 0`) read as an expression. Every number type a declaration
+  takes now works there.
+
+- **`return v` from a `-> T!` function owns its value.** The one-value
+  return emitted the value bare where `return v, ""` takes a reference of
+  its own, so a struct or sum holding a slice was released by both the
+  caller and its owner: a use after free, silent without a sanitizer. A
+  variant returned where `T` is a sum did not compile. Both now build the
+  value slot as the two-value form does.
+
+- **The notes service guide returns HTTP 503 when its actor fails to reply.**
+  The README shows how to try a bounded mailbox and compare message
+  throughput with CPU cost on two workloads. The December benchmark
+  tables link to the individual runs and the code that produced them.
+
+- **`f()!` straight on a call returning a slice optional (`string[]?`, `int[]?`) no longer reads freed memory.** The slice pass moved the slice into the loop, local, argument or return that kept it, while codegen also dropped the call's optional at the end of the statement, freeing the buffer (and, for `string[]`, its strings) that was still being read: a heap-use-after-free under the address sanitizer, and heap corruption without it. The optional is now the statement's temporary only where the slice is read in place (`f()!.len`, `f()![i]`). Naming the optional first (`r = f()` then `r!`) was always safe. Found by the ChezMoi ports.
+
 ## [0.1026.0]
 
 ### Fixed
