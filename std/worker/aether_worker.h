@@ -74,6 +74,11 @@ int aether_worker_pending(void);
  * thread would deadlock). No polling: blocks on a condition variable. */
 int aether_worker_wait(void);
 
+/* Run part(i) for every i in 0..n-1 on the pool and the calling thread, and
+ * return n once all have finished (-1 for a negative n or no closure). Joins
+ * with a main-thread poster installed too: it delivers nothing. */
+int aether_worker_shares(int n, AetherWorkerClosure part);
+
 /* Set the bounded pool size. Only takes effect before the pool starts
  * (first run()); a no-op afterwards and on threadless builds. Default is
  * derived from the core count. */

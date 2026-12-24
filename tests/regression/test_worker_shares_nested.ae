@@ -1,0 +1,45 @@
+// worker.shares called from inside a worker job, on a pool of one thread:
+// every helper it submits queues behind the job that is waiting, so a join
+// that only waited for helpers would wait for ever. The calling thread takes
+// shares too, and finishes them itself.
+
+import std.intarr
+import std.worker
+
+extern exit(code: int)
+
+main() {
+    worker.pool_size(1)
+    n = 64
+    slots, _ = intarr.new(n)
+    defer intarr.intarr_free(slots)
+    // ran[0]: how many shares the job saw finish; ran[1]: 1 once its
+    // completion has run.
+    ran, _ = intarr.new(2)
+    defer intarr.intarr_free(ran)
+    worker.run(|| {
+            got = worker.shares(n, | i: int | {
+                    intarr.set(slots, i, 1)
+                })
+            intarr.set(ran, 0, got)
+            return null
+        }, | r: ptr | {
+            intarr.set(ran, 1, 1)
+        })
+    worker.wait()
+    fails = 0
+    done, _ = intarr.get(ran, 1)
+    seen, _ = intarr.get(ran, 0)
+    if done != 1 { println("FAIL the job did not finish"); fails = fails + 1 }
+    if seen != n { println("FAIL shares returned ${seen}"); fails = fails + 1 }
+    t = 0
+    i = 0
+    while i < n {
+        v, _ = intarr.get(slots, i)
+        t = t + v
+        i = i + 1
+    }
+    if t != n { println("FAIL ${t} of ${n} shares ran"); fails = fails + 1 }
+    if fails > 0 { exit(1) }
+    println("worker.shares nested: ok")
+}
