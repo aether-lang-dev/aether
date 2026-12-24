@@ -1,0 +1,105 @@
+// #4188: which `for w in words` loops borrow the element. The script counts
+// them in the generated C; the values are checked here.
+
+var shared: int[][] = []
+
+row(a: int, n: int) -> int[] {
+    int[] r = []
+    for i in 0..n { r.push(a + i) }
+    return r
+}
+
+rows() -> int[][] {
+    int[][] all = []
+    all.push(row(10, 3))
+    all.push(row(20, 2))
+    all.push(row(30, 1))
+    return all
+}
+
+// Borrows: indexes and `.len`, with an `if`, an inner loop and a `break`.
+borrow_reads(all: int[][]) -> int {
+    t = 0
+    for w in all {
+        if w.len == 1 { break }
+        for i in 0..w.len { t = t + w[i] }
+        t += w[w.len - 1]
+    }
+    return t
+}
+
+// Borrows: an inner `for in` over the element.
+borrow_nested(all: int[][]) -> int {
+    t = 0
+    for w in all {
+        for x in w { t = t + x }
+    }
+    return t
+}
+
+// Keeps its own: the step replaces the element it stands on.
+own_replaced() -> int {
+    all = rows()
+    t = 0
+    for w in all {
+        all[0] = row(7, 3)
+        all[1] = row(8, 2)
+        all[2] = row(9, 1)
+        t = t + w[0]
+    }
+    return t
+}
+
+// Keeps its own: another name of the same rows replaces them.
+own_alias() -> int {
+    all = rows()
+    other = all[0..]
+    t = 0
+    for w in all {
+        other[0] = row(1, 3)
+        t = t + w[0] + w[w.len - 1]
+    }
+    return t
+}
+
+// Keeps its own: the container is dropped during the step.
+own_dropped() -> int {
+    all = rows()
+    t = 0
+    for w in all {
+        all = rows()
+        t = t + w[0]
+    }
+    return t
+}
+
+clear_shared() -> int {
+    shared = []
+    return 1
+}
+
+// Keeps its own: a call may drop a module's rows.
+own_called() -> int {
+    shared = rows()
+    t = 0
+    for w in shared {
+        t = t + clear_shared()
+        t = t + w[0]
+        if shared.len == 0 { break }
+    }
+    return t
+}
+
+// Keeps its own: the element outlives the step.
+own_kept(all: int[][]) -> int {
+    int[] last = []
+    for w in all { last = w }
+    return last[0]
+}
+
+main() {
+    all = rows()
+    println("${borrow_reads(all)} ${borrow_nested(all)}")
+    println("${own_replaced()} ${own_alias()} ${own_dropped()} ${own_called()} ${own_kept(all)}")
+    println(all[0][0] + all[1][1] + all[2][0])
+}

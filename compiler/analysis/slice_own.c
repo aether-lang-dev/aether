@@ -731,6 +731,71 @@ static void resolve(R* r, Scope* s, ASTNode* n, ASTNode* block) {
 }
 /* ---- what each local is ---- */
 
+static int is_plain_number(const Type* t) {
+    if (!t) return 0;
+    switch (t->kind) {
+        case TYPE_INT: case TYPE_INT64: case TYPE_UINT64: case TYPE_UINT32: case TYPE_UINT16:
+        case TYPE_UINT8: case TYPE_BOOL: case TYPE_BYTE:
+        case TYPE_FLOAT: case TYPE_FLOAT32:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+/* Does running `n`, part of the body of a `for w in words`, leave every slice
+ * in the program with the references it has, and use `w` only to index it and
+ * to read its `.len`? Asked of the forms listed, any other answering no: a
+ * call may drop the container from anywhere, and a store of anything but a
+ * number may release what it replaces. `parent` is what `n` stands in. */
+static int only_reads_elem(Frame* f, ASTNode* n, ASTNode* parent, int at, const Local* w) {
+    if (!n) return 1;
+    switch (n->type) {
+        case AST_IDENTIFIER:
+            return pm_get(&f->uses, n) != w ||
+                   (at == 0 && parent && (parent->type == AST_ARRAY_ACCESS ||
+                    (parent->type == AST_MEMBER_ACCESS && parent->value &&
+                     strcmp(parent->value, "len") == 0)));
+        case AST_VARIABLE_DECLARATION: case AST_COMPOUND_ASSIGNMENT:
+            if (!is_plain_number(n->node_type)) return 0;
+            break;
+        case AST_BINARY_EXPRESSION:
+            if (n->value && strcmp(n->value, "=") == 0 &&
+                !(n->child_count == 2 && n->children[0] && is_plain_number(n->children[0]->node_type) &&
+                  n->children[1] && is_plain_number(n->children[1]->node_type))) return 0;
+            break;
+        case AST_BLOCK: case AST_IF_STATEMENT: case AST_FOR_LOOP: case AST_WHILE_LOOP:
+        case AST_EXPRESSION_STATEMENT: case AST_BREAK_STATEMENT: case AST_CONTINUE_STATEMENT:
+        case AST_LITERAL: case AST_UNARY_EXPRESSION: case AST_ARRAY_ACCESS:
+        case AST_MEMBER_ACCESS: case AST_VALUE_CAST: case AST_IF_EXPRESSION:
+            break;
+        default:
+            return 0;
+    }
+    for (int i = 0; i < n->child_count; i++)
+        if (!only_reads_elem(f, n->children[i], n, i, w)) return 0;
+    return 1;
+}
+
+/* #4188: `w` of `for w in words`, where `words` is a local or a parameter and
+ * the body only reads (only_reads_elem). The container holds the element for
+ * the whole step, so `w` borrows it as a pattern's binding does (K_OTHER)
+ * rather than take a reference, journal it and give it back each time. A
+ * module's `var` and a field are not asked about: another thread may replace
+ * what they hold. */
+static int borrows_elem(Frame* f, const Local* l) {
+    if (!has_marker(l->decl, "for_in_elem") || !l->block || l->block->children[0] != l->decl ||
+        l->decl->child_count != 1) return 0;
+    ASTNode* at = l->decl->children[0];
+    if (!at || at->type != AST_ARRAY_ACCESS || !at->children[0] ||
+        at->children[0]->type != AST_IDENTIFIER) return 0;
+    const Local* xs = pm_get(&f->uses, at->children[0]);
+    if (!xs || !xs->is_slice || strmap_has(&f->promoted, xs->name)) return 0;
+    for (int i = 1; i < l->block->child_count; i++)
+        if (!only_reads_elem(f, l->block->children[i], l->block, i, l)) return 0;
+    return 1;
+}
+
 static void classify(Frame* f) {
     for (int i = 0; i < f->nlocals; i++) {
         Local* l = f->locals[i];
@@ -754,7 +819,7 @@ static void classify(Frame* f) {
             l->kind = K_VIEW;
             l->hold = 1;
         }
-        else if (l->pattern || !l->block) l->kind = K_OTHER;
+        else if (l->pattern || !l->block || borrows_elem(f, l)) l->kind = K_OTHER;
         else if (l->fresh || l->target) l->kind = K_OWNER;
         else l->kind = K_VIEW;
     }

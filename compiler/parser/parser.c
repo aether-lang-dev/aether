@@ -4605,6 +4605,8 @@ ASTNode* parse_for_loop(Parser* parser) {
 
             ASTNode* elem = create_ast_node(AST_VARIABLE_DECLARATION, var_name->value, ln, col);
             elem->node_type = create_type(TYPE_UNKNOWN);
+            /* The ownership pass may let it borrow the element (#4188). */
+            elem->annotation = annotation_add_marker(elem->annotation, "for_in_elem");
             ASTNode* at = create_ast_node(AST_ARRAY_ACCESS, NULL, ln, col);
             add_child(at, FI_XS());
             add_child(at, create_ast_node(AST_IDENTIFIER, idx_name, ln, col));
