@@ -3396,7 +3396,9 @@ static void rename_intra_module_refs(ASTNode* node, const char* prefix,
             int renamed = 0;
             if (names_has(consts, node->value)) {
                 char* prefixed = mod_strf("%s_%s", prefix, node->value);
-                free(node->value);
+                /* As written, for a contract's message (#4194). */
+                free(node->source_name);
+                node->source_name = node->value;
                 node->value = prefixed;
                 renamed = 1;
             }
@@ -3456,6 +3458,18 @@ static void rename_intra_module_refs(ASTNode* node, const char* prefix,
             rename_intra_module_refs(node->children[i], prefix, funcs, consts, &kept);
         }
         names_free(&kept);
+        return;
+    }
+
+    /* #4195: in an `ensures`, `result` is the value returned, never the
+     * module's constant, variable or function of that name. */
+    if (node->type == AST_ENSURES_CLAUSE && !names_has(locals, "result")) {
+        ModuleNames with = {0};
+        for (int i = 0; locals && i < locals->count; i++) names_add(&with, locals->names[i]);
+        names_add(&with, "result");
+        for (int i = 0; i < node->child_count; i++)
+            rename_intra_module_refs(node->children[i], prefix, funcs, consts, &with);
+        names_free(&with);
         return;
     }
 

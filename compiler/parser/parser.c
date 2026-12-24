@@ -4041,11 +4041,20 @@ static ASTNode* parse_statement_inner(Parser* parser) {
             // reaches parse_variable_declaration through the keyword case;
             // without this branch `uint32[4] xs` parsed as an index into an
             // undefined variable `uint32`.
+            // A slice of slices has several pairs, `uint8[][] rows = []`
+            // (#4193), all of them part of the type.
             if (next && next->type == TOKEN_LEFT_BRACKET) {
-                int rbo = closing_bracket_offset(parser, 1);
-                Token* rb = rbo > 0 ? peek_ahead(parser, rbo) : NULL;
-                Token* nm = rbo > 0 ? peek_ahead(parser, rbo + 1) : NULL;
-                if (rb && nm && nm->type == TOKEN_IDENTIFIER && nm->line == rb->line) {
+                int off = 1;
+                Token* rb = NULL;
+                while (peek_ahead(parser, off) &&
+                       peek_ahead(parser, off)->type == TOKEN_LEFT_BRACKET) {
+                    int rbo = closing_bracket_offset(parser, off);
+                    if (rbo <= 0) { rb = NULL; break; }
+                    rb = peek_ahead(parser, rbo);
+                    off = rbo + 1;
+                }
+                Token* nm = rb ? peek_ahead(parser, off) : NULL;
+                if (nm && nm->type == TOKEN_IDENTIFIER && nm->line == rb->line) {
                     return parse_variable_declaration(parser);
                 }
             }

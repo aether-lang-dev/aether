@@ -628,8 +628,10 @@ int check_missing_returns(ASTNode* program) {
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* d = unwrap_export(program->children[i]);
         if (!d) continue;
+        const ASTNode* saved = contract_eval_set_scope(d);
         if (is_definition(d)) errors += check_definition(f, d);
         errors += check_closures_in(f, d);
+        contract_eval_set_scope(saved);
     }
     free(f);
     return errors;

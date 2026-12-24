@@ -7598,13 +7598,13 @@ static ASTNode* bitstruct_field_lookup(ASTNode* program, const char* bname,
  * non-const name — stays a runtime check and says nothing. */
 static void contract_check_clauses_at_definition(ASTNode* func) {
     if (!func) return;
-    ContractEnv env = {{0}, {0}, 0, g_enum_program};
     for (int i = 0; i < func->child_count; i++) {
         ASTNode* cl = func->children[i];
         if (!cl || cl->child_count == 0) continue;
         int is_req = (cl->type == AST_REQUIRES_CLAUSE);
         int is_ens = (cl->type == AST_ENSURES_CLAUSE);
         if (!is_req && !is_ens) continue;
+        ContractEnv env = contract_clause_env(cl, func, g_enum_program);
         if (contract_eval_predicate(cl->children[0], &env) != CONTRACT_FALSE)
             continue;
         char ptxt[512];
@@ -7622,6 +7622,71 @@ static void contract_check_clauses_at_definition(ASTNode* func) {
                  ast_source_name(func, shown, sizeof(shown)), ptxt);
         type_error(emsg, cl->line, cl->column);
     }
+}
+
+/* The first `ensures` of `func` that returning `value` always breaks, or
+ * NULL. Only a value of the function's own scalar type as it stands: one a
+ * conversion would change (an int past 32 bits) is left to run time. */
+static ASTNode* broken_ensures(ASTNode* func, Type* rt, ASTNode* value) {
+    int64_t v;
+    int whole = contract_eval_int64(value, g_enum_program, &v);
+    if (whole ? v < INT32_MIN || v > INT32_MAX : rt->kind == TYPE_INT || rt->kind == TYPE_INT64)
+        return NULL;
+    for (int i = 0; i < func->child_count; i++) {
+        ASTNode* cl = func->children[i];
+        if (!cl || cl->type != AST_ENSURES_CLAUSE || cl->child_count == 0) continue;
+        ContractEnv env = contract_clause_env(cl, func, g_enum_program);
+        env.args[0] = value;   /* `result` */
+        if (contract_eval_predicate(cl->children[0], &env) == CONTRACT_FALSE) return cl;
+    }
+    return NULL;
+}
+
+/* #4191: warn (W1008) on each `return` of a constant that always breaks a
+ * clause: a call that reaches it panics. A warning and not an error, since
+ * whether a call reaches it is not known here; one that follows a statement
+ * that never completes (`panic(...)` and then `return 0`) is not reported. A
+ * closure's returns are its own. */
+static void warn_broken_ensures(ASTNode* func, Type* rt, ASTNode* n) {
+    if (!n || ast_is_own_function(n)) return;
+    if (n->type == AST_RETURN_STATEMENT && n->child_count == 1 && n->children[0]) {
+        ASTNode* cl = broken_ensures(func, rt, n->children[0]);
+        if (!cl) return;
+        char ptxt[512], shown[160], msg[768];
+        ContractStr ps = { ptxt, sizeof(ptxt), 0 };
+        contract_sprint_expr(&ps, cl->children[0]);
+        contract_str_terminate(&ps);
+        snprintf(msg, sizeof(msg), "this return always breaks `ensures %s` of '%s'", ptxt,
+                 ast_source_name(func, shown, sizeof(shown)));
+        AetherError w = {
+            .filename = g_tc_file, .source_code = NULL,
+            .line = n->line, .column = n->column, .message = msg,
+            .suggestion = "a call that reaches it panics; return a value the clause allows, or correct the clause",
+            .context = NULL, .code = AETHER_WARN_BROKEN_ENSURES
+        };
+        aether_warning_report(&w);
+        warning_count++;
+        return;
+    }
+    for (int i = 0; i < n->child_count; i++) {
+        warn_broken_ensures(func, rt, n->children[i]);
+        if (n->type == AST_BLOCK && n->children[i] &&
+            !stmt_reaches_next(g_typecheck_program, n->children[i])) break;
+    }
+}
+
+static void contract_check_constant_returns(ASTNode* func) {
+    Type* rt = func ? func->node_type : NULL;
+    if (rt && rt->is_result && rt->tuple_count > 0) rt = rt->tuple_types[0];
+    if (!rt || (rt->kind != TYPE_INT && rt->kind != TYPE_INT64 && rt->kind != TYPE_FLOAT &&
+                rt->kind != TYPE_BOOL)) return;
+    int promised = 0;
+    for (int i = 0; i < func->child_count && !promised; i++)
+        promised = func->children[i] && func->children[i]->type == AST_ENSURES_CLAUSE;
+    if (!promised) return;
+    const ASTNode* saved = contract_eval_set_scope(func);
+    warn_broken_ensures(func, rt, func->children[func->child_count - 1]);
+    contract_eval_set_scope(saved);
 }
 
 // The AST_ENUM_DEFINITION for `name`, or NULL.
@@ -8693,6 +8758,7 @@ static ASTNode* g_tc_top = NULL;
 static void typecheck_top(ASTNode* top, SymbolTable* global_table) {
     ASTNode* saved_top = g_tc_top;
     g_tc_top = top;
+    const ASTNode* saved_scope = contract_eval_set_scope(top);
     g_tc_file = top ? top->source_file : NULL;
     /* #2614: a merged declaration (a module's function, actor or
      * constant) resolves qualified names against its own module's
@@ -8702,6 +8768,7 @@ static void typecheck_top(ASTNode* top, SymbolTable* global_table) {
     global_table->merged_from = NULL;
     warn_erased_result_closures();   /* #2484 */
     g_tc_top = saved_top;
+    contract_eval_set_scope(saved_scope);
 }
 
 static void typecheck_pending_calls(ASTNode* n, PendingResults* p, SymbolTable* global_table,
@@ -15699,7 +15766,9 @@ int typecheck_function_definition(ASTNode* func, SymbolTable* table) {
 
     /* Contract folding, definition-site tier: reject clauses that are
      * decidably false with no arguments substituted. */
+    int clause_errors = error_count;
     contract_check_clauses_at_definition(func);
+    if (error_count == clause_errors) contract_check_constant_returns(func);
 
     free_symbol_table(func_table);
     return 1;
@@ -23985,7 +24054,9 @@ static ContractTri literal_pattern_matches(ASTNode* pat, ASTNode* arg) {
         return v == strtoll(pat->value, NULL, 0) ? CONTRACT_TRUE : CONTRACT_FALSE;
     }
     if (pat->node_type->kind == TYPE_BOOL) {
-        ContractEnv none = {{0}, {0}, 0, g_enum_program};
+        ContractEnv none;
+        memset(&none, 0, sizeof none);
+        none.program = g_enum_program;
         ContractTri t = contract_eval_predicate(arg, &none);
         if (t == CONTRACT_UNKNOWN) return CONTRACT_UNKNOWN;
         return (t == CONTRACT_TRUE) == (strcmp(pat->value, "true") == 0)
@@ -24014,7 +24085,7 @@ static int fold_clause_set_requires(ASTNode* call, ASTNode* fn) {
     if (!set) return 0;
     for (int k = 0; k < set->count; k++) {
         ASTNode* clause = set->nodes[k];
-        ContractEnv env = {{0}, {0}, 0, g_enum_program};
+        ContractEnv env = contract_clause_env(NULL, clause, g_enum_program);
         int offset = ctx_injected_by_block(clause, call) ? -1 : 0;
         int can_match = 1, surely = 1, pos = 0;
         for (int i = 0; i < clause->child_count; i++) {
@@ -25734,7 +25805,7 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
          * collect the parameter-name -> argument-expression bindings while
          * the loop below walks them anyway; the callee's `requires`/`where`
          * clauses are evaluated under this environment after the loop. */
-        ContractEnv cf_env = {{0}, {0}, 0, g_enum_program};
+        ContractEnv cf_env = contract_clause_env(NULL, symbol->node, g_enum_program);
         /* User-defined / builder functions store the body as the final
          * child; extern declarations do not. Cap the loop accordingly
          * so we don't try to treat the body as a parameter. */

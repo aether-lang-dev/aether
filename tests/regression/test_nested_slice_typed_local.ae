@@ -1,0 +1,48 @@
+// #4193: `uint8[][] rows = []`, a local typed by a slice of slices, as `let
+// rows: uint8[][]` and a parameter already took it. An element read two deep
+// on a line of its own stays an expression.
+
+const COLS = 2
+
+struct Pair {
+    a: int
+    b: int
+}
+
+total(rows: uint8[][]) -> int {
+    t = 0
+    for r in rows {
+        for b in r { t = t + b }
+    }
+    return t
+}
+
+main() {
+    uint8[][] rows = []
+    uint8[] one = [1, 2, 3]
+    uint8[] two = [4, 5]
+    rows.push(one)
+    rows.push(two)
+    if rows.len != 2 || total(rows) != 15 || rows[1][0] != 4 {
+        println("FAIL uint8[][]")
+        exit(1)
+    }
+
+    int[][] grid = []
+    int[] line = [7, 8]
+    grid.push(line)
+    grid[0][1] = 9
+    if grid[0][COLS - 1] != 9 {
+        println("FAIL int[][]")
+        exit(1)
+    }
+
+    Pair[][] pairs = []
+    Pair[] some = [Pair { a: 1, b: 2 }]
+    pairs.push(some)
+    if pairs[0][0].b != 2 {
+        println("FAIL Pair[][]")
+        exit(1)
+    }
+    println("PASS")
+}
