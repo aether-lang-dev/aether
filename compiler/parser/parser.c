@@ -6315,7 +6315,22 @@ ASTNode* parse_block(Parser* parser) {
             // at it directly instead of the generic "expected statement"
             // that leaves users guessing.
             Token* stmt_head = peek_token(parser);
-            if (stmt_head && token_is_reserved_keyword(stmt_head)) {
+            Token* before = parser->current_token > 0
+                ? parser->tokens[parser->current_token - 1] : NULL;
+            if (stmt_head && stmt_head->type == TOKEN_CALLBACK &&
+                before && before->type == TOKEN_RIGHT_BRACE) {
+                /* `f() callback { … } callback { … }`: a call takes one
+                 * trailing block, so the second `callback` begins a
+                 * statement of its own. "Rename the reserved keyword" was
+                 * no help there; say how to pass two closures. */
+                if (!parser->suppress_errors) {
+                    aether_error_full(
+                        "a call takes one trailing block; this `callback` would be a second",
+                        stmt_head->line, stmt_head->column,
+                        "pass the other closure as an argument: `f(|| { ... }) callback { ... }`",
+                        NULL, AETHER_ERR_SYNTAX);
+                }
+            } else if (stmt_head && token_is_reserved_keyword(stmt_head)) {
                 const char* msg = "";
                 msg = aether_internf(
                     "'%s' is a reserved keyword and cannot be used as an identifier; rename it (e.g. '%s_' or 'msg')",
