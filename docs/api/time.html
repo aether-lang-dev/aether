@@ -18,6 +18,7 @@
     <li><a href="#DateTime">DateTime</a></li>
     <li><a href="#now">now</a></li>
     <li><a href="#now_ms">now_ms</a></li>
+    <li><a href="#local_offset">local_offset</a></li>
     <li><a href="#from_civil">from_civil</a></li>
     <li><a href="#from_unix">from_unix</a></li>
     <li><a href="#to_unix">to_unix</a></li>
@@ -159,6 +160,12 @@
       <h3 class="function-name">now_ms <span class="kind">fn</span></h3>
       <pre class="usage"><code>now_ms() <span class="arrow">-&gt;</span> long</code></pre>
       <p class="doc">Current Unix time in milliseconds (raw, no civil decode).</p>
+    </div>
+    <div class="function" id="local_offset" data-name="local_offset">
+      <h3 class="function-name">local_offset <span class="kind">fn</span></h3>
+      <pre class="usage"><code>local_offset(epoch) <span class="arrow">-&gt;</span> int</code></pre>
+      <p class="signature"><span class="sig-params">epoch: long</span></p>
+      <p class="doc">The local time zone's offset from UTC in seconds east of it, at the instant `epoch` (DST included), from the OS's zone data. The calendar is UTC, so local time is the calendar at the instant moved by the offset: t = time.now() off = time.local_offset(t.epoch) here = time.from_unix(t.epoch + off)          // today's date here: here.day time.strftime_at(t, off, &quot;%Y-%m-%d %H:%M %z&quot;)   // 2026-12-23 12:00 -0500 0 when the OS cannot say (see std.os's local_offset).</p>
     </div>
     <div class="function" id="from_civil" data-name="from_civil">
       <h3 class="function-name">from_civil <span class="kind">fn</span></h3>

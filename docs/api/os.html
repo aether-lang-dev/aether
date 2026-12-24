@@ -46,6 +46,7 @@
     <li><a href="#now_unix_ms_raw">now_unix_ms_raw</a></li>
     <li><a href="#now_local_fill_raw">now_local_fill_raw</a></li>
     <li><a href="#now_local_iso8601_raw">now_local_iso8601_raw</a></li>
+    <li><a href="#local_offset_raw">local_offset_raw</a></li>
     <li><a href="#platform_raw">platform_raw</a></li>
     <li><a href="#arch_raw">arch_raw</a></li>
     <li><a href="#temp_dir_raw">temp_dir_raw</a></li>
@@ -66,6 +67,7 @@
     <li><a href="#now_local">now_local</a></li>
     <li><a href="#now_local_iso8601">now_local_iso8601</a></li>
     <li><a href="#LocalTime">LocalTime</a></li>
+    <li><a href="#local_offset">local_offset</a></li>
     <li><a href="#platform">platform</a></li>
     <li><a href="#arch">arch</a></li>
     <li><a href="#temp_dir">temp_dir</a></li>
@@ -399,6 +401,11 @@
       <h3 class="function-name">now_local_iso8601_raw <span class="kind">extern</span></h3>
       <pre class="usage"><code>now_local_iso8601_raw() <span class="arrow">-&gt;</span> string</code></pre>
     </div>
+    <div class="function" id="local_offset_raw" data-name="local_offset_raw">
+      <h3 class="function-name">local_offset_raw <span class="kind">extern</span></h3>
+      <pre class="usage"><code>local_offset_raw(epoch) <span class="arrow">-&gt;</span> int</code></pre>
+      <p class="signature"><span class="sig-params">epoch: long</span></p>
+    </div>
     <div class="function" id="platform_raw" data-name="platform_raw">
       <h3 class="function-name">platform_raw <span class="kind">extern</span></h3>
       <pre class="usage"><code>platform_raw() <span class="arrow">-&gt;</span> string</code></pre>
@@ -491,6 +498,12 @@
       <h3 class="function-name">LocalTime <span class="kind">struct</span></h3>
       <pre class="usage"><code>struct LocalTime</code></pre>
       <p class="doc">Current local wall-clock time, broken into integer fields. Use `now_local()` to get a populated `LocalTime` struct in one call; the individual raw getters are exposed for callers that want only one field. Companion: `now_local_iso8601()` returns the same data formatted as an RFC-3339 / ISO-8601 string with explicit timezone offset (&quot;YYYY-MM-DDThh:mm:ss±HH:MM&quot;, or &quot;...Z&quot; when offset is 0). POSIX: `localtime_r` + `tm_gmtoff`. Windows: `localtime_s` + `_get_timezone` with DST correction. Both return zeroes on platforms compiled without filesystem support. LocalTime field ranges: year:                1970.. month:               1..12 day:                 1..31 hour:                0..23 minute:              0..59 second:              0..60 (60 on leap-second-aware systems) nanos:               0..999_999_999 tz_offset_minutes:   -720..+840 from UTC (negative = west)</p>
+    </div>
+    <div class="function" id="local_offset" data-name="local_offset">
+      <h3 class="function-name">local_offset <span class="kind">fn</span></h3>
+      <pre class="usage"><code>local_offset(epoch) <span class="arrow">-&gt;</span> int</code></pre>
+      <p class="signature"><span class="sig-params">epoch: long</span></p>
+      <p class="doc">The local time zone's offset from UTC, in seconds east of it (so -18000 for New York in winter, 19800 for India), at the instant `epoch` (Unix seconds). Daylight saving time and the zone's past rule changes are as the OS's zone data has them, and TZ is read as it is at the call. 0 when the OS cannot convert the instant (before 1970 on Windows), and on a build without the OS layer.</p>
     </div>
     <div class="function" id="platform" data-name="platform">
       <h3 class="function-name">platform <span class="kind">fn</span></h3>
