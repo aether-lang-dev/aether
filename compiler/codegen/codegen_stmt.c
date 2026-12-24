@@ -6843,6 +6843,27 @@ static ASTNode* optional_operand_temp(CodeGenerator* gen, ASTNode* e) {
     if (!xt || xt->kind != TYPE_OPTIONAL || !xt->element_type || is_opt_string_type(xt) ||
         xt->element_type->kind == TYPE_FUNCTION || !struct_value_handed_over(x) ||
         !own_value_composite(gen, xt)) return NULL;
+    /* `f()!` over a slice optional: the slice is the reference the call
+     * handed over, which the slice pass moves into what keeps it or releases
+     * as a temporary of its own (unwrap_of_fresh in slice_own.c). Dropped
+     * here too, the buffer was freed while the loop or local still read it. */
+    if (e->type == AST_TUPLE_UNWRAP && type_is_slice(xt->element_type)) return NULL;
+    return x;
+}
+
+/* `f()!.len`, `f()![i]`: a slice read in place out of a call's optional,
+ * which the slice pass neither moves nor releases, so the optional is the
+ * statement's temporary after all. */
+static ASTNode* slice_unwrap_read_temp(CodeGenerator* gen, ASTNode* e) {
+    if (!e || (e->type != AST_MEMBER_ACCESS && e->type != AST_ARRAY_ACCESS) ||
+        e->child_count < 1) return NULL;
+    ASTNode* u = e->children[0];
+    if (!u || u->type != AST_TUPLE_UNWRAP || u->child_count < 1) return NULL;
+    ASTNode* x = u->children[0];
+    Type* xt = x ? x->node_type : NULL;
+    if (!xt || xt->kind != TYPE_OPTIONAL || !xt->element_type ||
+        !type_is_slice(xt->element_type) || !struct_value_handed_over(x) ||
+        !own_value_composite(gen, xt)) return NULL;
     return x;
 }
 
@@ -6878,6 +6899,7 @@ void collect_stmt_struct_temps(CodeGenerator* gen, ASTNode* e,
     /* #4067: the optional a call hands `?.`, `!` or `??`; the statement keeps
      * nothing of it. */
     ASTNode* opt_temp = optional_operand_temp(gen, e);
+    if (!opt_temp) opt_temp = slice_unwrap_read_temp(gen, e);
     if (opt_temp) add_value_temp(opt_temp, nodes, count, cap);
     /* `xs.push(v)` keeps `v`: the element takes it (emit_value_take moves a
      * call's result in), so a struct a call returns there is the slice's,
@@ -7182,6 +7204,7 @@ static void collect_value_struct_temps(CodeGenerator* gen, ASTNode* e, int kept,
      * is (TEMP_RAW), as a field read's object is not. */
     if (kept != TEMP_RAW) {
         ASTNode* opt_temp = optional_operand_temp(gen, e);
+        if (!opt_temp) opt_temp = slice_unwrap_read_temp(gen, e);
         if (opt_temp) add_value_temp(opt_temp, nodes, count, cap);
     }
     for (int i = 0; i < e->child_count; i++) {
