@@ -2892,6 +2892,12 @@ int is_c_keyword(const char* name) {
         // <stdbool.h> / C23 spellings that behave as keywords/macros
         "bool", "true", "false", "nullptr", "typeof", "typeof_unqual",
         "alignas", "alignof", "static_assert", "thread_local", "constexpr",
+        // Macros a C compiler defines unasked in its GNU modes (gcc -dM -E):
+        // `linux` and `unix` are 1 on Linux, so a variable called `linux`
+        // came out as `int 1 = ...` ("expected identifier before numeric
+        // constant"). The other targets' spellings are here so a program
+        // builds the same everywhere.
+        "linux", "unix", "i386", "sun", "sparc", "mips", "vax",
         NULL
     };
     for (int i = 0; kw[i]; i++) {
