@@ -44,8 +44,6 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 fail=0
 
-cflags=$("$AE" cflags --cflags)
-
 if ! "$AETHERC" "$SCRIPT_DIR/helpers.ae" "$TMP/helpers.c" >"$TMP/helpers.log" 2>&1; then
     echo "  [FAIL] $NAME: aetherc rejected helpers.ae"
     head -20 "$TMP/helpers.log" | sed 's/^/          /'
@@ -56,6 +54,8 @@ if grep -q 'main_exit:' "$TMP/helpers.c"; then
     fail=1
 fi
 for cc in $CCS; do
+    # Asked of this compiler: GCC takes flags Clang refuses.
+    cflags=$("$AE" cflags --cflags --cc "$cc")
     # shellcheck disable=SC2086
     if ! "$cc" -c -Wall -Werror -Wno-unused-variable -Wno-unused-but-set-variable $cflags \
             "$TMP/helpers.c" -o "$TMP/helpers.$cc.o" >"$TMP/helpers.$cc.log" 2>&1; then

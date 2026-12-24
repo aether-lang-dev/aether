@@ -28,7 +28,7 @@ mkdir -p "$OUT"
 
 export ASAN_OPTIONS="${ASAN_OPTIONS:-malloc_context_size=8}"
 
-AE_CFLAGS="$("$AE" cflags)"
+AE_CFLAGS="$("$AE" cflags --cc "$CLANG")"
 # shellcheck disable=SC2086
 AE_CC="$CLANG -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=undefined -g -O1" \
     "$AE" build "$SCRIPT_DIR/fuzz_ipc_frames.ae" --with=extern,os --emit=obj -o "$OUT/harness_ae.o"

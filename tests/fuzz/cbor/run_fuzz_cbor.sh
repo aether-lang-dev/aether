@@ -61,7 +61,7 @@ echo "==> Building $OUT/fuzz_cbor..."
 AE_CC="$CLANG -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=undefined -g -O1" \
     "$AE" build "$SCRIPT_DIR/fuzz_cbor.ae" --with=extern --emit=obj -o "$OUT/fuzz_cbor_ae.o"
 
-AE_CFLAGS="$("$AE" cflags)"
+AE_CFLAGS="$("$AE" cflags --cc "$CLANG")"
 
 # shellcheck disable=SC2086
 "$CLANG" -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined -g -O1 \

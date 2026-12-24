@@ -551,6 +551,9 @@ both came out with 1.
 `-fno-ipa-bit-cp` turns that one propagation off. `ae`, `ae cflags` and the
 Makefile give it wherever they give `--param relation-block-limit=0`. If you
 compile generated C with GCC yourself and do not use `ae cflags`, add it.
+Clang refuses the flag (`unknown argument: '-fno-ipa-bit-cp'`), where it let
+the `--param` pass, so a build that compiles with Clang on a machine where `ae`
+drives GCC has to ask for Clang's flags: `ae cflags --cc clang`.
 
 ## Binary Hardening
 

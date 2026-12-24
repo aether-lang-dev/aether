@@ -58,7 +58,7 @@ run_mutant() {
     (cd "$M_DIR" && AE_CC="$CLANG -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=undefined -g -O1" \
         "$AE" build "fuzz_cbor.ae" --with=extern --emit=obj -o "fuzz_cbor_ae.o")
 
-    AE_CFLAGS="$("$AE" cflags)"
+    AE_CFLAGS="$("$AE" cflags --cc "$CLANG")"
     # shellcheck disable=SC2086
     (cd "$M_DIR" && "$CLANG" -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined -g -O1 \
         "fuzz_cbor.c" "fuzz_cbor_ae.o" \

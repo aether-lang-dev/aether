@@ -136,7 +136,7 @@ for src in "$H2C" "$SRVC"; do
     fi
 done
 if [ -x "$AE" ] && pkg-config --exists libnghttp2 2>/dev/null; then
-    cflags=$(AETHER_HOME="$ROOT" "$AE" cflags --cflags 2>/dev/null)
+    cflags=$(AETHER_HOME="$ROOT" "$AE" cflags --cflags --cc "$CC" 2>/dev/null)
     for src in "$H2C" "$SRVC"; do
         # shellcheck disable=SC2086
         "$CC" -fsyntax-only -DAETHER_HAS_NGHTTP2 $(pkg-config --cflags libnghttp2) $cflags "$src" \
