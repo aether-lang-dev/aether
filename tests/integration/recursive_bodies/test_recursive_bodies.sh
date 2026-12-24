@@ -15,6 +15,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 AE="$ROOT/build/ae"
 AETHERC="$ROOT/build/aetherc"
+. "$ROOT/tests/lib/same_bytes.sh"
 
 TMPDIR="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR" || true' EXIT
@@ -50,7 +51,7 @@ for flags in "" "--quick" "--units=2"; do
     AETHER_HOME="$ROOT" "$AE" build $flags main.ae --extra host.c -o "$TMPDIR/prog$n" >"$TMPDIR/log" 2>&1 ||
         fail "ae build $flags failed" "$TMPDIR/log"
     "$TMPDIR/prog$n" 2>&1 | tr -d '\r' > "$TMPDIR/got" || true
-    cmp -s "$TMPDIR/want" "$TMPDIR/got" || fail "wrong output with '$flags'" "$TMPDIR/got"
+    same_bytes "$TMPDIR/want" "$TMPDIR/got" || fail "wrong output with '$flags'" "$TMPDIR/got"
 done
 
 echo "  [PASS] recursive_bodies (#4187)"
