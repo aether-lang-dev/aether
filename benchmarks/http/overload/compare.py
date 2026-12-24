@@ -13,20 +13,97 @@ COSTS = ("cpu_us_per_write", "p50_ms", "p99_ms", "drain_ms", "peak_mib")
 SERVERS = ("aether", "go", "candidate")
 
 
+def check_observations(record, steps, scale, offset, label):
+    """Replay the recorded requests before trusting a paired result."""
+    summary = record["summary"]
+    counts = [0] * 8
+    latencies, drains = [], []
+    accepted = 0
+    previous = None
+    for i, (batch, probe) in enumerate(record["rows"]):
+        first = min(r[3] for r in batch)
+        if ((previous is not None and first < previous) or probe[3] < max(r[4] for r in batch)
+                or (i < 4 and probe[4] > 0) or (i >= 4 and first < 0)):
+            raise ValueError(f"{label}: inconsistent wave timing at {i}")
+        previous = probe[4]
+        if probe[1] != 200:
+            raise ValueError(f"{label}: failed probe at {i}")
+        if i >= 4:
+            drains.append((probe[4] - first) / 1e6)
+        # Only the order within a concurrent burst is unconstrained. The
+        # probe follows all of its writes and precedes the next burst.
+        pending = [[] for _ in counts]
+        for j, (key, status, body, start, end) in enumerate(batch + [probe]):
+            client = j if j < len(batch) else 0  # Client zero sends the probe.
+            expected_key = 0 if record["mode"] == "hot" else (i + client) % 8
+            if key != expected_key:
+                raise ValueError(f"{label}: wrong key at wave {i}, request {j}")
+            if start >= end:
+                raise ValueError(f"{label}: invalid request timing at {i}")
+            if status == 429:
+                if body != "full":
+                    raise ValueError(f"{label}: invalid refusal at {i}")
+                continue
+            if status != 200:
+                raise ValueError(f"{label}: unexpected status {status} at {i}")
+            seq, value = map(int, body.split(":"))
+            if value != ((scale * seq + offset) % 65521 if steps else seq):
+                raise ValueError(f"{label}: wrong arithmetic result at {i}")
+            if j == len(batch) and seq != counts[key] + len(pending[key]) + 1:
+                raise ValueError(f"{label}: wrong probe sequence at {i}")
+            pending[key].append(seq)
+            if i >= 4:
+                accepted += 1
+                if j < len(batch):
+                    latencies.append((end - start) / 1e6)
+        for key, seqs in enumerate(pending):
+            for seq in sorted(seqs):
+                counts[key] += 1
+                if seq != counts[key]:
+                    raise ValueError(f"{label}: broken sequence for key {key} at {i}")
+    if record["totals"] != [[200, f"{n}:{n}"] for n in counts]:
+        raise ValueError(f"{label}: inconsistent final totals")
+    seconds = summary["seconds"]
+    if not latencies or not math.isfinite(seconds) or round(seconds * 1e9) < previous:
+        raise ValueError(f"{label}: invalid timing interval")
+    if accepted != summary["accepted"]:
+        raise ValueError(f"{label}: accepted count disagrees with responses")
+    latencies.sort()
+    derived = dict(accepted_per_s=accepted / seconds,
+                   cpu_us_per_write=summary["cpu_s"] * 1e6 / accepted,
+                   p50_ms=statistics.median(latencies),
+                   p99_ms=latencies[math.ceil(.99 * len(latencies)) - 1],
+                   drain_ms=statistics.median(drains))
+    for name, value in derived.items():
+        if not math.isclose(summary[name], value, rel_tol=1e-12):
+            raise ValueError(f"{label}: inconsistent {name}")
+
+
 def read_session(path, seen, configurations):
     with gzip.open(path, "rb") as f:
         data = json.load(f)
     if set(data["binaries"]) != set(SERVERS) or len(set(data["binaries"].values())) != 3:
         raise ValueError(f"{path}: three distinct binaries required")
+    for name in ("cpus", "client_cpus"):
+        if not data[name] or len(set(data[name])) != len(data[name]):
+            raise ValueError(f"{path}: invalid CPU list {name}")
     if set(data["cpus"]) & set(data["client_cpus"]):
         raise ValueError(f"{path}: load generator shares a logical CPU with the server")
+    steps = data.get("steps", 150000)  # Original traces only ran /add.
+    if (steps not in (0, 150000) or data["clients"] != 16 or data["waves"] < 1
+            or data.get("initial_workers") not in (None, 8, 16, 32)):
+        raise ValueError(f"{path}: unsupported workload")
     configurations.add((data["clients"], data["waves"], data.get("initial_workers"),
-                        data.get("steps", 150000), len(data["cpus"]), len(data["client_cpus"]),
+                        steps, len(data["cpus"]), len(data["client_cpus"]),
+                        data.get("dispatch", "threaded"),
                         tuple(sorted(data["binaries"].items()))))
     if len(configurations) != 1:
         raise ValueError(f"{path}: need matching binaries, workload, CPU counts and worker settings")
     samples = {}
     orders = {}
+    scale, offset = 1, 0
+    for i in range(steps):
+        scale, offset = scale * 31 % 65521, (offset * 31 + i) % 65521
     for record in data["runs"]:
         mode, number, server = record["mode"], record["round"], record["server"]
         key = mode, number, server
@@ -49,6 +126,7 @@ def read_session(path, seen, configurations):
             value = summary[metric]
             if not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{path}: invalid {metric} in {key}")
+        check_observations(record, steps, scale, offset, f"{path}: {key}")
         samples[key] = summary
         orders.setdefault((mode, number), []).append(server)
     rounds = len(samples) // 6

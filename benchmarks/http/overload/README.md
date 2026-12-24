@@ -84,9 +84,13 @@ The report lists every reversal, including cases where the median improved.
 Positive values mean higher accepted throughput, less cost or fewer refusals.
 The report requires complete blocks of all six orderings and rejects reused
 samples, missing responses, failed probes and mismatched binaries, CPU
-counts or settings. Compare the `increment.json.gz` files in a separate
-invocation. It cannot establish that the
-hosts were quiet or independent. Check the environment files, binary hashes,
+counts or settings. It checks the recorded keys, arithmetic, sequence
+numbers and final counts, then recalculates the latency and recovery
+metrics from the request timestamps. It checks the rates against the
+recorded elapsed time and process CPU time. The trace alone cannot verify
+those clocks, peak memory, actual worker settings or host independence.
+Compare the `increment.json.gz` files in a separate invocation.
+Check the environment files, binary hashes,
 request counts and host utilization before interpreting a result.
 
 Treat a loss in any round as unresolved. Look for the same direction in

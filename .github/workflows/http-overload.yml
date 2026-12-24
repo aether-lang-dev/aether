@@ -71,6 +71,7 @@ jobs:
             args+=(--workers "$WORKERS")
           fi
           dir=benchmarks/http/overload
+          python3 "$dir/test_compare.py"
           compare_workload() {
             local steps="$1" trace="$2" summary="$3" pairs="$4"
             .meter/bin/python "$dir/run.py" counter-stock counter-go --candidate counter-short \
