@@ -1,0 +1,55 @@
+// A slice of struct pointers, `*T[]`: in a parameter, a local, a struct
+// field and a literal (`[&a, &b]`), with a field read and a field store
+// through an element, `.len` and a `for` loop. The type did not parse
+// ("Expected RIGHT_PAREN, got LEFT_BRACKET"), so a program held its
+// pointers in a `ptr[]` and cast each one back.
+
+extern exit(code: int)
+
+struct P {
+    x: int
+}
+
+struct Team {
+    members: *P[]
+}
+
+check(label: string, ok: bool) -> int {
+    if !ok {
+        println("  FAIL ${label}")
+        return 1
+    }
+    return 0
+}
+
+sum_x(ps: *P[]) -> int {
+    t = 0
+    for p in ps { t = t + p.x }
+    return t
+}
+
+bump(ps: *P[]) {
+    for p in ps { p.x = p.x + 1 }
+}
+
+main() {
+    fails = 0
+    a = P { x: 1 }
+    b = P { x: 2 }
+    let ps: *P[] = [&a, &b]
+    fails = fails + check("len", ps.len == 2)
+    fails = fails + check("field through an element", ps[1].x == 2)
+    fails = fails + check("parameter", sum_x(ps) == 3)
+    ps[0].x = 10
+    fails = fails + check("store through an element", a.x == 10)
+    bump(ps)
+    fails = fails + check("store through a parameter", a.x == 11 && b.x == 3)
+    team = Team { members: ps }
+    fails = fails + check("struct field", team.members.len == 2 && team.members[1].x == 3)
+
+    if fails > 0 {
+        println("${fails} failed")
+        exit(1)
+    }
+    println("pointer slices: ok")
+}

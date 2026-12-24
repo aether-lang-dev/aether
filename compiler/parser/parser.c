@@ -720,6 +720,16 @@ static int actor_ref_bracket_is_parameter(Parser* parser) {
 // #340: a type may carry a postfix `?` making it optional (`int?`, `string?`,
 // `Vec2?`, `*Node?`). Parse the base type, then wrap once per `?`. In type
 // position `?` is unambiguous (the actor-ask `?` only appears in expressions).
+static Type* parse_array_suffix(Parser* parser, Type* type);
+
+/* A `[` that continues the type on its own line: the suffix of `T?[]` or
+ * `*T[]`. One on a later line starts something else. */
+static int array_suffix_follows(Parser* parser) {
+    Token* next = peek_token(parser);
+    Token* prev = parser->current_token > 0 ? parser->tokens[parser->current_token - 1] : NULL;
+    return next && next->type == TOKEN_LEFT_BRACKET && prev && next->line == prev->line;
+}
+
 Type* parse_type(Parser* parser) {
     Type* t = parse_type_unsuffixed(parser);
     if (!t) return NULL;
@@ -758,6 +768,16 @@ Type* parse_type(Parser* parser) {
         parser_error(parser,
             "nested optional `T??` is not supported, an optional is a single "
             "presence layer; remove the extra `?`");
+    }
+    /* `T?[]`: a slice of optionals. The `?` belongs to the element, so the
+     * array suffix comes after it; a `?` after that makes the slice itself
+     * optional (`T?[]?`). */
+    if (!nested_opt && t && t->kind == TYPE_OPTIONAL && array_suffix_follows(parser)) {
+        t = parse_array_suffix(parser, t);
+        if (t && peek_token(parser) && peek_token(parser)->type == TOKEN_QUESTION) {
+            advance_token(parser);
+            t = create_optional_type(t);
+        }
     }
     // #913: a postfix `!` makes the type a fallible result (`string!`,
     // `int!`), symmetric with the `?` optional suffix above. In type position
@@ -888,6 +908,8 @@ static Type* parse_type_unsuffixed(Parser* parser) {
         if (!struct_type) return NULL;
         Type* ptr_type = create_type(TYPE_PTR);
         ptr_type->element_type = struct_type;
+        /* `*T[]`: a slice of struct pointers. */
+        if (array_suffix_follows(parser)) return parse_array_suffix(parser, ptr_type);
         return ptr_type;
     }
 
@@ -1330,7 +1352,14 @@ static Type* parse_type_unsuffixed(Parser* parser) {
             return NULL;
     }
     
-    // Check for array type
+    return parse_array_suffix(parser, type);
+}
+
+/* The array suffix after an element type: `T[]` (a slice, repeatable as
+ * `T[][]`) or `T[N]`. Shared by every element type that takes one: the
+ * named and primitive types above, a struct pointer (`*T[]`) and an
+ * optional (`T?[]`, from parse_type). */
+static Type* parse_array_suffix(Parser* parser, Type* type) {
     if (match_token(parser, TOKEN_LEFT_BRACKET)) {
         if (match_token(parser, TOKEN_RIGHT_BRACKET)) {
             // Dynamic array

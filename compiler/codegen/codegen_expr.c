@@ -12251,10 +12251,12 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                          * a string stored through it is its characters. */
                         emit_string_as_c_chars(gen, expr->children[1]);
                     } else if (is_assignment && ltype && ltype->kind == TYPE_OPTIONAL &&
-                               expr->children[0]->type == AST_MEMBER_ACCESS) {
+                               (expr->children[0]->type == AST_MEMBER_ACCESS ||
+                                expr->children[0]->type == AST_ARRAY_ACCESS)) {
                         /* #2820: a store into an optional field takes the
                          * value as an optional binding does, a bare value
-                         * wrapped and `none` the empty one. */
+                         * wrapped and `none` the empty one; so does a store
+                         * into an element of an array of optionals. */
                         emit_optional_coerced(gen, expr->children[1], ltype);
                     } else if (is_assignment && ltype && ltype->kind == TYPE_SUM &&
                                needs_sum_coerce(expr->children[1], ltype)) {
@@ -14601,6 +14603,14 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 Type* at = expr->node_type;
                 if (at && at->kind == TYPE_ARRAY && emit_sum_element(gen, el, at->element_type))
                     continue;
+                /* In an array of optionals (`int?[]`), a bare value or
+                 * `none` is wrapped as the optional, as in a tuple's slot. */
+                if (at && at->kind == TYPE_ARRAY && at->element_type &&
+                    at->element_type->kind == TYPE_OPTIONAL &&
+                    needs_optional_coerce(el, at->element_type)) {
+                    emit_optional_coerced(gen, el, at->element_type);
+                    continue;
+                }
                 const char* el_struct = struct_owning_strings(gen, el ? el->node_type : NULL);
                 if (el_struct && struct_take_shape(el)) emit_struct_take(gen, el, el_struct, NULL);
                 else if (at && at->kind == TYPE_ARRAY && emit_float_to_int(gen, el, at->element_type)) {

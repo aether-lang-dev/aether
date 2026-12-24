@@ -7459,11 +7459,13 @@ static int is_borrowed_view_source(const ASTNode* e) {
  * a `Square` beside it was refused. So does a place whose elements are
  * typed function pointers (`let fs: Op[2] = [twice, half]`), where a named
  * function element is its address (#3098), and one of `ptr`s, where it is
- * its C symbol. */
+ * its C symbol. So does one of optionals (`let xs: int?[] = [1, none]`):
+ * each element is wrapped as the optional, `none` among them. */
 static void place_to_array_literal(ASTNode* value, Type* place) {
     if (!value || value->type != AST_ARRAY_LITERAL || value->child_count == 0 || !place ||
         place->kind != TYPE_ARRAY || !place->element_type ||
         !(place->element_type->kind == TYPE_SUM || place->element_type->kind == TYPE_PTR ||
+          place->element_type->kind == TYPE_OPTIONAL ||
           (place->element_type->kind == TYPE_FUNCTION && place->element_type->is_fnptr)))
         return;
     set_node_type(value, create_array_type(clone_type(place->element_type), value->child_count));
