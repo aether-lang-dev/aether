@@ -64,6 +64,7 @@ main() {
     r = calloc(1, sizeof(HwReq)) as *HwReq
     r.bits = 4
     println("${host.same(r).bits} ${host.allocate(r, 4) == null} ${host.count(3)}")
+    free(r)
 }
 AE
 "$ae" run typed.ae > typed.log 2>&1 || fail "an importer with the header's module" typed.log
@@ -79,6 +80,7 @@ main() {
     r = calloc(1, 64)
     q = host.same(r)
     println("${q == r} ${host.allocate(r, 0) == null} ${host.count(3)}")
+    free(r)
 }
 AE
 "$ae" run plain.ae > plain.log 2>&1 || fail "an importer without the header's module" plain.log
