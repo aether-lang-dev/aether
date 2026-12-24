@@ -7316,6 +7316,12 @@ int is_empty_slice_value(const ASTNode* e) {
 void generate_expression_as_slice(CodeGenerator* gen, ASTNode* expr) {
     if (expr && type_is_sized_array(expr->node_type) && expr->node_type->array_size > 0) {
         fprintf(gen->output, "aether_slice_borrowed(aether_slice_make((void*)(");
+        /* An array literal is a brace list, which C takes only as an
+         * initializer: give it its type, a compound literal, as
+         * AST_SLICE_FROM_ARRAY does. `total([1, 2][..])` emitted
+         * `(void*)({1, 2})`, which gcc rejects. */
+        if (expr->type == AST_ARRAY_LITERAL && expr->node_type->element_type)
+            fprintf(gen->output, "(%s[])", get_c_type(expr->node_type->element_type));
         generate_expression(gen, expr);
         fprintf(gen->output, "), %d))", expr->node_type->array_size);
         return;
