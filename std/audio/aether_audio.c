@@ -21,6 +21,7 @@
 #include "../../runtime/utils/aether_once.h"
 
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -86,6 +87,15 @@ int aether_audio_stream_push(void* s, const char* d, int n) { (void)s; (void)d; 
 int aether_audio_stream_queued(void* s) { (void)s; return 0; }
 int aether_audio_stream_capacity(void* s) { (void)s; return 0; }
 int64_t aether_audio_stream_underruns(void* s) { (void)s; return 0; }
+int64_t aether_audio_stream_heard_at(void* s, int64_t ns) { (void)s; (void)ns; return 0; }
+char* aether_audio_capture_devices(void) { return NULL; }
+void* aether_audio_capture_open(const char* id, int sr, int cap) { (void)id; (void)sr; (void)cap; return NULL; }
+void aether_audio_capture_close(void* c) { (void)c; }
+int aether_audio_capture_channels(void* c) { (void)c; return 0; }
+int aether_audio_capture_available(void* c) { (void)c; return 0; }
+int aether_audio_capture_read(void* c, void* out, int frames) { (void)c; (void)out; (void)frames; return 0; }
+int64_t aether_audio_capture_taken_at(void* c, int64_t ns) { (void)c; (void)ns; return 0; }
+int64_t aether_audio_capture_overruns(void* c) { (void)c; return 0; }
 int aether_audio_open_headless(int sr, int ch) { (void)sr; (void)ch; return 0; }
 int aether_audio_is_headless(void) { return 0; }
 void* aether_audio_generator_open(int sr, int ch, AetherAudioFill fill, void* state) {
@@ -1046,7 +1056,16 @@ typedef struct {
     ma_atomic_uint64    frames_read;   /* real frames delivered to the mixer */
     ma_atomic_uint64    underruns;     /* silent frames substituted */
     struct AudioGen*    gen;           /* a generator's filler (#4074), else NULL */
+    ma_atomic_uint64    pass_base;     /* frames_read as the device's last pass began */
+    ma_atomic_uint64    pass_ns;       /* and when that was; 0 before the first */
 } StreamSource;
+
+/* The clock std.os.now_monotonic_ns reads. */
+int64_t os_now_monotonic_ns_raw(void);
+
+/* A device pass pulls the mix in several blocks one straight after another:
+ * reads further apart than this belong to different passes. */
+#define PASS_GAP_NS 1000000
 
 /* After the mixer's read of a generator's ring: wake its filler when the
  * ring is low (the generator section, below). */
@@ -1057,6 +1076,11 @@ static ma_result stream_read(ma_data_source* ds, void* out, ma_uint64 n, ma_uint
     ma_uint32 bpf = ma_get_bytes_per_frame(s->format, s->channels);
     ma_uint8* dst = (ma_uint8*)out;
     ma_uint64 done = 0;
+    ma_uint64 now = (ma_uint64)os_now_monotonic_ns_raw();
+    if (now - ma_atomic_uint64_get(&s->pass_ns) > PASS_GAP_NS) {
+        ma_atomic_uint64_set(&s->pass_base, ma_atomic_uint64_get(&s->frames_read));
+        ma_atomic_uint64_set(&s->pass_ns, now);
+    }
     while (done < n) {
         ma_uint64 left = n - done;
         ma_uint32 want = left > 0xFFFFFFFFu ? 0xFFFFFFFFu : (ma_uint32)left;
@@ -2023,6 +2047,216 @@ int64_t aether_audio_stream_underruns(void* sound) {
     AudioSound* s = (AudioSound*)sound;
     if (!s->have_stream) return 0;
     return (int64_t)ma_atomic_uint64_get(&s->stream.underruns);
+}
+
+/* The stream's frame leaving the speakers at `ns`: the one the device's last
+ * pass began with, on by the time since, less what the device holds ahead of
+ * it. As steady as the clock, where `queued` moves a whole pass at a time. */
+int64_t aether_audio_stream_heard_at(void* sound, int64_t ns) {
+    if (!sound) return 0;
+    AudioSound* s = (AudioSound*)sound;
+    if (!s->have_stream || !engine_enter()) return 0;
+    StreamSource* st = &s->stream;
+    int64_t at = (int64_t)ma_atomic_uint64_get(&st->pass_ns);
+    int64_t out = 0;
+    if (at > 0) {
+        double held = 0.0;
+        ma_device* dev = ma_engine_get_device(&g_engine);
+        if (dev && !g_is_null && dev->playback.internalSampleRate > 0 && dev->playback.internalPeriods > 1) {
+            held = (double)dev->playback.internalPeriodSizeInFrames * (dev->playback.internalPeriods - 1)
+                   / dev->playback.internalSampleRate;
+        }
+        double since = (double)(ns - at) / 1e9 - held;
+        out = (int64_t)ma_atomic_uint64_get(&st->pass_base) + (int64_t)floor(since * st->rate + 0.5);
+        int64_t most = (int64_t)ma_atomic_uint64_get(&st->frames_read);
+        if (out > most) out = most;     /* nothing past what was there to play */
+    }
+    engine_leave();
+    return out;
+}
+
+/* ---- capture -------------------------------------------------------------
+ *
+ * An input device of its own, beside the engine: its callback puts what it is
+ * given on a lock-free ring as f32 and the program takes it off, so a slow
+ * program loses sound (and is told: overruns) but never holds the device up. */
+typedef struct {
+    ma_context       ctx;
+    ma_device        dev;
+    ma_pcm_rb        rb;
+    ma_uint32        channels;
+    ma_uint32        rate;
+    ma_atomic_uint64 taken;       /* frames the device has given, dropped ones too */
+    ma_atomic_uint64 taken_ns;    /* when it last gave some */
+    ma_atomic_uint64 overruns;
+} AudioCapture;
+
+static void capture_data(ma_device* dev, void* out, const void* in, ma_uint32 n) {
+    (void)out;
+    AudioCapture* c = (AudioCapture*)dev->pUserData;
+    ma_uint32 done = 0;
+    while (done < n) {
+        ma_uint32 want = n - done;
+        void* dst = NULL;
+        if (ma_pcm_rb_acquire_write(&c->rb, &want, &dst) != MA_SUCCESS || want == 0) break;
+        memcpy(dst, (const float*)in + (size_t)done * c->channels, (size_t)want * c->channels * sizeof(float));
+        ma_pcm_rb_commit_write(&c->rb, want);
+        done += want;
+    }
+    ma_atomic_uint64_fetch_add(&c->overruns, n - done);
+    ma_atomic_uint64_fetch_add(&c->taken, n);
+    ma_atomic_uint64_set(&c->taken_ns, (ma_uint64)os_now_monotonic_ns_raw());
+}
+
+/* Each input as "id\tname\n", the system's own choice first. An id is the
+ * name, with "#2" and so on after the first of several alike: it is the same
+ * the next time the program runs, which the system's own ids need not be.
+ * The text is this file's, and good until the next call. */
+static int capture_ids(ma_context* ctx, ma_device_info** infos, ma_uint32* count) {
+    ma_device_info* play = NULL;
+    ma_uint32 plays = 0;
+    return ma_context_get_devices(ctx, &play, &plays, infos, count) == MA_SUCCESS;
+}
+
+static void capture_id(const ma_device_info* infos, ma_uint32 i, char* out, size_t cap) {
+    int same = 1;
+    for (ma_uint32 k = 0; k < i; k++) if (strcmp(infos[k].name, infos[i].name) == 0) same++;
+    if (same > 1) snprintf(out, cap, "%s#%d", infos[i].name, same);
+    else snprintf(out, cap, "%s", infos[i].name);
+    for (char* p = out; *p; p++) if (*p == '\t' || *p == '\n') *p = ' ';
+}
+
+static char* g_capture_list;
+
+char* aether_audio_capture_devices(void) {
+    ma_context ctx;
+    free(g_capture_list);
+    g_capture_list = NULL;
+    if (ma_context_init(NULL, 0, NULL, &ctx) != MA_SUCCESS) return NULL;
+    ma_device_info* infos = NULL;
+    ma_uint32 n = 0;
+    char* out = NULL;
+    if (ctx.backend != ma_backend_null && capture_ids(&ctx, &infos, &n)) {
+        size_t cap = (size_t)n * (2 * (MA_MAX_DEVICE_NAME_LENGTH + 16)) + 1;
+        out = (char*)malloc(cap);
+        if (out) {
+            size_t at = 0;
+            out[0] = 0;
+            for (int first = 1; first >= 0; first--) {
+                for (ma_uint32 i = 0; i < n; i++) {
+                    char id[MA_MAX_DEVICE_NAME_LENGTH + 16];
+                    if ((infos[i].isDefault ? 1 : 0) != first) continue;
+                    capture_id(infos, i, id, sizeof id);
+                    at += (size_t)snprintf(out + at, cap - at, "%s\t%s\n", id, id);
+                }
+            }
+        }
+    }
+    ma_context_uninit(&ctx);
+    g_capture_list = out;
+    return out;
+}
+
+void* aether_audio_capture_open(const char* id, int sample_rate, int capacity_frames) {
+    g_audio_err = "";
+    if (sample_rate < 8000 || sample_rate > 384000 || capacity_frames < 1) {
+        g_audio_err = "audio: a capture needs a rate and room for some frames";
+        return NULL;
+    }
+    AudioCapture* c = (AudioCapture*)calloc(1, sizeof(AudioCapture));
+    if (!c) { g_audio_err = "audio: out of memory"; return NULL; }
+    if (ma_context_init(NULL, 0, NULL, &c->ctx) != MA_SUCCESS) {
+        free(c);
+        g_audio_err = "audio: no input is available";
+        return NULL;
+    }
+    ma_device_info* infos = NULL;
+    ma_uint32 n = 0;
+    ma_device_id chosen;
+    int found = c->ctx.backend != ma_backend_null && capture_ids(&c->ctx, &infos, &n) && n > 0;
+    ma_device_id* want = NULL;
+    if (found && id && id[0]) {
+        found = 0;
+        for (ma_uint32 i = 0; i < n && !found; i++) {
+            char name[MA_MAX_DEVICE_NAME_LENGTH + 16];
+            capture_id(infos, i, name, sizeof name);
+            if (strcmp(name, id) == 0) { chosen = infos[i].id; want = &chosen; found = 1; }
+        }
+    }
+    if (!found) {
+        ma_context_uninit(&c->ctx);
+        free(c);
+        g_audio_err = "audio: that input is not there";
+        return NULL;
+    }
+    ma_device_config cfg = ma_device_config_init(ma_device_type_capture);
+    cfg.capture.pDeviceID = want;
+    cfg.capture.format = ma_format_f32;
+    cfg.capture.channels = 0;               /* as many as it has */
+    cfg.sampleRate = (ma_uint32)sample_rate;
+    cfg.dataCallback = capture_data;
+    cfg.pUserData = c;
+    if (ma_device_init(&c->ctx, &cfg, &c->dev) != MA_SUCCESS) {
+        ma_context_uninit(&c->ctx);
+        free(c);
+        g_audio_err = "audio: that input could not be opened";
+        return NULL;
+    }
+    c->channels = c->dev.capture.channels;
+    c->rate = (ma_uint32)sample_rate;
+    if (ma_pcm_rb_init(ma_format_f32, c->channels, (ma_uint32)capacity_frames, NULL, NULL, &c->rb) != MA_SUCCESS) {
+        ma_device_uninit(&c->dev);
+        ma_context_uninit(&c->ctx);
+        free(c);
+        g_audio_err = "audio: out of memory";
+        return NULL;
+    }
+    if (ma_device_start(&c->dev) != MA_SUCCESS) {
+        aether_audio_capture_close(c);
+        g_audio_err = "audio: that input would not start";
+        return NULL;
+    }
+    return c;
+}
+
+void aether_audio_capture_close(void* cap) {
+    AudioCapture* c = (AudioCapture*)cap;
+    if (!c) return;
+    ma_device_uninit(&c->dev);              /* returns with its thread ended */
+    ma_pcm_rb_uninit(&c->rb);
+    ma_context_uninit(&c->ctx);
+    free(c);
+}
+
+int aether_audio_capture_channels(void* cap) { return cap ? (int)((AudioCapture*)cap)->channels : 0; }
+int aether_audio_capture_available(void* cap) { return cap ? (int)ma_pcm_rb_available_read(&((AudioCapture*)cap)->rb) : 0; }
+int64_t aether_audio_capture_overruns(void* cap) { return cap ? (int64_t)ma_atomic_uint64_get(&((AudioCapture*)cap)->overruns) : 0; }
+
+/* Up to `frames` frames into `out`, interleaved, as doubles: an Aether float[]. */
+int aether_audio_capture_read(void* cap, void* out, int frames) {
+    AudioCapture* c = (AudioCapture*)cap;
+    double* dst = (double*)out;
+    int done = 0;
+    if (!c || !dst) return 0;
+    while (done < frames) {
+        ma_uint32 want = (ma_uint32)(frames - done);
+        void* src = NULL;
+        if (ma_pcm_rb_acquire_read(&c->rb, &want, &src) != MA_SUCCESS || want == 0) break;
+        for (ma_uint32 i = 0; i < want * c->channels; i++) dst[(size_t)done * c->channels + i] = ((const float*)src)[i];
+        ma_pcm_rb_commit_read(&c->rb, want);
+        done += (int)want;
+    }
+    return done;
+}
+
+/* How many frames had been heard by the microphone at `ns`, counted from the
+ * opening: what the device last gave, and the time since. */
+int64_t aether_audio_capture_taken_at(void* cap, int64_t ns) {
+    AudioCapture* c = (AudioCapture*)cap;
+    if (!c) return 0;
+    int64_t at = (int64_t)ma_atomic_uint64_get(&c->taken_ns);
+    if (at == 0) return 0;
+    return (int64_t)ma_atomic_uint64_get(&c->taken) + (int64_t)floor((double)(ns - at) / 1e9 * c->rate + 0.5);
 }
 
 /* ---- generator source (#4074) -------------------------------------------

@@ -102,6 +102,21 @@ int     aether_audio_stream_push(void* sound, const char* data, int length);
 int     aether_audio_stream_queued(void* sound);
 int     aether_audio_stream_capacity(void* sound);
 int64_t aether_audio_stream_underruns(void* sound);
+/* The stream's frame leaving the speakers at `ns` of the monotonic clock, for
+ * lining up what is played with what is captured. */
+int64_t aether_audio_stream_heard_at(void* sound, int64_t ns);
+
+/* Capture: an input device beside the engine, its frames crossing on a ring of
+ * `capacity_frames`. `id` is one capture_devices names, or "" for the system's
+ * choice. Frames are f32 in the ring and doubles out of it. */
+char*   aether_audio_capture_devices(void);
+void*   aether_audio_capture_open(const char* id, int sample_rate, int capacity_frames);
+void    aether_audio_capture_close(void* capture);
+int     aether_audio_capture_channels(void* capture);
+int     aether_audio_capture_available(void* capture);
+int     aether_audio_capture_read(void* capture, void* out, int frames);
+int64_t aether_audio_capture_taken_at(void* capture, int64_t ns);
+int64_t aether_audio_capture_overruns(void* capture);
 
 /* Generator source (#4074): a stream source whose frames a closure makes,
  * `fill(state, out, frames)` writing `frames` interleaved f32 frames into

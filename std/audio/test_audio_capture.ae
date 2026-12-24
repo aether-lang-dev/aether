@@ -1,0 +1,85 @@
+// An input beside the engine. On a machine with none it says so and is an error,
+// not a crash. With AETHER_TEST_LOOPBACK set, the default input is the default
+// output heard back (PulseAudio's null sink and its monitor, say): clicks are
+// played and found where stream_heard_at and capture_taken_at say they are.
+import std.audio
+import std.bytes
+import std.os
+import std.string
+
+const RATE: int = 48000
+
+ck(ok: bool, what: string) -> int {
+    if ok { print("ok   ${what}\n")  return 0 }
+    print("FAIL ${what}\n")
+    return 1
+}
+
+main() {
+    fails = 0
+    absent, err = audio.capture_open("no such input", RATE, RATE)
+    fails = fails + ck(absent == null && err != "", "an input that is not there is refused: ${err}")
+    bad, err2 = audio.capture_open("", 10, RATE)
+    fails = fails + ck(bad == null && err2 != "", "a rate that is no rate is refused")
+    if os.getenv("AETHER_TEST_LOOPBACK") == null {
+        print("skip loopback\n")
+        exit(fails)
+    }
+    fails = fails + ck(audio.open(), "the engine opens")
+    fails = fails + ck(string.length(audio.capture_devices()) > 0, "there are inputs")
+    mic, e = audio.capture_open("", RATE, RATE * 4)
+    fails = fails + ck(e == "", "the input opens ${e}")
+    ch = audio.capture_channels(mic)
+    out, _e = audio.stream_open(RATE, 1, audio.FORMAT_S16, RATE)
+    // A click of 48 samples every 12000, pushed 100 ms ahead for 5 s; a null sink takes two of them to start.
+    pushed = 0
+    audio.play(out)
+    heard = make([]float, RATE * 6)
+    got = 0
+    block = make([]float, 4800 * ch)
+    sum = 0.0
+    looks = 0
+    long t0 = os.now_monotonic_ms()
+    while os.now_monotonic_ms() - t0 < 5000 {
+        while audio.stream_queued(out) < 4800 {
+            b = bytes.new(960)
+            for (i = 0; i < 480; i++) { v = 0  if (pushed + i) % 12000 < 48 { v = 24000 }  bytes.set_le16(b, i * 2, v) }
+            _, _ = audio.stream_push(out, bytes.finish(b, 960), 960)
+            pushed = pushed + 480
+        }
+        n = audio.capture_read(mic, block as ptr, 4800)
+        for (i = 0; i < n && got < heard.len; i++) { heard[got] = block[i * ch]  got = got + 1 }
+        long now = os.now_monotonic_ns()
+        if os.now_monotonic_ms() - t0 > 3000 { sum = sum + (audio.stream_heard_at(out, now) - audio.capture_taken_at(mic, now))  looks = looks + 1 }
+        sleep(5)
+    }
+    ahead = sum / looks
+    found = 0
+    worst = 0.0
+    total = 0.0
+    i = 0
+    while i < got {
+        if heard[i] > 0.3 {
+            at = i + ahead
+            k = ((at + 6000.0) / 12000.0) as int
+            off = (at - k * 12000.0) * 1000.0 / RATE
+            total = total + off
+            if off < 0.0 { off = -off }
+            if off > worst { worst = off }
+            found = found + 1
+            i = i + 6000
+        }
+        i = i + 1
+    }
+    print("found ${found} clicks, ${total / found} ms late on the whole, ${worst} at worst; ${audio.stream_underruns(out)} dry, ${audio.capture_overruns(mic)} lost, ahead ${ahead}\n")
+    fails = fails + ck(found >= 8, "the clicks are heard")
+    mean = total / found
+    if mean < 0.0 { mean = -mean }
+    fails = fails + ck(worst - mean < 1.0, "all as far from where they were reckoned to be, to a millisecond")
+    // How far is the device's own: a null sink gives its monitor what it has yet
+    // to play, some 28 ms before a sound card would be heard.
+    fails = fails + ck(worst < 45.0, "which is no more than its buffer")
+    audio.capture_close(mic)
+    audio.close()
+    exit(fails)
+}

@@ -25,7 +25,7 @@
 // the rendered block. mp3, flac and OGG Vorbis decode through `load_wav`
 // (miniaudio sniffs the container; Vorbis through the vendored stb_vorbis).
 //
-// Not here (named later tiers): synthesis/DSP, capture, the actor pipeline.
+// Not here (named later tiers): synthesis/DSP, the actor pipeline.
 
 import std.string
 
@@ -40,6 +40,9 @@ exports(
     channels, sample_rate, played_frames,
     group_new, group_free, group_volume, group_get_volume, set_group,
     stream_open, stream_push, stream_queued, stream_capacity, stream_underruns,
+    stream_heard_at,
+    capture_devices, capture_open, capture_close, capture_channels, capture_available,
+    capture_read, capture_taken_at, capture_overruns,
     generator_open, is_generator,
     render, rendered_peak, rendered_sample,
     set_limiter, limiter_off, limiter_latency_frames,
@@ -86,6 +89,15 @@ extern aether_audio_stream_push(sound: ptr, data: string, length: int) -> int
 extern aether_audio_stream_queued(sound: ptr) -> int
 extern aether_audio_stream_capacity(sound: ptr) -> int
 extern aether_audio_stream_underruns(sound: ptr) -> long
+extern aether_audio_stream_heard_at(sound: ptr, ns: long) -> long
+extern aether_audio_capture_devices() -> string
+extern aether_audio_capture_open(id: string, sample_rate: int, capacity_frames: int) -> ptr
+extern aether_audio_capture_close(capture: ptr)
+extern aether_audio_capture_channels(capture: ptr) -> int
+extern aether_audio_capture_available(capture: ptr) -> int
+extern aether_audio_capture_read(capture: ptr, out: ptr, frames: int) -> int
+extern aether_audio_capture_taken_at(capture: ptr, ns: long) -> long
+extern aether_audio_capture_overruns(capture: ptr) -> long
 // `fill` lowers to the compiler's closure value ({fn, env}); the generator
 // holds its reference until it is unloaded, as std.worker's jobs hold theirs.
 extern aether_audio_generator_open(sample_rate: int, channels: int, fill: @retain fn, `state`: ptr) -> ptr
@@ -338,6 +350,48 @@ stream_capacity(src: ptr) -> int { return aether_audio_stream_capacity(src) }
 // Frames of silence the mixer substituted because the ring was empty. A
 // producer keeping up holds this at 0; a headless test can assert it.
 stream_underruns(src: ptr) -> long { return aether_audio_stream_underruns(src) }
+
+// The stream's frame leaving the speakers at `ns` (os.now_monotonic_ns): frames
+// pushed, counted from the first, that is. It is reckoned from when the device
+// last came for some, so it moves as evenly as the clock.
+stream_heard_at(src: ptr, ns: long) -> long { return aether_audio_stream_heard_at(src, ns) }
+
+// ---- capture ----
+//
+// An input device beside the engine. Its thread puts what the microphone hears
+// on a ring and the program takes it off; a program too slow for the ring loses
+// what it had no room for, never blocks the device, and is told (capture_overruns).
+
+// The inputs there are, "id\tname" to a line, the system's own choice first;
+// "" when there are none.
+capture_devices() -> string {
+    s = aether_audio_capture_devices()
+    if s == null { return "" }
+    return s
+}
+
+// Open an input: an `id` from capture_devices, or "" for the system's choice, at
+// `sample_rate` whatever its own, with a ring of `capacity_frames`.
+capture_open(id: string, sample_rate: int, capacity_frames: int) -> ptr! {
+    c = aether_audio_capture_open(id, sample_rate, capacity_frames)
+    if c == null { return null, last_error() }
+    return c
+}
+capture_close(c: ptr) { aether_audio_capture_close(c) }
+capture_channels(c: ptr) -> int { return aether_audio_capture_channels(c) }
+capture_available(c: ptr) -> int { return aether_audio_capture_available(c) }
+
+// Up to `frames` frames, interleaved, into `out`, a float[] with room for
+// `frames` times the channels. Returns the frames there were.
+capture_read(c: ptr, out: ptr, frames: int) -> int { return aether_audio_capture_read(c, out, frames) }
+
+// How many frames the microphone had heard at `ns`, counted from the opening.
+// The first frame read is number 0, and so on: with stream_heard_at this says
+// what was playing as each was heard.
+capture_taken_at(c: ptr, ns: long) -> long { return aether_audio_capture_taken_at(c, ns) }
+
+// Frames lost because the ring was full.
+capture_overruns(c: ptr) -> long { return aether_audio_capture_overruns(c) }
 
 // Open a GENERATOR (#4074): a source whose frames `fill` makes as the mix
 // needs them. `fill` is a closure `|st: ptr, out: ptr, frames: int| { ... }`
