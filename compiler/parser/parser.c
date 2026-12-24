@@ -4672,10 +4672,21 @@ ASTNode* parse_for_loop(Parser* parser) {
     ASTNode* init = NULL;
     Token* token = peek_token(parser);
 
-    // Check if init is a variable declaration (int i = 1) or expression (i = 1)
+    // Check if init is a variable declaration (int i = 1) or expression (i = 1).
+    // Every number type a declaration statement takes: `long` (TOKEN_INT64),
+    // `uint64` and `duration` were missing, so `for (long i = 0; ...)` was a
+    // parse error, and a type spelled as a name (`uint32 i = 0`) read as an
+    // expression.
+    Token* after_type = peek_ahead(parser, 1);
+    Token* after_name = peek_ahead(parser, 2);
+    int named_type_decl = token && token->type == TOKEN_IDENTIFIER &&
+                          after_type && after_type->type == TOKEN_IDENTIFIER &&
+                          after_name && after_name->type == TOKEN_ASSIGN;
     if (token && (token->type == TOKEN_INT || token->type == TOKEN_STRING ||
                   token->type == TOKEN_FLOAT || token->type == TOKEN_BOOL ||
-                  token->type == TOKEN_BYTE)) {
+                  token->type == TOKEN_BYTE || token->type == TOKEN_INT64 ||
+                  token->type == TOKEN_UINT64 || token->type == TOKEN_DURATION ||
+                  named_type_decl)) {
         init = parse_variable_declaration_with_semicolon(parser, false);
         match_token(parser, TOKEN_SEMICOLON);
     } else if (token && token->type == TOKEN_IDENTIFIER) {
