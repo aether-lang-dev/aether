@@ -985,7 +985,7 @@ void* scheduler_ask_message(ActorBase* target, void* msg_data, size_t msg_size, 
 #define AETHER_ASK_TIMED_OUT  1   /* no reply within timeout_ms */
 #define AETHER_ASK_DEAD       2   /* the actor was dead, or died before the ask reached it */
 #define AETHER_ASK_DIED       3   /* the actor died handling the ask, before it replied */
-#define AETHER_ASK_NO_MEMORY  4   /* the ask could not be made */
+#define AETHER_ASK_NO_MEMORY  4   /* request or reply allocation failed, possibly after a state change */
 #define AETHER_ASK_NO_REPLY   5   /* the handler returned without replying */
 #define AETHER_ASK_KILLED     6   /* the asking actor was killed while it waited (#2974) */
 #define AETHER_ASK_FULL       7   /* the actor's mailbox bound was reached (#2974) */

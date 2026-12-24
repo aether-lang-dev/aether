@@ -204,7 +204,10 @@ An ask (`actor ? Msg {}`) sends its message with a reply slot (`Message._reply_s
 - an ask whose message is dropped undelivered (its target died or was released on the way, or the mailbox it waited in was drained at the death) fails as dead;
 - an ask whose handler panics with it in hand fails from the step's panic barrier as "died before it replied";
 - an ask whose handler returns without replying fails when its step ends, as "returned without replying";
-- an ask with no memory to make it (its reply slot, or the copy of its message) fails at once and sends nothing (#3387): no state of the thread or of its core is left set, and inside a library call the call ends with `AETHER_OUT_OF_MEMORY`.
+- if the runtime cannot allocate the reply slot or copy the request, it sends nothing and restores the thread and core state (#3387).
+- if the runtime cannot copy the reply, the handler may already have changed the actor's state. The runtime releases the undelivered reply.
+
+In either case, `value, err = actor ? Msg {}` reports `out of memory`, and a library call ends with `AETHER_OUT_OF_MEMORY`. Retrying an increment on that error alone can count it twice. If you need to retry, give the request an ID and have the actor recognize repeats.
 
 The slot rides in the ask's own message, which the ask builds itself (#3395). It is never handed to the send through the thread: the send can step its target inline, and a message that handler sends carries no slot.
 
