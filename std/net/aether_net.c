@@ -667,48 +667,66 @@ static int net_connect_addr_ex(const struct sockaddr_storage* addr, socklen_t le
          * signals connect failures via the *exception* fd set instead, NOT
          * writable -- so a select that watches only wfds waits the full
          * timeout for refused connects rather than failing fast. SO_ERROR
-         * distinguishes success from failure afterwards. */
+         * distinguishes success from failure afterwards.
+         *
+         * The time is up when the clock says so, not when the wait returns:
+         * Winsock's select wakes up to a tick early, which ended a dial
+         * before its budget and had a deadline reported as a timeout, and a
+         * signal ends a poll, which then waits for what is left. */
+        unsigned long long until = timeout_ns > 0
+            ? aether_now_ns() + (unsigned long long)timeout_ns : 0;
+        int sel, woken;
+        for (;;) {
+            long long left_ns = 0;
+            if (until) {
+                unsigned long long now = aether_now_ns();
+                left_ns = now < until ? (long long)(until - now) : 0;
+            }
 #ifdef _WIN32
-        /* Winsock's fd_set is a small array of SOCKET handles, not a bitmap
-         * indexed by descriptor, so it has no FD_SETSIZE hazard for a single
-         * socket. */
-        fd_set wfds, efds, rfds;
-        FD_ZERO(&wfds); FD_SET(sockfd, &wfds);
-        FD_ZERO(&efds); FD_SET(sockfd, &efds);
-        FD_ZERO(&rfds);
-        if (cancel) FD_SET((SOCKET)cancel->rd, &rfds);
-        struct timeval tv, *tvp = NULL;
-        if (timeout_ns > 0) {
-            tv.tv_sec  = (long)(timeout_ns / 1000000000LL);
-            tv.tv_usec = (long)((timeout_ns / 1000LL) % 1000000LL);
-            tvp = &tv;
-        }
-        int sel = select(sockfd + 1, &rfds, &wfds, &efds, tvp);
-        int woken = cancel && sel > 0 && FD_ISSET((SOCKET)cancel->rd, &rfds);
+            /* Winsock's fd_set is a small array of SOCKET handles, not a bitmap
+             * indexed by descriptor, so it has no FD_SETSIZE hazard for a single
+             * socket. */
+            fd_set wfds, efds, rfds;
+            FD_ZERO(&wfds); FD_SET(sockfd, &wfds);
+            FD_ZERO(&efds); FD_SET(sockfd, &efds);
+            FD_ZERO(&rfds);
+            if (cancel) FD_SET((SOCKET)cancel->rd, &rfds);
+            struct timeval tv, *tvp = NULL;
+            if (until) {
+                long long left_us = (left_ns + 999LL) / 1000LL;
+                tv.tv_sec  = (long)(left_us / 1000000LL);
+                tv.tv_usec = (long)(left_us % 1000000LL);
+                tvp = &tv;
+            }
+            sel = select(sockfd + 1, &rfds, &wfds, &efds, tvp);
+            woken = cancel && sel > 0 && FD_ISSET((SOCKET)cancel->rd, &rfds);
 #else
-        /* poll, not select: a POSIX fd_set is a bitmap of FD_SETSIZE bits,
-         * and FD_SET on a descriptor at or above it writes past the end. A
-         * process serving many connections (a proxy, which is what dials
-         * most often) passes 1024 descriptors easily. POLLOUT covers both
-         * outcomes: a refused non-blocking connect reports the socket ready
-         * with SO_ERROR set, which the check below reads. */
-        struct pollfd pfd[2];
-        pfd[0].fd = sockfd;
-        pfd[0].events = POLLOUT;
-        pfd[0].revents = 0;
-        nfds_t npfd = 1;
-        if (cancel) {
-            pfd[1].fd = cancel->rd;
-            pfd[1].events = POLLIN;
-            pfd[1].revents = 0;
-            npfd = 2;
-        }
-        long long timeout_ms = timeout_ns > 0 ? (timeout_ns + 999999LL) / 1000000LL : -1;
-        if (timeout_ms > INT_MAX) timeout_ms = INT_MAX;
-        int sel;
-        do { sel = poll(pfd, npfd, (int)timeout_ms); } while (sel < 0 && errno == EINTR);
-        int woken = npfd == 2 && sel > 0 && pfd[1].revents != 0;
+            /* poll, not select: a POSIX fd_set is a bitmap of FD_SETSIZE bits,
+             * and FD_SET on a descriptor at or above it writes past the end. A
+             * process serving many connections (a proxy, which is what dials
+             * most often) passes 1024 descriptors easily. POLLOUT covers both
+             * outcomes: a refused non-blocking connect reports the socket ready
+             * with SO_ERROR set, which the check below reads. */
+            struct pollfd pfd[2];
+            pfd[0].fd = sockfd;
+            pfd[0].events = POLLOUT;
+            pfd[0].revents = 0;
+            nfds_t npfd = 1;
+            if (cancel) {
+                pfd[1].fd = cancel->rd;
+                pfd[1].events = POLLIN;
+                pfd[1].revents = 0;
+                npfd = 2;
+            }
+            long long timeout_ms = until ? (left_ns + 999999LL) / 1000000LL : -1;
+            if (timeout_ms > INT_MAX) timeout_ms = INT_MAX;
+            sel = poll(pfd, npfd, (int)timeout_ms);
+            woken = npfd == 2 && sel > 0 && pfd[1].revents != 0;
+            if (sel < 0 && errno == EINTR) continue;
 #endif
+            if (sel == 0 && until && aether_now_ns() < until) continue;
+            break;
+        }
         if (woken || (cancel && atomic_load(&cancel->tripped))) {
             close(sockfd);
             *why = TCP_ERR_CANCELLED;
