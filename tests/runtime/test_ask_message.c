@@ -58,6 +58,7 @@ typedef struct {
     atomic_int result;       // what the ask returned, or its status when it failed
     atomic_int outcome;      // the execution's outcome (ask_fails)
     atomic_int asking_after; // the core's asking count once the ask returned
+    atomic_int dropped;      // owned replies the asker did not receive
     atomic_int done;
 } AmActor;
 
@@ -78,6 +79,11 @@ static void ask_refused(void) {
     void* r = scheduler_ask_message_status(self->ask, &q, sizeof q, 3000, &status);
     free(r);
     atomic_store(&self->result, status);
+}
+
+static void am_drop_reply(void* bytes) {
+    AmActor* owner = *(AmActor**)bytes;
+    atomic_fetch_add(&owner->dropped, 1);
 }
 
 static void am_step(AmActor* self) {
@@ -115,8 +121,15 @@ static void am_step(AmActor* self) {
         AmMsg m = { 1, 0 };
         aether_send_message(self->tell, &m, sizeof m);
     }
-    int value = self->value;
-    scheduler_reply((ActorBase*)self, &value, sizeof value);   // no asker: nothing
+    if (msg.type == 2) {
+        // Fail just the first reply copy, on the thread that makes it.
+        if (first) aether_test_fail_alloc_after(1);
+        scheduler_reply_owned((ActorBase*)self, &self, sizeof self, am_drop_reply);
+        if (first) aether_test_fail_alloc_after(0);
+    } else {
+        int value = self->value;
+        scheduler_reply((ActorBase*)self, &value, sizeof value);   // no asker: nothing
+    }
     if (self->ask && first) atomic_store(&self->done, 1);
     atomic_store_explicit(&self->active, self->mailbox.count > 0, memory_order_relaxed);
 }
@@ -144,6 +157,46 @@ static void am_send(AmActor* a) {
 static int am_wait(atomic_int* v, int want, int limit_ms) {
     for (int w = 0; w < limit_ms && atomic_load(v) < want; w++) am_sleep_ms(1);
     return atomic_load(v) >= want;
+}
+
+static int am_ask_in_execution(AmActor* target, int* status) {
+    AetherJmpFrame* x = aether_exec_enter();
+    if (AETHER_SIGSETJMP(x->buf, 1)) {
+        aether_exec_failed();
+        return 0;
+    }
+    AmMsg q = { 2, 0 };
+    void* reply = scheduler_ask_message_status((ActorBase*)target, &q, sizeof q, 3000, status);
+    int missing = reply == NULL;
+    free(reply);
+    aether_exec_leave();
+    return missing;
+}
+
+/* The request reached its handler, but the reply could not be copied.
+ * Only the undelivered reply is dropped by the handler. */
+TEST_CATEGORY(ask_reply_copy_failure_and_recovery, TEST_CATEGORY_RUNTIME) {
+    scheduler_init(1);
+    AmActor* target = am_actor(0, 0);
+    scheduler_start();
+    int status = -1, next = -1;
+    int missing = am_ask_in_execution(target, &status);
+    int outcome = aether_last_outcome();
+    AmMsg q = { 2, 0 };
+    AmActor** reply = scheduler_ask_message_status((ActorBase*)target, &q, sizeof q, 3000, &next);
+    int received = reply && *reply == target;
+    free(reply);
+    scheduler_shutdown();
+    scheduler_cleanup();
+    int dropped = atomic_load(&target->dropped);
+    free(target);
+
+    ASSERT_EQ(AETHER_ASK_NO_MEMORY, status);
+    ASSERT_TRUE(missing);
+    ASSERT_EQ(AETHER_OUT_OF_MEMORY, outcome);
+    ASSERT_EQ(1, dropped);
+    ASSERT_EQ(AETHER_ASK_REPLIED, next);
+    ASSERT_TRUE(received);
 }
 
 /* #3395: A asks B, both on core 0, B idle, so A's send steps B inline. B
