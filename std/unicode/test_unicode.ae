@@ -54,6 +54,20 @@ main() {
     check_int("grapheme_len ascii", unicode.grapheme_len("hello"), 5)
     check_int("grapheme_len empty", unicode.grapheme_len(""), 0)
 
+    // GB9c joins a consonant, a virama and a consonant into one cluster, but
+    // only when the run before the virama began at a consonant. utf8proc
+    // 2.12 joined after any virama, so 1 + U+09CD + U+0995 counted as one.
+    check_int("grapheme_len digit, virama, consonant", unicode.grapheme_len("1্ক"), 2)
+    check("grapheme_substring keeps the consonant after a digit's virama apart", unicode.grapheme_substring("1্ক", 1, 1), "ক")
+    check_int("grapheme_len latin letter, virama, consonant", unicode.grapheme_len("a्क"), 2)
+    check_int("grapheme_len consonant, digit, virama, consonant", unicode.grapheme_len("क1्क"), 3)
+    // and still joins what GB9c joins
+    check_int("grapheme_len Bengali KA virama KA is one", unicode.grapheme_len("ক্ক"), 1)
+    check_int("grapheme_len KA nukta virama KA is one", unicode.grapheme_len("ক়্ক"), 1)
+    check_int("grapheme_len Devanagari KSSA is one", unicode.grapheme_len("क्ष"), 1)
+    check_int("grapheme_len KA virama ZWJ SSA is one", unicode.grapheme_len("क्‍ष"), 1)
+    check_int("grapheme_len two conjuncts in a row", unicode.grapheme_len("क्षक्ष"), 2)
+
     // Grapheme substring never splits the combining sequence.
     // decomposed = c a f e+U+0301 : graphemes [c][a][f][é]
     check("grapheme_substring [3,1) is the whole é", unicode.grapheme_substring(decomposed, 3, 1), "é")

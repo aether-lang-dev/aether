@@ -151,9 +151,28 @@ void* aether_unicode_lower(const char* input) {
     return s;
 }
 
+/* A grapheme break before `cp`, given the codepoint before it.
+ * utf8proc_grapheme_break_stateful with GB9c (UAX #29: no break in
+ * Consonant [Extend Linker]* Linker [Extend Linker]* x Consonant) put right:
+ * the vendored utf8proc keeps no break after any Linker, whatever began the
+ * run, so "1" + U+09CD + U+0995 came out as one cluster instead of two.
+ * `conj` says whether the run of Extend and Linker codepoints since the last
+ * other one began at a Consonant; start it at 0. */
+static int grapheme_break_at(utf8proc_int32_t prev, utf8proc_int32_t cp,
+                             utf8proc_int32_t* state, int* conj) {
+    int brk = utf8proc_grapheme_break_stateful(prev, cp, state);
+    int icb = utf8proc_get_property(cp)->indic_conjunct_break;
+    if (!brk && icb == UTF8PROC_INDIC_CONJUNCT_BREAK_CONSONANT && !*conj)
+        brk = utf8proc_grapheme_break(prev, cp); /* the rules without GB9c */
+    if (icb == UTF8PROC_INDIC_CONJUNCT_BREAK_CONSONANT) *conj = 1;
+    else if (icb != UTF8PROC_INDIC_CONJUNCT_BREAK_EXTEND &&
+             icb != UTF8PROC_INDIC_CONJUNCT_BREAK_LINKER) *conj = 0;
+    return brk;
+}
+
 /* The number of grapheme clusters (user-perceived characters) in `input`.
  * Decodes codepoints with utf8proc_iterate and counts a boundary before each
- * codepoint per utf8proc_grapheme_break_stateful. A malformed byte ends the
+ * codepoint per grapheme_break_at. A malformed byte ends the
  * scan (returns the count so far) rather than looping. */
 int aether_unicode_grapheme_len(const char* input) {
     if (!input) return 0;
@@ -163,6 +182,7 @@ int aether_unicode_grapheme_len(const char* input) {
     utf8proc_int32_t state = 0;
     int count = 0;
     int have_prev = 0;
+    int conj = 0;
     while (pos < len) {
         utf8proc_int32_t cp;
         utf8proc_ssize_t adv = utf8proc_iterate(
@@ -171,7 +191,9 @@ int aether_unicode_grapheme_len(const char* input) {
         if (!have_prev) {
             count = 1; /* the first codepoint opens the first cluster */
             have_prev = 1;
-        } else if (utf8proc_grapheme_break_stateful(prev, cp, &state)) {
+            conj = utf8proc_get_property(cp)->indic_conjunct_break ==
+                   UTF8PROC_INDIC_CONJUNCT_BREAK_CONSONANT;
+        } else if (grapheme_break_at(prev, cp, &state, &conj)) {
             count++;
         }
         prev = cp;
@@ -194,6 +216,7 @@ void* aether_unicode_grapheme_substring(const char* input, int start, int count)
     utf8proc_int32_t state = 0;
     int cluster = -1;             /* index of the cluster the cursor is in */
     int have_prev = 0;
+    int conj = 0;
     utf8proc_ssize_t byte_start = -1; /* byte offset where cluster `start` begins */
     utf8proc_ssize_t byte_end = len;  /* byte offset where the span ends */
     int taken = 0;
@@ -203,8 +226,12 @@ void* aether_unicode_grapheme_substring(const char* input, int start, int count)
         utf8proc_ssize_t adv = utf8proc_iterate(
             (const utf8proc_uint8_t*)(input + pos), len - pos, &cp);
         if (adv <= 0 || cp < 0) { byte_end = pos; break; }
-        int boundary = !have_prev ||
-            utf8proc_grapheme_break_stateful(prev, cp, &state);
+        int boundary = 1;
+        if (!have_prev)
+            conj = utf8proc_get_property(cp)->indic_conjunct_break ==
+                   UTF8PROC_INDIC_CONJUNCT_BREAK_CONSONANT;
+        else
+            boundary = grapheme_break_at(prev, cp, &state, &conj);
         if (boundary) {
             cluster++;
             if (cluster == start) byte_start = pos;
