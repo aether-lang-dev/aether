@@ -202,6 +202,30 @@ static int decode_one(Decoder* d) {
     }
 }
 
+/* Go to the last keyframe at or before `ms`, so the next frame decoded is that
+   keyframe: a caller after an exact frame decodes on until pts_ms reaches it.
+   Returns 1, or 0 when the input cannot seek (then nothing has moved). */
+int avc_seek_ms_raw(void* h, int ms) {
+    Decoder* d = (Decoder*)h;
+    if (!d || !d->fmt || !d->dec) return 0;
+    AVStream* st = d->fmt->streams[d->stream_idx];
+    int64_t ts = av_rescale_q(ms < 0 ? 0 : ms, (AVRational){1, 1000}, st->time_base);
+    if (st->start_time != AV_NOPTS_VALUE) ts += st->start_time;
+    if (av_seek_frame(d->fmt, d->stream_idx, ts, AVSEEK_FLAG_BACKWARD) < 0) {
+        set_err(d, "seek failed");
+        return 0;
+    }
+    avcodec_flush_buffers(d->dec);
+    return 1;
+}
+
+/* How long the input says it is, in ms; 0 when it does not say (a still). */
+int avc_duration_ms_raw(void* h) {
+    Decoder* d = (Decoder*)h;
+    if (!d || !d->fmt || d->fmt->duration == AV_NOPTS_VALUE) return 0;
+    return (int)(d->fmt->duration / (AV_TIME_BASE / 1000));
+}
+
 /* Decode the next frame into the TLS slot (allocating a copy). */
 int avc_try_next_frame(void* h) {
     free_frame_tls();

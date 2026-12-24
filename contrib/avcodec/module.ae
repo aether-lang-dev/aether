@@ -48,7 +48,8 @@ exports(
     next_frame, next_frame_into, errmsg,
     avc_audio_decode_raw, avc_audio_get_pcm, avc_audio_get_pcm_length,
     avc_audio_sample_rate, avc_audio_channels, avc_audio_release,
-    audio_pcm
+    audio_pcm,
+    avc_seek_ms_raw, avc_duration_ms_raw, seek, duration_ms
 )
 
 extern avc_open_raw(url: string, want_w: int, want_h: int) -> ptr
@@ -68,6 +69,8 @@ extern avc_get_frame_length() -> int
 extern avc_release_frame()
 extern avc_copy_frame_into_raw(dec: ptr, buf: ptr, cap: int) -> int
 extern avc_error_raw(dec: ptr) -> string
+extern avc_seek_ms_raw(dec: ptr, ms: int) -> int
+extern avc_duration_ms_raw(dec: ptr) -> int
 extern avc_audio_decode_raw(url: string) -> int
 extern avc_audio_get_pcm() -> ptr
 extern avc_audio_get_pcm_length() -> int
@@ -91,6 +94,16 @@ height(dec: ptr) -> int      { return avc_height_raw(dec) }
 frame_bytes(dec: ptr) -> int { return avc_frame_bytes_raw(dec) }
 pts_ms(dec: ptr) -> int      { return avc_pts_ms_raw(dec) }
 errmsg(dec: ptr) -> string   { return avc_error_raw(dec) }
+
+// Go to the last keyframe at or before `ms`. The next frame decoded is that
+// one, so read on until pts_ms(dec) reaches the frame wanted. "" or why not.
+seek(dec: ptr, ms: int) -> string {
+    if avc_seek_ms_raw(dec, ms) == 1 { return "" }
+    return "cannot seek"
+}
+
+// How long the input says it is, in ms; 0 for a still, or one that does not say.
+duration_ms(dec: ptr) -> int { return avc_duration_ms_raw(dec) }
 
 // Source frame rate as a ratio rather than a float: 30000/1001 (NTSC) does
 // not survive a float round-trip cleanly, and a presentation-timestamp model
