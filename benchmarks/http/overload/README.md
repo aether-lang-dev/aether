@@ -149,6 +149,28 @@ scheduler. The sampler can miss the start of the run. Missing or denied
 sampling is reported under `samples` and leaves the scheduler snapshots
 available. No kernel setting changes are needed.
 
+## Isolated arithmetic on hosted Linux
+
+After the HTTP, continuous traffic and profiling runs, the comparison
+workflow measures the integer loop in separate processes on one server CPU.
+Each program takes its loop from the corresponding server source. Before
+timing, [the diagnostic](counter_loop.py) compares the linked instructions
+with the server disassembly, allowing for register names and alignment
+padding. It also checks output bytes and process write counts on a short
+run. A mismatch stops collection.
+
+Download the workflow artifact and check `observations/loop-diagnostic.json`.
+Require `complete` and all 36 samples. Each of the six rounds uses a
+different order of the three builds and runs both 0 and 150,000 steps per
+result. Each sample checks all 4,096 results. Compare
+`(user_s + system_s) / count` within each round, keeping the two workloads
+separate. The two Aether builds use different scheduler settings but do
+no actor work here. Differences between them help gauge variability.
+
+Process CPU includes startup, affinity setup, formatting and output.
+Retain zeros in the no-arithmetic control and avoid dividing by them.
+Use the HTTP traces for accepted writes per second, refusals and latency.
+
 ## Workload and accounting
 
 - [Aether](counter.ae) uses an actor per key. [Go](counter.go) uses a

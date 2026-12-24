@@ -49,10 +49,14 @@ jobs:
               ./build/ae build "benchmarks/cross-language/aether/$pattern.ae" -o "$variant/$pattern"
             done
           }
+          python3 "$dir/counter_loop.py" go
           build_set stock
+          python3 "$dir/counter_loop.py" aether
           flags='-DAETHER_IDLE_SPIN_PASSES=64 -DAETHER_IDLE_SPIN_NS=25000ULL'
           make -j"$(nproc)" compiler ae stdlib EXTRA_CFLAGS="$flags" >build-short.log
           build_set short
+          python3 "$dir/counter_loop.py" candidate
+          sha256sum build/loop-diag/{aether/loop-ae,go/loop-go,candidate/loop-ae} >observations/loop-sha256.txt
           {
             git rev-parse HEAD
             ./build/ae version
@@ -90,6 +94,14 @@ jobs:
           .meter/bin/python benchmarks/http/overload/test_inspect_counter.py
           .meter/bin/python benchmarks/http/overload/inspect_counter.py \
             counter-stock counter-go counter-short observations
+      - name: Verify loop instructions and measure arithmetic separately
+        env:
+          AETHER_RUNNER: ${{ runner.environment }}
+        run: |
+          python3 benchmarks/http/overload/test_counter_loop.py
+          sha256sum --check observations/loop-sha256.txt
+          python3 benchmarks/http/overload/counter_loop.py measure
+          sha256sum --check observations/loop-sha256.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
