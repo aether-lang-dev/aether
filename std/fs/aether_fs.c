@@ -5910,6 +5910,22 @@ static _tuple_int_int_string aether_fs_iks_errno(const char* msg) {
     return aether_fs_iks_err(aether_fs_errno_to_kind(errno), msg);
 }
 
+/* fs.stat's error says why ("stat failed: Not a directory"), not only that
+ * it failed. Borrowed, as fs.read's message is: valid until this thread's
+ * next failed stat. */
+#if defined(AETHER_NO_THREADING)
+typedef struct { char msg[160]; } FsStatFail;
+static const char s_stat_fail_key = 0;
+#define s_stat_fail_msg (((FsStatFail*)fs_context_block(&s_stat_fail_key, sizeof(FsStatFail), NULL))->msg)
+#else
+static AETHER_FS_TLS char s_stat_fail_msg[160];
+#endif
+
+static _tuple_int_int_string aether_fs_stat_fail(int kind, const char* why) {
+    snprintf(s_stat_fail_msg, sizeof s_stat_fail_msg, "stat failed: %s", why);
+    return aether_fs_iks_err(kind, s_stat_fail_msg);
+}
+
 #ifdef _WIN32
 #include <share.h>
 
@@ -5946,6 +5962,20 @@ static int aether_fs_win_kind(DWORD err) {
 
 static _tuple_int_int_string aether_fs_iks_win(const char* msg) {
     return aether_fs_iks_err(aether_fs_win_kind(GetLastError()), msg);
+}
+
+/* fs.stat's failure with the system's own text for `err` ("The system
+ * cannot find the path specified"), its line end and full stop dropped. */
+static _tuple_int_int_string aether_fs_stat_fail_win(DWORD err) {
+    int kind = aether_fs_win_kind(err);
+    char why[128];
+    DWORD n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                             NULL, err, 0, why, (DWORD)sizeof why, NULL);
+    while (n > 0 && (why[n - 1] == '\r' || why[n - 1] == '\n' ||
+                     why[n - 1] == ' ' || why[n - 1] == '.')) n--;
+    if (n == 0) snprintf(why, sizeof why, "error %lu", (unsigned long)err);
+    else why[n] = '\0';
+    return aether_fs_stat_fail(kind, why);
 }
 
 /* The OS handle behind a CRT descriptor, or INVALID_HANDLE_VALUE. */
@@ -5986,12 +6016,12 @@ _tuple_int_int_string fs_stat_fill_raw(const char* path, int follow, void* out) 
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                            OPEN_EXISTING, flags, NULL);
     aether_caps_free(wpath, wbytes);
-    if (h == INVALID_HANDLE_VALUE) return aether_fs_iks_win("stat failed");
+    if (h == INVALID_HANDLE_VALUE) return aether_fs_stat_fail_win(GetLastError());
     BY_HANDLE_FILE_INFORMATION info;
     if (!GetFileInformationByHandle(h, &info)) {
-        _tuple_int_int_string e = aether_fs_iks_win("stat failed");
+        DWORD werr = GetLastError();
         CloseHandle(h);
-        return e;
+        return aether_fs_stat_fail_win(werr);
     }
     int is_link = 0;
     if (!follow && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
@@ -6014,8 +6044,12 @@ _tuple_int_int_string fs_stat_fill_raw(const char* path, int follow, void* out) 
     return aether_fs_iks_val(1);
 #else
     struct stat st;
-    if ((follow ? stat(path, &st) : lstat(path, &st)) != 0)
-        return aether_fs_iks_errno("stat failed");
+    if ((follow ? stat(path, &st) : lstat(path, &st)) != 0) {
+        int err = errno;
+        char why[128];
+        return aether_fs_stat_fail(aether_fs_errno_to_kind(err),
+                                   aether_fs_strerror(err, why, sizeof why));
+    }
     if (S_ISREG(st.st_mode))       s->kind = FS_STAT_KIND_FILE;
     else if (S_ISDIR(st.st_mode))  s->kind = FS_STAT_KIND_DIR;
     else if (S_ISLNK(st.st_mode))  s->kind = FS_STAT_KIND_SYMLINK;
