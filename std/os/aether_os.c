@@ -5256,9 +5256,12 @@ _tuple_int_string os_spawn_raw(const char* prog, void* argv_list, void* env_list
     return out;
 }
 
-/* os.spawn_detached on Windows: CreateProcessW with DETACHED_PROCESS (no
- * console of its own and none of ours) and CREATE_NEW_PROCESS_GROUP (a
- * Ctrl+C at our console does not reach it), inheriting no handle; both
+/* os.spawn_detached on Windows: CreateProcessW with CREATE_NO_WINDOW (a
+ * console program gets a console of its own, never shown, and not ours) and
+ * CREATE_NEW_PROCESS_GROUP (a Ctrl+C at our console does not reach it),
+ * inheriting no handle. DETACHED_PROCESS left a console program with no
+ * console at all, and some end at once without one: PowerShell started that
+ * way did nothing and reported nothing. A GUI program ignores the flag. Both
  * handles closed at once, so nothing is left to wait for. A non-empty `cwd`
  * is the directory it starts in. Returns (pid, err). */
 _tuple_int_string os_spawn_detached_raw(const char* prog, void* argv_list, void* env_list,
@@ -5291,7 +5294,7 @@ _tuple_int_string os_spawn_detached_raw(const char* prog, void* argv_list, void*
     PROCESS_INFORMATION pi;
     memset(&pi, 0, sizeof pi);
     BOOL ok = win_create_process_inheriting(app, cmdline,
-                                            CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS |
+                                            CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW |
                                                 CREATE_NEW_PROCESS_GROUP,
                                             wenv, wcwd, &si, NULL, 0, &pi);
     free(app);
