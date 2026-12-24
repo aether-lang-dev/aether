@@ -60,6 +60,10 @@ ownership programs, and the table also goes to `build/bench-core.tsv`. Rows:
 - **maps**: put and get with string keys
 - **json**: building a 5000 key object and a 300 deep nesting, encoding the
   object
+- **layout**: the sixteen programs of Goose's benchmark suite, whole, in ms:
+  slices pushed and summed, trees, a graph, particles, a blur and a transform
+  tree in slices of structs, sum types matched, views of a text split, counted
+  and parsed, an LRU cache, and JSON replies rendered. Each checks its checksum
 - **alloc_par**: strings built and dropped by 1 and by 8 actors at once
 - **ae and aetherc**: `ae run` on a warm cache, a cold `ae build` of a std
   heavy program, and aetherc's phases of that compile (`--time-phases`)

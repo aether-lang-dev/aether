@@ -1,0 +1,10 @@
+exports(top, trunc, LIMIT, level, bump)
+
+extern hypot(a: float, b: float) -> float
+extern trunc(x: float) -> float
+
+const LIMIT = 40
+var level = 5
+
+top(a: float) -> float { return hypot(a, 4.0) }
+bump() { level = level + 1 }

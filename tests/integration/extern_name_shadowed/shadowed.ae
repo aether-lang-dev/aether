@@ -1,0 +1,73 @@
+// #4200: a parameter or local named like a C function the body reaches by
+// another name, or like a module's constant or var or an enum's member. C put
+// the variable in scope over them.
+
+import std.math
+import geo
+
+extern floor(x: float) -> float
+extern sqrt(x: float) -> float
+extern labs(x: long) -> long
+@extern("cbrt") root3(x: float) -> float
+
+message Set { labs: long }
+
+actor Keeper {
+    state n = 0
+    receive {
+        Set(labs) -> { println("message ${labs}") }
+    }
+}
+
+wrap(at: float, floor: float) -> float { return at - math.floor(at) + floor }
+
+by_symbol(x: float) -> float {
+    cbrt = 1.0
+    return root3(x) + cbrt
+}
+
+by_module(geo_top: float) -> float { return geo.top(3.0) + geo_top }
+
+by_pointer(floor: fn(float) -> float) -> float { return floor(2.0) + math.floor(2.5) }
+
+by_bare_export(trunc: float) -> float { return geo.trunc(2.5) + trunc }
+
+by_closure(sqrt: float) -> float requires sqrt > 0.0 ensures result > sqrt {
+    g = | x: float | -> { return math.sqrt(x) + sqrt }
+    return g(4.0)
+}
+
+enum Color { Red, Green }
+
+by_const(geo_LIMIT: string, geo_level: string) -> string {
+    return "${geo.LIMIT} ${geo.level} ${geo_LIMIT} ${geo_level}"
+}
+
+by_const_local() -> int {
+    geo_LIMIT = 3
+    times = | geo_LIMIT: int | -> { return geo.LIMIT * geo_LIMIT }
+    return geo.LIMIT + geo_LIMIT + times(2)
+}
+
+by_enum(Color_Green: int) -> int {
+    return if Color.Green == Color.Red { 0 } else { Color_Green }
+}
+
+half(x: float) -> float { return x / 2.0 }
+
+main() {
+    println("wrap ${wrap(2.5, 1.0)}")
+    println("symbol ${by_symbol(8.0)}")
+    println("module ${by_module(1.0)}")
+    println("pointer ${by_pointer(half)}")
+    println("export ${by_bare_export(8.0)}")
+    println("closure ${by_closure(sqrt: 1.0)}")
+    println("const ${by_const("a", "b")} ${by_const_local()}")
+    println("enum ${by_enum(7)}")
+    geo.bump()
+    println("var ${geo.level}")
+    println("own ${floor(3.5)}")
+    a = spawn(Keeper())
+    a ! Set { labs: 7 }
+    wait_for_idle()
+}

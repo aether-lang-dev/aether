@@ -545,6 +545,33 @@ static const char PRELUDE[] =
     "#define AETHER_UNIT_STR2(x) #x\n"
     "#define AETHER_UNIT_STR(x) AETHER_UNIT_STR2(x)\n"
     "#define AETHER_UNIT_SYM(name) __asm__(AETHER_UNIT_STR(__USER_LABEL_PREFIX__) AETHER_UNIT_PREFIX #name)\n"
+    /* A thread-local on Windows goes under an identifier of its own, not a
+     * link name: a GCC with emulated TLS writes the name of the variable's
+     * control object, __emutls_v.<name>, from the link name as it keeps it,
+     * with a mark in front that the assembler does not take. That object is
+     * left out of a DLL's exports by name.
+     *
+     * The units reach it through a pointer the compiler does not see into.
+     * GCC 16 with native TLS expands `&array + offset` of an extern
+     * thread-local to the address of the image's template, not of the
+     * thread's copy, when it does see the array there. */
+    "#if defined(_WIN32) || defined(__CYGWIN__)\n"
+    "#define AETHER_UNIT_TLS_RENAMED 1\n"
+    "#define AETHER_UNIT_TLS_SYM(name)\n"
+    "#define AETHER_UNIT_TLS_HIDE(name) __asm__(\".section .drectve\\n\\t.ascii \\\" -exclude-symbols:__emutls_v.\" AETHER_UNIT_PREFIX #name \"\\\"\\n\\t.text\\n\");\n"
+    "#define AETHER_UNIT_TLS_AT(name) static inline __attribute__((always_inline, unused)) "
+    "__typeof__(__rtti_aeu_##name)* _aeu_at_##name(void) { "
+    "__typeof__(__rtti_aeu_##name)* p = &__rtti_aeu_##name; __asm__(\"\" : \"+r\"(p)); return p; }\n"
+    /* The units call an exported callback by its name, and binutils 2.45
+     * does not find a weak definition in another object on PE. `ae`
+     * makes a DLL's strong for the same reason (#2547). */
+    "#ifndef AETHER_WEAK_DEF\n"
+    "#define AETHER_WEAK_DEF\n"
+    "#endif\n"
+    "#else\n"
+    "#define AETHER_UNIT_TLS_SYM(name) AETHER_UNIT_SYM(name)\n"
+    "#define AETHER_UNIT_TLS_HIDE(name)\n"
+    "#endif\n"
     "#else\n"
     "#define AETHER_UNIT_FN static\n"
     "#define AETHER_UNIT_INLINE inline\n"
@@ -604,16 +631,40 @@ static void put_function(const Units* u, const Item* it, FILE* out) {
     fputs("\n#endif", out);
 }
 
+/* Is the variable a thread-local? _AE_CTX_TLS and AETHER_TLS are the
+ * generator's and the runtime's spellings of it. */
+static int is_thread_local(const Units* u, const Item* it) {
+    static const char* const words[] = {"_AE_CTX_TLS", "AETHER_TLS", "__thread", "_Thread_local"};
+    for (size_t i = it->start; i < it->head_end;) {
+        if (!is_word(u->s[i])) { i++; continue; }
+        size_t e = i;
+        while (e < it->head_end && is_word(u->s[e])) e++;
+        for (size_t k = 0; k < sizeof(words) / sizeof(words[0]); k++)
+            if (word_is(u->s, i, e - i, words[k])) return 1;
+        i = e;
+    }
+    return 0;
+}
+
 static void put_data(const Units* u, const Item* it, FILE* out) {
     int is_static = it->static_at != (size_t)-1;
     size_t from = it->start;
+    int len = (int)it->name_len;
+    const char* name = u->s + it->name_at;
+    int is_tls = is_static && is_thread_local(u, it);
+    const char* sym = is_tls ? "AETHER_UNIT_TLS_SYM" : "AETHER_UNIT_SYM";
+    if (is_tls)
+        fprintf(out, "#ifdef AETHER_UNIT_TLS_RENAMED\n#define %.*s __rtti_aeu_%.*s\n#endif\n",
+                len, name, len, name);
     fputs("#if AETHER_UNIT_IN(0)\n", out);
     if (is_static) {
         /* Its link name goes on a declaration ahead of it too, but only in a
          * unit: `extern` and then `static` is no C. */
         fputs("#ifdef AETHER_UNIT\nextern ", out);
         put_head(u, it, from, back_blank(u->s, from, it->head_end), out);
-        fprintf(out, " AETHER_UNIT_SYM(%.*s);\n#endif\n", (int)it->name_len, u->s + it->name_at);
+        fprintf(out, " %s(%.*s);\n", sym, len, name);
+        if (is_tls) fprintf(out, "AETHER_UNIT_TLS_HIDE(%.*s)\n", len, name);
+        fputs("#endif\n", out);
         put_head(u, it, from, it->end, out);
     } else {
         fwrite(u->s + from, 1, it->end - from, out);
@@ -621,8 +672,12 @@ static void put_data(const Units* u, const Item* it, FILE* out) {
     fputs("\n#else\nextern ", out);
     if (is_static) put_head(u, it, from, back_blank(u->s, from, it->head_end), out);
     else fwrite(u->s + from, 1, back_blank(u->s, from, it->head_end) - from, out);
-    if (is_static) fprintf(out, " AETHER_UNIT_SYM(%.*s)", (int)it->name_len, u->s + it->name_at);
+    if (is_static) fprintf(out, " %s(%.*s)", sym, len, name);
     fputs(";\n#endif", out);
+    if (is_tls)
+        fprintf(out, "\n#ifdef AETHER_UNIT_TLS_RENAMED\n#undef %.*s\nAETHER_UNIT_TLS_AT(%.*s)\n"
+                     "#define %.*s (*_aeu_at_%.*s())\n#endif",
+                len, name, len, name, len, name, len, name);
 }
 
 static void put_all(const Units* u, int units, FILE* out) {

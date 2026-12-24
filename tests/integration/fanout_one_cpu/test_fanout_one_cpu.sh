@@ -10,7 +10,9 @@
 # waited out that spin at every batch: fork-join ran 1.69M messages a second
 # on the cross-language suite's runner. On one CPU 200000 messages took 3.8 s
 # on a Windows desktop; the spin now yields the processor, and they take
-# about 20 ms there. The bound is 1 s.
+# about 20 ms there. The bound is 1 s, for the best of up to three runs: on a
+# shared runner one run can lose the CPU to the tests beside it (under TSan,
+# 1048 ms, 2026-12-24), and the fault this is for was every run.
 #
 # stream.ae sends 1000000 messages to one actor, whose core shares the CPU
 # with the main thread: the suite's counting when the main thread lands on
@@ -65,9 +67,14 @@ run() {
 }
 
 build fanout
-run fanout 200000
+times=""
+for _ in 1 2 3; do
+    run fanout 200000
+    times="$times $ms"
+    if [ "$ms" -lt 1000 ]; then break; fi
+done
 if [ "$ms" -ge 1000 ]; then
-    echo "  [FAIL] $NAME: 200000 messages on one CPU took $ms ms (bound 1000): idle cores held the CPU"
+    echo "  [FAIL] $NAME: 200000 messages on one CPU took$times ms (bound 1000, best of three): idle cores held the CPU"
     exit 1
 fi
 echo "  [PASS] $NAME: 200000 messages fanned out on one CPU in $ms ms"

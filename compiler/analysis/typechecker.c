@@ -295,10 +295,18 @@ static int qualified_member_blocked(SymbolTable* table, const char* ns, const ch
 // qualified_prefix_blocked(): `fs.exists` resolves through the mangled
 // `fs_exists`, a name the user never wrote and could never whitelist.
 // Checking it against hide/seal again made `seal except fs` refuse every
-// `fs.<member>` call, so walk the chain without those checks.
+// `fs.<member>` call, so walk the chain without those checks. A module's
+// members are at file scope: a parameter `geo_top` is not `geo.top` (#4200).
+// Type inference keeps the locals of the function it walks in that scope too,
+// marked with its walk_id.
 static const char* enum_member_source_prefix(const ASTNode* nd);
 
 static Symbol* lookup_member_symbol(SymbolTable* table, const char* name) {
+    SymbolTable* file = table;
+    while (file && file->parent) file = file->parent;
+    Symbol* member = file ? lookup_symbol_local(file, name) : NULL;
+    for (Symbol* s = member; s; s = s->next)
+        if (!s->walk_id && strcmp(s->name, name) == 0) return s;
     for (SymbolTable* t = table; t; t = t->parent) {
         Symbol* s = lookup_symbol_local(t, name);
         if (s) return s;
@@ -5548,6 +5556,8 @@ static Type* infer_member_access(ASTNode* expr, SymbolTable* table, Type* obj) {
         if (sym && sym->type) {
             // Rewrite node in-place for codegen
             expr->type = AST_IDENTIFIER;
+            expr->annotation = annotation_add_marker(expr->annotation,
+                aether_internf("member_of:%s", expr->children[0]->value));
             free(expr->value);
             expr->value = strdup(qualified);
             set_node_type(expr, clone_type(sym->type));
@@ -24921,11 +24931,14 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
      * exports-gated fallback in lookup_qualified_symbol). Codegen
      * lowers dots to underscores, so `os.aether_argv_raw` would
      * otherwise emit the non-existent `os_aether_argv_raw`; rewrite
-     * call->value to the bare name the symbol actually carries. */
+     * call->value to the bare name the symbol actually carries. Not where
+     * a local has that name (#4200): the bare name is the local there, and
+     * codegen reaches the extern from the qualified one (call_c_name). */
     if (symbol && call->value && symbol->name) {
         char* dot = strchr(call->value, '.');
         if (dot && strcmp(symbol->name, dot + 1) == 0 &&
-            strcmp(symbol->name, call->value) != 0) {
+            strcmp(symbol->name, call->value) != 0 &&
+            lookup_symbol(table, symbol->name) == symbol) {
             char* bare = strdup(symbol->name);
             if (bare) {
                 free(call->value);
