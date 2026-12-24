@@ -338,6 +338,15 @@ as `free` gives it back). A program writes no `free` for it.
   is no block, are copies that hold nothing: `free` of one gives back
   nothing, `append` to one grows a copy, and one the body binds again or
   pushes into takes a reference of its own for the body.
+- **`for w in words` borrows its element where it can.** When `words` is a
+  local or a parameter and the body only reads `w`, the container keeps the
+  element for the step, so `w` takes no reference (#4188). This holds for
+  slices and for strings: indexing, `.len`, comparisons, storing a string in
+  a string variable, and the `std.string` functions that only read
+  (`length`, `char_at`, `equals`, `compare`, `starts_with`, `ends_with`,
+  `contains`, `index_of`). Any other call in the body, or a store into an
+  element, and `w` takes a reference. The result is the same either way;
+  only the cost differs. `string.length(words[i])` borrows by the same rule.
 - **Not counted**: a slice of C memory (`p as T[]`, a `T[]` an extern
   returns) is not counted, and the program frees it as before.
 
