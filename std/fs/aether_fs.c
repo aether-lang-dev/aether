@@ -2315,10 +2315,38 @@ int fs_stat_raw(const char* path, int* out_kind,
         return 0;
     }
 
+#ifdef _WIN32
+    /* The CRT has no lstat, and _stati64 follows a link to its target, so a
+     * link read as what it points at (and a dangling one as missing) where
+     * lstat on a Unix reports the link. The directory entry says whether the
+     * name is a link (a symbolic link or a junction, as fs_is_symlink counts
+     * them) and carries the link's own size and time. */
+    if (!looked) {
+        size_t wp_bytes = 0;
+        wchar_t* wp = fs_win_wide(path, &wp_bytes);
+        if (wp) {
+            WIN32_FIND_DATAW fd;
+            HANDLE h = FindFirstFileW(wp, &fd);
+            aether_caps_free(wp, wp_bytes);
+            if (h != INVALID_HANDLE_VALUE) {
+                FindClose(h);
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                    IsReparseTagNameSurrogate(fd.dwReserved0)) {
+                    uint64_t t = ((uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32) |
+                                 fd.ftLastWriteTime.dwLowDateTime;
+                    if (out_kind)  *out_kind  = FS_STAT_KIND_SYMLINK;
+                    if (out_size)  *out_size  = (int64_t)(((uint64_t)fd.nFileSizeHigh << 32) |
+                                                          fd.nFileSizeLow);
+                    if (out_mtime) *out_mtime = (int64_t)(t / 10000000ULL) - 11644473600LL;
+                    return 1;
+                }
+            }
+        }
+    }
+#endif
 #ifndef _WIN32
     if (!looked && aether_lstat64(path, &st) != 0) {
 #else
-    // Windows CRT has no lstat; _stati64 follows a link to its target.
     if (!looked && aether_stat64(path, &st) != 0) {
 #endif
         if (out_kind)  *out_kind  = 0;
