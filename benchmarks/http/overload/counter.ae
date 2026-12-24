@@ -2,6 +2,7 @@
 import std.http
 import std.string
 
+// 0 reads the count, 1 adds with arithmetic, 2 adds without it.
 message Update { add: int }
 
 @mailbox(bound: 2)
@@ -9,7 +10,7 @@ actor Counter {
     state count = 0
     receive {
         Update(add) -> {
-            if add == 1 {
+            if add != 0 {
                 count = count + 1
             }
             // A fixed amount of CPU work per write, visible in the reply.
@@ -36,7 +37,11 @@ handle(req: ptr, res: ptr, ud: ptr) {
         return
     }
     worker = app.workers[key]
-    add = if http.request_path(req) == "/add" { 1 } else { 0 }
+    path = http.request_path(req)
+    add = if path == "/add" { 1 } else { 0 }
+    if path == "/increment" {
+        add = 2
+    }
     body, err = worker ? Update { add: add }
     if err == "the mailbox is full" {
         http.response_set_status(res, 429)
@@ -67,6 +72,7 @@ main() {
         panic(keep)
     }
     http.server_post(server, "/add", handle, app)
+    http.server_post(server, "/increment", handle, app)
     http.server_post(server, "/read", handle, app)
     started = http.server_start_background(server)
     if started != "" {

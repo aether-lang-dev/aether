@@ -30,10 +30,53 @@
 TEST(http_server_create) {
     HttpServer* server = http_server_create(8080);
     ASSERT_NOT_NULL(server);
+    http_server_set_host(server, "127.0.0.1");
     ASSERT_EQ(8080, server->port);
     ASSERT_EQ(0, server->is_running);
     http_server_free(server);
 }
+
+#if defined(_WIN32) && AETHER_HAS_THREADS && AETHER_HAS_NETWORKING
+/* A client that connected but sent nothing leaves a worker in the wait
+ * for its first byte. Stop must wake all the workers before their idle
+ * timeout. Reuse the server to exercise the previous run's wake. */
+TEST(http_server_stop_wakes_idle_readers) {
+    HttpServer* s = http_server_create(0);
+    ASSERT_NOT_NULL(s);
+    ASSERT_STREQ("", http_server_set_keepalive_raw(s, 1, 0, 8000000000LL));
+    for (int round = 0; round < 2; round++) {
+        ASSERT_EQ(0, http_server_bind_raw(s, "127.0.0.1", 0));
+        ASSERT_EQ(0, http_server_start_background_raw(s));
+        struct sockaddr_in addr = {0};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons((unsigned short)s->port);
+        SOCKET clients[3];
+        for (int i = 0; i < 3; i++) {
+            clients[i] = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            ASSERT_TRUE(clients[i] != INVALID_SOCKET);
+            ASSERT_EQ(0, connect(clients[i], (struct sockaddr*)&addr, sizeof addr));
+        }
+        int live;
+        ULONGLONG start = GetTickCount64();
+        do {
+            Sleep(10);
+            pthread_mutex_lock(&s->live_lock);
+            live = s->live_count;
+            pthread_mutex_unlock(&s->live_lock);
+        } while (live != 3 && GetTickCount64() - start < 3000);
+        Sleep(20);  /* let the last listed worker enter its wait */
+        start = GetTickCount64();
+        http_server_stop(s);
+        ULONGLONG elapsed = GetTickCount64() - start;
+        for (int i = 0; i < 3; i++) closesocket(clients[i]);
+        ASSERT_EQ(3, live);
+        ASSERT_EQ(0, s->live_count);
+        ASSERT_TRUE(elapsed < 3000);
+    }
+    http_server_free(s);
+}
+#endif
 
 /* A host name binds the IPv4 address it resolves to (#2639). It used to go
  * to inet_pton alone, which failed and left the address zeroed, INADDR_ANY:
@@ -305,6 +348,7 @@ TEST(http_server_query_params) {
 TEST(http_server_add_routes) {
     HttpServer* server = http_server_create(8080);
     ASSERT_NOT_NULL(server);
+    http_server_set_host(server, "127.0.0.1");
 
     // Add some routes (handlers are NULL for this test)
     http_server_get(server, "/users", NULL, NULL);
@@ -663,6 +707,7 @@ TEST(http_route_wildcard_match) {
 TEST(http_server_middleware_chain) {
     HttpServer* server = http_server_create(8080);
     ASSERT_NOT_NULL(server);
+    http_server_set_host(server, "127.0.0.1");
 
     http_server_use_middleware(server, mw_probe, NULL);
     ASSERT_NOT_NULL(server->middleware_chain);
@@ -1321,6 +1366,7 @@ TEST_CATEGORY(http_server_sends_a_whole_response_through_short_sends, TEST_CATEG
 
     HttpServer* server = http_server_create(0);
     ASSERT_NOT_NULL(server);
+    http_server_set_host(server, "127.0.0.1");
     http_server_get(server, "/big", big_body_handler, body);
     http_server_set_keepalive_raw(server, 0, 0, 0);
 

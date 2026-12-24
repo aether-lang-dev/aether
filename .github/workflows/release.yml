@@ -1,6 +1,6 @@
 name: Release
 
-# Every merge to main creates a versioned release automatically.
+# Merges with a changelog entry open or refresh the next version PR.
 #
 # Version bump rules:
 #   - Commit message starts with "major"  ->  bump MAJOR
@@ -8,19 +8,10 @@ name: Release
 #
 # Manual tag push (v*.*.*) also triggers a build + publish.
 #
-# Flow (state-based, no commit message parsing):
-#   1. Push to main → prepare job reads VERSION and checks if vX.Y.Z tag exists
-#   2a. Tag EXISTS   → bump job computes next version, opens a release PR;
-#                      while that PR is open, each later push to main
-#                      rebuilds its branch from the new HEAD (#2282)
-#   2b. Tag MISSING  → tag job tags the release commit (the one that set
-#                      VERSION), so the tag holds what its notes describe
-#   3. Tag push → build + publish jobs create the GitHub Release
-#
-# This is robust regardless of merge strategy (squash, merge commit, rebase).
-# With a merge commit the release commit is the release PR's head; with a
-# squash or rebase it is the commit on main that carries the bump, which
-# also carries anything merged ahead of it, as before.
+# Serialize the version decision and its writes. A slow platform build
+# must not delay the next bump. A manual tag push goes straight to builds.
+# Tags still point to the commit that set VERSION, even when main has moved.
+# An open bump PR is refreshed to cover subsequent changes (#2282).
 
 on:
   push:
@@ -28,39 +19,26 @@ on:
     tags: ['v*.*.*']
   workflow_dispatch:
 
-# Serialize all release runs — prevents race conditions when multiple PRs
-# merge in quick succession (second run queues until first completes).
-concurrency:
-  group: release
-  cancel-in-progress: false
-
-# Least privilege for every job that does not ask for more (#3746). The
-# repository default is read, but a workflow says so itself, so a change
-# of that default cannot widen what its jobs hold.
 permissions:
   contents: read
 
 jobs:
-  # ================================================================== #
-  # PREPARE — decide whether to bump or tag based on repo state        #
-  # ================================================================== #
-  prepare:
-    name: Prepare release
-    runs-on: ubuntu-26.04
+  tag:
+    name: Prepare release and update version
     if: github.ref == 'refs/heads/main'
-
-    # `pull-requests: read` lets the decide step query PR state via gh,
-    # so we can distinguish an in-flight release PR (skip) from an
-    # abandoned branch (delete + retry). `contents: write` is needed
-    # to delete a stale release branch.
+    runs-on: ubuntu-26.04
+    # The default single pending slot let a later push discard an earlier
+    # one. Hold this queue only through the branch, PR and tag writes.
+    concurrency:
+      group: release-plan
+      queue: max
+      cancel-in-progress: false
     permissions:
       contents: write
-      pull-requests: read
-
+      pull-requests: write
     outputs:
-      action:  ${{ steps.decide.outputs.action }}
-      version: ${{ steps.decide.outputs.version }}
-      tag:     ${{ steps.decide.outputs.tag }}
+      tag: ${{ steps.t.outputs.tag }}
+      version: ${{ steps.t.outputs.version }}
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,129 +46,155 @@ jobs:
         fetch-depth: 0
         fetch-tags: true
 
-    - name: Decide action
+    - name: Tag the release commit if needed
+      id: t
+      run: |
+        VERSION=$(tr -d '[:space:]' < VERSION)
+        TAG="v${VERSION}"
+        if git show-ref --verify --quiet "refs/tags/$TAG"; then
+          exit 0
+        fi
+
+        # Tag the release commit itself: the one that set VERSION to this
+        # version, which is the release PR's head (from the merge, git log
+        # follows the side whose VERSION matches). Its CHANGELOG section was
+        # written for exactly that tree. main's HEAD can hold more: a change
+        # merged just before the release PR, too late for its rebuild,
+        # shipped in the tag with no entry when HEAD was tagged (0.738.0,
+        # 0.739.0; #2282). Tagged here, it goes to the next release with its
+        # entry. With nothing merged in between, the two trees are the same.
+        REL=$(git log -1 --format=%H HEAD -- VERSION)
+        if [ -z "$REL" ] || [ "$(git show "${REL}:VERSION" | tr -d '[:space:]')" != "$VERSION" ]; then
+          echo "::error::No commit in HEAD's history sets VERSION to ${VERSION}."
+          exit 1
+        fi
+        LATER=$(git rev-list --count "${REL}..HEAD" --no-merges)
+        if [ "$LATER" != "0" ]; then
+          {
+            echo "### ${TAG} is the release commit, not main's HEAD"
+            echo ""
+            echo "${LATER} commit(s) on main after \`$(git rev-parse --short "$REL")\` are not in"
+            echo "this release; they go to the next one with their entries."
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        git tag "$TAG" "$REL"
+        git push origin "$TAG"
+
+        echo "tag=$TAG"         >> "$GITHUB_OUTPUT"
+        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+        echo "Created tag $TAG"
+
+    - name: Decide whether to open or refresh a bump
       id: decide
       env:
         COMMIT_MSG: ${{ github.event.head_commit.message }}
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
-        VERSION=$(cat VERSION | tr -d '[:space:]')
+        VERSION=$(tr -d '[:space:]' < VERSION)
         TAG="v${VERSION}"
-
-        if git rev-parse "$TAG" >/dev/null 2>&1; then
-          # Tag exists for current VERSION → compute next version from latest tag
-          # Use latest git tag (not VERSION file) to avoid stale-VERSION chains
-          LATEST_TAG=$(git tag -l 'v*.*.*' --sort=-version:refname | head -1)
-          if [ -z "$LATEST_TAG" ]; then
-            LATEST_TAG="$TAG"
-          fi
-          OLD=$(echo "$LATEST_TAG" | sed 's/^v//')
-          MAJOR=$(echo "$OLD" | cut -d. -f1)
-          MINOR=$(echo "$OLD" | cut -d. -f2)
-
-          if echo "$COMMIT_MSG" | grep -q "^major"; then
-            NEW="$((MAJOR + 1)).0.0"
-          else
-            NEW="${MAJOR}.$((MINOR + 1)).0"
-          fi
-
-          NEW_TAG="v$NEW"
-          BRANCH="release/v${NEW}"
-
-          # If next tag also exists (idempotent), skip entirely
-          if git rev-parse "$NEW_TAG" >/dev/null 2>&1; then
-            echo "Tag $NEW_TAG already exists -- nothing to do"
-            echo "action=skip" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          # This version's release PR may already have merged while its tag
-          # run waits behind this one (runs are serialized): this push came
-          # first, so its VERSION is still the old one, the branch is gone
-          # with the merge, and the tag is not made yet. Bumping here opened
-          # a second PR for a version about to be tagged (#2285). Checked
-          # whether or not the branch still exists.
-          MERGED_PR=$(gh pr list --head "$BRANCH" --state merged --json number --jq '.[0].number // ""' 2>/dev/null || echo "")
-          if [ -n "$MERGED_PR" ]; then
-            echo "Release PR #$MERGED_PR for $BRANCH has merged; its tag run follows -- skipping"
-            echo "action=skip" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          # If the branch exists, decide based on its PR state — not branch
-          # existence alone. Previous logic skipped on branch existence,
-          # which left the workflow permanently stuck whenever a release PR
-          # was abandoned without being merged or closed.
-          if git ls-remote --heads origin "$BRANCH" | grep -q "$BRANCH"; then
-            PR_STATE=$(gh pr list --head "$BRANCH" --state all --json state --jq '.[0].state // ""' 2>/dev/null || echo "")
-
-            case "$PR_STATE" in
-              OPEN)
-                # Keep the open PR level with main, so a change merged while
-                # it waits ships in this release rather than the next. A
-                # push the branch does not already contain rebuilds it from
-                # this commit, the same version by the same steps as a bump.
-                # (The tag is the release commit itself, so the notes match
-                # the tag either way; see the tag job and #2282.)
-                if git merge-base --is-ancestor HEAD "origin/$BRANCH"; then
-                  echo "Release PR for $BRANCH is OPEN and already covers $(git rev-parse --short HEAD) -- skipping (waiting on merge)"
-                  echo "action=skip" >> "$GITHUB_OUTPUT"
-                  exit 0
-                fi
-                echo "Release PR for $BRANCH is OPEN and main has moved -- rebuilding it from $(git rev-parse --short HEAD)"
-                echo "action=refresh"   >> "$GITHUB_OUTPUT"
-                echo "version=$NEW"     >> "$GITHUB_OUTPUT"
-                echo "tag=$NEW_TAG"     >> "$GITHUB_OUTPUT"
-                exit 0
-                ;;
-              CLOSED|"")
-                # Closed without merging, or no PR was ever opened for the
-                # branch — branch is stale. Delete it and fall through to
-                # creating a fresh bump PR.
-                echo "Release PR for $BRANCH is ${PR_STATE:-MISSING} -- deleting stale branch and re-bumping"
-                git push origin --delete "$BRANCH" || true
-                ;;
-            esac
-          fi
-
-          echo "action=bump"      >> "$GITHUB_OUTPUT"
-          echo "version=$NEW"     >> "$GITHUB_OUTPUT"
-          echo "tag=$NEW_TAG"     >> "$GITHUB_OUTPUT"
-          echo "Will bump: $OLD -> $NEW (latest tag: $LATEST_TAG)"
-        else
-          # No tag for current VERSION → this is a merged release PR, create tag
-          echo "action=tag"       >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG"         >> "$GITHUB_OUTPUT"
-          echo "Will tag: $TAG"
+        # A release merge must not create another release of the same tree.
+        # If a later push ran first and created the tag, it still needs a
+        # bump for the changes between the tagged tree and its own HEAD.
+        if git diff --quiet "$TAG" HEAD --; then
+          echo "Already covered by $TAG"
+          exit 0
+        fi
+        # A delayed run for a previous VERSION must not start a new
+        # release branch from an obsolete tree.
+        # checkout may have pinned origin/main to the event SHA.
+        git fetch --quiet --no-tags origin refs/heads/main
+        MAIN_VERSION=$(git show FETCH_HEAD:VERSION)
+        if [ "${MAIN_VERSION//[[:space:]]/}" != "$VERSION" ]; then
+          echo "A newer VERSION is already on main"
+          exit 0
         fi
 
-  # ================================================================== #
-  # BUMP — open a version-bump PR, or rebuild the open one (refresh)   #
-  # ================================================================== #
-  bump:
-    name: Auto-bump version
-    needs: prepare
-    if: needs.prepare.outputs.action == 'bump' || needs.prepare.outputs.action == 'refresh'
-    runs-on: ubuntu-26.04
+        # Tag exists for current VERSION → compute next version from latest tag
+        # Use latest git tag (not VERSION file) to avoid stale-VERSION chains
+        LATEST_TAG=$(git tag -l 'v*.*.*' --sort=-version:refname | head -1)
+        if [ -z "$LATEST_TAG" ]; then
+          LATEST_TAG="$TAG"
+        fi
+        OLD=$(echo "$LATEST_TAG" | sed 's/^v//')
+        MAJOR=$(echo "$OLD" | cut -d. -f1)
+        MINOR=$(echo "$OLD" | cut -d. -f2)
 
-    permissions:
-      contents: write
-      pull-requests: write
+        if echo "$COMMIT_MSG" | grep -q "^major"; then
+          NEW="$((MAJOR + 1)).0.0"
+        else
+          NEW="${MAJOR}.$((MINOR + 1)).0"
+        fi
 
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        fetch-depth: 0
-        fetch-tags: true
+        NEW_TAG="v$NEW"
+        BRANCH="release/v${NEW}"
+
+        # If next tag also exists (idempotent), skip entirely
+        if git rev-parse "$NEW_TAG" >/dev/null 2>&1; then
+          echo "Tag $NEW_TAG already exists -- nothing to do"
+          echo "action=skip" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        # A merge can delete the branch before its tag exists. Do not
+        # open a second PR for a version about to be tagged (#2285).
+        MERGED_PR=$(gh pr list --head "$BRANCH" --state merged --json number --jq '.[0].number // ""')
+        if [ -n "$MERGED_PR" ]; then
+          echo "Release PR #$MERGED_PR for $BRANCH has merged; its tag run follows -- skipping"
+          echo "action=skip" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        # An abandoned branch must not block a new release PR.
+        REMOTE=$(git ls-remote --heads origin "refs/heads/$BRANCH")
+        if [ -n "$REMOTE" ]; then
+          PR_STATE=$(gh pr list --head "$BRANCH" --state all --json state --jq '.[0].state // ""')
+
+          case "$PR_STATE" in
+            OPEN)
+              # Keep the open PR level with main, so a change merged while
+              # it waits ships in this release rather than the next. A
+              # push the branch does not already contain rebuilds it from
+              # this commit, the same version by the same steps as a bump.
+              # (The tag is the release commit itself, so the notes match
+              # the tag either way; see the tag job and #2282.)
+              if git merge-base --is-ancestor HEAD "origin/$BRANCH"; then
+                echo "Release PR for $BRANCH is OPEN and already covers $(git rev-parse --short HEAD) -- skipping (waiting on merge)"
+                echo "action=skip" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "Release PR for $BRANCH is OPEN and main has moved -- rebuilding it from $(git rev-parse --short HEAD)"
+              echo "action=refresh"   >> "$GITHUB_OUTPUT"
+              echo "version=$NEW"     >> "$GITHUB_OUTPUT"
+              echo "tag=$NEW_TAG"     >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+            MERGED)
+              echo "Release PR for $BRANCH merged during this check"
+              exit 0
+              ;;
+            CLOSED|"")
+              # Replace the stale branch only once the bump is ready.
+              echo "stale=${REMOTE%%[[:space:]]*}" >> "$GITHUB_OUTPUT"
+              ;;
+            *) echo "::error::Unknown release PR state $PR_STATE"; exit 1 ;;
+          esac
+        fi
+
+        echo "action=bump"      >> "$GITHUB_OUTPUT"
+        echo "version=$NEW"     >> "$GITHUB_OUTPUT"
+        echo "tag=$NEW_TAG"     >> "$GITHUB_OUTPUT"
+        echo "Will bump: $OLD -> $NEW (latest tag: $LATEST_TAG)"
 
     - name: Create release PR
+      if: steps.decide.outputs.action == 'bump' || steps.decide.outputs.action == 'refresh'
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        ACTION: ${{ steps.decide.outputs.action }}
+        VERSION: ${{ steps.decide.outputs.version }}
+        STALE: ${{ steps.decide.outputs.stale }}
       run: |
-        VERSION="${{ needs.prepare.outputs.version }}"
         BRANCH="release/v${VERSION}"
-
         git config user.name  "github-actions[bot]"
         git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
@@ -264,20 +268,14 @@ jobs:
           # With a [current] always present, a branch's [current] merges with
           # main's rather than against a version heading, and the entries
           # underneath merge as text.
-          printf '## [current]\n\n' > /tmp/changelog.new
-          awk -v v="## [${VERSION}]" '
-              $0 == v && !done { print; done = 1; next }
-              { print }
-          ' CHANGELOG.md >> /tmp/changelog.new
           # Splice: everything before the new version heading is the preamble,
           # so the empty [current] goes immediately above it.
           awk -v v="## [${VERSION}]" '
               BEGIN { inserted = 0 }
               $0 == v && !inserted { print "## [current]"; print ""; inserted = 1 }
               { print }
-          ' CHANGELOG.md > /tmp/changelog.spliced
-          mv /tmp/changelog.spliced CHANGELOG.md
-          rm -f /tmp/changelog.new
+          ' CHANGELOG.md > "$RUNNER_TEMP/changelog.spliced"
+          mv "$RUNNER_TEMP/changelog.spliced" CHANGELOG.md
 
           git add CHANGELOG.md
         elif [ "$SKIP_CHANGELOG" = "1" ]; then
@@ -353,7 +351,7 @@ jobs:
         # being overwritten. The one expected loser is a PR merged while
         # this job rebuilt it: the merge deleted the branch, the release
         # goes out as merged, and this push's change waits for the next.
-        if [ "${{ needs.prepare.outputs.action }}" = "refresh" ]; then
+        if [ "$ACTION" = "refresh" ]; then
           if ! git push --force-with-lease="${BRANCH}:$(git rev-parse "origin/${BRANCH}")" origin "$BRANCH"; then
             MERGED_PR=$(gh pr list --head "$BRANCH" --state merged --json number --jq '.[0].number // ""' 2>/dev/null || echo "")
             if [ -n "$MERGED_PR" ]; then
@@ -372,7 +370,8 @@ jobs:
           exit 0
         fi
 
-        git push origin "$BRANCH"
+        # An empty lease requires the branch to be absent.
+        git push --force-with-lease="refs/heads/$BRANCH:$STALE" origin "$BRANCH"
 
         gh pr create \
           --base main \
@@ -383,70 +382,11 @@ jobs:
         Merging this PR will trigger a tag + release build."
 
   # ================================================================== #
-  # TAG — create git tag (release PR just merged)                      #
-  # ================================================================== #
-  tag:
-    name: Tag release
-    needs: prepare
-    if: needs.prepare.outputs.action == 'tag'
-    runs-on: ubuntu-26.04
-
-    permissions:
-      contents: write
-
-    outputs:
-      tag:     ${{ steps.t.outputs.tag }}
-      version: ${{ steps.t.outputs.version }}
-
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        fetch-depth: 0
-        fetch-tags: true
-
-    - name: Create and push tag
-      id: t
-      run: |
-        VERSION="${{ needs.prepare.outputs.version }}"
-        TAG="${{ needs.prepare.outputs.tag }}"
-
-        git config user.name  "github-actions[bot]"
-        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-        # Tag the release commit itself: the one that set VERSION to this
-        # version, which is the release PR's head (from the merge, git log
-        # follows the side whose VERSION matches). Its CHANGELOG section was
-        # written for exactly that tree. main's HEAD can hold more: a change
-        # merged just before the release PR, too late for its rebuild,
-        # shipped in the tag with no entry when HEAD was tagged (0.738.0,
-        # 0.739.0; #2282). Tagged here, it goes to the next release with its
-        # entry. With nothing merged in between, the two trees are the same.
-        REL=$(git log -1 --format=%H HEAD -- VERSION)
-        if [ -z "$REL" ] || [ "$(git show "${REL}:VERSION" | tr -d '[:space:]')" != "$VERSION" ]; then
-          echo "::error::No commit in HEAD's history sets VERSION to ${VERSION}."
-          exit 1
-        fi
-        LATER=$(git rev-list --count "${REL}..HEAD" --no-merges)
-        if [ "$LATER" != "0" ]; then
-          {
-            echo "### ${TAG} is the release commit, not main's HEAD"
-            echo ""
-            echo "${LATER} commit(s) on main after \`$(git rev-parse --short "$REL")\` are not in"
-            echo "this release; they go to the next one with their entries."
-          } >> "$GITHUB_STEP_SUMMARY"
-        fi
-
-        git tag "$TAG" "$REL"
-        git push origin "$TAG"
-
-        echo "tag=$TAG"         >> "$GITHUB_OUTPUT"
-        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-        echo "Created tag $TAG"
-
-  # ================================================================== #
   # BUILD -- all four platforms                                         #
   #                                                                    #
-  # Runs when: tag job succeeds, or manual tag push.                   #
+  # Only a successful push sets the tag output. A subsequent error in
+  # bumping the next version must not strand the tag just created.
+  # Manual tag pushes also build through the same verification gates.
   # Checks out the exact release tag so binaries match VERSION.        #
   # ================================================================== #
   build:
@@ -454,7 +394,7 @@ jobs:
     needs: tag
     if: |
       always() && (
-        (needs.tag.result == 'success' && needs.tag.outputs.tag != '') ||
+        (needs.tag.result != 'cancelled' && needs.tag.outputs.tag != '') ||
         startsWith(github.ref, 'refs/tags/')
       )
     runs-on: ${{ matrix.os }}
@@ -890,7 +830,7 @@ jobs:
     needs: tag
     if: |
       always() && (
-        (needs.tag.result == 'success' && needs.tag.outputs.tag != '') ||
+        (needs.tag.result != 'cancelled' && needs.tag.outputs.tag != '') ||
         startsWith(github.ref, 'refs/tags/')
       )
     runs-on: ubuntu-26.04
@@ -1139,7 +1079,7 @@ jobs:
     needs: tag
     if: |
       always() && (
-        (needs.tag.result == 'success' && needs.tag.outputs.tag != '') ||
+        (needs.tag.result != 'cancelled' && needs.tag.outputs.tag != '') ||
         startsWith(github.ref, 'refs/tags/')
       )
     runs-on: ubuntu-26.04
@@ -1250,7 +1190,7 @@ jobs:
       always() && needs.build.result == 'success'
       && needs.build-freebsd.result == 'success'
       && needs.build-android.result == 'success' && (
-        (needs.tag.result == 'success' && needs.tag.outputs.tag != '') ||
+        (needs.tag.result != 'cancelled' && needs.tag.outputs.tag != '') ||
         startsWith(github.ref, 'refs/tags/')
       )
 
@@ -1348,6 +1288,12 @@ jobs:
 
   publish:
     name: Publish release
+    # Keep the Latest check and publication together even when builds
+    # finish out of order. This also waits for pre-migration release runs.
+    concurrency:
+      group: release
+      queue: max
+      cancel-in-progress: false
     # build-freebsd is in the `if` gate, not just in `needs`: a release that
     # quietly drops a platform because its build broke is worse than no
     # release, and dropping it silently is what hid the last FreeBSD break.
@@ -1360,7 +1306,7 @@ jobs:
       && needs.build-freebsd.result == 'success'
       && needs.build-android.result == 'success'
       && needs.sign.result == 'success' && (
-        (needs.tag.result == 'success' && needs.tag.outputs.tag != '') ||
+        (needs.tag.result != 'cancelled' && needs.tag.outputs.tag != '') ||
         startsWith(github.ref, 'refs/tags/')
       )
 
@@ -1511,7 +1457,7 @@ jobs:
     # and a release must not fail because a downstream notification could not
     # be sent.
     - name: Notify aesite
-      if: success()
+      if: success() && steps.latest.outputs.latest == 'true'
       env:
         AESITE_TOKEN: ${{ secrets.AESITE_SYNC_TOKEN }}
         TAG: ${{ steps.tag.outputs.tag }}

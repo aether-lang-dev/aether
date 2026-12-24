@@ -2,6 +2,12 @@ name: HTTP overload comparison
 
 on:
   workflow_dispatch:
+    inputs:
+      workers:
+        description: Initial Aether HTTP worker count
+        type: choice
+        options: ['default', '8', '16', '32']
+        default: 'default'
   pull_request:
     paths:
       - 'benchmarks/http/overload/**'
@@ -34,10 +40,19 @@ jobs:
           dir=benchmarks/http/overload
           go build -o counter-go "$dir/counter.go"
           make -j"$(nproc)" compiler ae stdlib >build-default.log
-          AETHER_CACHE_DIR="$RUNNER_TEMP/stock" ./build/ae build "$dir/counter.ae" -o counter-stock
+          build_set() {
+            local variant="$1"
+            export AETHER_CACHE_DIR="$RUNNER_TEMP/$variant"
+            ./build/ae build "$dir/counter.ae" -o "counter-$variant"
+            mkdir "$variant"
+            for pattern in ping_pong counting thread_ring fork_join skynet; do
+              ./build/ae build "benchmarks/cross-language/aether/$pattern.ae" -o "$variant/$pattern"
+            done
+          }
+          build_set stock
           flags='-DAETHER_IDLE_SPIN_PASSES=64 -DAETHER_IDLE_SPIN_NS=25000ULL'
           make -j"$(nproc)" compiler ae stdlib EXTRA_CFLAGS="$flags" >build-short.log
-          AETHER_CACHE_DIR="$RUNNER_TEMP/short" ./build/ae build "$dir/counter.ae" -o counter-short
+          build_set short
           {
             git rev-parse HEAD
             ./build/ae version
@@ -45,13 +60,36 @@ jobs:
             go version
             lscpu
             echo "candidate: $flags"
-            sha256sum counter-stock counter-short counter-go
+            sha256sum counter-stock counter-short counter-go stock/* short/*
           } >observations/environment.txt
       - name: Compare both scheduler policies with Go
+        env:
+          WORKERS: ${{ inputs.workers || 'default' }}
         run: |
-          .meter/bin/python benchmarks/http/overload/run.py counter-stock counter-go \
-            --candidate counter-short --out observations/run.json.gz | tee observations/summary.txt
+          args=()
+          if [[ "$WORKERS" != default ]]; then
+            args+=(--workers "$WORKERS")
+          fi
+          dir=benchmarks/http/overload
+          python3 "$dir/test_compare.py"
+          compare_workload() {
+            local steps="$1" trace="$2" summary="$3" pairs="$4"
+            .meter/bin/python "$dir/run.py" counter-stock counter-go --candidate counter-short \
+              "${args[@]}" --steps "$steps" --out "observations/$trace.json.gz" | tee "observations/$summary.txt"
+            python3 "$dir/compare.py" "observations/$trace.json.gz" | tee "observations/$pairs.txt"
+          }
+          compare_workload 150000 run summary pairs
+          compare_workload 0 increment increment increment-pairs
         shell: bash
+      - name: Check continuous traffic
+        shell: bash
+        run: |
+          python3 benchmarks/http/overload/steady.py stock short --out observations/steady.json | tee observations/steady.txt
+      - name: Inspect the same binaries after timing
+        run: |
+          .meter/bin/python benchmarks/http/overload/test_inspect_counter.py
+          .meter/bin/python benchmarks/http/overload/inspect_counter.py \
+            counter-stock counter-go counter-short observations
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
