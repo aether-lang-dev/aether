@@ -378,14 +378,7 @@ static ASTNode* find_user_function_by_name(CodeGenerator* gen, const char* name)
         size_t ns_len = (size_t)(last_dot - ns_start);
         if (ns_len > 0) {
             const char* merged = cg_internf("%.*s_%s", (int)ns_len, ns_start, fn);
-            for (int i = 0; i < gen->program->child_count; i++) {
-                ASTNode* c = gen->program->children[i];
-                if (c && (c->type == AST_FUNCTION_DEFINITION ||
-                          c->type == AST_BUILDER_FUNCTION) &&
-                    c->value && strcmp(c->value, merged) == 0) {
-                    return c;
-                }
-            }
+            return find_function_definition_by_name(gen->program, merged);
         }
     }
     return NULL;
@@ -3233,22 +3226,12 @@ int struct_field_owned_array(ASTNode* field, int* len) {
  * destructor-defer push. */
 ASTNode* find_struct_definition_by_name(ASTNode* program, const char* name) {
     if (!program || !name) return NULL;
-    for (int i = 0; i < program->child_count; i++) {
-        ASTNode* c = program->children[i];
-        if (c && c->type == AST_STRUCT_DEFINITION &&
-            c->value && strcmp(c->value, name) == 0) {
-            return c;
-        }
-    }
-    return NULL;
+    return strmap_get(&program_index(program)->structs, name);
 }
 
 /* The AST_SUM_TYPE_DEF named `name` in the program (its children name the
  * variant structs), or NULL. */
 ASTNode* find_sum_definition_by_name(ASTNode* program, const char* name) {
-    for (int i = 0; program && name && i < program->child_count; i++) {
-        ASTNode* c = program->children[i];
-        if (c && c->type == AST_SUM_TYPE_DEF && c->value && strcmp(c->value, name) == 0) return c;
-    }
-    return NULL;
+    if (!program || !name) return NULL;
+    return strmap_get(&program_index(program)->sums, name);
 }

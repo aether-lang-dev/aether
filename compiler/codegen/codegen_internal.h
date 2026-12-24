@@ -938,6 +938,8 @@ typedef struct {
                                 * is one of (#2897, fn_def_clause_set) */
     StrMap fn_globals;         /* name -> the first module `var`/`const` that may
                                 * hold a fn pointer (#3499, lookup_fnptr_global) */
+    StrMap structs;            /* name -> the first AST_STRUCT_DEFINITION */
+    StrMap sums;               /* name -> the first AST_SUM_TYPE_DEF */
 } ProgramIndex;
 
 ProgramIndex* program_index(ASTNode* program);

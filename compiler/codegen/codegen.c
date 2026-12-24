@@ -1395,6 +1395,10 @@ static void program_index_build(ProgramIndex* ix, ASTNode* program) {
             ((g->annotation && strcmp(g->annotation, "global_var") == 0) || is_fnptr_const_decl(g)) &&
             !strmap_has(&ix->fn_globals, g->value))
             strmap_put(&ix->fn_globals, g->value, g);
+        if (c->type == AST_STRUCT_DEFINITION && c->value && !strmap_has(&ix->structs, c->value))
+            strmap_put(&ix->structs, c->value, c);
+        if (c->type == AST_SUM_TYPE_DEF && c->value && !strmap_has(&ix->sums, c->value))
+            strmap_put(&ix->sums, c->value, c);
         if ((c->type == AST_FUNCTION_DEFINITION || c->type == AST_BUILDER_FUNCTION) && c->value) {
             DefClauses* dc = strmap_get(&ix->defs, c->value);
             if (!dc) {
@@ -1490,6 +1494,8 @@ void program_index_reset(void) {
     strmap_free(&ix->def_children);
     strmap_free(&ix->def_sets);
     strmap_free(&ix->fn_globals);
+    strmap_free(&ix->structs);
+    strmap_free(&ix->sums);
     ix->program = NULL;
     ix->child_count = 0;
     ix->main_fn = NULL;
@@ -7462,21 +7468,16 @@ void generate_main_function(CodeGenerator* gen, ASTNode* main) {
 // and method calls are folded to AST_FUNCTION_CALL during parsing, so by
 // codegen an AST_MEMBER_ACCESS is a genuine field read (its non-keyword
 // property accessors — durations, optionals — never match is_c_keyword).
-/* Does the program import `name` from C with `extern const NAME: T @c_import`?
+/* The names the program imports from C with `extern const NAME: T @c_import`.
  * Such a name is the C macro itself, emitted verbatim at every use, so it
  * must keep its C spelling even when it is on one of the lists the pass
  * below renames: `extern const EOF: int @c_import` reads <stdio.h>'s EOF. */
-static int declares_c_import_const(ASTNode* node, const char* name) {
-    if (!node) return 0;
+static void collect_c_import_consts(ASTNode* node, StrMap* names) {
+    if (!node) return;
     if (node->type == AST_CONST_DECLARATION && node->annotation &&
-        strcmp(node->annotation, "c_import_const") == 0 &&
-        node->value && strcmp(node->value, name) == 0) {
-        return 1;
-    }
-    for (int i = 0; i < node->child_count; i++) {
-        if (declares_c_import_const(node->children[i], name)) return 1;
-    }
-    return 0;
+        strcmp(node->annotation, "c_import_const") == 0 && node->value)
+        strmap_put(names, node->value, NULL);
+    for (int i = 0; i < node->child_count; i++) collect_c_import_consts(node->children[i], names);
 }
 
 /* `prefix` then `name`, the new spelling of a renamed identifier, in memory
@@ -7492,7 +7493,7 @@ static char* prefixed_name(const char* prefix, const char* name) {
     return s;
 }
 
-static void mangle_value_idents_in(ASTNode* node, ASTNode* program) {
+static void mangle_value_idents_in(ASTNode* node, const StrMap* c_consts) {
     if (!node) return;
     switch (node->type) {
         case AST_IDENTIFIER:
@@ -7516,7 +7517,7 @@ static void mangle_value_idents_in(ASTNode* node, ASTNode* program) {
             if (node->value && (is_c_keyword(node->value) ||
                                 is_winapi_reserved_name(node->value) ||
                                 is_c_header_macro_name(node->value)) &&
-                !declares_c_import_const(program, node->value)) {
+                !strmap_has(c_consts, node->value)) {
                 char* renamed = prefixed_name("ae_", node->value);
                 free(node->value);
                 node->value = renamed;
@@ -7527,7 +7528,7 @@ static void mangle_value_idents_in(ASTNode* node, ASTNode* program) {
     }
     if (node->type == AST_SUM_TYPE_DEF) return;  // children are type names
     for (int i = 0; i < node->child_count; i++) {
-        mangle_value_idents_in(node->children[i], program);
+        mangle_value_idents_in(node->children[i], c_consts);
     }
 }
 
@@ -7561,7 +7562,11 @@ void erase_string_retype_casts(ASTNode* node) {
 }
 
 static void mangle_keyword_value_idents(ASTNode* program) {
-    mangle_value_idents_in(program, program);
+    /* Collected once: asked per name, each a walk of the whole program. */
+    StrMap c_consts = {0};
+    collect_c_import_consts(program, &c_consts);
+    mangle_value_idents_in(program, &c_consts);
+    strmap_free(&c_consts);
 }
 
 /* A module-level `var` or `const` of the program's own is a file-scope C
