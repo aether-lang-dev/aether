@@ -2315,10 +2315,38 @@ int fs_stat_raw(const char* path, int* out_kind,
         return 0;
     }
 
+#ifdef _WIN32
+    /* The CRT has no lstat, and _stati64 follows a link to its target, so a
+     * link read as what it points at (and a dangling one as missing) where
+     * lstat on a Unix reports the link. The directory entry says whether the
+     * name is a link (a symbolic link or a junction, as fs_is_symlink counts
+     * them) and carries the link's own size and time. */
+    if (!looked) {
+        size_t wp_bytes = 0;
+        wchar_t* wp = fs_win_wide(path, &wp_bytes);
+        if (wp) {
+            WIN32_FIND_DATAW fd;
+            HANDLE h = FindFirstFileW(wp, &fd);
+            aether_caps_free(wp, wp_bytes);
+            if (h != INVALID_HANDLE_VALUE) {
+                FindClose(h);
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                    IsReparseTagNameSurrogate(fd.dwReserved0)) {
+                    uint64_t t = ((uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32) |
+                                 fd.ftLastWriteTime.dwLowDateTime;
+                    if (out_kind)  *out_kind  = FS_STAT_KIND_SYMLINK;
+                    if (out_size)  *out_size  = (int64_t)(((uint64_t)fd.nFileSizeHigh << 32) |
+                                                          fd.nFileSizeLow);
+                    if (out_mtime) *out_mtime = (int64_t)(t / 10000000ULL) - 11644473600LL;
+                    return 1;
+                }
+            }
+        }
+    }
+#endif
 #ifndef _WIN32
     if (!looked && aether_lstat64(path, &st) != 0) {
 #else
-    // Windows CRT has no lstat; _stati64 follows a link to its target.
     if (!looked && aether_stat64(path, &st) != 0) {
 #endif
         if (out_kind)  *out_kind  = 0;
@@ -2404,7 +2432,8 @@ int64_t fs_get_stat_mtime(void) { return s_last_mtime; }
  * wrapper reads three int64 fields without C out-params. total/free/avail are
  * bytes; `avail` is the space usable by an unprivileged process (f_bavail),
  * which is the one callers usually want for "how much can I actually write".
- * Not available on Windows (no statvfs) — stubbed there to return 0/failure. */
+ * On Windows, GetDiskFreeSpaceExW on the volume `path` is on (found with
+ * GetVolumePathNameW, so a file's path works as it does with statvfs). */
 #if defined(AETHER_NO_THREADING)
 typedef struct { int64_t total; int64_t free_bytes; int64_t avail; } FsVfsCache;
 static const char s_vfs_key = 0;
@@ -2423,8 +2452,25 @@ int fs_try_statvfs(const char* path) {
     if (!path) return 0;
     if (!aether_sandbox_check("fs_read", path)) return 0;   /* #3743 */
 #ifdef _WIN32
-    (void)path;
-    return 0;   /* no statvfs on Windows; caller gets the error branch */
+    size_t wbytes = 0;
+    wchar_t* wpath = fs_win_wide(path, &wbytes);
+    if (!wpath) return 0;
+    /* GetVolumePathNameW only parses: a path that is not there still names
+     * a volume. statvfs fails on one, so this does too. */
+    if (GetFileAttributesW(wpath) == INVALID_FILE_ATTRIBUTES) {
+        aether_caps_free(wpath, wbytes);
+        return 0;
+    }
+    wchar_t root[MAX_PATH + 1];
+    BOOL found = GetVolumePathNameW(wpath, root, MAX_PATH + 1);
+    aether_caps_free(wpath, wbytes);
+    if (!found) return 0;
+    ULARGE_INTEGER avail, total, free_bytes;
+    if (!GetDiskFreeSpaceExW(root, &avail, &total, &free_bytes)) return 0;
+    s_vfs_total = (int64_t)total.QuadPart;
+    s_vfs_free  = (int64_t)free_bytes.QuadPart;
+    s_vfs_avail = (int64_t)avail.QuadPart;
+    return 1;
 #else
     struct statvfs st;
     if (aether_sandbox_levels_here() > 0) {
@@ -4192,22 +4238,34 @@ char* path_join(const char* path1, const char* path2) {
     return (char*)result;
 }
 
+/* The last separator in `path`, or NULL. A backslash is one on Windows only:
+ * on a Unix it is an ordinary letter of a name, and `a\b.txt` is one file. */
+static const char* path_last_sep(const char* path) {
+    const char* last = strrchr(path, '/');
+#ifdef _WIN32
+    const char* back = strrchr(path, '\\');
+    if (back && (!last || back > last)) last = back;
+#endif
+    return last;
+}
+
 char* path_dirname(const char* path) {
     if (!path) return NULL;
 
-    const char* last_sep = strrchr(path, '/');
-    const char* last_sep_win = strrchr(path, '\\');
-
-    if (last_sep_win && (!last_sep || last_sep_win > last_sep)) {
-        last_sep = last_sep_win;
-    }
-
+    const char* last_sep = path_last_sep(path);
     if (!last_sep) {
         return (char*)string_new_with_length(".", 1);
     }
 
     size_t len = last_sep - path;
     if (len == 0) len = 1;  // Root directory
+#ifdef _WIN32
+    /* `C:/a`'s folder is the drive's root, `C:/`. Cut at the separator it is
+     * `C:`, which Windows reads as the current folder on drive C. */
+    if (len == 2 && path[1] == ':' &&
+        ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')))
+        len = 3;
+#endif
 
     return (char*)string_new_with_length(path, len);
 }
@@ -4215,13 +4273,7 @@ char* path_dirname(const char* path) {
 char* path_basename(const char* path) {
     if (!path) return NULL;
 
-    const char* last_sep = strrchr(path, '/');
-    const char* last_sep_win = strrchr(path, '\\');
-
-    if (last_sep_win && (!last_sep || last_sep_win > last_sep)) {
-        last_sep = last_sep_win;
-    }
-
+    const char* last_sep = path_last_sep(path);
     const char* base = last_sep ? last_sep + 1 : path;
     return (char*)string_new(base);
 }
@@ -4230,12 +4282,7 @@ char* path_extension(const char* path) {
     if (!path) return NULL;
 
     const char* last_dot = strrchr(path, '.');
-    const char* last_sep = strrchr(path, '/');
-    const char* last_sep_win = strrchr(path, '\\');
-
-    if (last_sep_win && (!last_sep || last_sep_win > last_sep)) {
-        last_sep = last_sep_win;
-    }
+    const char* last_sep = path_last_sep(path);
 
     if (!last_dot || (last_sep && last_dot < last_sep)) {
         return (char*)string_empty();
@@ -5882,7 +5929,7 @@ typedef struct {
 #endif
 
 /* Mirrors std/fs/module.ae's `struct Stat` field for field: two ints, then
- * five 64-bit fields, so there is no padding to disagree about. */
+ * six 64-bit fields, so there is no padding to disagree about. */
 typedef struct {
     int     kind;
     int     mode;
@@ -5891,10 +5938,11 @@ typedef struct {
     int64_t dev;
     int64_t size;
     int64_t mtime_ns;
+    int64_t allocated;   /* bytes on the disk: st_blocks * 512, or Windows' compressed size */
 } AetherFsStat;
 
 #if defined(__GNUC__) || defined(__clang__)
-_Static_assert(sizeof(AetherFsStat) == 48, "AetherFsStat must match std.fs Stat");
+_Static_assert(sizeof(AetherFsStat) == 56, "AetherFsStat must match std.fs Stat");
 #endif
 
 /* The block std.fs's stat wrapper fills and copies out of. */
@@ -6015,12 +6063,16 @@ _tuple_int_int_string fs_stat_fill_raw(const char* path, int follow, void* out) 
     HANDLE h = CreateFileW(wpath, FILE_READ_ATTRIBUTES,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                            OPEN_EXISTING, flags, NULL);
-    aether_caps_free(wpath, wbytes);
-    if (h == INVALID_HANDLE_VALUE) return aether_fs_stat_fail_win(GetLastError());
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD werr = GetLastError();
+        aether_caps_free(wpath, wbytes);
+        return aether_fs_stat_fail_win(werr);
+    }
     BY_HANDLE_FILE_INFORMATION info;
     if (!GetFileInformationByHandle(h, &info)) {
         DWORD werr = GetLastError();
         CloseHandle(h);
+        aether_caps_free(wpath, wbytes);
         return aether_fs_stat_fail_win(werr);
     }
     int is_link = 0;
@@ -6041,6 +6093,16 @@ _tuple_int_int_string fs_stat_fill_raw(const char* path, int follow, void* out) 
     s->dev = (int64_t)info.dwVolumeSerialNumber;
     s->size = (int64_t)(((uint64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow);
     s->mtime_ns = aether_fs_filetime_ns(info.ftLastWriteTime);
+    /* What the file takes on the disk: a sparse or compressed file's is
+     * below its length. A folder, or a link described as itself, has none
+     * to ask for. */
+    if (!is_dir && !is_link) {
+        DWORD high = 0;
+        DWORD low = GetCompressedFileSizeW(wpath, &high);
+        if (!(low == INVALID_FILE_SIZE && GetLastError() != NO_ERROR))
+            s->allocated = (int64_t)(((uint64_t)high << 32) | low);
+    }
+    aether_caps_free(wpath, wbytes);
     return aether_fs_iks_val(1);
 #else
     struct stat st;
@@ -6062,6 +6124,12 @@ _tuple_int_int_string fs_stat_fill_raw(const char* path, int follow, void* out) 
     s->ino = (int64_t)st.st_ino;
     s->dev = (int64_t)st.st_dev;
     s->size = (int64_t)st.st_size;
+#if !defined(__wasi__)
+    /* st_blocks counts 512-byte units on every Unix, whatever st_blksize. */
+    s->allocated = (int64_t)st.st_blocks * 512;
+#else
+    s->allocated = (int64_t)st.st_size;
+#endif
 #if defined(__APPLE__)
     s->mtime_ns = (int64_t)st.st_mtimespec.tv_sec * 1000000000LL + st.st_mtimespec.tv_nsec;
 #elif defined(__wasi__)

@@ -1,0 +1,28 @@
+// A quote capturing a global whose name the generated C renames (a C
+// keyword such as `short`, or a compiler macro such as `linux`): the
+// declaration is `ae_short`, and the quote's cell list took the address of
+// `short`, which is no variable, so the program did not compile.
+
+import std.quote
+
+extern exit(code: int)
+
+struct Gain {
+    v: float
+}
+
+var short = Gain { v: 2.0 }
+
+keep(t: quote.Tree) -> quote.Tree { return t }
+
+main() {
+    t = keep() quote | x: float | -> x * short.v
+    defer quote.free(t)
+    short.v = 4.0
+    cell = quote.cell(quote.capture_named(t, "short")) as *Gain
+    if cell.v != 4.0 {
+        println("FAIL the capture is not the global")
+        exit(1)
+    }
+    println("quote capture of a renamed global: ok")
+}

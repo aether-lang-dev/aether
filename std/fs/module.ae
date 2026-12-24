@@ -264,7 +264,7 @@ extern fs_get_stat_mtime() -> long
 
 // Split-accessor statvfs (#1117): fs_try_statvfs first, then read the
 // three byte-count getters. All `long` (exact bytes, 64-bit). Thread-local
-// like the stat pair. fs_try_statvfs returns 0 on failure (incl. Windows).
+// like the stat pair. fs_try_statvfs returns 0 on failure.
 extern fs_try_statvfs(path: string) -> int
 extern fs_get_statvfs_total() -> long
 extern fs_get_statvfs_free() -> long
@@ -989,8 +989,8 @@ file_stat(path: string) -> {
 // Returns (total, free, avail, "") on success, (0, 0, 0, error) on failure.
 // `avail` (POSIX f_bavail) is the space usable by an unprivileged process —
 // the one you want for "how much can I actually write here" (e.g. auto-filling
-// a write range: `end = avail / file_size`). POSIX statvfs(2); portable across
-// Linux/macOS/BSD. Not available on Windows (returns the error branch there).
+// a write range: `end = avail / file_size`). POSIX statvfs(2) on Linux, macOS
+// and the BSDs; GetDiskFreeSpaceExW on Windows, for the volume `path` is on.
 //
 // Same `long`-inference discipline as file_stat (#1021): bind the getters to
 // locals so they keep their `long` type, and return the success arm first so
@@ -1395,7 +1395,10 @@ fd(file: ptr) -> int {
 // differ. `ino` and `dev` together name the file: a rename keeps them, a
 // replacement gets a new inode. On Windows `ino` is the file index, `dev`
 // the volume serial number, and `mode` is 0666 (0444 read-only), with 0111
-// added for a directory, the CRT's model.
+// added for a directory, the CRT's model. `size` is the length; `allocated`
+// the bytes it takes on the disk (st_blocks * 512; GetCompressedFileSizeW on
+// Windows), below `size` for a sparse or compressed file and above it for a
+// small one that fills a whole block.
 struct Stat {
     kind: int
     mode: int
@@ -1404,6 +1407,7 @@ struct Stat {
     dev: long
     size: long
     mtime_ns: long
+    allocated: long
 }
 
 extern fs_stat_fill_raw(path: string, follow: int, out: ptr) -> (int, int, string)
@@ -1433,10 +1437,10 @@ extern fs_stat_free_raw(p: ptr)
 stat(path: string, follow: int) -> (Stat, int, string) {
     p = fs_stat_new_raw() as *Stat
     if p == null {
-        return Stat { kind: 0, mode: 0, nlink: 0, ino: 0, dev: 0, size: 0, mtime_ns: 0 }, KIND_NO_SPACE, "stat: out of memory"
+        return Stat { kind: 0, mode: 0, nlink: 0, ino: 0, dev: 0, size: 0, mtime_ns: 0, allocated: 0 }, KIND_NO_SPACE, "stat: out of memory"
     }
     _, kind, err = fs_stat_fill_raw(path, follow, p)
-    s = Stat { kind: p.kind, mode: p.mode, nlink: p.nlink, ino: p.ino, dev: p.dev, size: p.size, mtime_ns: p.mtime_ns }
+    s = Stat { kind: p.kind, mode: p.mode, nlink: p.nlink, ino: p.ino, dev: p.dev, size: p.size, mtime_ns: p.mtime_ns, allocated: p.allocated }
     fs_stat_free_raw(p)
     return s, kind, err
 }

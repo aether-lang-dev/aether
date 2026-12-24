@@ -14,7 +14,7 @@ header comment is the authoritative description.
 | `std.actors` | Name registry, death notices, links, and ending and restarting actors. | 18 | [guide](../std/actors/README.md) · [source](../std/actors/module.ae) |
 | `std.alloc` | Allocator handles the containers accept, so a structure can allocate from an arena instead of the system. | 8 | [guide](../std/alloc/README.md) · [source](../std/alloc/module.ae) |
 | `std.arena` | Bulk allocator: many allocations, released in one shot. | 7 | [guide](../std/arena/README.md) · [source](../std/arena/module.ae) |
-| `std.audio` | Audio playback: WAV and PCM loading, device control, volume; pan, pitch, looping, groups, a queue source, a generator source, a headless engine, a master limiter and a band-limited resampler for the game-engine mixer. | 62 | [guide](../std/audio/README.md) · [source](../std/audio/module.ae) |
+| `std.audio` | Audio playback: WAV and PCM loading, device control, volume; pan, pitch, looping, groups, a queue source, a generator source, a headless engine, a master limiter and a band-limited resampler for the game-engine mixer. | 73 | [guide](../std/audio/README.md) · [source](../std/audio/module.ae) |
 | `std.audit` | Query the sandbox audit trail. | 5 | [guide](../std/audit/README.md) · [source](../std/audit/module.ae) |
 | `std.bignum` | Arbitrary-precision integers. | 29 | [guide](../std/bignum/README.md) · [source](../std/bignum/module.ae) |
 | `std.bits` | Unsigned bit operations: rotates, shifts, popcount, leading zeros, unsigned divide. | 17 | [guide](../std/bits/README.md) · [source](../std/bits/module.ae) |
@@ -72,7 +72,7 @@ header comment is the authoritative description.
 | `std.reflect` | Read a struct's field table from `@derive(schema)`: names, types, offsets, sizes, attributes. | 46 | [guide](../std/reflect/README.md) · [source](../std/reflect/module.ae) |
 | `std.posix.regex` | POSIX regular expressions (BRE and ERE, leftmost-longest, back-references), FreeBSD's libc engine. | 20 | [guide](../std/posix/regex/README.md) · [source](../std/posix/regex/module.ae) |
 | `std.quote` | The tree a `quote` trailing block hands to a function: typed nodes, captures read through their cells, and a printer. | 66 | [guide](../std/quote/README.md) · [source](../std/quote/module.ae) |
-| `std.recoverable` | A small text file kept with the copy before it: written atomically, read back from the copy when the file is damaged. | 10 | [guide](../std/recoverable/README.md) · [source](../std/recoverable/module.ae) |
+| `std.recoverable` | A small text file kept with the copy before it: written atomically, read back from the copy when the file is damaged. | 14 | [guide](../std/recoverable/README.md) · [source](../std/recoverable/module.ae) |
 | `std.regex` | Perl-compatible regular expressions, backed by PCRE2. | 27 | [guide](../std/regex/README.md) · [source](../std/regex/module.ae) |
 | `std.resp` | RESP codec (Redis Serialization Protocol): RESP3-native, RESP2-compatible, resumable decoder. | 42 | [guide](../std/resp/README.md) · [source](../std/resp/module.ae) |
 | `std.sandbox` | Grant lists, and blocks that run with only those grants in force. | 22 | [guide](../std/sandbox/README.md) · [source](../std/sandbox/module.ae) |
@@ -89,7 +89,7 @@ header comment is the authoritative description.
 | `std.stream` | Credit-windowed streams between actors: memory stays bounded however fast the producer is. | 11 | [guide](../std/stream/README.md) · [source](../std/stream/module.ae) |
 | `std.string` | Managed strings: construction, search, slicing, case, split and join. | 105 | [full section](#strings-stdstring) |
 | `std.supervise` | Supervisors that restart dead actors in place, by strategy and within a restart budget. | 9 | [guide](../std/supervise/README.md) · [source](../std/supervise/module.ae) |
-| `std.sync` | Atomic 64-bit integer cell (load, store, add, sub, compare-and-swap) for refcounts and lock-free reclamation. | 7 | [guide](../std/sync/README.md) · [source](../std/sync/module.ae) |
+| `std.sync` | Atomic 64-bit integer cell (load, store, add, sub, compare-and-swap) for refcounts and lock-free reclamation. | 11 | [guide](../std/sync/README.md) · [source](../std/sync/module.ae) |
 | `std.tar` | Streaming tar archives: a ustar writer, a ustar, pax and GNU reader. | 24 | [full section](#posix-ustar-archives-stdtar) |
 | `std.tcp` | TCP sockets, re-exported from `std.net`. | 75 | [guide](../std/tcp/README.md) · [source](../std/tcp/module.ae) |
 | `std.udp` | Datagram sockets for game networking: non-blocking bind, send_to, recv_from, poll, and address values. | 40 | [guide](../std/udp/README.md) · [source](../std/udp/module.ae) |
@@ -102,7 +102,7 @@ header comment is the authoritative description.
 | `std.url` | Percent-encoding and query-string parsing (RFC 3986). | 8 | [guide](../std/url/README.md) · [source](../std/url/module.ae) |
 | `std.uuid` | UUID v4 and v7 (RFC 9562). | 2 | [guide](../std/uuid/README.md) · [source](../std/uuid/module.ae) |
 | `std.verify` | A checked reader for untrusted byte images: bounds-checked reads, declared lengths, shortest-encoding varints, internal links, one verdict. Experimental. | 30 | [guide](../std/verify/README.md) · [source](../std/verify/module.ae) |
-| `std.worker` | Run blocking work off the loop thread, deliver the result back on it. | 10 | [guide](../std/worker/README.md) · [source](../std/worker/module.ae) |
+| `std.worker` | Run blocking work off the loop thread, deliver the result back on it. | 11 | [guide](../std/worker/README.md) · [source](../std/worker/module.ae) |
 | `std.xml` | XML pull parsing and document writing. | 27 | [full section](#xml-stdxml) |
 | `std.yaml` | YAML parsing and emitting. | 16 | [guide](../std/yaml/README.md) · [source](../std/yaml/module.ae) |
 | `std.zip` | ZIP archive reader and writer over a byte buffer: stored/deflate, ZIP64, per-entry CRC-32. | 25 | [guide](../std/zip/README.md) · [source](../std/zip/module.ae) |

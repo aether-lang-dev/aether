@@ -43,6 +43,19 @@ what makes it safe to touch actor state or anything else with thread affinity.
 The work callback has no such guarantee: treat everything it touches as
 thread-local or immutable.
 
+`shares(n, part)` splits one loop among threads: it runs `part(i)` for every
+`i` in `0..n-1`, on the pool and on the calling thread, and returns once they
+have all finished. It delivers nothing, so it joins when a UI has installed
+its poster, where `wait()` refuses. Each share should write only its own
+part (its own slot, its own rows):
+
+```aether,fragment
+worker.shares(8, |i: int| {
+    sum_rows(rows, i * step, (i + 1) * step, sums, i)
+})
+// every share has run here
+```
+
 `pending()` reports queued-and-unfinished work, which is how a shutdown path
 knows whether to keep draining.
 
@@ -58,5 +71,5 @@ precision; `math.sqrt` is exact, so prefer it to binding libc `sqrt`.)
 
 ## Exports
 
-`run`, `run_detached`, `map`, `wait`, `drain`, `pending`, `set_main_poster`,
+`run`, `run_detached`, `map`, `shares`, `wait`, `drain`, `pending`, `set_main_poster`,
 `deliver`, `pool_size`, `pool_shutdown`.

@@ -70,7 +70,7 @@ import std.list
 
 exports(
     run, run_detached, set_main_poster, deliver, drain, pending, wait,
-    map, pool_size, pool_shutdown
+    shares, map, pool_size, pool_shutdown
 )
 
 // ---- raw externs (std/worker/aether_worker.c) ----
@@ -85,6 +85,7 @@ extern aether_worker_deliver(job: ptr)
 extern aether_worker_drain(max: int) -> int
 extern aether_worker_pending() -> int
 extern aether_worker_wait() -> int
+extern aether_worker_shares(n: int, part: fn) -> int
 extern aether_worker_pool_configure(n: int)
 extern aether_worker_pool_shutdown()
 
@@ -156,6 +157,27 @@ wait() -> (int, string) {
         return -1, "worker.wait() with a main-thread poster installed: the host loop delivers completions, so pump it instead"
     }
     return ran, ""
+}
+
+// One loop shared among threads: run `part(i)` for every i in 0..n-1, on the
+// pool and on the calling thread, and return once every share has finished.
+// Returns n, or -1 for a negative n.
+//
+// Unlike wait(), it delivers nothing to a loop thread, so it joins with a
+// main-thread poster installed: a UI program splits a loop this way without
+// counting its own shares. The calling thread takes shares too, so a call
+// from inside a worker job does not wait on itself.
+//
+//     sums, _ = intarr.new(8)               // one slot per share
+//     worker.shares(8, |i: int| {
+//         intarr.set(sums, i, sum_rows(rows, i * step, (i + 1) * step))
+//     })
+//     // every share has run by here
+//
+// `part` runs on several threads at once: what it writes, each share writes
+// its own part of (its own slot, its own rows), or it synchronises.
+shares(n: int, part: fn) -> int {
+    return aether_worker_shares(n, part)
 }
 
 // Bounded parallel map: apply `f` to every element of `items` on the worker

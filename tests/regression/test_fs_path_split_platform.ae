@@ -1,0 +1,42 @@
+// fs.path_dirname / path_basename / path_extension by the platform's rules:
+// a backslash separates only on Windows (on a Unix it is a letter of a name,
+// so `a\b.txt` is one file, not `b.txt` in `a`), and on Windows the folder of
+// `C:/a` is the drive's root `C:/`, not `C:`, which is the current folder on
+// drive C.
+
+import std.fs
+import std.os
+
+extern exit(code: int)
+
+fn eq(label: string, got: string, want: string) -> int {
+    if got != want {
+        println("FAIL ${label}: got '${got}', want '${want}'")
+        return 1
+    }
+    return 0
+}
+
+main() {
+    fails = 0
+    fails = fails + eq("dirname a/b.txt", fs.path_dirname("a/b.txt"), "a")
+    fails = fails + eq("basename a/b.txt", fs.path_basename("a/b.txt"), "b.txt")
+    fails = fails + eq("dirname /a", fs.path_dirname("/a"), "/")
+    fails = fails + eq("dirname b", fs.path_dirname("b"), ".")
+    fails = fails + eq("extension a/b.txt", fs.path_extension("a/b.txt"), ".txt")
+    if os.platform() == "windows" {
+        fails = fails + eq("dirname C:/a", fs.path_dirname("C:/a"), "C:/")
+        fails = fails + eq("dirname C:\\a", fs.path_dirname("C:\\a"), "C:\\")
+        fails = fails + eq("dirname C:\\a\\b", fs.path_dirname("C:\\a\\b"), "C:\\a")
+        fails = fails + eq("dirname C:/", fs.path_dirname("C:/"), "C:/")
+        fails = fails + eq("basename a\\b.txt", fs.path_basename("a\\b.txt"), "b.txt")
+        fails = fails + eq("extension a.d\\b", fs.path_extension("a.d\\b"), "")
+    } else {
+        fails = fails + eq("basename a\\b.txt", fs.path_basename("a\\b.txt"), "a\\b.txt")
+        fails = fails + eq("dirname a\\b.txt", fs.path_dirname("a\\b.txt"), ".")
+        fails = fails + eq("dirname d/a\\b.txt", fs.path_dirname("d/a\\b.txt"), "d")
+        fails = fails + eq("extension a.d\\b", fs.path_extension("a.d\\b"), ".d\\b")
+    }
+    if fails > 0 { exit(1) }
+    println("path split by platform: ok")
+}

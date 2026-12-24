@@ -1,0 +1,45 @@
+// fs.file_stat describes a link itself on every platform, as lstat(2) does
+// on a Unix. On Windows it went through the CRT's _stati64, which follows a
+// link: a link to a file read as a file, and one whose target was gone read
+// as missing. Skipped where links need a privilege this process lacks
+// (Windows without developer mode).
+
+import std.fs
+import std.os
+
+extern exit(code: int)
+
+main() {
+    dir = "${os.temp_dir()}/aether_file_stat_link_${os.getpid()}"
+    _ = fs.remove_tree(dir)
+    fs.mkdir_p(dir)
+    target = "${dir}/target.txt"
+    fs.write(target, "twelve bytes")
+    link = "${dir}/link"
+    if fs.symlink(target, link) != "" {
+        println("SKIP: cannot make a link here")
+        _ = fs.remove_tree(dir)
+        return
+    }
+    fails = 0
+    k, _, _, err = fs.file_stat(link)
+    if err != "" || k != fs.STAT_KIND_SYMLINK {
+        println("FAIL a link to a file: kind ${k} '${err}', want ${fs.STAT_KIND_SYMLINK}")
+        fails = fails + 1
+    }
+    tk, tsize, _, _ = fs.file_stat(target)
+    if tk != fs.STAT_KIND_FILE || tsize != 12 {
+        println("FAIL the target: kind ${tk} size ${tsize}")
+        fails = fails + 1
+    }
+    fs.unlink(target)
+    dk, _, _, derr = fs.file_stat(link)
+    if derr != "" || dk != fs.STAT_KIND_SYMLINK {
+        println("FAIL a dangling link: kind ${dk} '${derr}', want ${fs.STAT_KIND_SYMLINK}")
+        fails = fails + 1
+    }
+    fs.unlink(link)
+    _ = fs.remove_tree(dir)
+    if fails > 0 { exit(1) }
+    println("file_stat on a link: ok")
+}

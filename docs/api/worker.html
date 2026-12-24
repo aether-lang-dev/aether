@@ -22,6 +22,7 @@
     <li><a href="#drain">drain</a></li>
     <li><a href="#pending">pending</a></li>
     <li><a href="#wait">wait</a></li>
+    <li><a href="#shares">shares</a></li>
     <li><a href="#map">map</a></li>
     <li><a href="#pool_size">pool_size</a></li>
     <li><a href="#pool_shutdown">pool_shutdown</a></li>
@@ -173,6 +174,12 @@
       <h3 class="function-name">wait <span class="kind">fn</span></h3>
       <pre class="usage"><code>wait() <span class="arrow">-&gt;</span> (int, string)</code></pre>
       <p class="doc">Block until every submitted job has completed AND had its completion delivered, running those completions on the calling thread. Returns how many completions ran and &quot;&quot;, or -1 and the reason when a main-thread poster is installed (there the host loop delivers, so waiting on that thread would block the very thread that has to deliver; pump the host loop instead). This is the headless batch join: no poll loop, and unlike pool_shutdown it leaves the pool running, so a reusable function can wait once per batch and be called again. i = 0 while i &lt; n { worker.run(|| { return compute(i) }, |r: ptr| { collect(r) }) i = i + 1 } worker.wait()          // every collect() has run by here</p>
+    </div>
+    <div class="function" id="shares" data-name="shares">
+      <h3 class="function-name">shares <span class="kind">fn</span></h3>
+      <pre class="usage"><code>shares(n, part) <span class="arrow">-&gt;</span> int</code></pre>
+      <p class="signature"><span class="sig-params">n: int, part: fn</span></p>
+      <p class="doc">One loop shared among threads: run `part(i)` for every i in 0..n-1, on the pool and on the calling thread, and return once every share has finished. Returns n, or -1 for a negative n. Unlike wait(), it delivers nothing to a loop thread, so it joins with a main-thread poster installed: a UI program splits a loop this way without counting its own shares. The calling thread takes shares too, so a call from inside a worker job does not wait on itself. sums, _ = intarr.new(8)               // one slot per share worker.shares(8, |i: int| { intarr.set(sums, i, sum_rows(rows, i * step, (i + 1) * step)) }) // every share has run by here `part` runs on several threads at once: what it writes, each share writes its own part of (its own slot, its own rows), or it synchronises.</p>
     </div>
     <div class="function" id="map" data-name="map">
       <h3 class="function-name">map <span class="kind">fn</span></h3>
