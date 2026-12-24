@@ -130,13 +130,16 @@ def measure(proc, port, mode, waves):
     return dict(summary=summary, totals=totals, rows=rows)
 
 
-def run(binary, cores, mode, waves):
+def run(binary, cores, mode, waves, workers):
     parent = psutil.Process()
     saved = parent.cpu_affinity()
+    env = dict(os.environ, GOMAXPROCS=str(len(cores)))
+    env.pop("AETHER_HTTP_WORKERS", None)
+    if workers:
+        env["AETHER_HTTP_WORKERS"] = str(workers)
     try:
         parent.cpu_affinity(cores)
-        child = subprocess.Popen([str(binary.resolve())], stdout=subprocess.PIPE,
-                                 env=dict(os.environ, GOMAXPROCS=str(len(cores))))
+        child = subprocess.Popen([str(binary.resolve())], stdout=subprocess.PIPE, env=env)
     finally:
         parent.cpu_affinity(saved)
     try:
@@ -154,7 +157,10 @@ def run(binary, cores, mode, waves):
                 raise
         if sorted(proc.cpu_affinity()) != sorted(cores):
             raise RuntimeError("server CPU affinity changed")
-        return measure(proc, port, mode, waves)
+        initial = proc.num_threads()
+        record = measure(proc, port, mode, waves)
+        record.update(threads_start=initial, threads_end=proc.num_threads())
+        return record
     finally:
         child.terminate()
         child.wait(timeout=10)
@@ -166,6 +172,8 @@ def main():
     parser.add_argument("aether", type=Path)
     parser.add_argument("go", type=Path)
     parser.add_argument("--candidate", type=Path, help="second Aether build")
+    parser.add_argument("--workers", type=int, choices=(8, 16, 32),
+                        help="initial Aether HTTP workers (default follows runtime policy)")
     parser.add_argument("--rounds", type=int, default=6)
     parser.add_argument("--waves", type=int, default=300)
     parser.add_argument("--out", type=Path, default=Path("run.json.gz"))
@@ -188,9 +196,9 @@ def main():
     client = sorted(set(allowed)-set(cores))
     psutil.Process().cpu_affinity(client)
     data = dict(os=platform.system(), release=platform.release(), python=platform.python_version(),
-                binaries=fingerprints, client_cpus=client,
+                binaries=fingerprints, client_cpus=client, initial_workers=args.workers,
                 psutil=psutil.__version__, cpus=cores, clients=CLIENTS, waves=args.waves, runs=[])
-    # Report contention before and after, including virtualization overhead.
+    # Sample background usage outside the timed intervals.
     def background():
         usage = psutil.cpu_percent(interval=1, percpu=True)
         return [usage[n] for n in cores]
@@ -198,7 +206,7 @@ def main():
     for i in range(args.rounds):
         for mode in ("hot", "spread"):
             for name in orders[i % len(orders)]:
-                record = run(binaries[name], cores, mode, args.waves)
+                record = run(binaries[name], cores, mode, args.waves, args.workers)
                 record.update(server=name, mode=mode, round=i+1)
                 data["runs"].append(record)
                 print(name, mode, json.dumps(record["summary"]), flush=True)
