@@ -93,6 +93,7 @@ Only the check chooses a copy. That is the rule the rest follows from:
 | `path` damaged or gone, `path.prev` good | `PREVIOUS` | writes `path`; `path.prev` stays |
 | no good copy | an error | nothing |
 | `path` from a newer version | an error | nothing |
+| `path` damaged or gone, `path.prev` from a newer version | an error | nothing |
 | a file that cannot be read, or is past `LIMIT` | an error | nothing |
 
 A file that cannot be read (no permission, a failing disk, a directory in

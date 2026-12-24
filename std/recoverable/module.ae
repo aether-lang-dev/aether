@@ -181,6 +181,7 @@ fn choose(path: string, check: fn) -> (int, string, string) {
     pstate, ptext, perr = load(before, check)
     if pstate == failed { return MISSING, "", perr }
     if pstate == good { return PREVIOUS, ptext, "" }
+    if pstate == newer { return MISSING, "", "${before}: from a newer version, left as it is" }
     if state == absent && pstate == absent { return MISSING, "", "" }
     return MISSING, "", "${path}: no good copy, both left as they are"
 }

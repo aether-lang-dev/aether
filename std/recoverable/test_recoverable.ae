@@ -100,6 +100,25 @@ main() {
             spec.assert_str_eq(on_disk(recoverable.previous_path(q)), "<absent>", "and no copy before was made")
         }
 
+        spec.it("says a newer copy before is newer, when the file itself is damaged or gone") callback {
+            check = | t: string | {
+                return verdict(t)
+            }
+            for name in ["damaged", "gone"] {
+                p = "${dir}/newer_prev_${name}.txt"
+                prev = recoverable.previous_path(p)
+                fs.write(prev, "v2 from the next release")
+                if name == "damaged" { fs.write(p, "not a version at all") }
+                want = "${prev}: from a newer version, left as it is"
+                text, origin, err = recoverable.read(p, check)
+                spec.assert_str_eq(err, want, "${name}: read says the copy before is newer")
+                spec.assert_true(origin == recoverable.MISSING && text == "", "${name}: and gives no text")
+                spec.assert_str_eq(put(p, "v1 new"), want, "${name}: write refuses, saying why")
+                spec.assert_str_eq(on_disk(prev), "v2 from the next release", "${name}: the copy before is as it was")
+                spec.assert_str_eq(on_disk(p), if name == "damaged" { "not a version at all" } else { "<absent>" }, "${name}: and the file")
+            }
+        }
+
         spec.it("gives origins that no verdict equals") callback {
             spec.assert_true(recoverable.MISSING != recoverable.GOOD && recoverable.MISSING != recoverable.DAMAGED && recoverable.MISSING != recoverable.NEWER, "MISSING")
             spec.assert_true(recoverable.CURRENT != recoverable.GOOD && recoverable.CURRENT != recoverable.DAMAGED && recoverable.CURRENT != recoverable.NEWER, "CURRENT")
