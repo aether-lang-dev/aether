@@ -94,6 +94,12 @@ gates behind `--with=os`. Code that only converts, computes and formats
 dates, such as a template engine, imports `std.time.calendar` and needs no
 such grant. Its functions have the same names (`calendar.strftime(dt, fmt)`).
 
+## The Jalali calendar: `std.time.jalali`
+
+`std.time.jalali` converts the calendar's UTC dates to and from the Jalali
+(Solar Hijri, Persian) calendar, for the years 1278 to 1479. It reads no
+clock either. See `std/time/jalali/README.md`.
+
 ## Exports
 
 `DateTime`, `now`, `now_ms`, `local_offset`, `from_civil`, `from_unix`, `to_unix`, `weekday`,
