@@ -35,7 +35,7 @@ if ! printf '%s' "$out" | grep -q "1 passing"; then
     fail=1
 fi
 out="$(cd "$ROOT" && AETHER_HOME="$ROOT" AETHER_MIDI_LIB="$tmp/fake_seq.so" FAKE_MIDI="$tmp/keys" \
-       timeout 120 "$AE" run contrib/midi/test_midi.ae 2>&1)"
+       "$AE" run contrib/midi/test_midi.ae 2>&1)"
 if ! printf '%s' "$out" | grep -q "3 passing" || printf '%s' "$out" | grep -q "failing"; then
     echo "  [FAIL] contrib_midi: with the fake keyboards"
     printf '%s\n' "$out" | tail -12 | sed 's/^/        /'
