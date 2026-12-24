@@ -57,6 +57,10 @@ grep -q '^// aether-units: 3$' units.c || fail "the C does not say it has three 
 for f in step0 step7; do
     [ "$(grep -c "^int $f(.*{" units.c)" -eq 1 ] || fail "$f is not written once"
 done
+# #4202: a GCC with emulated TLS does not assemble a thread-local that has a
+# link name of its own, and not every Windows GCC here is one.
+grep -q "_AE_CTX_TLS.* AETHER_UNIT_TLS_SYM(" units.c || fail "no thread-local is shared"
+if grep -q "_AE_CTX_TLS.* AETHER_UNIT_SYM(" units.c; then fail "a thread-local has a link name of its own"; fi
 for k in 0 1 2; do
     grep -q "^#if AETHER_UNIT_IN($k)" units.c || fail "unit $k has nothing"
 done

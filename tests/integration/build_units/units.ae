@@ -1,6 +1,7 @@
 // #4174: a program whose C compiles as several units. The functions are long
 // enough to be written once each, so they call each other across units and
 // share the module's variables.
+import std.map
 import std.string
 
 var calls = 0
@@ -26,8 +27,24 @@ struct Point { x: int y: int }
     return v + calls
 }
 
+set_opt(_ctx: ptr, key: string, value: string) {
+    map_put(_ctx, key, value)
+}
+
+builder tag(label: string) {
+    defer map.free(_builder)
+    mode = "none"
+    if _builder != null && map_has(_builder, "mode") == 1 {
+        mode, _ = map.get_string(_builder, "mode")
+    }
+    log_text = string.concat(log_text, "${label}=${mode};")
+}
+
+// #4202: a builder block's stack is thread-local, and step0 and step7, in
+// different units, both use it.
 step0(p: Point, n: int) -> int {
     calls = calls + 1
+    tag("first") { set_opt("mode", "a") }
     a = string.concat(NAMES[0], "-${p.x + 0}")
     b = string.concat(a, "-${p.y * 1}")
     log_text = string.concat(log_text, "${b};")
@@ -112,6 +129,7 @@ step6(p: Point, n: int) -> int {
 
 step7(p: Point, n: int) -> int {
     calls = calls + 1
+    tag("last") { set_opt("mode", "b") }
     a = string.concat(NAMES[1], "-${p.x + 7}")
     b = string.concat(a, "-${p.y * 8}")
     log_text = string.concat(log_text, "${b};")
