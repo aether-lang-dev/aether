@@ -2,6 +2,11 @@
 
 This page holds the latest results of the cross-language message-passing suite in [benchmarks/cross-language](../benchmarks/cross-language/), how they were measured and how to read them, and what changed in Aether's runtime because of them. The suite's rules, each language's technique and the audits behind them are in [FAIRNESS.md](../benchmarks/cross-language/FAIRNESS.md).
 
+For a service with network requests and bounded queues, see the
+[HTTP counter under bursts](../benchmarks/http/overload/README.md).
+It reports accepted writes, refusals, tail latency, CPU and memory for
+Aether and Go with one busy key and eight independent keys.
+
 ## Results
 
 Measured on 2 December 2026 with Aether 0.962.0 and the changes of #3971 (released in 0.965.0), by the `Benchmarks` workflow on GitHub's ubuntu-24.04 runner: an Intel Xeon 6975P-C with 4 vCPUs, two threads a core. 1,000,000 messages; one warm-up run, then 5 timed runs of every language and pattern, 25 for skynet ([run 46995496305](https://github.com/aether-lang-dev/aether/actions/runs/46995496305); its artifact holds the results JSON with every run's value, the toolchain versions and the build flags).

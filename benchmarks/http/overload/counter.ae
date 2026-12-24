@@ -1,0 +1,79 @@
+// One mailbox per key. Only the actor that owns the key updates its count.
+import std.http
+import std.string
+
+message Update { add: int }
+
+@mailbox(bound: 2)
+actor Counter {
+    state count = 0
+    receive {
+        Update(add) -> {
+            if add == 1 {
+                count = count + 1
+            }
+            // A fixed amount of CPU work per write, visible in the reply.
+            value = count
+            if add == 1 {
+                for i in 0..150000 {
+                    value = (value * 31 + i) % 65521
+                }
+            }
+            reply "${count}:${value}"
+        }
+    }
+}
+
+struct App {
+    workers: actor_ref[Counter][8]
+}
+
+handle(req: ptr, res: ptr, ud: ptr) {
+    app = ud as *App
+    key, parse_err = string.to_int(http.request_body(req))
+    if parse_err != "" || key < 0 || key >= 8 {
+        http.response_set_status(res, 400)
+        return
+    }
+    worker = app.workers[key]
+    add = if http.request_path(req) == "/add" { 1 } else { 0 }
+    body, err = worker ? Update { add: add }
+    if err == "the mailbox is full" {
+        http.response_set_status(res, 429)
+        http.response_set_body(res, "full")
+        return
+    }
+    if err != "" {
+        http.response_set_status(res, 503)
+        http.response_set_body(res, err)
+        return
+    }
+    http.response_set_body(res, body)
+}
+
+main() {
+    app = heap.new(App)
+    for i in 0..8 {
+        app.workers[i] = spawn(Counter())
+    }
+    server = http.server_create(0)
+    defer http.server_free(server)
+    err = http.server_bind(server, "127.0.0.1", 0)
+    if err != "" {
+        panic(err)
+    }
+    keep = http.server_set_keepalive(server, 1, 0, 30000ms)
+    if keep != "" {
+        panic(keep)
+    }
+    http.server_post(server, "/add", handle, app)
+    http.server_post(server, "/read", handle, app)
+    started = http.server_start_background(server)
+    if started != "" {
+        panic(started)
+    }
+    print("READY ${http.server_port(server)}\n")
+    while true {
+        sleep(1000)
+    }
+}
