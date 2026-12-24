@@ -3,7 +3,6 @@
 // the variable in scope over them.
 
 import std.math
-import std.os
 import geo
 
 extern floor(x: float) -> float
@@ -31,10 +30,7 @@ by_module(geo_top: float) -> float { return geo.top(3.0) + geo_top }
 
 by_pointer(floor: fn(float) -> float) -> float { return floor(2.0) + math.floor(2.5) }
 
-by_bare_export(aether_argv_raw: int) -> int {
-    p = os.aether_argv_raw()
-    return if p == null { 0 } else { aether_argv_raw }
-}
+by_bare_export(trunc: float) -> float { return geo.trunc(2.5) + trunc }
 
 by_closure(sqrt: float) -> float requires sqrt > 0.0 ensures result > sqrt {
     g = | x: float | -> { return math.sqrt(x) + sqrt }
@@ -64,7 +60,7 @@ main() {
     println("symbol ${by_symbol(8.0)}")
     println("module ${by_module(1.0)}")
     println("pointer ${by_pointer(half)}")
-    println("export ${by_bare_export(10)}")
+    println("export ${by_bare_export(8.0)}")
     println("closure ${by_closure(sqrt: 1.0)}")
     println("const ${by_const("a", "b")} ${by_const_local()}")
     println("enum ${by_enum(7)}")

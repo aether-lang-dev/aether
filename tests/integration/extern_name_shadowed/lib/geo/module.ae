@@ -1,6 +1,7 @@
-exports(top, LIMIT, level, bump)
+exports(top, trunc, LIMIT, level, bump)
 
 extern hypot(a: float, b: float) -> float
+extern trunc(x: float) -> float
 
 const LIMIT = 40
 var level = 5
