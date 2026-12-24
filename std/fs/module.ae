@@ -923,7 +923,8 @@ write_binary(path: string, data: byte[]) -> string {
 }
 
 // Durable write: stage `data` into a sibling tmp file, fsync (F_FULLFSYNC on
-// macOS, as fsync does), then rename(2) over `path`. On crash between write and rename, the
+// macOS, as fsync does; _commit on Windows), then rename(2) over `path`
+// (on Windows MoveFileExW, which returns once the move is on the disk). On crash between write and rename, the
 // destination is either the old contents or the new — never a
 // partial write. Binary-safe: the length travels with the slice
 // (#2301), so embedded NULs survive. For a string pass
