@@ -4210,22 +4210,34 @@ char* path_join(const char* path1, const char* path2) {
     return (char*)result;
 }
 
+/* The last separator in `path`, or NULL. A backslash is one on Windows only:
+ * on a Unix it is an ordinary letter of a name, and `a\b.txt` is one file. */
+static const char* path_last_sep(const char* path) {
+    const char* last = strrchr(path, '/');
+#ifdef _WIN32
+    const char* back = strrchr(path, '\\');
+    if (back && (!last || back > last)) last = back;
+#endif
+    return last;
+}
+
 char* path_dirname(const char* path) {
     if (!path) return NULL;
 
-    const char* last_sep = strrchr(path, '/');
-    const char* last_sep_win = strrchr(path, '\\');
-
-    if (last_sep_win && (!last_sep || last_sep_win > last_sep)) {
-        last_sep = last_sep_win;
-    }
-
+    const char* last_sep = path_last_sep(path);
     if (!last_sep) {
         return (char*)string_new_with_length(".", 1);
     }
 
     size_t len = last_sep - path;
     if (len == 0) len = 1;  // Root directory
+#ifdef _WIN32
+    /* `C:/a`'s folder is the drive's root, `C:/`. Cut at the separator it is
+     * `C:`, which Windows reads as the current folder on drive C. */
+    if (len == 2 && path[1] == ':' &&
+        ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')))
+        len = 3;
+#endif
 
     return (char*)string_new_with_length(path, len);
 }
@@ -4233,13 +4245,7 @@ char* path_dirname(const char* path) {
 char* path_basename(const char* path) {
     if (!path) return NULL;
 
-    const char* last_sep = strrchr(path, '/');
-    const char* last_sep_win = strrchr(path, '\\');
-
-    if (last_sep_win && (!last_sep || last_sep_win > last_sep)) {
-        last_sep = last_sep_win;
-    }
-
+    const char* last_sep = path_last_sep(path);
     const char* base = last_sep ? last_sep + 1 : path;
     return (char*)string_new(base);
 }
@@ -4248,12 +4254,7 @@ char* path_extension(const char* path) {
     if (!path) return NULL;
 
     const char* last_dot = strrchr(path, '.');
-    const char* last_sep = strrchr(path, '/');
-    const char* last_sep_win = strrchr(path, '\\');
-
-    if (last_sep_win && (!last_sep || last_sep_win > last_sep)) {
-        last_sep = last_sep_win;
-    }
+    const char* last_sep = path_last_sep(path);
 
     if (!last_dot || (last_sep && last_dot < last_sep)) {
         return (char*)string_empty();
