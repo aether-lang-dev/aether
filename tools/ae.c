@@ -5187,8 +5187,17 @@ static const char* bracket_depth_flags(const char* cc) {
  * along a path whatever the limit says, but it chains none (only the
  * dominator oracle does), and GCC folds a single relation only with NaN
  * ruled out: the reduction and a variant whose comparisons meet only along a
- * threaded path answer right at -O3 with the limit (gcc_relation_limit). */
-#define AETHER_GCC_RELATION_CFLAGS " --param relation-block-limit=0"
+ * threaded path answer right at -O3 with the limit (gcc_relation_limit).
+ *
+ * #4111: and no interprocedural bit propagation. GCC 15 and 16 at -O2 and
+ * -Os merge the known bits of an argument wrongly when it reached the call
+ * through a clamp (`if s < 1 { s = 1 }`): with one caller passing 2 and
+ * another 1, the function was given 1 by both, or 0 for a value that varies.
+ * The C is fully defined (tests/integration/gcc_ipa_bit_cp has it in ten
+ * lines), so nothing the compiler emits can avoid it. The propagation of
+ * whole constants and of ranges, which do the work, stay on. Not gated on a
+ * version: the first bad release is not known, nor a fixed one. */
+#define AETHER_GCC_RELATION_CFLAGS " --param relation-block-limit=0 -fno-ipa-bit-cp"
 static const char* const k_gcc_flags_none = "";
 static const char* const k_gcc_flags_inline = AETHER_GCC_INLINE_CFLAGS;
 static const char* const k_gcc_flags_relation = AETHER_GCC_RELATION_CFLAGS;
