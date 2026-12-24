@@ -1173,6 +1173,25 @@ main() {
   `switch`, not the computed goto table it gets elsewhere (C does not inline
   a computed goto).
 
+### Recursive functions
+
+A program's own function has an external C symbol, so that a C header may
+declare it and C code may call it. C has to call such a function as any
+other file would, which costs most in a function that calls itself. So the
+body of a function that calls itself is emitted as a static function,
+`<name>__aether_body`, which the calls in the program name, and the symbol
+calls that body. Nothing about the function changes for the program or for C.
+
+- It applies when the C is optimised (`ae build`). At `-O0` (`ae run`,
+  `ae build --quick`) the function is one C function, under its own name, so
+  a debugger's breakpoint stops where it did.
+- It does not apply to a function written as several clauses, a variadic
+  one, a `@c_callback`, or a program built with `--units`. A module's
+  function is static in the program that imports it, and needs none of this.
+- On the recursive programs of `benchmarks/core/layout.ae` a tree sum runs
+  1.96x faster, building and checking binary trees 1.62x, and a scene graph
+  update 1.35x (GCC 16.2, Windows).
+
 ### Calling a function value
 
 Parentheses after any expression whose value is a function call it: a
@@ -2554,6 +2573,22 @@ outcomes:
   flag removes runtime *checks*, not free compile-time correctness findings.
   If a provably-violating call is intentionally unreachable, route the value
   through a runtime variable; only constant arguments participate in folding.
+
+**Which contracts cost a check**: `ae check --contract-lines file.ae` lists
+each clause as `proven`, with no check in the program, or `checked`, with
+what the compiler could not decide it from (#4192):
+
+```text
+k.ae:7  checked  requires i >= 0 && i < xs.len in at  (depends on the parameter i)
+k.ae:10  proven   requires MAX > MIN in grow
+contracts: checked=1 proven=1
+```
+
+`ae build` and `aetherc` take the flag too. The report goes to stderr and
+changes nothing in the program. It lists the clauses that reach the generated
+C, imported functions' included. A clause that is checked at several returns
+has one row. For the same report on bounds checks, see
+[Bounds checks by source line](#bounds-checks-by-source-line).
 
 **Limitations / out-of-scope for v1**:
 

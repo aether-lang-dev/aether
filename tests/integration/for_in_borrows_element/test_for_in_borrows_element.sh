@@ -19,4 +19,17 @@ own=$(grep -c 'AetherSlice w = aether_slice_copy(' "$tmp/loops.c" || :)
 got=$(tr -d '\r' < "$tmp/out")
 want=$(cat "$here/expected.txt")
 [ "$got" = "$want" ] || { echo "  [FAIL] $name: got"; echo "$got"; exit 1; }
+
+# Strings: the loop variable, and an argument read from an element.
+"$root/build/aetherc" "$here/strings.ae" "$tmp/strings.c" > "$tmp/c.log" 2>&1 || { cat "$tmp/c.log"; exit 1; }
+lent=$(grep -c 'const char\* [abw] = (\*' "$tmp/strings.c" || :)
+own=$(grep -c '_ae_new = aether_uniform_heap_str((const char\*)((\*(const char\*\*)' "$tmp/strings.c" || :)
+held=$(grep -c '_ad_[0-9]* = (char\*)aether_uniform_heap_str' "$tmp/strings.c" || :)
+[ "$lent $own $held" = "8 4 2" ] || { echo "  [FAIL] $name: strings: $lent loops borrow, $own keep a reference and $held arguments are held, not 8, 4 and 2"; exit 1; }
+"$root/build/ae" run "$here/strings.ae" > "$tmp/out" 2>&1 || { cat "$tmp/out"; echo "  [FAIL] $name: strings.ae"; exit 1; }
+got=$(tr -d '\r' < "$tmp/out")
+want="1033 alpha 3
+13 12 n14 108
+10 5 replaced"
+[ "$got" = "$want" ] || { echo "  [FAIL] $name: strings.ae printed"; echo "$got"; exit 1; }
 echo "  [PASS] $name: a loop that only reads borrows, one that may drop the element does not"

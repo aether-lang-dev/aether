@@ -71,4 +71,10 @@
 
 int check_slice_ownership(ASTNode* program);
 
+/* Is `c_symbol` a function of the runtime that only reads the strings it is
+ * given, and calls nothing of the program's? While it runs nothing on this
+ * thread can release or replace a string, so a string read from an element
+ * or a field may be lent to it with no reference taken (#4188). */
+int c_only_reads_strings(const char* c_symbol);
+
 #endif

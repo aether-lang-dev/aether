@@ -388,10 +388,14 @@ void module_registry_init(void) {
 
 static void module_sees_reset(void);
 static void module_unreachable_reset(void);
+static void module_index_drop(void);
+static void module_files_drop(void);
 
 void module_registry_shutdown(void) {
     module_sees_reset();
     module_unreachable_reset();
+    module_index_drop();
+    module_files_drop();
     if (global_module_registry) {
         for (int i = 0; i < global_module_registry->module_count; i++) {
             module_free(global_module_registry->modules[i]);
@@ -464,6 +468,8 @@ void module_register(AetherModule* module) {
     for (int i = 0; i < global_module_registry->module_count; i++) {
         if (strcmp(global_module_registry->modules[i]->name, module->name) == 0) {
             fprintf(stderr, "Warning: Module '%s' already registered, replacing\n", module->name);
+            module_index_drop();
+            module_files_drop();
             module_free(global_module_registry->modules[i]);
             global_module_registry->modules[i] = module;
             return;
@@ -485,16 +491,42 @@ void module_register(AetherModule* module) {
     global_module_registry->modules[global_module_registry->module_count++] = module;
 }
 
-AetherModule* module_find(const char* name) {
-    if (!global_module_registry) return NULL;
-    
-    for (int i = 0; i < global_module_registry->module_count; i++) {
-        if (strcmp(global_module_registry->modules[i]->name, name) == 0) {
-            return global_module_registry->modules[i];
-        }
+/* The registry by name, by assigned namespace and by the last segment of
+ * the name, the first module of each. A module is looked up for every
+ * qualified name the merge, the checker and codegen meet. Built for the
+ * modules registered when it is asked, and dropped when one is assigned a
+ * namespace or the registry goes. */
+static StrMap g_modules_by_name, g_modules_by_ns, g_modules_by_segment;
+static int g_modules_indexed = 0;
+
+
+static void module_index_drop(void) {
+    strmap_free(&g_modules_by_name);
+    strmap_free(&g_modules_by_ns);
+    strmap_free(&g_modules_by_segment);
+    g_modules_indexed = 0;
+}
+
+static void module_index_put(StrMap* map, const char* key, AetherModule* m) {
+    if (key && !strmap_has(map, key)) strmap_put(map, key, m);
+}
+
+static void module_index_update(void) {
+    ModuleRegistry* reg = global_module_registry;
+    if (g_modules_indexed > reg->module_count) module_index_drop();
+    for (; g_modules_indexed < reg->module_count; g_modules_indexed++) {
+        AetherModule* m = reg->modules[g_modules_indexed];
+        if (!m) continue;
+        module_index_put(&g_modules_by_name, m->name, m);
+        module_index_put(&g_modules_by_ns, m->ns, m);
+        if (m->name) module_index_put(&g_modules_by_segment, module_last_segment(m->name), m);
     }
-    
-    return NULL;
+}
+
+AetherModule* module_find(const char* name) {
+    if (!global_module_registry || !name) return NULL;
+    module_index_update();
+    return strmap_get(&g_modules_by_name, name);
 }
 
 static ASTNode* unwrap_export(ASTNode* node);              /* defined below */
@@ -543,6 +575,7 @@ static int module_pins_leaf(AetherModule* m) {
  * contrib.jq.parser, both move, shipped or not. */
 void module_assign_namespaces(void) {
     if (!global_module_registry) return;
+    module_index_drop();   /* its namespaces are the ones assigned before */
     ModuleRegistry* reg = global_module_registry;
     for (int i = 0; i < reg->module_count; i++) {
         AetherModule* m = reg->modules[i];
@@ -574,17 +607,8 @@ AetherModule* module_find_by_namespace(const char* ns) {
     if (!global_module_registry || !ns) return NULL;
     AetherModule* m = module_find(ns);
     if (m) return m;
-    ModuleRegistry* reg = global_module_registry;
-    for (int i = 0; i < reg->module_count; i++) {
-        AetherModule* cand = reg->modules[i];
-        if (cand && cand->ns && strcmp(cand->ns, ns) == 0) return cand;
-    }
-    for (int i = 0; i < reg->module_count; i++) {
-        AetherModule* cand = reg->modules[i];
-        if (cand && cand->name && strcmp(module_last_segment(cand->name), ns) == 0)
-            return cand;
-    }
-    return NULL;
+    m = strmap_get(&g_modules_by_ns, ns);
+    return m ? m : strmap_get(&g_modules_by_segment, ns);
 }
 
 // Import/export handling
@@ -2126,29 +2150,89 @@ static void warn_self_shadowing_import(const char* self_name,
  * another, so compare identity (device and inode) where the platform has
  * it, and the canonical full path on Windows, where names are
  * case-insensitive. */
+typedef struct {
+    int known;              /* 1 when the file could be identified */
+#ifdef _WIN32
+    char full[MAX_PATH];
+#else
+    dev_t dev;
+    ino_t ino;
+#endif
+} FileIdentity;
+
+static FileIdentity file_identity(const char* path) {
+    FileIdentity id;
+    memset(&id, 0, sizeof(id));
+#ifdef _WIN32
+    if (!_fullpath(id.full, path, sizeof(id.full))) return id;
+    for (char* p = id.full; *p; p++) if (*p == '/') *p = '\\';
+#else
+    struct stat st;
+    if (stat(path, &st) != 0) return id;
+    id.dev = st.st_dev;
+    id.ino = st.st_ino;
+#endif
+    id.known = 1;
+    return id;
+}
+
+static int file_identity_same(const FileIdentity* a, const FileIdentity* b) {
+    if (!a->known || !b->known) return 0;
+#ifdef _WIN32
+    return _stricmp(a->full, b->full) == 0;
+#else
+    return a->dev == b->dev && a->ino == b->ino;
+#endif
+}
+
 static int module_same_file(const char* a, const char* b) {
     if (!a || !b) return 0;
     if (strcmp(a, b) == 0) return 1;
-#ifdef _WIN32
-    char fa[MAX_PATH], fb[MAX_PATH];
-    if (!_fullpath(fa, a, sizeof(fa)) || !_fullpath(fb, b, sizeof(fb))) return 0;
-    for (char* p = fa; *p; p++) if (*p == '/') *p = '\\';
-    for (char* p = fb; *p; p++) if (*p == '/') *p = '\\';
-    return _stricmp(fa, fb) == 0;
-#else
-    struct stat sa, sb;
-    if (stat(a, &sa) != 0 || stat(b, &sb) != 0) return 0;
-    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
-#endif
+    FileIdentity ia = file_identity(a), ib = file_identity(b);
+    return file_identity_same(&ia, &ib);
+}
+
+/* Each module's file, identified once: a library's catalog asks which
+ * module every declaration came from, and identifying every module's file
+ * again for each cost two stat calls a module, a question. */
+static FileIdentity* g_module_files = NULL;
+static int g_module_file_count = 0;
+/* What the last questions answered, by the path as given: the
+ * declarations of one file ask with one path. */
+static StrMap g_file_modules;
+
+static void module_files_drop(void) {
+    free(g_module_files);
+    g_module_files = NULL;
+    g_module_file_count = 0;
+    strmap_free(&g_file_modules);
 }
 
 AetherModule* module_find_by_file(const char* file_path) {
     if (!global_module_registry || !file_path) return NULL;
-    for (int i = 0; i < global_module_registry->module_count; i++) {
-        AetherModule* m = global_module_registry->modules[i];
-        if (m && module_same_file(m->file_path, file_path)) return m;
+    ModuleRegistry* reg = global_module_registry;
+    if (g_module_file_count != reg->module_count) {
+        module_files_drop();
+        if (reg->module_count == 0) return NULL;
+        g_module_files = aether_xrealloc(NULL, sizeof(FileIdentity) * (size_t)reg->module_count);
+        for (int i = 0; i < reg->module_count; i++) {
+            AetherModule* m = reg->modules[i];
+            if (m && m->file_path) g_module_files[i] = file_identity(m->file_path);
+            else memset(&g_module_files[i], 0, sizeof(FileIdentity));
+        }
+        g_module_file_count = reg->module_count;
     }
-    return NULL;
+    if (strmap_has(&g_file_modules, file_path)) return strmap_get(&g_file_modules, file_path);
+    FileIdentity asked = file_identity(file_path);
+    AetherModule* found = NULL;
+    for (int i = 0; i < reg->module_count && !found; i++) {
+        AetherModule* m = reg->modules[i];
+        if (m && m->file_path && (strcmp(m->file_path, file_path) == 0 ||
+                                  file_identity_same(&g_module_files[i], &asked)))
+            found = m;
+    }
+    strmap_put(&g_file_modules, file_path, found);
+    return found;
 }
 
 /* Is `resolved` the file `import <import_path>` names inside the directory
@@ -2752,6 +2836,38 @@ typedef struct {
 static DeclIndex** g_decl_indexes = NULL;
 static int g_decl_index_count = 0;
 static int g_decl_index_cap = 0;
+/* The same indexes by their AST: open addressing, at most half full. */
+static DeclIndex** g_decl_table = NULL;
+static size_t g_decl_table_size = 0;
+/* Counts what could change an answer kept from the indexes below
+ * (c_symbol_bound_by_extern): a declaration added, an index dropped. */
+static unsigned long g_decl_index_changes = 0;
+
+static size_t decl_table_slot(const ASTNode* ast) {
+    size_t h = (size_t)(((uint64_t)(uintptr_t)ast >> 4) * 0x9E3779B97F4A7C15ull >> 20);
+    size_t i = h & (g_decl_table_size - 1);
+    while (g_decl_table[i] && g_decl_table[i]->ast != ast) i = (i + 1) & (g_decl_table_size - 1);
+    return i;
+}
+
+static DeclIndex* decl_table_find(const ASTNode* ast) {
+    return g_decl_table_size ? g_decl_table[decl_table_slot(ast)] : NULL;
+}
+
+/* Made again from the list, after it grew past half the table or lost one. */
+static void decl_table_rebuild(void) {
+    size_t size = 64;
+    while (size < (size_t)g_decl_index_count * 2) size *= 2;
+    free(g_decl_table);
+    g_decl_table = calloc(size, sizeof(*g_decl_table));
+    if (!g_decl_table) {
+        fprintf(stderr, "Fatal: out of memory\n");
+        exit(1);
+    }
+    g_decl_table_size = size;
+    for (int i = 0; i < g_decl_index_count; i++)
+        g_decl_table[decl_table_slot(g_decl_indexes[i]->ast)] = g_decl_indexes[i];
+}
 
 static void decl_index_clear(DeclIndex* ix) {
     for (int i = 0; i < strmap_count(&ix->names); i++) free(strmap_value_at(&ix->names, i));
@@ -2866,13 +2982,7 @@ static void decl_index_add(DeclIndex* ix, ASTNode* child, int pos) {
 /* The index of `ast`, built or brought up to date. */
 static DeclIndex* decl_index(const ASTNode* ast) {
     if (!ast) return NULL;
-    DeclIndex* ix = NULL;
-    for (int i = 0; i < g_decl_index_count; i++) {
-        if (g_decl_indexes[i]->ast == ast) {
-            ix = g_decl_indexes[i];
-            break;
-        }
-    }
+    DeclIndex* ix = decl_table_find(ast);
     if (!ix) {
         if (g_decl_index_count == g_decl_index_cap) {
             int cap = g_decl_index_cap ? g_decl_index_cap * 2 : 32;
@@ -2892,9 +3002,12 @@ static DeclIndex* decl_index(const ASTNode* ast) {
         ix->ast = ast;
         g_decl_indexes[g_decl_index_count++] = ix;
         ix->indexed = -1;
+        if ((size_t)g_decl_index_count * 2 > g_decl_table_size) decl_table_rebuild();
+        else g_decl_table[decl_table_slot(ast)] = ix;
     }
     if (ix->indexed != ast->child_count) {
         decl_index_clear(ix);
+        g_decl_index_changes++;
         for (int i = 0; i < ast->child_count; i++) decl_index_add(ix, ast->children[i], i);
         ix->indexed = ast->child_count;
     }
@@ -2911,14 +3024,10 @@ static int ast_decl_kinds(const ASTNode* ast, const char* name) {
 /* `child`, just inserted into `parent`'s children (insert_child_at), into
  * an index of `parent` that was current before it. */
 static void decl_index_note_insert(const ASTNode* parent, ASTNode* child, int pos) {
-    for (int i = 0; i < g_decl_index_count; i++) {
-        DeclIndex* ix = g_decl_indexes[i];
-        if (ix->ast != parent) continue;
-        if (ix->indexed == parent->child_count - 1) {
-            decl_index_add(ix, child, pos);
-            ix->indexed++;
-        }
-        return;
+    DeclIndex* ix = decl_table_find(parent);
+    if (ix && ix->indexed == parent->child_count - 1) {
+        decl_index_add(ix, child, pos);
+        ix->indexed++;
     }
 }
 
@@ -2935,6 +3044,8 @@ static void decl_index_drop(const ASTNode* ast) {
         decl_index_clear(g_decl_indexes[i]);
         free(g_decl_indexes[i]);
         g_decl_indexes[i] = g_decl_indexes[--g_decl_index_count];
+        decl_table_rebuild();
+        g_decl_index_changes++;
         return;
     }
 }
@@ -3003,11 +3114,30 @@ static int c_symbol_bound_by_extern(ASTNode* mod_ast, const char* sym) {
     if (ast_binds_c_symbol(mod_ast, sym)) return 1;
     ModuleRegistry* reg = global_module_registry;
     if (!reg) return 0;
-    for (int i = 0; i < reg->module_count; i++) {
-        AetherModule* m = reg->modules[i];
-        if (m && m->ast != mod_ast && ast_binds_c_symbol(m->ast, sym)) return 1;
+    /* Every C symbol a loaded module binds, gathered again when a module or
+     * a declaration was added: asked for each merged name of each reference,
+     * a probe a module cost modules times references. */
+    static StrMap bound;
+    static unsigned long bound_changes = 0;
+    static long bound_children = -1;
+    static int bound_modules = -1;
+    long children = 0;
+    for (int i = 0; i < reg->module_count; i++)
+        if (reg->modules[i] && reg->modules[i]->ast) children += reg->modules[i]->ast->child_count;
+    if (bound_modules != reg->module_count || bound_children != children ||
+        bound_changes != g_decl_index_changes) {
+        strmap_free(&bound);
+        for (int i = 0; i < reg->module_count; i++) {
+            AetherModule* m = reg->modules[i];
+            if (!m || !m->ast) continue;
+            StrMap* syms = &decl_index(m->ast)->c_symbols;
+            for (int k = 0; k < strmap_count(syms); k++) strmap_put(&bound, strmap_key_at(syms, k), NULL);
+        }
+        bound_modules = reg->module_count;
+        bound_children = children;
+        bound_changes = g_decl_index_changes;
     }
-    return 0;
+    return strmap_has(&bound, sym);
 }
 
 /* Does module `m` define a function or builder named `name`? */
@@ -5815,9 +5945,14 @@ static void prune_index_free(StrMap* ix) {
     strmap_free(ix);
 }
 
+/* The methods the walk in progress has seeded: a second time adds nothing,
+ * and asks every module again. */
+static StrMap g_prune_methods;
+
 static void prune_seed_ufcs_method(const char* method, NameSet* seen,
                                    NameStack* worklist) {
-    if (!method || !global_module_registry) return;
+    if (!method || !global_module_registry || strmap_has(&g_prune_methods, method)) return;
+    strmap_put(&g_prune_methods, method, NULL);
     for (int mi = 0; mi < global_module_registry->module_count; mi++) {
         AetherModule* m = global_module_registry->modules[mi];
         if (!m || !m->name) continue;
@@ -6145,6 +6280,7 @@ void module_mark_unreachable(ASTNode* program) {
 
     NameSet reachable = {0};
     NameStack worklist = {0};
+    strmap_free(&g_prune_methods);
     StrMap index = {0};
     prune_index_build(&index, program);
 
@@ -6228,6 +6364,7 @@ void module_mark_unreachable(ASTNode* program) {
     }
 
     nameset_free(&reachable);
+    strmap_free(&g_prune_methods);
 }
 
 /* An imported constant the sweep may leave out of the C: one merged in from

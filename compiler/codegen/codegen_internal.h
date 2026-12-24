@@ -790,6 +790,14 @@ int lib_fn_is_local(CodeGenerator* gen, ASTNode* fn);
 int fn_is_forced_inline(const ASTNode* func);
 int fn_inline_split(ASTNode* func);
 const char* fn_inline_body_name(ASTNode* func);
+/* #4187: a function with an external symbol that calls itself. Optimised, its
+   body is a static function under fn_own_body_name, which calls in the unit
+   name, and its symbol calls the body; otherwise it is one function under its
+   own name (AETHER_OWN_BODIES in the generated C). */
+int fn_own_body_split(CodeGenerator* gen, ASTNode* func);
+const char* fn_own_body_name(ASTNode* func);
+/* Does `program`'s one definition of `name` call itself? Asked once per name. */
+int program_fn_calls_itself(ASTNode* program, ASTNode* func);
 /* Look up a top-level @c_callback function by its current AST value
    (after any import-rename pass) and return its bound C symbol — or
    NULL when no such callback exists. Used at value-position
@@ -907,6 +915,7 @@ typedef struct {
     int count;
     int capacity;
     ASTNode* c_callback;       /* the first @c_callback clause, or NULL (#2897) */
+    int self_calls;            /* a single definition that calls itself (#4187): 0 not asked, 1 no, 2 yes */
 } DefClauses;
 
 typedef struct {
@@ -930,6 +939,8 @@ typedef struct {
                                 * is one of (#2897, fn_def_clause_set) */
     StrMap fn_globals;         /* name -> the first module `var`/`const` that may
                                 * hold a fn pointer (#3499, lookup_fnptr_global) */
+    StrMap structs;            /* name -> the first AST_STRUCT_DEFINITION */
+    StrMap sums;               /* name -> the first AST_SUM_TYPE_DEF */
 } ProgramIndex;
 
 ProgramIndex* program_index(ASTNode* program);

@@ -154,6 +154,10 @@
  * importer that does not carry the trees would build a different tree
  * without a word, so it refuses the library instead.
  *
+ * Schema "1.17" adds no field. A struct field is spelled by the distinct
+ * type it has, no longer by its base, and a call default may name a
+ * function of another module of the package. A duty (`package_names`).
+ *
  * Schema versioning: `schema_version` is "1.0" for function-only
  * artifacts, "1.1" once closure records are present, "1.2" once
  * constant records are present, "1.3" once struct records or source

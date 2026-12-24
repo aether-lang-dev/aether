@@ -100,6 +100,7 @@ static const char* csrc_catalog_path = NULL; // #996 --emit-catalog-json=<path>
 static const char* obj_exports_csv = NULL;
 static bool check_only_mode = false;
 static bool bce_lines = false;
+static bool contract_lines = false;
 static bool preempt_mode = false;
 // Issue #348 — suppress runtime emission of `requires` / `ensures`
 // contract checks. Default is OFF (contracts checked at runtime).
@@ -2001,9 +2002,9 @@ int compile_source(const char* input_path, const char* output_path) {
         return 0;
     }
 
-    // Both bounds consumers need the same lowering decisions as a build.
+    // The reports and @checkfree need the same lowering decisions as a build.
     int checkfree = codegen_has_checkfree(program);
-    if (check_only_mode && !bce_lines && !checkfree) {
+    if (check_only_mode && !bce_lines && !contract_lines && !checkfree) {
         int warnings = aether_warning_count();
         if (warnings > 0) {
             fprintf(stderr, "OK: %d warning(s)\n", warnings);
@@ -2146,6 +2147,7 @@ int compile_source(const char* input_path, const char* output_path) {
         }
         codegen_set_obj_exports(obj_exports_csv);
     }
+    codegen_set_divided(g_c_units > 1);
     codegen->lib_shared_runtime = g_lib_shared_runtime;
     codegen->lib_actors = g_lib_actors;
     // #996 --emit=csrc: open the catalog header if requested. Distinct from the
@@ -2190,6 +2192,8 @@ int compile_source(const char* input_path, const char* output_path) {
     phase_mark("analysis");
     BoundsReport bounds = {0};
     if (bce_lines || checkfree) codegen->bounds_report = &bounds;
+    ContractReport contracts = {0};
+    if (contract_lines) codegen->contract_report = &contracts;
     generate_program(codegen, program);
     int write_ok = close_generated_file(output, check_only_mode ? NULL : output_path);
     if (!close_generated_file(csrc_header, csrc_header_path))   write_ok = 0;
@@ -2200,8 +2204,10 @@ int compile_source(const char* input_path, const char* output_path) {
         // Printing coalesces copies in place. Verify individual bodies first.
         if (checkfree) codegen_verify_checkfree(program, &bounds, input_path, no_contracts_mode);
         if (bce_lines) codegen_print_bounds(&bounds, stderr);
+        if (contract_lines) codegen_print_contracts(&contracts, no_contracts_mode, stderr);
     }
     free(bounds.sites);
+    codegen_free_contracts(&contracts);
     if (!write_ok) {
         /* compile_source reports failure as 0; every caller tests
          * !compile_source(...). Returning 1 here would print the error and
@@ -2581,6 +2587,7 @@ void print_help(const char* program_name) {
     printf("  --dump-ast                       Print AST and exit (no code generation)\n");
     printf("  --diagnose=ownership             Print string-ownership verdicts and exit (no code generation)\n");
     printf("  --bce-lines                      Report bounds checks by source line on stderr (also with --check)\n");
+    printf("  --contract-lines                 Report which contracts are proven and which are checked at run time\n");
     printf("  --audit-mem                      List every raw std.mem offset access + implied width, then exit\n");
     printf("  --emit=ast                       Print post-typecheck AST as JSON to stdout and exit (no code generation).\n");
     printf("  --emit=inspect                   Print an operator-facing summary of what the script declares and exit (drives `ae inspect`).\n");
@@ -2792,6 +2799,9 @@ static int aetherc_main(int argc, char *argv[]) {
             arg_offset++;
         } else if (strcmp(argv[arg_offset], "--bce-lines") == 0) {
             bce_lines = true;
+            arg_offset++;
+        } else if (strcmp(argv[arg_offset], "--contract-lines") == 0) {
+            contract_lines = true;
             arg_offset++;
         } else if (strcmp(argv[arg_offset], "--preempt") == 0) {
             preempt_mode = true;

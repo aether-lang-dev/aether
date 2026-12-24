@@ -359,6 +359,12 @@ static bool g_shared_runtime = false;
  * for them, and a library's catalog passes the fact on to its importers. */
 static bool g_binimport_actors = false;
 static bool g_bce_lines = false;
+static bool g_contract_lines = false;   /* --contract-lines (#4192) */
+/* The report flags aetherc is run with. */
+static const char* report_flags(void) {
+    if (g_bce_lines && g_contract_lines) return " --bce-lines --contract-lines";
+    return g_bce_lines ? " --bce-lines" : g_contract_lines ? " --contract-lines" : "";
+}
 static bool g_emit_csrc = false;  // #996 --emit=csrc: emit .c + catalog .h, no gcc
 /* --emit=staticlib: one .a holding the program's objects AND the runtime +
  * stdlib objects, rather than a shared library. iOS is the motivating target:
@@ -559,9 +565,12 @@ static const char* const k_ae_import_duties[] = {
     "quote_trees",      /* 1.16: the stub carries each @quotable export's
                          * tree (`const __aeq_<fn>`), which the compiler
                          * takes as the function's quote helper (#4138) */
+    "package_names",    /* 1.17: a struct's field names its distinct type,
+                         * which the stub declares, and a call default a
+                         * function of another module of the package */
 };
 
-#define AE_CATALOG_MINOR_KNOWN 16
+#define AE_CATALOG_MINOR_KNOWN 17
 
 #if !defined(_WIN32) && !defined(__APPLE__)
 /* An unsigned field of n bytes of an ELF file, in its byte order. */
@@ -932,7 +941,7 @@ void build_aetherc_cmd(char* cmd, size_t cmd_size, const char* input, const char
                      tc.compiler, g_units_flag, emit_flag, obj_exports_flag, csrc_hdr_flag, csrc_json_flag, with_flag, stub_flags,
                      g_lib_package_flag, g_lib_id_flag, shared_rt_flag,
                      lib_actors_flag, defines_flags(), lib_flags, deps_flag,
-                     g_bce_lines ? " --bce-lines" : "", input, output);
+                     report_flags(), input, output);
     free(lib_flags);
     if (w >= (int)cmd_size) cmd_too_long(cmd, cmd_size, w);
 }
@@ -9258,7 +9267,8 @@ typedef const _AeLibInfoMeta* (*ae_meta_fn_t)(void);
  * module's path (ae3d_core__Model) and records the module and source name
  * of each. The stub of one module declares that module's structs under
  * their source names, and spells another module's as `<alias>.<Name>`
- * through an import of that module's stub (ae_binimport_qualify). Filled
+ * through an import of that module's stub (ae_binimport_qualify), and a
+ * function a call default names in the same way (1.17). Filled
  * by ae_generate_binimport_stub for the module it writes. */
 typedef struct { char* cname; char* module; char* name; } AeQualStruct;
 static AeQualStruct* s_qs = NULL;
@@ -9559,6 +9569,20 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
         s_qs_count++;
     }
 
+    /* 1.17: a call default may name a function of another module of the
+     * package, by its symbol without `aether_`. */
+    for (int i = 0; module && minor >= 17 && m->function_modules && i < m->function_count && m->functions; i++) {
+        const _AeLibInfoFn* f = &m->functions[i];
+        const char* fm = m->function_modules[i];
+        if (!f->aether_name || !f->c_symbol || !fm || !fm[0] || strcmp(fm, module) == 0 ||
+            strncmp(f->c_symbol, "aether_", 7) != 0) continue;
+        s_qs = realloc(s_qs, (size_t)(s_qs_count + 1) * sizeof(AeQualStruct));
+        s_qs[s_qs_count].cname = strdup(f->c_symbol + 7);
+        s_qs[s_qs_count].module = strdup(fm);
+        s_qs[s_qs_count].name = strdup(f->aether_name);
+        s_qs_count++;
+    }
+
     /* #2297: a library linked against the shared runtime (schema >= 1.5)
      * makes the program link it too: they must run on one runtime. */
     if (minor >= 5 && m->runtime && strcmp(m->runtime, "shared") == 0) {
@@ -9640,6 +9664,14 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
                     if (!(m->function_modules && m->function_modules[k] &&
                           strcmp(m->function_modules[k], module) == 0)) continue;
                     wanted = ae_sig_names_word(m->source_signatures[k], dn);
+                }
+                /* 1.17: or a field of one of its structs does. */
+                for (int k = 0; !wanted && minor >= 17 && k < m->struct_count && m->structs; k++) {
+                    const _AeLibInfoStruct* st = &m->structs[k];
+                    if (qualified && m->struct_modules[k] && m->struct_modules[k][0] &&
+                        strcmp(m->struct_modules[k], module) != 0) continue;
+                    for (int q = 0; !wanted && q < st->field_count && st->fields; q++)
+                        wanted = ae_sig_names_word(st->fields[q].type, dn);
                 }
             }
             if (!wanted) continue;
@@ -11016,6 +11048,7 @@ static void build_usage(FILE* out) {
     fprintf(out, "\nOptions:\n");
     fprintf(out, "  -o <path>          Output path\n");
     fprintf(out, "  --bce-lines        Report bounds checks by source line on stderr\n");
+    fprintf(out, "  --contract-lines   Report which contracts are proven and which are checked at run time\n");
     fprintf(out, "  --quick            Compile with -O0 -g for faster iteration (default: -O2)\n");
     fprintf(out, "  --profile          Compile with -O2 -g -fno-omit-frame-pointer (for perf/gdb)\n");
     fprintf(out, "  --size             Compile with -Oz -g0 and strip at link, for a shipped\n");
@@ -11135,8 +11168,10 @@ static int print_command_help(const char* cmd) {
         printf("  --shared-runtime         Link against the shared runtime\n");
         printf("  -D NAME                  Declare a build symbol for `when defined(NAME)`\n");
     } else if (strcmp(cmd, "check") == 0) {
-        printf("Usage: ae check [file.ae] [-D NAME] [--bce-lines]\n");
+        printf("Usage: ae check [file.ae] [-D NAME] [--bce-lines] [--contract-lines]\n");
         printf("  --bce-lines reports bounds checks by source line on stderr.\n");
+        printf("  --contract-lines reports which contracts are proven and which are checked\n");
+        printf("  at run time, on stderr.\n");
         printf("  Type-check a program without compiling it. With no file, checks the\n");
         printf("  project's src/main.ae.\n");
     } else if (strcmp(cmd, "inspect") == 0) {
@@ -11544,6 +11579,8 @@ static int cmd_check(int argc, char** argv) {
     for (int i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--bce-lines") == 0) {
             g_bce_lines = true;
+        } else if (strcmp(argv[i], "--contract-lines") == 0) {
+            g_contract_lines = true;
         } else if (strncmp(argv[i], "-D", 2) == 0) {
             if (ae_define_arg(argc, argv, &i) < 0) return 1;
         } else if (argv[i][0] != '-') {
@@ -11574,7 +11611,7 @@ static int cmd_check(int argc, char** argv) {
     }
 
     if (!file) {
-        fprintf(stderr, "Usage: ae check [--bce-lines] <file.ae>\n");
+        fprintf(stderr, "Usage: ae check [--bce-lines] [--contract-lines] <file.ae>\n");
         return 1;
     }
 
@@ -11594,7 +11631,7 @@ static int cmd_check(int argc, char** argv) {
     char* lib_flags = tc_lib_flags();
     char* cmd = ae_strdup_printf("\"%s\"%s%s --check%s \"%s\"",
                                  tc.compiler, defines_flags(), lib_flags,
-                                 g_bce_lines ? " --bce-lines" : "", file);
+                                 report_flags(), file);
     free(lib_flags);
     if (!cmd) {
         fprintf(stderr, "Error: out of memory building the compiler command.\n");
@@ -13636,6 +13673,8 @@ static int cmd_build(int argc, char** argv) {
             output_name = argv[++i];
         } else if (strcmp(argv[i], "--bce-lines") == 0) {
             g_bce_lines = true;
+        } else if (strcmp(argv[i], "--contract-lines") == 0) {
+            g_contract_lines = true;
         } else if (strcmp(argv[i], "--quick") == 0) {
             quick = true;
         } else if (strcmp(argv[i], "--profile") == 0) {
@@ -14481,7 +14520,7 @@ static int cmd_build(int argc, char** argv) {
     prepare_binary_imports(file);
 
     bool cache_eligible = !is_wasm && !is_cross && g_emit_exe && !g_emit_lib &&
-                          !g_coverage && !g_bce_lines;
+                          !g_coverage && !g_bce_lines && !g_contract_lines;
     char cached_exe[1024] = "";
     unsigned long long cache_key = 0;
     /* Outlives the cache check: the key is computed again once aetherc has

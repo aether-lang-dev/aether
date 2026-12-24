@@ -4512,6 +4512,8 @@ static void collect_heap_string_var_names(CodeGenerator* gen, ASTNode* node,
         // skipped here so a string-typed `_` destructure slot doesn't
         // get hoisted as a `const char* _` the codegen then reuses.
         int needs_tracker = 0;
+        /* #4188: a loop variable that borrows its element holds nothing. */
+        if (annotation_has_marker(node->annotation, "borrowed_elem")) return;
         if (node->child_count > 0 && is_heap_string_expr(gen, node->children[0])) {
             needs_tracker = 1;
         }
@@ -6562,6 +6564,119 @@ static int td_continue_target(CodeGenerator* gen, ASTNode* stmt) {
 static void hoist_begin(CodeGenerator* gen);
 static void hoist_end(CodeGenerator* gen);
 
+/* --contract-lines: one clause. `why` is NULL for one that is proven. */
+typedef struct ContractSite {
+    const char* file;
+    int line, column;
+    const char* kind;
+    const char* text;
+    const char* fn;
+    const char* why;
+} ContractSite;
+
+/* What keeps `e` from being decided at compile time: the first thing in it,
+ * in source order, whose value the compiler does not have. NULL when it finds
+ * none. */
+static const char* contract_unknown(CodeGenerator* gen, ASTNode* func, ASTNode* clause, ASTNode* e) {
+    if (!e) return NULL;
+    if (e->type == AST_FUNCTION_CALL)
+        return cg_internf("calls %s", e->value ? e->value : "a function");
+    if (e->type == AST_IDENTIFIER && e->value) {
+        if (clause->type == AST_ENSURES_CLAUSE && strcmp(e->value, "result") == 0)
+            return "depends on the result";
+        for (int i = 0; i < func->child_count; i++) {
+            ASTNode* p = func->children[i];
+            if (p && p->value && strcmp(p->value, e->value) == 0 &&
+                (p->type == AST_PATTERN_VARIABLE || p->type == AST_VARIABLE_DECLARATION))
+                return cg_internf("depends on the parameter %s", e->value);
+        }
+        ContractEnv env = contract_clause_env(clause, func, gen->program);
+        ASTNode* cmp = create_ast_node(AST_BINARY_EXPRESSION, "==", e->line, e->column);
+        ASTNode* a = create_ast_node(AST_IDENTIFIER, e->value, e->line, e->column);
+        ASTNode* b = create_ast_node(AST_IDENTIFIER, e->value, e->line, e->column);
+        add_child(cmp, a);
+        add_child(cmp, b);
+        int known = contract_eval_predicate(cmp, &env) != CONTRACT_UNKNOWN;
+        free_ast_node(cmp);
+        return known ? NULL : cg_internf("depends on %s", e->value);
+    }
+    for (int i = 0; i < e->child_count; i++) {
+        const char* why = contract_unknown(gen, func, clause, e->children[i]);
+        if (why) return why;
+    }
+    return NULL;
+}
+
+static void record_contract(CodeGenerator* gen, ASTNode* func, ASTNode* clause,
+                            const char* fn_name, int proven) {
+    ContractReport* r = gen->contract_report;
+    if (!r) return;
+    if (r->count == r->capacity) {
+        r->capacity = r->capacity ? r->capacity * 2 : 32;
+        r->sites = aether_xrealloc(r->sites, r->capacity * sizeof(ContractSite));
+    }
+    ContractStr s = {0};
+    char buf[1024];
+    s.buf = buf;
+    s.cap = sizeof(buf);
+    contract_sprint_expr(&s, clause->children[0]);
+    contract_str_terminate(&s);
+    const char* path = clause->source_file ? clause->source_file
+                     : func->source_file ? func->source_file : gen->source_file;
+    const char* why = proven ? NULL : contract_unknown(gen, func, clause, clause->children[0]);
+    ContractSite* c = &r->sites[r->count++];
+    c->file = codegen_output_path(cg_internf("%s", path ? path : "?"));
+    c->line = clause->line;
+    c->column = clause->column;
+    c->kind = clause->type == AST_ENSURES_CLAUSE ? "ensures" : "requires";
+    c->text = cg_internf("%s", buf);
+    c->fn = cg_internf("%s", fn_name ? fn_name : "<fn>");
+    c->why = proven ? NULL : why ? why : "not decided at compile time";
+}
+
+static int compare_contract_sites(const void* left, const void* right) {
+    const ContractSite* a = left;
+    const ContractSite* b = right;
+    int order = strcmp(a->file, b->file);
+    if (order) return order;
+    if (a->line != b->line) return a->line < b->line ? -1 : 1;
+    if (a->column != b->column) return a->column < b->column ? -1 : 1;
+    order = strcmp(a->kind, b->kind);
+    if (order) return order;
+    order = strcmp(a->fn, b->fn);
+    return order ? order : strcmp(a->text, b->text);
+}
+
+/* One row for each clause, however many copies of its check were emitted: an
+ * `ensures` has one at each return, and a function taking a slice has two
+ * bodies. */
+void codegen_print_contracts(ContractReport* report, int no_contracts, FILE* out) {
+    if (no_contracts) {
+        fprintf(out, "contracts: none checked (--no-contracts)\n");
+        return;
+    }
+    size_t checked = 0, proven = 0;
+    if (report->count)
+        qsort(report->sites, report->count, sizeof(ContractSite), compare_contract_sites);
+    for (size_t i = 0; i < report->count;) {
+        const ContractSite* c = &report->sites[i];
+        const char* why = c->why;
+        for (i++; i < report->count && compare_contract_sites(c, &report->sites[i]) == 0; i++)
+            if (!why) why = report->sites[i].why;
+        fprintf(out, "%s:%d  %s  %s %s in %s", c->file, c->line, why ? "checked" : "proven ",
+                c->kind, c->text, c->fn);
+        if (why) fprintf(out, "  (%s)", why);
+        fputc('\n', out);
+        if (why) checked++; else proven++;
+    }
+    fprintf(out, "contracts: checked=%zu proven=%zu\n", checked, proven);
+}
+
+void codegen_free_contracts(ContractReport* report) {
+    free(report->sites);
+    memset(report, 0, sizeof(*report));
+}
+
 static void emit_contract_check(CodeGenerator* gen, ASTNode* func,
                                 ASTNode* clause,
                                 const char* role,
@@ -6579,7 +6694,9 @@ static void emit_contract_check(CodeGenerator* gen, ASTNode* func,
      * (UNKNOWN to the typechecker but false at run time), the runtime check
      * below still fires, so the belt keeps its braces. */
     ContractEnv cenv = contract_clause_env(clause, func, gen->program);
-    if (contract_eval_predicate(predicate, &cenv) == CONTRACT_TRUE) {
+    int proven = contract_eval_predicate(predicate, &cenv) == CONTRACT_TRUE;
+    record_contract(gen, func, clause, fn_name, proven);
+    if (proven) {
         /* Trivially-true predicate. Drop the runtime check — the
          * generated C should be byte-for-byte identical to a
          * function written without the clause. Emit a comment for
@@ -11651,6 +11768,19 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
         }
 
         case AST_VARIABLE_DECLARATION: {
+            /* #4188: `w` of a `for w in words` whose body only reads it
+             * borrows the element, which the container holds for the step.
+             * Where the function has another string of this name, they share
+             * one place that owns what it holds, and `w` takes as any store. */
+            if (annotation_has_marker(stmt->annotation, "borrowed_elem") &&
+                !is_heap_string_var(gen, stmt->value)) {
+                print_indent(gen);
+                fprintf(gen->output, "const char* %s = ", stmt->value);
+                generate_expression(gen, stmt->children[0]);
+                fprintf(gen->output, ";\n");
+                mark_var_declared(gen, stmt->value);
+                break;
+            }
             if (emit_composite_local_binding(gen, stmt)) break;   /* #2921 */
             /* #3142: an owned pointer, in a local (declared by
              * hoist_owned_locals) or a state field: the place takes the new

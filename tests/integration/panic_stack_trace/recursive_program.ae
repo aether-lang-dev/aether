@@ -1,0 +1,13 @@
+// A panic below a function that calls itself (#4187), in a module. It calls
+// itself twice, so that C cannot make the recursion a loop.
+
+import digger
+
+descend(n: int) -> int {
+    if n == 0 { return digger.bottom(n) }
+    return descend(n - 1) - descend(n - 2)
+}
+
+main() {
+    println(descend(40))
+}

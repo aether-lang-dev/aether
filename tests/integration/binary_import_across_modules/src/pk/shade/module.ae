@@ -1,0 +1,22 @@
+import std.lanes
+
+exports(vec4, Unit, of4, first, unit, unit_of)
+
+type vec4 = distinct f32x4
+type Unit = distinct int
+
+of4(a: float) -> vec4 {
+    return lanes.splat4(a) as vec4
+}
+
+first(v: vec4) -> float {
+    return (v as f32x4).x
+}
+
+unit(n: int) -> Unit {
+    return n as Unit
+}
+
+unit_of(u: Unit) -> int {
+    return u as int
+}

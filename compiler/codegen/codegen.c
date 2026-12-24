@@ -1395,6 +1395,10 @@ static void program_index_build(ProgramIndex* ix, ASTNode* program) {
             ((g->annotation && strcmp(g->annotation, "global_var") == 0) || is_fnptr_const_decl(g)) &&
             !strmap_has(&ix->fn_globals, g->value))
             strmap_put(&ix->fn_globals, g->value, g);
+        if (c->type == AST_STRUCT_DEFINITION && c->value && !strmap_has(&ix->structs, c->value))
+            strmap_put(&ix->structs, c->value, c);
+        if (c->type == AST_SUM_TYPE_DEF && c->value && !strmap_has(&ix->sums, c->value))
+            strmap_put(&ix->sums, c->value, c);
         if ((c->type == AST_FUNCTION_DEFINITION || c->type == AST_BUILDER_FUNCTION) && c->value) {
             DefClauses* dc = strmap_get(&ix->defs, c->value);
             if (!dc) {
@@ -1490,6 +1494,8 @@ void program_index_reset(void) {
     strmap_free(&ix->def_children);
     strmap_free(&ix->def_sets);
     strmap_free(&ix->fn_globals);
+    strmap_free(&ix->structs);
+    strmap_free(&ix->sums);
     ix->program = NULL;
     ix->child_count = 0;
     ix->main_fn = NULL;
@@ -1499,6 +1505,23 @@ const DefClauses* program_index_clauses(ASTNode* program, const char* name) {
     ProgramIndex* ix = program_index(program);
     if (!ix || !name) return NULL;
     return strmap_get(&ix->defs, name);
+}
+
+static int calls_by_name(ASTNode* n, const char* name) {
+    if (!n) return 0;
+    if (n->type == AST_FUNCTION_CALL && n->value && strcmp(n->value, name) == 0) return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (calls_by_name(n->children[i], name)) return 1;
+    return 0;
+}
+
+int program_fn_calls_itself(ASTNode* program, ASTNode* func) {
+    ProgramIndex* ix = program_index(program);
+    if (!ix || !func || !func->value) return 0;
+    DefClauses* dc = strmap_get(&ix->defs, func->value);
+    if (!dc || dc->count != 1 || dc->nodes[0] != func) return 0;
+    if (!dc->self_calls) dc->self_calls = calls_by_name(func, func->value) ? 2 : 1;
+    return dc->self_calls == 2;
 }
 
 ASTNode* program_index_def_of_child(ASTNode* program, ASTNode* child) {
@@ -4142,6 +4165,7 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
         ASTNode* cb_def = fn_c_callback_def(gen, fn);
         /* An @inline export's always-inline body, which C puts here (#3849). */
         fprintf(gen->output, "%s(", fn_inline_split(fn) ? fn_inline_body_name(fn)
+                                    : fn_own_body_split(gen, fn) ? fn_own_body_name(fn)
                                     : cb_def ? c_callback_symbol(cb_def) : safe_c_name(fn->value));
         for (int k = 0; k < param_count; k++) {
             if (k > 0) fprintf(gen->output, ", ");
@@ -4342,7 +4366,10 @@ static const char* cg_type_source(const Type* t) {
  * emit_lib_metadata before the signatures are written. */
 static const char** s_lib_distinct_names = NULL;
 static int s_lib_distinct_count = 0;
-static int s_lib_distinct_named = 0;   /* a source signature named one */
+static int s_lib_distinct_named = 0;   /* a source signature or a struct field named one */
+/* Schema 1.17: a call default names a function of another module of the
+ * package, by the catalog's name for it (pk_math__vec3_one). */
+static int s_lib_default_across = 0;
 
 static const char* lib_distinct_name_of(const Type* t, void* ctx) {
     (void)ctx;
@@ -4868,7 +4895,9 @@ static int lib_default_number(const ASTNode* n, int* is_float, long long* iv, do
 /* #4103: a call default (`arg: Point = point(3.0)`) as Aether source, for
  * the importer's stub to write as the parameter's default: a call to an
  * export of `fn`'s own module, which the stub declares under the name the
- * catalog gives it, with arguments that are literals (a number, a negative
+ * catalog gives it, or of another module of the package, written by the
+ * name of its symbol (`pk_math__vec3_one()`), which the importer spells
+ * through an import of that module's stub as it does a struct's, with arguments that are literals (a number, a negative
  * one, a bool, a string, `null`) or such calls themselves. NULL for
  * anything else, which leaves the parameter without a default, as before. */
 static int lib_default_call_put(CodeGenerator* gen, ASTNode* fn, ASTNode* e, CgText* b, int depth) {
@@ -4926,14 +4955,20 @@ static int lib_default_call_put(CodeGenerator* gen, ASTNode* fn, ASTNode* e, CgT
         return 0;
     }
     if (e->type != AST_FUNCTION_CALL || !e->value || !gen->program) return 0;
-    ASTNode* def = find_function_definition_by_name(gen->program, e->value);
+    ASTNode* def = find_function_definition_by_name(gen->program, codegen_normalise_callee(e->value));
     if (!def || def->type != AST_FUNCTION_DEFINITION) return 0;
     const char* alias = NULL, *name = NULL, *module = "";
     const char* falias = NULL, *fname = NULL, *fmodule = "";
     if (!lib_fn_identity(def, &alias, &name, &module) ||
-        !lib_fn_identity(fn, &falias, &fname, &fmodule) || strcmp(module, fmodule) != 0)
+        !lib_fn_identity(fn, &falias, &fname, &fmodule))
         return 0;
-    cg_text_put(b, name);
+    if (strcmp(module, fmodule) == 0) {
+        cg_text_put(b, name);
+    } else {
+        if (!module[0] || !fmodule[0]) return 0;
+        cg_text_put(b, alias + strlen("aether_"));
+        s_lib_default_across = 1;
+    }
     cg_text_put(b, "(");
     for (int i = 0; i < e->child_count; i++) {
         if (i > 0) cg_text_put(b, ", ");
@@ -5287,6 +5322,14 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
     s_lib_distinct_names = dt_names;
     s_lib_distinct_count = dt_count;
     s_lib_distinct_named = 0;
+    s_lib_default_across = 0;
+    /* A struct's field keeps the name of a distinct type the library
+     * exports, so the importer holds a `vec4` in it and reads one back. */
+    for (int i = 0; i < struct_count; i++)
+        for (int k = 0; k < structs[i]->child_count; k++)
+            if (structs[i]->children[k] && structs[i]->children[k]->type == AST_STRUCT_FIELD)
+                (void)cg_type_source_sig(structs[i]->children[k]->node_type);
+    int fields_distinct = s_lib_distinct_named;
     /* #4097 (schema 1.15): the modules outside the package whose state (a
      * module `var`) the library compiled in. A program that compiles one
      * of them too has a second copy of that state, which its importer
@@ -5691,7 +5734,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         for (int f = 0; f < sd->child_count; f++) {
             ASTNode* fld = sd->children[f];
             if (!fld || fld->type != AST_STRUCT_FIELD) continue;
-            const char* tbuf = cg_type_source(fld->node_type);
+            const char* tbuf = cg_type_source_sig(fld->node_type);
             if (!tbuf) tbuf = "";
             fprintf(gen->output, "    { ");
             emit_lib_metadata_c_string_literal(gen->output, fld->value);
@@ -5992,19 +6035,25 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
      * #4138). A duty: an importer that does not carry it into the stub
      * would build a different tree for a quoted call to the function,
      * silently, so a library with one requires `quote_trees`. */
-    const char* schema = qtree_count > 0 ? "1.16"
+    /* "1.17": a struct's field spelled by its distinct type, and a call
+     * default that names a function of another module of the package. A
+     * duty: an older importer declares neither where its stub needs it. */
+    int package_names = fields_distinct || s_lib_default_across;
+    const char* schema = package_names ? "1.17"
+                         : qtree_count > 0 ? "1.16"
                          : em_count > 0 ? "1.15"
                          : (dt_count > 0 || distinct_named) ? "1.14"
                          : factories_any ? "1.13" : struct_modules ? "1.12" : "1.11";
     char requires[208];
-    snprintf(requires, sizeof(requires), "outcome_check%s%s%s%s%s%s%s",
+    snprintf(requires, sizeof(requires), "outcome_check%s%s%s%s%s%s%s%s",
              strings_returned ? ",string_release" : "",
              gen->lib_shared_runtime ? ",shared_runtime,runtime_abi" : "",
              lib_runs_actors ? ",actors" : "",
              struct_modules ? ",module_structs" : "",
              factories_any ? ",builder_factory" : "",
              distinct_named ? ",distinct_types" : "",
-             qtree_count > 0 ? ",quote_trees" : "");
+             qtree_count > 0 ? ",quote_trees" : "",
+             package_names ? ",package_names" : "");
     fprintf(gen->output, "    \"%s\", \"", schema);
     fprintf(gen->output, "%s", AETHER_VERSION);   /* the aetherc that wrote it */
     fprintf(gen->output, "\", ");
@@ -6252,7 +6301,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
                 for (int f = 0; f < sd->child_count; f++) {
                     ASTNode* fld = sd->children[f];
                     if (!fld || fld->type != AST_STRUCT_FIELD) continue;
-                    const char* tbuf = cg_type_source(fld->node_type);
+                    const char* tbuf = cg_type_source_sig(fld->node_type);
                     if (!tbuf) tbuf = "";
                     if (nf++) fputs(", ", j);
                     fputs("{ \"name\": ", j);  emit_json_string(j, fld->value);
@@ -7427,21 +7476,16 @@ void generate_main_function(CodeGenerator* gen, ASTNode* main) {
 // and method calls are folded to AST_FUNCTION_CALL during parsing, so by
 // codegen an AST_MEMBER_ACCESS is a genuine field read (its non-keyword
 // property accessors — durations, optionals — never match is_c_keyword).
-/* Does the program import `name` from C with `extern const NAME: T @c_import`?
+/* The names the program imports from C with `extern const NAME: T @c_import`.
  * Such a name is the C macro itself, emitted verbatim at every use, so it
  * must keep its C spelling even when it is on one of the lists the pass
  * below renames: `extern const EOF: int @c_import` reads <stdio.h>'s EOF. */
-static int declares_c_import_const(ASTNode* node, const char* name) {
-    if (!node) return 0;
+static void collect_c_import_consts(ASTNode* node, StrMap* names) {
+    if (!node) return;
     if (node->type == AST_CONST_DECLARATION && node->annotation &&
-        strcmp(node->annotation, "c_import_const") == 0 &&
-        node->value && strcmp(node->value, name) == 0) {
-        return 1;
-    }
-    for (int i = 0; i < node->child_count; i++) {
-        if (declares_c_import_const(node->children[i], name)) return 1;
-    }
-    return 0;
+        strcmp(node->annotation, "c_import_const") == 0 && node->value)
+        strmap_put(names, node->value, NULL);
+    for (int i = 0; i < node->child_count; i++) collect_c_import_consts(node->children[i], names);
 }
 
 /* `prefix` then `name`, the new spelling of a renamed identifier, in memory
@@ -7462,13 +7506,16 @@ static char* prefixed_name(const char* prefix, const char* name) {
  * which was built before the rename and still holds the spelling written. */
 const char* mangled_value_name(ASTNode* program, const char* name) {
     if (!name) return name;
-    if ((is_c_keyword(name) || is_winapi_reserved_name(name) || is_c_header_macro_name(name)) &&
-        !declares_c_import_const(program, name))
-        return cg_internf("ae_%s", name);
-    return name;
+    if (!is_c_keyword(name) && !is_winapi_reserved_name(name) && !is_c_header_macro_name(name))
+        return name;
+    StrMap c_consts = {0};
+    collect_c_import_consts(program, &c_consts);
+    int imported = strmap_has(&c_consts, name);
+    strmap_free(&c_consts);
+    return imported ? name : cg_internf("ae_%s", name);
 }
 
-static void mangle_value_idents_in(ASTNode* node, ASTNode* program) {
+static void mangle_value_idents_in(ASTNode* node, const StrMap* c_consts) {
     if (!node) return;
     switch (node->type) {
         case AST_IDENTIFIER:
@@ -7492,7 +7539,7 @@ static void mangle_value_idents_in(ASTNode* node, ASTNode* program) {
             if (node->value && (is_c_keyword(node->value) ||
                                 is_winapi_reserved_name(node->value) ||
                                 is_c_header_macro_name(node->value)) &&
-                !declares_c_import_const(program, node->value)) {
+                !strmap_has(c_consts, node->value)) {
                 char* renamed = prefixed_name("ae_", node->value);
                 free(node->value);
                 node->value = renamed;
@@ -7503,7 +7550,7 @@ static void mangle_value_idents_in(ASTNode* node, ASTNode* program) {
     }
     if (node->type == AST_SUM_TYPE_DEF) return;  // children are type names
     for (int i = 0; i < node->child_count; i++) {
-        mangle_value_idents_in(node->children[i], program);
+        mangle_value_idents_in(node->children[i], c_consts);
     }
 }
 
@@ -7537,7 +7584,11 @@ void erase_string_retype_casts(ASTNode* node) {
 }
 
 static void mangle_keyword_value_idents(ASTNode* program) {
-    mangle_value_idents_in(program, program);
+    /* Collected once: asked per name, each a walk of the whole program. */
+    StrMap c_consts = {0};
+    collect_c_import_consts(program, &c_consts);
+    mangle_value_idents_in(program, &c_consts);
+    strmap_free(&c_consts);
 }
 
 /* A module-level `var` or `const` of the program's own is a file-scope C
@@ -11306,6 +11357,16 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     /* #3849: an `@inline` function, inlined at every call site whatever the
        optimisation level (GCC and Clang honour always_inline at -O0 too);
        a compiler with neither form gets C99 `inline`, a hint. */
+    /* #4187: a recursive function's body is a static function of its own
+     * when the C is optimised (fn_own_body_split). Unoptimised it gains
+     * nothing, and a debugger's breakpoint on the function's name would stop
+     * in the symbol that calls the body: there the two are one function. */
+    print_line(gen, "#ifdef __OPTIMIZE__");
+    print_line(gen, "#    define AETHER_OWN_BODIES 1");
+    print_line(gen, "#    define AETHER_OWN_BODY static");
+    print_line(gen, "#else");
+    print_line(gen, "#    define AETHER_OWN_BODY");
+    print_line(gen, "#endif");
     print_line(gen, "#ifndef AETHER_ALWAYS_INLINE");
     print_line(gen, "#  if defined(__GNUC__) || defined(__clang__)");
     print_line(gen, "#    define AETHER_ALWAYS_INLINE inline __attribute__((always_inline))");
@@ -13169,10 +13230,21 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
         /* #3849: an @inline function keeping an external symbol is declared
          * twice: its always-inline body, then its external definition. */
         int split = fn_inline_split(child);
+        /* #4187: a recursive function's body is declared the same way, when
+         * the C is optimised; otherwise its name is the function's. */
+        int own_body = fn_own_body_split(gen, child);
+        if (own_body) {
+            fprintf(gen->output, "#ifndef AETHER_OWN_BODIES\n#define %s %s\n#else\n",
+                    fn_own_body_name(child), safe_c_name(child->value));
+            split = 1;
+        }
         for (int pass = split ? 0 : 1; pass < 2; pass++) {
             const char* cb_sym = cb_def ? c_callback_symbol(cb_def) : NULL;
             const char* cname = cb_sym ? cb_sym : safe_c_name(child->value);
-            if (pass == 0) {
+            if (pass == 0 && own_body) {
+                fprintf(gen->output, "AETHER_OWN_BODY ");
+                cname = fn_own_body_name(child);
+            } else if (pass == 0) {
                 fprintf(gen->output, "static AETHER_ALWAYS_INLINE AETHER_MAYBE_UNUSED ");
                 cname = fn_inline_body_name(child);
             } else if (fn_is_forced_inline(child) && !split) {
@@ -13221,7 +13293,7 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
             } else if (param_count == 0) {
                 fprintf(gen->output, "void");
             }
-            fprintf(gen->output, ");\n");
+            fprintf(gen->output, pass == 0 && own_body ? ");\n#endif\n" : ");\n");
         }
     }
     lane_region_close(gen);   /* #2607 */

@@ -1,0 +1,22 @@
+import pk.math
+import pk.math as m
+import pk.math(Vec3, vec3)
+import pk.shade
+
+exports(Light, half, scaled, lit)
+
+struct Light { u: shade.Unit, position: shade.vec4 }
+
+half() -> Vec3 {
+    return vec3(0.5, 0.5, 0.5)
+}
+
+// A default from another module, called qualified, by an alias and by its
+// bare name.
+scaled(n: float, s: Vec3 = math.vec3_one(), by: Vec3 = m.vec3(2.0, 3.0, 4.0), add: Vec3 = vec3(10.0, 0.0, 0.0)) -> float {
+    return n * s.x + by.z + add.x
+}
+
+lit(u: shade.Unit = shade.unit(9)) -> int {
+    return shade.unit_of(u)
+}

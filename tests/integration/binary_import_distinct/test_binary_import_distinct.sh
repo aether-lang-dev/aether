@@ -1,10 +1,10 @@
 #!/bin/sh
 # A struct holding a distinct-typed field crosses a binary import. The
-# library catalog spells a distinct type as its base (`Handle`, distinct
-# int, as `int`): the same C layout, and the importer could not name the
-# distinct type without its definition. Before, the struct was left out of
-# the catalog with a warning, and an export taking or returning it lost its
-# source signature.
+# library catalog records the type and spells the field by its name, so the
+# importer reads a `Handle` as a build from source does. Before, the struct
+# was left out of the catalog with a warning, and an export taking or
+# returning it lost its source signature; then the field was its base, `int`,
+# which the type's own values could not be given to.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -36,11 +36,11 @@ rm -f panel.ae
 
 INFO="$(AETHER_HOME="$ROOT" "$AE" lib-info "./libpanel$SO_EXT" 2>&1)" || { echo "$INFO"; fail "ae lib-info"; }
 echo "$INFO" | grep -q "Structs:[[:space:]]*1" || { echo "$INFO"; fail "lib-info does not count the struct"; }
-echo "$INFO" | grep -q "h: int" || { echo "$INFO"; fail "the distinct field is not recorded as its base type"; }
+echo "$INFO" | grep -q "h: Handle" || { echo "$INFO"; fail "the distinct field is not recorded by its type"; }
 echo "$INFO" | grep -q "as: panel_new(n: int) -> Panel" || { echo "$INFO"; fail "panel_new's source signature is missing"; }
 
 # An importer on the static runtime: Panel holds no string, so it may cross.
 OUT="$(AETHER_HOME="$ROOT" "$AE" run app.ae 2>run.log)" || { echo "$OUT"; fail "ae run app.ae" run.log; }
 echo "$OUT" | grep -q "^OK" || { echo "$OUT"; fail "the importer did not read the struct back"; }
 
-echo "  [PASS] binary_import_distinct: a struct with a distinct-typed field is in the catalog, spelled as its base, and crosses"
+echo "  [PASS] binary_import_distinct: a struct with a distinct-typed field is in the catalog, spelled by its type, and crosses"

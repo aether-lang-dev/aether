@@ -1,3 +1,6 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#  define _GNU_SOURCE   /* dl_iterate_phdr in glibc's <link.h> */
+#endif
 #include "aether_panic.h"
 #include "../utils/aether_fatal.h"   /* aether_fatal_flush (#3435) */
 /* Header-only use: is_aether_string and the AetherString layout. Nothing
@@ -35,10 +38,14 @@
   #define AETHER_STACK_TRACE_BACKTRACE 1
   #define AETHER_STACK_TRACE_WIN32     0
   #include <execinfo.h>
+  #if defined(__linux__)
+    #define AETHER_STACK_TRACE_ELF     1
+  #endif
 #elif defined(__FreeBSD__)
   #define AETHER_STACK_TRACE_BACKTRACE 1
   #define AETHER_STACK_TRACE_WIN32     0
   #define AETHER_STACK_TRACE_DLOPEN    1
+  #define AETHER_STACK_TRACE_ELF       1
   #include <dlfcn.h>
 #elif defined(_WIN32)
   #define AETHER_STACK_TRACE_BACKTRACE 0
@@ -177,6 +184,16 @@ static void unwind_sandbox_levels(void) {
 
 #if AETHER_STACK_TRACE_BACKTRACE
 
+#if defined(AETHER_STACK_TRACE_ELF)
+#include <fcntl.h>
+#include <link.h>
+#include <stdint.h>
+#include <unistd.h>
+#ifndef ElfW
+#define ElfW(type) Elf_##type
+#endif
+#endif
+
 // Per-thread captured backtrace, populated by aether_panic_capture_stack()
 // at the codegen call site. Read by aether_panic's fallback printer.
 // Capturing at the call site (rather than from inside aether_panic
@@ -309,15 +326,138 @@ static const char* aether_locate_symbol(const char* line, size_t* out_len) {
     return NULL;
 }
 
-// Pretty-print one symbol token. Writes to `out` (capacity `out_cap`,
-// always NUL-terminated). The token may include a `+offset` suffix
-// from the backtrace_symbols formatter; we drop it.
-static void aether_pretty_symbol(const char* line, char* out, size_t out_cap) {
-    if (!line || !out || out_cap == 0) return;
-    out[0] = '\0';
+#if defined(AETHER_STACK_TRACE_ELF)
+/* backtrace_symbols() knows the dynamic symbols only. A static function has
+ * none, and most of a program's are static: everything it imports, and the
+ * body of each recursive function (#4187). glibc printed no name for such a
+ * frame, which the trace then left out, and FreeBSD the nearest dynamic
+ * symbol's. The symbol table of the file the code came from has them all,
+ * unless the program was stripped. It is read when a trace is printed, with
+ * plain reads; anything missing or malformed gives no name, and the frame
+ * keeps what backtrace_symbols() says. */
+typedef struct {
+    uintptr_t pc;
+    uintptr_t bias;
+    char path[1024];
+    int found;
+} AetherImageOf;
 
-    size_t slen = 0;
-    const char* sym = aether_locate_symbol(line, &slen);
+static int aether_image_of(struct dl_phdr_info* info, size_t size, void* arg) {
+    AetherImageOf* w = (AetherImageOf*)arg;
+    (void)size;
+    for (int i = 0; i < (int)info->dlpi_phnum; i++) {
+        if (info->dlpi_phdr[i].p_type != PT_LOAD) continue;
+        uintptr_t start = (uintptr_t)info->dlpi_addr + (uintptr_t)info->dlpi_phdr[i].p_vaddr;
+        if (w->pc < start || w->pc - start >= (uintptr_t)info->dlpi_phdr[i].p_memsz) continue;
+        /* glibc gives the program itself an empty name. */
+        const char* path = info->dlpi_name && info->dlpi_name[0] ? info->dlpi_name : "/proc/self/exe";
+        int n = snprintf(w->path, sizeof(w->path), "%s", path);
+        w->bias = (uintptr_t)info->dlpi_addr;
+        w->found = n > 0 && (size_t)n < sizeof(w->path);
+        return 1;
+    }
+    return 0;
+}
+
+/* `size` bytes of the file at `off`, NUL-terminated and to be freed, or NULL. */
+static char* aether_file_part(int fd, uint64_t off, uint64_t size) {
+    if (size == 0 || size > ((uint64_t)1 << 30)) return NULL;
+    char* part = (char*)malloc((size_t)size + 1);
+    size_t got = 0;
+    while (part && got < size) {
+        ssize_t r = pread(fd, part + got, (size_t)size - got, (off_t)(off + got));
+        if (r <= 0) { free(part); return NULL; }
+        got += (size_t)r;
+    }
+    if (part) part[size] = '\0';
+    return part;
+}
+
+/* The symbol table of one file, kept from frame to frame. */
+typedef struct {
+    char path[1024];
+    ElfW(Sym)* syms;
+    size_t nsyms;
+    char* names;
+    size_t names_size;
+} AetherSymtab;
+
+static void aether_symtab_free(AetherSymtab* t) {
+    free(t->syms);
+    free(t->names);
+    memset(t, 0, sizeof(*t));
+}
+
+static void aether_symtab_load(AetherSymtab* t, const char* path) {
+    if (strcmp(t->path, path) == 0) return;   /* read already, or unreadable */
+    aether_symtab_free(t);
+    snprintf(t->path, sizeof(t->path), "%s", path);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    ElfW(Ehdr)* eh = (ElfW(Ehdr)*)aether_file_part(fd, 0, sizeof(*eh));
+    ElfW(Shdr)* sh = NULL;
+    if (eh && memcmp(eh->e_ident, ELFMAG, SELFMAG) == 0 && eh->e_shentsize == sizeof(*sh))
+        sh = (ElfW(Shdr)*)aether_file_part(fd, eh->e_shoff, (uint64_t)eh->e_shnum * sizeof(*sh));
+    for (int i = 0; sh && i < (int)eh->e_shnum; i++) {
+        if (sh[i].sh_type != SHT_SYMTAB || sh[i].sh_link >= eh->e_shnum) continue;
+        t->nsyms = (size_t)(sh[i].sh_size / sizeof(ElfW(Sym)));
+        t->syms = (ElfW(Sym)*)aether_file_part(fd, sh[i].sh_offset, (uint64_t)t->nsyms * sizeof(ElfW(Sym)));
+        t->names_size = (size_t)sh[sh[i].sh_link].sh_size;
+        t->names = aether_file_part(fd, sh[sh[i].sh_link].sh_offset, t->names_size);
+        break;
+    }
+    free(sh);
+    free(eh);
+    close(fd);
+}
+
+/* The name of the function the frame returning to `ret` is in, or NULL. The
+ * call is before the return address, which after a call that never returns
+ * (a panic's) may be the next function's first. */
+static const char* aether_symtab_name(AetherSymtab* t, void* ret) {
+    AetherImageOf w;
+    memset(&w, 0, sizeof(w));
+    w.pc = (uintptr_t)ret - 1;
+    dl_iterate_phdr(aether_image_of, &w);
+    if (!w.found) return NULL;
+    aether_symtab_load(t, w.path);
+    if (!t->syms || !t->names) return NULL;
+    uintptr_t at = w.pc - w.bias;
+    for (size_t i = 0; i < t->nsyms; i++) {
+        const ElfW(Sym)* s = &t->syms[i];
+        if ((s->st_info & 0xf) != STT_FUNC || s->st_shndx == SHN_UNDEF || s->st_name >= t->names_size) continue;
+        if (at >= (uintptr_t)s->st_value && at - (uintptr_t)s->st_value < (uintptr_t)s->st_size)
+            return t->names + s->st_name;
+    }
+    return NULL;
+}
+#endif  // AETHER_STACK_TRACE_ELF
+
+// The function a symbol belongs to, as the program names it: without what
+// the C compiler adds to a copy of its own (`.part.0`, `.constprop.0`) and
+// what codegen adds to a body emitted beside the function's symbol
+// (`__aether_body`, `__aether_view`, `__aether_inline`, and
+// `aether_clause<n>_` before the name of a clause set).
+static const char* aether_function_of_symbol(const char* sym, size_t* slen) {
+    static const char clause[] = "aether_clause";
+    size_t n = *slen;
+    size_t i = sizeof(clause) - 1;
+    if (n > i && strncmp(sym, clause, i) == 0 && sym[i] >= '0' && sym[i] <= '9') {
+        while (i < n && sym[i] >= '0' && sym[i] <= '9') i++;
+        if (i + 1 < n && sym[i] == '_') { sym += i + 1; n -= i + 1; }
+    }
+    for (size_t k = 1; k < n; k++) {
+        if (sym[k] == '.' || (n - k > 9 && strncmp(sym + k, "__aether_", 9) == 0)) { n = k; break; }
+    }
+    *slen = n;
+    return sym;
+}
+
+// Pretty-print one symbol of `slen` characters. Writes to `out` (capacity
+// `out_cap`, always NUL-terminated).
+static void aether_pretty_symbol(const char* sym, size_t slen, char* out, size_t out_cap) {
+    if (!out || out_cap == 0) return;
+    out[0] = '\0';
     if (!sym || slen == 0) return;
 
     // Skip leading underscore (Mach-O convention on macOS).
@@ -325,6 +465,7 @@ static void aether_pretty_symbol(const char* line, char* out, size_t out_cap) {
         sym++;
         slen--;
     }
+    sym = aether_function_of_symbol(sym, &slen);
 
     // Match the `aether_` prefix exactly (not `aether` substring) so
     // we only rewrite codegen'd stdlib symbols and don't molest user
@@ -379,9 +520,37 @@ static void aether_print_stack_trace_to_stderr(void) {
     // aether_panic. Search the symbol list rather than hardcoding
     // the count, so inlining or LTO that fuses one of them away
     // doesn't leave a hole.
+    // A frame's name is its symbol table's where that can be read, and
+    // backtrace_symbols()'s otherwise.
+    const char* names[MAX_FRAMES];
+    size_t      lens[MAX_FRAMES];
+#if defined(AETHER_STACK_TRACE_ELF)
+    AetherSymtab table;
+    memset(&table, 0, sizeof(table));
+    /* Off the stack: a task's may be small. */
+    enum { KEPT = 256 };
+    char* kept = (char*)malloc((size_t)n * KEPT);
+#endif
+    for (int i = 0; i < n; i++) {
+        lens[i] = 0;
+        names[i] = NULL;
+#if defined(AETHER_STACK_TRACE_ELF)
+        const char* found = kept ? aether_symtab_name(&table, frames[i]) : NULL;
+        if (found) {
+            snprintf(kept + i * KEPT, KEPT, "%s", found);
+            names[i] = kept + i * KEPT;
+            lens[i] = strlen(names[i]);
+        }
+#endif
+        if (!names[i]) names[i] = aether_locate_symbol(symbols[i], &lens[i]);
+    }
+#if defined(AETHER_STACK_TRACE_ELF)
+    aether_symtab_free(&table);
+#endif
+
     int start = 0;
     for (int i = 0; i < n && i < 4; i++) {
-        const char* s = symbols[i];
+        const char* s = names[i];
         if (s && (strstr(s, "aether_panic") || strstr(s, "print_stack_trace"))) {
             start = i + 1;
         }
@@ -390,7 +559,7 @@ static void aether_print_stack_trace_to_stderr(void) {
     int printed = 0;
     char pretty[256];
     for (int i = start; i < n; i++) {
-        aether_pretty_symbol(symbols[i], pretty, sizeof(pretty));
+        aether_pretty_symbol(names[i], lens[i], pretty, sizeof(pretty));
         // Drop libc / dyld startup frames — they aren't useful and
         // their names vary by platform.
         if (pretty[0] == '\0') continue;
@@ -407,6 +576,9 @@ static void aether_print_stack_trace_to_stderr(void) {
     }
 
     free(symbols);
+#if defined(AETHER_STACK_TRACE_ELF)
+    free(kept);
+#endif
 }
 
 #elif AETHER_STACK_TRACE_WIN32

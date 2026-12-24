@@ -1,0 +1,7 @@
+import pk.shade
+import pk.world
+
+main() {
+    l = world.Light { u: 3, position: shade.of4(1.5) }
+    println(shade.unit_of(l.u))
+}

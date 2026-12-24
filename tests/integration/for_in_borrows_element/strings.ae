@@ -1,0 +1,93 @@
+// #4188: which `for w in words` loops over strings borrow the element, and
+// which string arguments read from an element take no reference. The script
+// counts them in the generated C; the values are checked here.
+
+import std.string
+
+struct Row { name: string }
+
+words() -> string[] {
+    string[] all = []
+    all.push(string.concat("al", "pha"))
+    all.push(string.concat("be", "ta"))
+    all.push(string.concat("gam", "ma"))
+    return all
+}
+
+// Borrows: lengths, characters and comparisons.
+borrow_reads(all: string[]) -> int {
+    t = 0
+    for w in all {
+        if w == "beta" { continue }
+        for i in 0..string.length(w) { t = t + string.char_at(w, i) }
+    }
+    return t
+}
+
+// Borrows: a string variable takes a reference of its own.
+borrow_longest(all: string[]) -> string {
+    best = ""
+    for w in all { if string.length(w) > string.length(best) { best = w } }
+    return best
+}
+
+// Both borrow, one inside the other.
+borrow_nested(all: string[]) -> int {
+    t = 0
+    for a in all { for b in all { if string.compare(a, b) < 0 { t = t + 1 } } }
+    return t
+}
+
+// Keeps its own: the step replaces the element it stands on.
+own_replaced() -> int {
+    all = words()
+    t = 0
+    for w in all {
+        all[0] = string.concat("x", "y")
+        all[1] = string.concat("x", "yz")
+        t = t + string.length(w)
+    }
+    return t
+}
+
+clear(all: string[]) -> int {
+    for i in 0..all.len { all[i] = string.concat("-", "-") }
+    return 1
+}
+
+// Keeps its own: a call may replace the elements.
+own_called() -> int {
+    all = words()
+    t = 0
+    for w in all { t = t + clear(all) + string.length(w) }
+    return t
+}
+
+// Keeps its own: another string of the function has the loop's name.
+own_shared_name(all: string[]) -> string {
+    t = 0
+    for w in all { t = t + string.length(w) }
+    if t > 0 { w = string.concat("n", "${t}") return w }
+    return ""
+}
+
+// Held for the call: the callee replaces the element it was given.
+replaces(all: string[], s: string) -> int {
+    all[0] = string.concat("re", "placed")
+    return string.length(s)
+}
+
+// Held for the call: the other argument's evaluation replaces it.
+own_second() -> int {
+    all = words()
+    return string.char_at(all[0], clear(all))
+}
+
+main() {
+    all = words()
+    println("${borrow_reads(all)} ${borrow_longest(all)} ${borrow_nested(all)}")
+    println("${own_replaced()} ${own_called()} ${own_shared_name(all)} ${own_second()}")
+    r = Row { name: string.concat("ro", "w") }
+    n = string.length(all[2]) + string.length(r.name) + string.index_of(all[1], "t")
+    println("${n} ${replaces(all, all[0])} ${all[0]}")
+}

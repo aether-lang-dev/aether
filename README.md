@@ -125,6 +125,7 @@ For VS Code and Cursor, `editor/vscode/install.sh` adds syntax highlighting and 
 - **Actors.** `actor`, `receive` and `!`, scheduled across cores by the runtime with lock-free mailboxes and work stealing; supervisors, links, monitors and bounded mailboxes for failure handling. See [Actor concurrency](docs/actor-concurrency.md).
 - **Permissions in the source.** A library built with `--emit=lib` can reach no files, network or processes until the host grants them (`--with=fs,net,os`). `hide` and `seal except` keep outer names out of a block, a closure or an actor handler. On Linux and FreeBSD an `LD_PRELOAD` layer checks the C library calls themselves against the same grants. See [the containment sandbox](docs/containment-sandbox.md), which also lists what it does not stop.
 - **Memory without a garbage collector.** Strings, closures and the structs, tuples and optionals built from them are reference counted by the compiler and released at a point the source shows; handles such as lists, maps and sockets are freed with `defer`. CI runs every combination of value kind, place and transfer (the ownership grid) on each pull request, looking for leaks, double frees and use after free. See [Memory management](docs/memory-management.md).
+- **Checks you can see.** Indexing is bounds checked and functions can state `requires` and `ensures`. The compiler drops the checks it can prove, and `ae check --bce-lines` and `--contract-lines` list, by source line, what is left and why. A function marked `@checkfree` does not compile if a bounds check remains in it. See [bounds checks](docs/language-reference.md#bounds-checks-by-source-line) and [contract folding](docs/contract-folding.md).
 - **Configuration as code.** A library's API can double as its configuration language through trailing blocks, so an operator's configuration is an Aether program, type-checked and compiled like any other. See [Config IS code](docs/config-is-code.md).
 - **C both ways.** Call C through `extern` and link existing libraries; build an Aether library that C, Python, Java or Ruby can load. See [C interop](docs/c-interop.md) and [`--emit=lib`](docs/emit-lib.md).
 - **Other languages inside.** [aether-guest-languages](https://github.com/aether-lang-dev/aether-guest-languages) runs Lua, Python, Perl, Ruby, Tcl, JavaScript, Go, Java and others from an Aether program, under the same grant list.
@@ -161,6 +162,8 @@ BENCH_LANGS=aether,go BENCH_PATTERNS=ping_pong,fork_join BENCH_STRICT=1 make ben
 
 Read the JSON files in `benchmarks/cross-language/visualize/`, or run
 `make benchmark` for the [full suite and results page](docs/performance-benchmarks.md#running-the-suite).
+
+`make bench-core` measures Aether on its own: strings, maps, JSON, the compiler, and sixteen programs that push, scan and walk large slices ([benchmarks](benchmarks/README.md)). Functions that call themselves get a private C body, which makes the recursive ones of those sixteen up to 1.96x faster ([recursive functions](docs/language-reference.md#recursive-functions)).
 
 ## Learn
 

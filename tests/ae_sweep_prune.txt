@@ -458,3 +458,7 @@ tests/integration/module_build_flags/
 tests/integration/extra_beside_module_source/
 # app.ae and objc.ae import lib/; objc.ae's modules are Objective-C (macOS). test_module_cflags_scope.sh builds them.
 tests/integration/module_cflags_scope/
+# main.ae calls host.c (--extra) and imports walker/; test_recursive_bodies.sh builds and runs them together.
+tests/integration/recursive_bodies/
+# app.ae and mix.ae import the package in src/; test_binary_import_across_modules.sh runs one from source and from a library, and the other is refused.
+tests/integration/binary_import_across_modules/

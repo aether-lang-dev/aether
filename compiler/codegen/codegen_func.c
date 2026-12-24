@@ -121,6 +121,33 @@ const char* fn_inline_body_name(ASTNode* func) {
     return cg_internf("%s__aether_inline", cb ? cb : safe_c_name(func->value));
 }
 
+/* #4187: a recursive function gains from being private to its unit. C may
+ * then give it parameters and registers of its own choosing and unroll it
+ * into itself; an external one it must call as any other unit would. On
+ * tree-shaped work that is 1.1x to 1.8x, and nothing for a function that
+ * does not call itself, whose callers C already takes it into. The symbol
+ * has to stay (#703: a force-included C header may declare it, and C may
+ * call it), so the body moves to a static function and the symbol calls it.
+ *
+ * Not for one that is static already, an @inline one, a @c_callback (weak),
+ * a variadic one (its arguments cannot be passed on), nor under --units,
+ * where the unit that defines a function is not the only one calling it. */
+static int g_divided = 0;
+
+void codegen_set_divided(int divided) { g_divided = divided; }
+
+int fn_own_body_split(CodeGenerator* gen, ASTNode* func) {
+    if (g_divided || !gen || !gen->program || !func || func->type != AST_FUNCTION_DEFINITION || !func->value)
+        return 0;
+    if (fn_is_forced_inline(func) || fn_has_internal_linkage(func) || is_c_callback(func)) return 0;
+    if (annotation_has_marker(func->annotation, "varargs")) return 0;
+    return program_fn_calls_itself(gen->program, func);
+}
+
+const char* fn_own_body_name(ASTNode* func) {
+    return cg_internf("%s__aether_body", safe_c_name(func->value));
+}
+
 // Returns the C symbol bound by a `@c_callback` annotation.
 //   `@c_callback("name") foo(...)` — uses "name" verbatim.
 //   `@c_callback foo(...)`         — falls back to func->value, which
@@ -351,14 +378,7 @@ static ASTNode* find_user_function_by_name(CodeGenerator* gen, const char* name)
         size_t ns_len = (size_t)(last_dot - ns_start);
         if (ns_len > 0) {
             const char* merged = cg_internf("%.*s_%s", (int)ns_len, ns_start, fn);
-            for (int i = 0; i < gen->program->child_count; i++) {
-                ASTNode* c = gen->program->children[i];
-                if (c && (c->type == AST_FUNCTION_DEFINITION ||
-                          c->type == AST_BUILDER_FUNCTION) &&
-                    c->value && strcmp(c->value, merged) == 0) {
-                    return c;
-                }
-            }
+            return find_function_definition_by_name(gen->program, merged);
         }
     }
     return NULL;
@@ -1924,7 +1944,7 @@ static void emit_function(CodeGenerator* gen, ASTNode* func, const char* clause_
                                                      : "static AETHER_MAYBE_UNUSED ");
     } else if (fn_is_forced_inline(func)) {
         // #3849: the function, or, where it keeps an external symbol, its
-        // body (fn_inline_split; emit_inline_export follows it).
+        // body (fn_inline_split; emit_symbol_definition follows it).
         fprintf(gen->output, "static AETHER_ALWAYS_INLINE AETHER_MAYBE_UNUSED ");
     } else if (fn_has_internal_linkage(func)) {
         fprintf(gen->output, fn_is_inline_candidate(func) ? "static inline AETHER_MAYBE_UNUSED "
@@ -1940,6 +1960,11 @@ static void emit_function(CodeGenerator* gen, ASTNode* func, const char* clause_
         // copies dedupe at link while the symbol stays externally addressable.
         // (#2041-adjacent: asks/pure-tls-client-defined-non-static-in-every-tu.)
         fprintf(gen->output, "AETHER_WEAK_DEF ");
+    } else if (fn_own_body_split(gen, func)) {
+        // #4187: `static` when optimising, and then emit_symbol_definition
+        // follows it; otherwise the function itself, its body's name a macro
+        // for its own.
+        fprintf(gen->output, "AETHER_OWN_BODY ");
     } else if (lib_fn_is_local(gen, func)) {
         fprintf(gen->output, "AETHER_LIB_LOCAL ");
     }
@@ -1966,6 +1991,7 @@ static void emit_function(CodeGenerator* gen, ASTNode* func, const char* clause_
     fprintf(gen->output, " %s(", gen->fn_cname_override ? gen->fn_cname_override
                                  : as_clause ? clause_cname
                                  : fn_inline_split(func) ? fn_inline_body_name(func)
+                                 : fn_own_body_split(gen, func) ? fn_own_body_name(func)
                                  : (cb_sym ? cb_sym : safe_c_name(func->value)));
 
     // Generate parameters - handle pattern matching. A parameter's C name
@@ -2534,14 +2560,18 @@ static int slice_view_params(CodeGenerator* gen, ASTNode* func, const char** out
     return n;
 }
 
-/* #3849: the external definition of an @inline function that keeps its
- * symbol (fn_inline_split). Its own name, linkage and signature, spelled as
+/* #3849: the external definition of a function whose body is a static
+ * function of its own: an @inline one that keeps its symbol
+ * (fn_inline_split), or a recursive one (fn_own_body_split, #4187). Its own name, linkage and signature, spelled as
  * its prototype spells them (generate_program), and a body that calls the
- * always-inline one, which C puts in it. Calls in the unit name the body
+ * body, which C puts in it where the body is always-inline. Calls in the unit name the body
  * (call_c_name); a C caller, the function's address and a library's alias
  * reach this one. It owns nothing of its own: the arguments go to the body
  * as they came and the result comes back as it left. */
-static void emit_inline_export(CodeGenerator* gen, ASTNode* func) {
+static void emit_symbol_definition(CodeGenerator* gen, ASTNode* func) {
+    int own_body = fn_own_body_split(gen, func);
+    if (!own_body && !fn_inline_split(func)) return;
+    if (own_body) fprintf(gen->output, "#ifdef AETHER_OWN_BODIES\n");
     if (is_c_callback(func)) fprintf(gen->output, "AETHER_WEAK_DEF ");
     else if (lib_fn_is_local(gen, func)) fprintf(gen->output, "AETHER_LIB_LOCAL ");
     emit_fn_result_c_type(gen, func);
@@ -2562,9 +2592,9 @@ static void emit_inline_export(CodeGenerator* gen, ASTNode* func) {
     }
     if (npos == 0) fprintf(gen->output, "void");
     fprintf(gen->output, ") {\n    %s%s(", fn_result_type(gen, func) ? "return " : "",
-            fn_inline_body_name(func));
+            own_body ? fn_own_body_name(func) : fn_inline_body_name(func));
     for (int p = 0; p < npos; p++) fprintf(gen->output, "%s_arg%d", p ? ", " : "", p);
-    fprintf(gen->output, ");\n}\n\n");
+    fprintf(gen->output, own_body ? ");\n}\n#endif\n\n" : ");\n}\n\n");
 }
 
 void generate_function_definition(CodeGenerator* gen, ASTNode* func) {
@@ -2592,12 +2622,12 @@ void generate_function_definition(CodeGenerator* gen, ASTNode* func) {
         gen->slice_view_dispatch = NULL;
         gen->slice_view_dispatch_count = 0;
         free(views);
-        if (fn_inline_split(func)) emit_inline_export(gen, func);
+        emit_symbol_definition(gen, func);
         return;
     }
     free(views);
     emit_function(gen, func, NULL);
-    if (fn_inline_split(func)) emit_inline_export(gen, func);
+    emit_symbol_definition(gen, func);
 }
 
 /* Does `expr` name `name`, as a value or as the function it calls? */
@@ -3196,22 +3226,12 @@ int struct_field_owned_array(ASTNode* field, int* len) {
  * destructor-defer push. */
 ASTNode* find_struct_definition_by_name(ASTNode* program, const char* name) {
     if (!program || !name) return NULL;
-    for (int i = 0; i < program->child_count; i++) {
-        ASTNode* c = program->children[i];
-        if (c && c->type == AST_STRUCT_DEFINITION &&
-            c->value && strcmp(c->value, name) == 0) {
-            return c;
-        }
-    }
-    return NULL;
+    return strmap_get(&program_index(program)->structs, name);
 }
 
 /* The AST_SUM_TYPE_DEF named `name` in the program (its children name the
  * variant structs), or NULL. */
 ASTNode* find_sum_definition_by_name(ASTNode* program, const char* name) {
-    for (int i = 0; program && name && i < program->child_count; i++) {
-        ASTNode* c = program->children[i];
-        if (c && c->type == AST_SUM_TYPE_DEF && c->value && strcmp(c->value, name) == 0) return c;
-    }
-    return NULL;
+    if (!program || !name) return NULL;
+    return strmap_get(&program_index(program)->sums, name);
 }

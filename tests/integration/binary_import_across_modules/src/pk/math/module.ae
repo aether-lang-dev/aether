@@ -1,0 +1,11 @@
+exports(Vec3, vec3_one, vec3)
+
+struct Vec3 { x: float, y: float, z: float }
+
+vec3(x: float, y: float, z: float) -> Vec3 {
+    return Vec3 { x: x, y: y, z: z }
+}
+
+vec3_one() -> Vec3 {
+    return vec3(1.0, 1.0, 1.0)
+}

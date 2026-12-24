@@ -105,6 +105,8 @@ typedef struct {
 
     /* Optional --bce-lines collector, owned by the compiler driver. */
     struct BoundsReport* bounds_report;
+    /* Optional --contract-lines collector, the driver's too. */
+    struct ContractReport* contract_report;
     const struct IndexRange* index_range;
     ASTNode* range_block;  // lexical parent for adjacent while initializers
     const char* fn_cname_override;
@@ -838,6 +840,16 @@ void codegen_function_body(CodeGenerator* gen, ASTNode* fn, ASTNode* body);
 int codegen_has_checkfree(ASTNode* program);
 void codegen_verify_checkfree(ASTNode* program, BoundsReport* report, const char* input, int no_contracts);
 void codegen_print_bounds(BoundsReport* report, FILE* out);
+
+/* --contract-lines (#4192): each `requires` and `ensures` clause that reached
+ * the generated C, with whether a check was emitted for it. */
+typedef struct ContractReport {
+    struct ContractSite* sites;
+    size_t count;
+    size_t capacity;
+} ContractReport;
+void codegen_print_contracts(ContractReport* report, int no_contracts, FILE* out);
+void codegen_free_contracts(ContractReport* report);
 void print_expression(CodeGenerator* gen, ASTNode* expr);
 const char* get_c_type(Type* type);
 
@@ -917,6 +929,9 @@ const char* lib_string_release_symbol_for(const char* lib_id, const char* packag
  * outcome and check hooks) is emitted, so any number of such objects link
  * into one program. NULL or "" turns it off. */
 void codegen_set_obj_exports(const char* csv);
+/* --units=<n> with n above 1: the C is divided afterwards (c_units.h), and a
+   function private to one unit would be another's. */
+void codegen_set_divided(int divided);
 int codegen_obj_scope(void);
 int codegen_obj_exported(const char* name);
 

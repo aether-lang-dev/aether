@@ -1,0 +1,8 @@
+// A module's recursive function: static in the program that imports it.
+
+exports(depth)
+
+depth(n: int) -> int {
+    if n == 0 { return 0 }
+    return depth(n - 1) + 1
+}
