@@ -7,6 +7,15 @@ compared. It assumes the first two chapters of [the tutorial](tutorial.md)
 (the language and actors) and an installed `ae` ([Getting
 Started](getting-started.md)).
 
+Both versions of the HTTP handlers below compile with
+[Aether 0.1023.0](https://github.com/aether-lang-dev/aether/releases/tag/v0.1023.0)
+on Windows x86-64. To compare a newer compiler with that release, first
+record `ae version` and check `ae version installed`. Use
+`ae install v0.1023.0` if it is missing, then `ae use v0.1023.0`.
+Check `ae version` in a new terminal. To switch back, use `ae use` with
+your previous version. The [active toolchain](getting-started.md#version-management)
+applies to other projects too.
+
 1. [A project](#1-a-project)
 2. [An endpoint](#2-an-endpoint)
 3. [State in an actor](#3-state-in-an-actor)
@@ -129,14 +138,24 @@ add_note(req: ptr, res: ptr, ud: ptr) {
         http.response_set_body(res, "a note needs text")
         return
     }
-    n = app.notes ? Add { text: text }
+    n, err = app.notes ? Add { text: text }
+    if err != "" {
+        http.response_set_status(res, 503)
+        http.response_set_body(res, "could not confirm the write")
+        return
+    }
     http.response_set_status(res, 201)
     http.response_set_body(res, "note ${n}")
 }
 
 list_notes(req: ptr, res: ptr, ud: ptr) {
     app = ud as *App
-    body = app.notes ? ListNotes {}
+    body, err = app.notes ? ListNotes {}
+    if err != "" {
+        http.response_set_status(res, 503)
+        http.response_set_body(res, "notes unavailable")
+        return
+    }
     http.response_set_status(res, 200)
     http.response_set_header(res, "Content-Type", "application/json")
     http.response_set_body(res, body)
@@ -170,9 +189,12 @@ kill %1
 
 Three choices in it are worth keeping:
 
-- **The handler asks, it does not just send.** A send returns at once, so a
-  list read right after could miss the note. Asking makes the answer part
-  of the response.
+- **A 201 means the actor confirmed the write.** A send returns immediately.
+  An [ask with two results](language-reference.md#ask-pattern-request-reply)
+  gives the reply and an error string. If the actor dies or the ask times
+  out, both handlers return 503. With only one result, a missing reply
+  would look like note number zero or an empty response. A timeout leaves
+  the write's outcome uncertain, so retrying it could add the note twice.
 - **A bad request is answered, not crashed on.** An empty note gets a 400
   and a reason.
 - **The JSON array belongs to the actor.** It is built in the actor's
@@ -182,7 +204,9 @@ Three choices in it are worth keeping:
 ## 4. A test
 
 A test starts the same server on a free port (0), in the background, and
-calls it. `std.spec` groups the cases and gives `ae test` its verdict.
+calls it. The last case ends the actor while the HTTP server is still
+listening. The client should see 503 for both reads and writes.
+`std.spec` groups the cases and gives `ae test` its verdict.
 
 In the project, the actor and the handlers move to a module, say
 `lib/notes/module.ae`, which `src/main.ae` and `tests/notes_test.ae` both
@@ -193,6 +217,7 @@ are named qualified (`heap.new(notes.App)`), its actor and messages too:
 `spawn(notes.Notes())`, `n ! notes.Add { ... }`, `n ? notes.ListNotes {}`.
 
 ```aether,run
+import std.actors
 import std.http
 import std.json
 import std.spec
@@ -239,14 +264,24 @@ add_note(req: ptr, res: ptr, ud: ptr) {
         http.response_set_body(res, "a note needs text")
         return
     }
-    n = app.notes ? Add { text: text }
+    n, err = app.notes ? Add { text: text }
+    if err != "" {
+        http.response_set_status(res, 503)
+        http.response_set_body(res, "could not confirm the write")
+        return
+    }
     http.response_set_status(res, 201)
     http.response_set_body(res, "note ${n}")
 }
 
 list_notes(req: ptr, res: ptr, ud: ptr) {
     app = ud as *App
-    body = app.notes ? ListNotes {}
+    body, err = app.notes ? ListNotes {}
+    if err != "" {
+        http.response_set_status(res, 503)
+        http.response_set_body(res, "notes unavailable")
+        return
+    }
     http.response_set_status(res, 200)
     http.response_set_header(res, "Content-Type", "application/json")
     http.response_set_body(res, body)
@@ -287,6 +322,14 @@ main() {
             body, _ = http.get("${base}/notes")
             spec.assert_str_eq(body, "[\"buy milk\"]", "the list")
         }
+        spec.it("reports a missing actor on writes and reads") callback {
+            actors.kill(app.notes)
+            wait_for_idle()
+            _, write_err = http.post("${base}/notes", "call home", "text/plain")
+            _, read_err = http.get("${base}/notes")
+            spec.assert_str_eq(write_err, "HTTP 503 Service Unavailable", "write")
+            spec.assert_str_eq(read_err, "HTTP 503 Service Unavailable", "read")
+        }
     }
     result = spec.run_summary(fw)
     http.server_stop(server)
@@ -299,13 +342,20 @@ the notes service
     ✓ adds a note
     ✓ refuses an empty note
     ✓ lists the notes as JSON
+    ✓ reports a missing actor on writes and reads
 
-  3 passing
+  4 passing
 ```
 
 `ae test` in the project runs every `*_test.ae` under `tests/`. Before
 trusting a case, break the code it tests (drop the empty-note check) and
 watch it fail ([testing](testing.md)).
+
+The actor holds the notes in memory. A new instance starts empty.
+The next step shows how to restrict file access. A durable service also
+needs to save and restore the notes and decide when to acknowledge a
+write. If clients retry writes after a timeout, give each request an ID
+so the service can recognize a duplicate.
 
 ## 5. A sandbox for what it writes
 

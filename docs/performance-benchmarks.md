@@ -6,6 +6,11 @@ This page holds the latest results of the cross-language message-passing suite i
 
 Measured on 2 December 2026 with Aether 0.962.0 and the changes of #3971 (released in 0.965.0), by the `Benchmarks` workflow on GitHub's ubuntu-24.04 runner: an Intel Xeon 6975P-C with 4 vCPUs, two threads a core. 1,000,000 messages; one warm-up run, then 5 timed runs of every language and pattern, 25 for skynet ([run 46995496305](https://github.com/aether-lang-dev/aether/actions/runs/46995496305); its artifact holds the results JSON with every run's value, the toolchain versions and the build flags).
 
+The [five original result files](../benchmarks/results/2026-12-02/) preserve
+the individual samples for all 55 entries. Use the [suite at the measured
+commit](https://github.com/aether-lang-dev/aether/tree/40fb137c3bcf49adb9b2a58bc3a210e49e6d5575/benchmarks/cross-language)
+to inspect the implementations that produced them.
+
 Each table covers one pattern. Rows are grouped by tier and ordered by throughput within it. Throughput is the median of the timed runs, in millions a second, with the range of the runs and their coefficient of variation (CV). Per CPU-s is millions per second of CPU time, user and system across every thread, after the cost of starting and exiting is taken off (see [Measurement](#measurement)). Memory is the peak resident set of the process.
 
 ### Ping-pong
@@ -106,7 +111,8 @@ Millions of units created and collected a second. CPU per unit is not given: les
 
 ## Reading the results
 
-- Compare within a tier. A runtime schedules its own units, gives each an unbounded mailbox any sender may use, and can move a unit between cores. A thread-and-queue entry runs an OS thread per unit, joined by a queue from the standard library or, where it has none, the suite's single-producer single-consumer ring. That tier is the floor the runtimes are read against, not their competition (FAIRNESS.md, "Two tiers").
+- Compare within a tier. The [fairness rules](../benchmarks/cross-language/FAIRNESS.md#two-tiers) group runtimes that schedule their own units separately from implementations built with threads and queues. For instance, the Rust entry measures standard library threads communicating through a ring buffer. A Rust actor framework could behave differently.
+- Check what happens when a sender gets ahead. In the December run the [Go counter](https://github.com/aether-lang-dev/aether/blob/40fb137c3bcf49adb9b2a58bc3a210e49e6d5575/benchmarks/cross-language/go/counting.go) waits when its 1,024-slot channel fills. The [Aether counter](https://github.com/aether-lang-dev/aether/blob/40fb137c3bcf49adb9b2a58bc3a210e49e6d5575/benchmarks/cross-language/aether/counting.ae) uses the default unbounded mailbox. Aether can keep pending messages in memory. A [bounded mailbox](actor-concurrency.md#a-bounded-mailbox) refuses excess messages immediately. Throughput alone cannot tell you how much memory a burst will need or how long a request will wait.
 - Compare within a run. GitHub's hosted runners change CPU model from run to run; the published runs so far landed on an Intel Xeon Platinum 8370C, an AMD EPYC 7763, an AMD EPYC 9V74 and an Intel Xeon 6975P-C, which differ in clock, cache and memory latency. Figures from different runs do not compare, and a before-and-after needs the same CPU model or both builds in one run.
 - Read throughput and CPU together. A runtime whose idle threads spin keeps its cores busy: its wall-clock rate can look good while each message costs more CPU. The Per CPU-s column shows that cost (FAIRNESS.md, rule 11).
 - Read the spread. A CV above about 10% means the runs disagree, often in two groups. The median of five can then fall in either group, and the range says more than the median. Zig's counting (23.61 to 69.25) and Java's fork-join (2.39 to 6.98) above are such rows.

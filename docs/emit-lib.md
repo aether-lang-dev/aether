@@ -146,7 +146,7 @@ content-addressable. Fields:
 | `runtime_abi` | Schema 1.11: the runtime ABI it was compiled for (`AETHER_RUNTIME_ABI_ID`, such as `"0.856.0/abi1"`) |
 | `distinct_types[]` | Schema 1.14: the distinct types the library declares and exports, `name`, `base` (as Aether source) and `module` (`""` outside a package); present only when there are any |
 | `embedded_modules[]` | Schema 1.15: the modules outside the package whose state (a module `var`) the library compiled in, std's aside; present only when there are any. A program that compiles one of them too has its own copy of that state, which its importer warns of (#4097) |
-| `requires[]` | Schema 1.11: what its importer must do (`outcome_check`, `string_release`, `shared_runtime`, `runtime_abi`, `actors`, `module_structs` from 1.12, `builder_factory` from 1.13, `distinct_types` from 1.14, `quote_trees` from 1.16, and on ELF `own_runtime`); an importer that does not know one refuses the library |
+| `requires[]` | Schema 1.11: what its importer must do (`outcome_check`, `string_release`, `shared_runtime`, `runtime_abi`, `actors`, `module_structs` from 1.12, `builder_factory` from 1.13, `distinct_types` from 1.14, `quote_trees` from 1.16, `package_names` from 1.17, and on ELF `own_runtime`); an importer that does not know one refuses the library |
 
 ```json
 {
@@ -1532,11 +1532,14 @@ ae build --emit=lib --package ae3d --lib src -o libae3d.so
   the source, and an `int`, or another distinct type over `int`, is refused
   where a `Unit` is wanted. A parameter of std.quote's `Tree` is spelled
   `quote.Tree` and the interface imports std.quote, so a call gives it a
-  trailing quote. A struct field of a distinct type is still spelled as its
-  base, which is its layout. A default that calls an export of the same
-  module with literal arguments (`arg: Point = point(3.0)`) is carried in
-  the signature too, so a call may leave the argument out; any other
-  non-literal default is still left out, and the argument is then required.
+  trailing quote. A struct field of a distinct type names the type too
+  (schema 1.17; before, its base). A default that calls an exported
+  function with literal arguments (`arg: Point = point(3.0)`) is carried in
+  the signature, so a call may leave the argument out. From schema 1.17 the
+  function may be another module's of the package (`scale: Vec3 =
+  math.vec3_one()`). Any other non-literal default is left out, and the
+  argument is then required. A library that needs either 1.17 form has the
+  duty `package_names`, so an older importer refuses it.
   A library whose signatures name a distinct type names the
   `distinct_types` duty in `requires`, so an older `ae`, whose interface
   would not declare the type, refuses it.
