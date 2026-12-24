@@ -14,6 +14,58 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1028.0]
+
+### Added
+
+- **`--contract-lines` says which contracts cost a check.** `ae check
+  --contract-lines file.ae` lists each `requires` and `ensures` as proven at
+  compile time or checked at run time, with the reason. `ae build` and
+  `aetherc` take it too, and the generated C is the same with it (#4192).
+
+- **A bounded HTTP counter benchmark** compares Aether and Go under bursts
+  to one key and eight keys. The driver reconciles replies with final
+  counts and records refusals, latency, CPU time and memory.
+
+### Changed
+
+- **Loops over a slice of strings are about 2.7 times faster when they only
+  read.** `for w in words` borrows the string instead of taking and giving
+  back a reference on every step, and so does an element passed straight to
+  a `std.string` function that only reads it, `string.length(words[i])`.
+  Adding up a million lengths takes 6 ns per element, from 16 to 18 (#4188).
+
+- **Recursive functions run faster.** A program's own function that calls
+  itself now has a private C body, which C optimises as it does any static
+  function; the function's external symbol stays and calls it. On
+  `benchmarks/core/layout.ae` a tree sum runs 1.96x faster, binary trees
+  1.62x and a scene graph update 1.35x. Not at `-O0` or with `--units`
+  (#4187).
+- **A panic's trace names static functions.** On Linux and FreeBSD the trace
+  left out, or misnamed, every frame of an imported function, which has no
+  dynamic symbol. The names now come from the program's symbol table (#4187).
+
+- **Large packages compile faster.** The compiler looked up structs, modules
+  and C symbols by scanning the whole program each time. They are now
+  indexed: compiling a 261-module package to C went from 57 s to 21 s on one
+  Windows machine, with byte-identical output.
+
+### Fixed
+
+- **A connect waits its whole budget.** `tcp.connect_until` could report
+  `connect timeout` a millisecond before its deadline on Windows, where the
+  wait may wake early, and on POSIX each signal started the budget again.
+  The wait now goes by the clock, so a deadline is reported as
+  `deadline exceeded` and a timeout is neither short nor extended.
+
+- **A package library's names reach across its modules.** A struct field
+  whose type is another module's distinct type came back from
+  `ae build --package` as its base, so `light.position = v` was refused with
+  "is f32x4: it cannot take a value of type vec3". A default argument that
+  calls another module's function (`scale: Vec3 = math.vec3_one()`) was
+  dropped, so the call had to give it. Both are now carried (library schema
+  1.17), and an importer too old to read them refuses the library.
+
 ## [0.1027.0]
 
 ### Added
