@@ -1115,34 +1115,6 @@ static void borrowed_param_error(Flow* w, ASTNode* id, const char* what) {
     report(w->c, w->f, id, AETHER_ERR_FREES_BORROWED, msg, hint);
 }
 
-/* `l.xs.push(v)` where `l` is a struct parameter taken by value: the struct
- * is the caller's, copied, and its slice field shares the caller's buffer.
- * A push, append or free there grows or releases that buffer through the
- * copy, so the caller never sees the push (the length is the copy's) and may
- * be left holding a buffer that moved. As E0901 for a slice parameter. A
- * `*Struct` parameter is not this: a push through it is the caller's. */
-static void borrowed_field_error(Flow* w, ASTNode* xs, const char* what) {
-    ASTNode* root = xs;
-    while (root && root->type == AST_MEMBER_ACCESS && root->child_count > 0)
-        root = root->children[0];
-    if (!root || root == xs || root->type != AST_IDENTIFIER) return;
-    Local* l = pm_get(&w->f->uses, root);
-    /* A struct is not a slice, so its parameter's kind is K_NONE: ask what
-     * the binding is, a parameter that is not `@keep`. */
-    if (!l || !l->param || l->keep || !root->node_type || root->node_type->kind != TYPE_STRUCT)
-        return;
-    const char* field = xs->value ? xs->value : "a field";
-    const char* msg = ""; const char* hint = "";
-    msg = aether_internf(
-             "cannot %s '%s.%s': '%s' is a parameter, a copy of the caller's struct that "
-             "shares the caller's buffer, so the caller would not see it",
-             what, l->name, field, l->name);
-    hint = aether_internf(
-             "take it as `%s: *%s` to change the caller's, or build and return a new one",
-             l->name, root->node_type->struct_name ? root->node_type->struct_name : "T");
-    report(w->c, w->f, xs, AETHER_ERR_FREES_BORROWED, msg, hint);
-}
-
 static void flow_value(Flow* w, ASTNode* e, State* s, Use use) {
     if (!e) return;
     if (e->type == AST_IDENTIFIER) {
@@ -1164,7 +1136,6 @@ static void flow_call(Flow* w, ASTNode* n, State* s) {
             if (is_push(n)) use_local(w, xs, s);
             else consume_local(w, xs, n, s);
         } else {
-            borrowed_field_error(w, xs, is_push(n) ? "push to" : "append to");
             flow(w, xs, s, C_BORROW);
         }
         return;
@@ -1175,7 +1146,6 @@ static void flow_call(Flow* w, ASTNode* n, State* s) {
             borrowed_param_error(w, xs, "free");
             consume_local(w, xs, n, s);
         } else {
-            borrowed_field_error(w, xs, "free");
             flow(w, xs, s, C_BORROW);
         }
         return;
