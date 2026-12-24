@@ -30,6 +30,7 @@
 TEST(http_server_create) {
     HttpServer* server = http_server_create(8080);
     ASSERT_NOT_NULL(server);
+    http_server_set_host(server, "127.0.0.1");
     ASSERT_EQ(8080, server->port);
     ASSERT_EQ(0, server->is_running);
     http_server_free(server);
@@ -347,6 +348,7 @@ TEST(http_server_query_params) {
 TEST(http_server_add_routes) {
     HttpServer* server = http_server_create(8080);
     ASSERT_NOT_NULL(server);
+    http_server_set_host(server, "127.0.0.1");
 
     // Add some routes (handlers are NULL for this test)
     http_server_get(server, "/users", NULL, NULL);
@@ -705,6 +707,7 @@ TEST(http_route_wildcard_match) {
 TEST(http_server_middleware_chain) {
     HttpServer* server = http_server_create(8080);
     ASSERT_NOT_NULL(server);
+    http_server_set_host(server, "127.0.0.1");
 
     http_server_use_middleware(server, mw_probe, NULL);
     ASSERT_NOT_NULL(server->middleware_chain);
@@ -1363,6 +1366,7 @@ TEST_CATEGORY(http_server_sends_a_whole_response_through_short_sends, TEST_CATEG
 
     HttpServer* server = http_server_create(0);
     ASSERT_NOT_NULL(server);
+    http_server_set_host(server, "127.0.0.1");
     http_server_get(server, "/big", big_body_handler, body);
     http_server_set_keepalive_raw(server, 0, 0, 0);
 
