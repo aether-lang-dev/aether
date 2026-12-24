@@ -14,6 +14,66 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1025.0]
+
+### Added
+
+- **A constant `return` that always breaks an `ensures` is warned about**
+  (W1008), where before only a call found out (#4191).
+
+### Changed
+
+- **`push` on a slice is about twice as fast, and `for x in xs` has no bounds
+  check.** `push` worked out the capacity again on every call; it now writes
+  the element in place when there is room (#4185). A loop over a slice reads
+  only indices below its length, so the check is gone (#4186).
+
+- **A bounds check goes away when the two sides of the bound are in different
+  tests.** Two `requires` clauses, two rejecting `if`s in a row, an `if`
+  inside an `if`, or a clause and an `if` now prove an index as one test with
+  `&&` did (#4190).
+
+- **`for w in words` over slices no longer takes and gives back a reference on
+  every step when the loop only reads `w`.** The container keeps the element
+  alive, so `w` borrows it. A loop that calls a function, or stores anything
+  but a number, takes a reference as before (#4188).
+
+### Fixed
+
+- **A parameter or local named like a top-level constant is no longer read as
+  the constant by the compile-time checks.** With `const OK = true`, a
+  function whose parameter `OK` decided an `if` could miss a `return` and
+  compile, and `requires` clauses on such a parameter refused correct calls.
+  With `const result`, an `ensures` checked the constant and not the value
+  returned (#4195).
+- **A violated contract names constants and functions as they were written**,
+  `n < CAP` and not `n < ae_const_CAP`, `limits.cube` and not `limits_cube`
+  (#4194).
+
+- **`uint8[][] rows = []` declares a local.** The parser took a type with more
+  than one pair of brackets for an expression, and only `let rows: uint8[][] =
+  []` worked (#4193).
+
+- **Programs built with GCC 15 or 16 no longer pass a wrong constant to a
+  function.** At `-O2` those compilers can replace an argument that went
+  through a clamp (`if n < 1 { n = 1 }`) with the constant another caller
+  passes, so two different calls gave one result. `ae`, `ae cflags` and the
+  Makefile now give GCC `-fno-ipa-bit-cp`. A program compiled from generated C
+  by hand needs the flag too. Clang refuses it: where `ae` drives GCC and
+  Clang compiles the C, take the flags from `ae cflags --cc clang` (#4111).
+
+- **A program that imports a library no longer fails to build on a function it
+  does not call, when that function takes a pointer to a C header's struct.**
+  The library's interface named the struct and nothing in the program declared
+  it, so the C compiler stopped at "unknown type name". The pointer is now
+  `ptr` there; a program that imports the header's module keeps the typed
+  pointer (#4196).
+
+- **`ae cflags --cc <compiler>` on Windows asks that compiler about
+  `-Wa,-muse-unaligned-vector-move`.** It asked the gcc on PATH, so a build
+  with Clang was given an assembler option Clang refuses. A Clang build with
+  AVX on is also no longer warned about a GCC stack bug.
+
 ## [0.1024.0]
 
 ### Added
