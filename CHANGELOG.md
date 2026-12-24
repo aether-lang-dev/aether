@@ -14,6 +14,28 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1029.0]
+
+### Added
+
+- **The HTTP benchmark reports every round where a change lost ground.**
+  It repeats the writes without the arithmetic loop, compares both
+  scheduler builds on five actor workloads and lets a manual run choose
+  the initial HTTP worker count. The report checks the recorded requests
+  against the workload and summary before comparing rounds.
+
+### Fixed
+
+- **On Windows, stopping a plain HTTP server wakes idle readers.** A client
+  that connected without sending a request could hold up `http.server_stop`
+  until the idle timeout. Workers waiting for the first byte now receive
+  a stop signal. Requests already in progress keep their original deadlines.
+
+- **An ask reports an out-of-memory error if the runtime cannot copy the
+  reply.** Previously, `value, err = actor ? Msg {}` could return the zero
+  value with an empty error. The handler may already have updated its state
+  when this happens.
+
 ## [0.1028.0]
 
 ### Added
