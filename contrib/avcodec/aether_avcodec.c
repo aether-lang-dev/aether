@@ -153,6 +153,14 @@ const char* avc_error_raw(void* h) {
     return (d && d->err[0]) ? d->err : "";
 }
 
+static void note_pts(Decoder* d) {
+    AVStream* st = d->fmt->streams[d->stream_idx];
+    int64_t pts = d->frame->best_effort_timestamp;
+    if (pts == AV_NOPTS_VALUE) pts = 0;
+    if (st->start_time != AV_NOPTS_VALUE) pts -= st->start_time;
+    d->pts_ms = (int64_t)(pts * av_q2d(st->time_base) * 1000.0 + 0.5);
+}
+
 /* Decode until one frame is converted into d->rgba. Returns 1 on success,
    0 at EOF or on error. Packets that yield no frame (B-frame reordering,
    parameter sets) are consumed and the loop continues, so a caller sees one
@@ -165,10 +173,7 @@ static int decode_one(Decoder* d) {
             sws_scale(d->sws, (const uint8_t* const*)d->frame->data,
                       d->frame->linesize, 0, d->dec->height,
                       d->rgba->data, d->rgba->linesize);
-            AVStream* st = d->fmt->streams[d->stream_idx];
-            int64_t pts = d->frame->best_effort_timestamp;
-            if (pts == AV_NOPTS_VALUE) pts = 0;
-            d->pts_ms = (int64_t)(pts * av_q2d(st->time_base) * 1000.0);
+            note_pts(d);
             return 1;
         }
         if (rc != AVERROR(EAGAIN) && rc != AVERROR_EOF) {
@@ -195,6 +200,9 @@ static int decode_one(Decoder* d) {
                 sws_scale(d->sws, (const uint8_t* const*)d->frame->data,
                           d->frame->linesize, 0, d->dec->height,
                           d->rgba->data, d->rgba->linesize);
+                /* These have times too: a file whose frames are all held for
+                   reordering gives every one of them here. */
+                note_pts(d);
                 return 1;
             }
             return 0;
