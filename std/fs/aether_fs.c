@@ -5929,7 +5929,7 @@ typedef struct {
 #endif
 
 /* Mirrors std/fs/module.ae's `struct Stat` field for field: two ints, then
- * five 64-bit fields, so there is no padding to disagree about. */
+ * six 64-bit fields, so there is no padding to disagree about. */
 typedef struct {
     int     kind;
     int     mode;
@@ -5938,10 +5938,11 @@ typedef struct {
     int64_t dev;
     int64_t size;
     int64_t mtime_ns;
+    int64_t allocated;   /* bytes on the disk: st_blocks * 512, or Windows' compressed size */
 } AetherFsStat;
 
 #if defined(__GNUC__) || defined(__clang__)
-_Static_assert(sizeof(AetherFsStat) == 48, "AetherFsStat must match std.fs Stat");
+_Static_assert(sizeof(AetherFsStat) == 56, "AetherFsStat must match std.fs Stat");
 #endif
 
 /* The block std.fs's stat wrapper fills and copies out of. */
@@ -6062,12 +6063,16 @@ _tuple_int_int_string fs_stat_fill_raw(const char* path, int follow, void* out) 
     HANDLE h = CreateFileW(wpath, FILE_READ_ATTRIBUTES,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                            OPEN_EXISTING, flags, NULL);
-    aether_caps_free(wpath, wbytes);
-    if (h == INVALID_HANDLE_VALUE) return aether_fs_stat_fail_win(GetLastError());
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD werr = GetLastError();
+        aether_caps_free(wpath, wbytes);
+        return aether_fs_stat_fail_win(werr);
+    }
     BY_HANDLE_FILE_INFORMATION info;
     if (!GetFileInformationByHandle(h, &info)) {
         DWORD werr = GetLastError();
         CloseHandle(h);
+        aether_caps_free(wpath, wbytes);
         return aether_fs_stat_fail_win(werr);
     }
     int is_link = 0;
@@ -6088,6 +6093,16 @@ _tuple_int_int_string fs_stat_fill_raw(const char* path, int follow, void* out) 
     s->dev = (int64_t)info.dwVolumeSerialNumber;
     s->size = (int64_t)(((uint64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow);
     s->mtime_ns = aether_fs_filetime_ns(info.ftLastWriteTime);
+    /* What the file takes on the disk: a sparse or compressed file's is
+     * below its length. A folder, or a link described as itself, has none
+     * to ask for. */
+    if (!is_dir && !is_link) {
+        DWORD high = 0;
+        DWORD low = GetCompressedFileSizeW(wpath, &high);
+        if (!(low == INVALID_FILE_SIZE && GetLastError() != NO_ERROR))
+            s->allocated = (int64_t)(((uint64_t)high << 32) | low);
+    }
+    aether_caps_free(wpath, wbytes);
     return aether_fs_iks_val(1);
 #else
     struct stat st;
@@ -6109,6 +6124,12 @@ _tuple_int_int_string fs_stat_fill_raw(const char* path, int follow, void* out) 
     s->ino = (int64_t)st.st_ino;
     s->dev = (int64_t)st.st_dev;
     s->size = (int64_t)st.st_size;
+#if !defined(__wasi__)
+    /* st_blocks counts 512-byte units on every Unix, whatever st_blksize. */
+    s->allocated = (int64_t)st.st_blocks * 512;
+#else
+    s->allocated = (int64_t)st.st_size;
+#endif
 #if defined(__APPLE__)
     s->mtime_ns = (int64_t)st.st_mtimespec.tv_sec * 1000000000LL + st.st_mtimespec.tv_nsec;
 #elif defined(__wasi__)
