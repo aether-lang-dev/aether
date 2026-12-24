@@ -7,6 +7,15 @@ compared. It assumes the first two chapters of [the tutorial](tutorial.md)
 (the language and actors) and an installed `ae` ([Getting
 Started](getting-started.md)).
 
+Both versions of the HTTP handlers below compile with
+[Aether 0.1023.0](https://github.com/aether-lang-dev/aether/releases/tag/v0.1023.0)
+on Windows x86-64. To compare a newer compiler with that release, first
+record `ae version` and check `ae version installed`. Use
+`ae install v0.1023.0` if it is missing, then `ae use v0.1023.0`.
+Check `ae version` in a new terminal. To switch back, use `ae use` with
+your previous version. The [active toolchain](getting-started.md#version-management)
+applies to other projects too.
+
 1. [A project](#1-a-project)
 2. [An endpoint](#2-an-endpoint)
 3. [State in an actor](#3-state-in-an-actor)
@@ -195,7 +204,9 @@ Three choices in it are worth keeping:
 ## 4. A test
 
 A test starts the same server on a free port (0), in the background, and
-calls it. `std.spec` groups the cases and gives `ae test` its verdict.
+calls it. The last case ends the actor while the HTTP server is still
+listening. The client should see 503 for both reads and writes.
+`std.spec` groups the cases and gives `ae test` its verdict.
 
 In the project, the actor and the handlers move to a module, say
 `lib/notes/module.ae`, which `src/main.ae` and `tests/notes_test.ae` both
@@ -206,6 +217,7 @@ are named qualified (`heap.new(notes.App)`), its actor and messages too:
 `spawn(notes.Notes())`, `n ! notes.Add { ... }`, `n ? notes.ListNotes {}`.
 
 ```aether,run
+import std.actors
 import std.http
 import std.json
 import std.spec
@@ -310,6 +322,14 @@ main() {
             body, _ = http.get("${base}/notes")
             spec.assert_str_eq(body, "[\"buy milk\"]", "the list")
         }
+        spec.it("reports a missing actor on writes and reads") callback {
+            actors.kill(app.notes)
+            wait_for_idle()
+            _, write_err = http.post("${base}/notes", "call home", "text/plain")
+            _, read_err = http.get("${base}/notes")
+            spec.assert_str_eq(write_err, "HTTP 503 Service Unavailable", "write")
+            spec.assert_str_eq(read_err, "HTTP 503 Service Unavailable", "read")
+        }
     }
     result = spec.run_summary(fw)
     http.server_stop(server)
@@ -322,13 +342,20 @@ the notes service
     ✓ adds a note
     ✓ refuses an empty note
     ✓ lists the notes as JSON
+    ✓ reports a missing actor on writes and reads
 
-  3 passing
+  4 passing
 ```
 
 `ae test` in the project runs every `*_test.ae` under `tests/`. Before
 trusting a case, break the code it tests (drop the empty-note check) and
 watch it fail ([testing](testing.md)).
+
+The actor holds the notes in memory. A new instance starts empty.
+The next step shows how to restrict file access. A durable service also
+needs to save and restore the notes and decide when to acknowledge a
+write. If clients retry writes after a timeout, give each request an ID
+so the service can recognize a duplicate.
 
 ## 5. A sandbox for what it writes
 

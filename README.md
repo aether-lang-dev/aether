@@ -68,6 +68,11 @@ explain when to set a bound. Next, see how a
 [supervisor restarts a crashed worker](examples/02-actors/13-supervisor.ae)
 or how an [HTTP handler waits for a confirmed write](docs/build-a-service.md#3-state-in-an-actor).
 
+For a first contribution, try writing `spawn(Greeter)` in place of
+`spawn(Greeter())`. [Issue #3923](https://github.com/aether-lang-dev/aether/issues/3923)
+walks through improving the resulting diagnostic, from the parser to
+the expected compiler output.
+
 ## Install
 
 **Linux, macOS and FreeBSD:**

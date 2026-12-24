@@ -6,6 +6,11 @@ This page holds the latest results of the cross-language message-passing suite i
 
 Measured on 2 December 2026 with Aether 0.962.0 and the changes of #3971 (released in 0.965.0), by the `Benchmarks` workflow on GitHub's ubuntu-24.04 runner: an Intel Xeon 6975P-C with 4 vCPUs, two threads a core. 1,000,000 messages; one warm-up run, then 5 timed runs of every language and pattern, 25 for skynet ([run 46995496305](https://github.com/aether-lang-dev/aether/actions/runs/46995496305); its artifact holds the results JSON with every run's value, the toolchain versions and the build flags).
 
+The [five original result files](../benchmarks/results/2026-12-02/) preserve
+the individual samples for all 55 entries. Use the [suite at the measured
+commit](https://github.com/aether-lang-dev/aether/tree/40fb137c3bcf49adb9b2a58bc3a210e49e6d5575/benchmarks/cross-language)
+to inspect the implementations that produced them.
+
 Each table covers one pattern. Rows are grouped by tier and ordered by throughput within it. Throughput is the median of the timed runs, in millions a second, with the range of the runs and their coefficient of variation (CV). Per CPU-s is millions per second of CPU time, user and system across every thread, after the cost of starting and exiting is taken off (see [Measurement](#measurement)). Memory is the peak resident set of the process.
 
 ### Ping-pong
