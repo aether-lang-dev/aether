@@ -253,6 +253,35 @@ ae build src/main.ae --quick   # iteration-shape, -O0 -g
 
 A program should behave the same at both levels. `make test-ae-opt-diff` checks that for the whole `.ae` test corpus: it builds every program `make test-ae` builds with `ae build` and with `ae build --quick`, runs both, and fails on any difference in stdout or exit code. See [differential-testing.md](differential-testing.md#optimisation-levels--o0-against--o2). `make test-ubsan` runs the same corpus, and the C unit tests, with everything under UBSan ([differential-testing.md](differential-testing.md#undefined-behaviour-the-corpus-under-ubsan)).
 
+### `--units=<n>` for large programs and libraries
+
+The generated C is one file, and a C compiler works on one file with one
+core. In a large library that is most of the build. `--units=<n>` compiles
+the C as `n` units at the same time and links them (#4174):
+
+```sh
+ae build --emit=lib --package engine --lib src --units=4 -o libengine.so
+ae build --units=auto src/main.ae      # a unit for each processor, at most 8
+```
+
+Every unit reads the whole file, and the body of each larger function is
+compiled in one of them. Small functions, inline functions and constants are
+in every unit, so they are inlined as before. What changes is that the C
+compiler no longer inlines a larger function into a caller in another unit:
+measure a program whose speed matters both ways.
+
+- Each unit is a C compiler process of its own, with its own memory. Choose a
+  smaller number on a machine with little of it.
+- A small program builds no faster: reading the file is most of its compile.
+- The library exports the same names, and the program behaves the same.
+- If the C has a form the compiler cannot divide, it says so in a note and
+  builds one unit.
+- Not with `--target`, `--emit=obj`, `--emit=csrc` or `--coverage`.
+
+By hand, `aetherc --units=<n> app.ae app.c` writes C to compile `n` times,
+with `-DAETHER_UNIT=0` to `-DAETHER_UNIT=<n-1>`. Compiled without
+`AETHER_UNIT`, that file is the whole program.
+
 ### `--profile` for sampling profilers
 
 `--profile` compiles with `-O2 -g -fno-omit-frame-pointer`:
