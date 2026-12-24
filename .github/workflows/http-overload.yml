@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 3
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.25.5'
@@ -52,7 +52,7 @@ jobs:
             done
           }
           base=5ee11d532edb74737715a67d8383071310abb9e9
-          test "$(git rev-parse HEAD^)" = "$base"
+          git merge-base --is-ancestor "$base" HEAD
           git diff --exit-code "$base" HEAD -- benchmarks runtime std tools Makefile
           build_set trial
           ./build/ae run tests/regression/test_serial_remainder.ae

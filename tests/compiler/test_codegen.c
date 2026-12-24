@@ -120,6 +120,26 @@ static char* generate_typechecked(const char* source) {
     return buf;
 }
 
+/* The same divisor in independent iterations must remain available for
+ * the C compiler's vectorizer. Only a signed int feeding itself qualifies. */
+TEST(codegen_remainder_only_on_scalar_recurrence) {
+    char* buf = generate_typechecked(
+        "roll(x: int) -> int {\n"
+        "    for i in 0..64 { x = (x * 17 + i) % 1009 }\n"
+        "    return x\n"
+        "}\n"
+        "sum_parts(x: int) -> int {\n"
+        "    total = 0\n"
+        "    for i in 0..64 { total += (x + i) % 1009 }\n"
+        "    return total\n"
+        "}\n"
+        "main() { println(roll(1) + sum_parts(1)) }");
+    ASSERT_NOT_NULL(buf);
+    ASSERT_TRUE(strstr(buf, "x = _ae_serial_mod_i32(") != NULL);
+    ASSERT_TRUE(strstr(buf, "(x + i) % 1009") != NULL);
+    free(buf);
+}
+
 TEST(codegen_fnptr_local_string_arg_passes_bytes) {
     char* buf = generate_typechecked(
         "extern strlen(s: string) -> int\n"

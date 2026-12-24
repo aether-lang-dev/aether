@@ -9,6 +9,36 @@ roll(x: int, n: int) -> int {
     return x
 }
 
+// A divisor may have more than 71 characters. The significant digits
+// must all participate, even when the first 71 already spell a divisor.
+roll_hex(x: int) -> int {
+    for i in 0..1 {
+        x = (x + i) % 0x0000000000000000000000000000000000000000000000000000000000000000000077
+    }
+    return x
+}
+
+roll_oct(x: int) -> int {
+    for i in 0..1 {
+        x = (x + i) % 0o0000000000000000000000000000000000000000000000000000000000000000000077
+    }
+    return x
+}
+
+roll_bin(x: int) -> int {
+    for i in 0..1 {
+        x = (x + i) % 0b0000000000000000000000000000000000000000000000000000000000000000001111
+    }
+    return x
+}
+
+roll_padded(x: int) -> int {
+    for i in 0..1 {
+        x = (x + i) % 015
+    }
+    return x
+}
+
 main() {
     low = -2147483647 - 1
     if roll(low, 0) != low { exit(1) }
@@ -17,5 +47,10 @@ main() {
     if roll(-1, 37) != -180 { exit(4) }
     if roll(2147483647, 37) != 21 { exit(5) }
     if roll(1, 37) != 430 { exit(6) }
+    if roll_hex(47) != 47 % 119 { exit(7) }
+    if roll_oct(47) != 47 % 63 { exit(8) }
+    if roll_bin(47) != 47 % 15 { exit(9) }
+    padded_divisor = 015
+    if roll_padded(47) != 47 % padded_divisor { exit(10) }
     println("PASS")
 }

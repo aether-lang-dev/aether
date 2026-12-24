@@ -9021,12 +9021,9 @@ static int ie_const_value(CodeGenerator* gen, const ASTNode* e, long long* out, 
         return 1;
     }
     if (e->type == AST_LITERAL && e->value && ie_int_kind(e->node_type)) {
-        char digits[72];
-        size_t k = 0;
-        for (const char* p = e->value; *p && k + 1 < sizeof(digits); p++)
-            if (*p != '_') digits[k++] = *p;
-        digits[k] = '\0';
-        const char* s = digits;
+        /* The lexer removes digit separators. Never parse a bounded prefix:
+         * padding with zeros can push significant digits past any cutoff. */
+        const char* s = e->value;
         int neg = 0;
         if (*s == '-' || *s == '+') neg = *s++ == '-';
         int base = 10;
@@ -9090,7 +9087,11 @@ static int emit_serial_remainder(CodeGenerator* gen, ASTNode* e) {
     ASTNode* divisor = e->children[1];
     long long d;
     if (!name || divisor->type != AST_LITERAL || !divisor->node_type ||
-        divisor->node_type->kind != TYPE_INT || !ie_const_value(gen, divisor, &d, 0) ||
+        divisor->node_type->kind != TYPE_INT || !divisor->value) return 0;
+    /* The ordinary C path preserves a bare leading zero, which C reads
+     * as octal. Do not reinterpret that spelling as a decimal divisor. */
+    if (divisor->value[0] == '0' && isdigit((unsigned char)divisor->value[1])) return 0;
+    if (!ie_const_value(gen, divisor, &d, 0) ||
         d < 3 || d > INT32_MAX || !(d & (d - 1)) ||
         serial_input(x, name, 0) != 1) return 0;
 
