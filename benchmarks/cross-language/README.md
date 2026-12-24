@@ -38,7 +38,7 @@ Both the benchmark runner (`run_benchmarks.ae`) and the visualization server (`v
 
 All 11 languages implement all 5 patterns, 55 in total.
 
-They make two kinds of entry, and each is ranked only against its own kind (`FAIRNESS.md`, "Two tiers"): runtimes (Aether, Go, Erlang, Elixir, Pony), which schedule their own units and own their unbounded mailboxes, and threads + queue (C, C++, Rust, Zig, Java, Scala), OS threads joined by a queue. The second tier is the floor a runtime is read against, not its competition.
+The suite ranks entries within [two tiers](FAIRNESS.md#two-tiers). Aether, Go, Erlang, Elixir and Pony schedule their own units. C, C++, Rust, Zig, Java and Scala supply the thread-and-queue baselines. Queue policies vary even within a tier. Go uses a channel with one slot for ping-pong and thread ring, and 1,024 slots per receiver for counting and fork-join. Aether uses unbounded mailboxes in these benchmarks.
 
 The latest results, with how to read them, are in [docs/performance-benchmarks.md](../../docs/performance-benchmarks.md).
 

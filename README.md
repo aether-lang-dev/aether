@@ -5,9 +5,17 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Website](https://img.shields.io/badge/website-aether--lang.dev-8A2BE2)](https://aether-lang.dev/)
 
-Aether is a compiled language built around actors. A program compiles to C and from there to a native executable, with no virtual machine and no garbage collector. Code can be confined to a list of what it may touch (files, the network, other processes), written in the source and enforced by the compiler, and on Linux and FreeBSD also at the C library boundary.
+Aether is a language for concurrent programs. Each actor owns its state and
+handles one message at a time, so two HTTP requests can update the same
+[collection of notes](docs/build-a-service.md#3-state-in-an-actor) without
+writing a lock. Aether compiles to C and then to a native executable, with
+no virtual machine or garbage collector.
 
-[aether-lang.dev](https://aether-lang.dev/) · [Try it in the browser](https://aether-lang.dev/repl.html) · [The tutorial](docs/tutorial.md)
+You can also [restrict which files, networks and processes code can reach](docs/containment-sandbox.md).
+The compiler checks permissions, and Linux and FreeBSD can enforce them
+at the C library boundary too.
+
+[Examples with recorded output](https://aether-lang.dev/repl.html) · [Install](#install) · [Build a service](docs/build-a-service.md) · [Benchmarks](#benchmarks) · [Tutorial](docs/tutorial.md)
 
 ## A first look
 
@@ -43,10 +51,27 @@ Hello, Ada! (1)
 Hello, Grace! (2)
 ```
 
-`ae run hello.ae` compiles that to C, then to a native program, and runs
-it. The strings are reference counted by the compiler, so there is no
-`free` to write and no garbage collector. [The path through the
-examples](examples/README.md) goes on from here one idea per file.
+Save the program as `hello.ae`. After [installing Aether](#install), run
+`ae run hello.ae`. Add a third greeting before `wait_for_idle()` and run
+it again. The same actor handles all three messages in order.
+
+**What happens when a worker falls behind?** In the
+[bounded mailbox example](examples/02-actors/14-bounded-mailbox.ae), an actor
+sends itself five messages while it can hold only three. The fourth and
+fifth calls to `try_send` report a full mailbox. With `!`, the runtime
+counts two drops instead. Save the file as `worker.ae`, run `ae run worker.ae`,
+then change `@mailbox(bound: 3)` to `@mailbox(bound: 5)` and run it again.
+
+By default, pending messages can grow until memory runs out.
+[The delivery rules](docs/actor-concurrency.md#the-delivery-contract)
+explain when to set a bound. Next, see how a
+[supervisor restarts a crashed worker](examples/02-actors/13-supervisor.ae)
+or how an [HTTP handler waits for a confirmed write](docs/build-a-service.md#3-state-in-an-actor).
+
+For a first contribution, try writing `spawn(Greeter)` in place of
+`spawn(Greeter())`. [Issue #3923](https://github.com/aether-lang-dev/aether/issues/3923)
+walks through improving the resulting diagnostic, from the parser to
+the expected compiler output.
 
 ## Install
 
@@ -58,7 +83,9 @@ curl -sSL https://raw.githubusercontent.com/aether-lang-dev/aether/main/get.sh |
 
 This installs the latest release into `~/.local` without sudo. The archive is checked against the release's SHA256SUMS before it is unpacked, and against its cosign signature too when cosign is installed ([release signing](docs/release-signing.md)). The script tells you if `~/.local/bin` is not on your `PATH`. Where no prebuilt binary exists for your platform it builds from source, which needs a C compiler and GNU make.
 
-**Windows**, in PowerShell:
+**Windows** (PowerShell). The first build can download GCC (about
+250 MB, once, checked against a pinned SHA-256) if you don't have a
+[C compiler configured](docs/getting-started.md#windows).
 
 ```powershell
 $ProgressPreference = 'SilentlyContinue'
@@ -73,16 +100,20 @@ Expand-Archive $zip -DestinationPath "$env:LOCALAPPDATA\Programs\aether"
 [Environment]::SetEnvironmentVariable('Path', "$env:LOCALAPPDATA\Programs\aether\bin;" + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')
 ```
 
-Then open a new terminal. The first program you build downloads a GCC for Aether to use (about 250 MB, once, checked against a pinned SHA-256), unless one is already on your `PATH`.
+Then open a new terminal.
 
 [Getting Started](docs/getting-started.md#installation) has the other ways in: a release archive by hand, a clone with `./install.sh`, and building from source on each platform.
 
 ## Your first program
 
+If you saved the [greeter](#a-first-look), run `ae run hello.ae` from
+its directory. To start a project with a sample program and a test, run
+
 ```bash
 ae init hello
 cd hello
 ae run
+ae test
 ```
 
 `ae init` writes a project (`aether.toml`, `src/main.ae`, a first test in `tests/main_test.ae`), `ae run` builds and runs it, and `ae test` runs the test. `ae run file.ae` runs a single file. `ae help` lists every command: `build`, `test`, `fmt`, `check`, `add` for packages, `repl`, and `upgrade` / `install` / `use` for versions ([the `ae` command](docs/getting-started.md#the-ae-command)).
@@ -104,17 +135,32 @@ There are no classes and no inheritance: structs are plain data, behaviour lives
 
 ## Benchmarks
 
-Aether is fastest where actors hand messages to each other. [benchmarks/cross-language](benchmarks/cross-language/) runs five actor benchmarks, four from the [Savina suite](https://dl.acm.org/doi/10.1145/2687357.2687368) plus [skynet](https://github.com/atemerev/skynet), in eleven languages, each written with that language's own concurrency tools. In the latest full run (2 December 2026):
+In the [2 December 2026 run](docs/performance-benchmarks.md#results) on
+four Linux vCPUs, Aether's largest advantage over Go was passing one
+message back and forth. When eight workers shared the work, their
+throughput ranges overlapped and Go did more work per CPU-second.
 
-- Ping-pong and thread ring, one message passed from actor to actor: Aether was the fastest of the eleven, twice C++ and Rust on ping-pong and 3 to 5 times Go on both.
-- Counting, a stream of messages into one actor: twice Go's rate, behind only C++.
-- Fork-join and skynet, spreading work over many actors and gathering it: level with Go and Pony; C and C++ are ahead on fork-join.
+| Workload | Aether | Go |
+| --- | ---: | ---: |
+| Ping-pong, million round trips/s | 16.44 | 3.47 |
+| Fork-join, million messages/s | 20.19 | 19.04 |
+| Fork-join, million messages per CPU-second | 5.08 | 8.06 |
 
-Every language's results, the method and the fairness rules are in [Performance benchmarks](docs/performance-benchmarks.md) and [FAIRNESS.md](benchmarks/cross-language/FAIRNESS.md).
+These medians measure in-memory message passing on one machine. The
+[full results](docs/performance-benchmarks.md) cover five patterns in
+eleven languages, with ranges, memory use and [queue policies](docs/performance-benchmarks.md#reading-the-results).
+The [suite](benchmarks/cross-language/) groups scheduled runtimes and
+thread-and-queue implementations separately [because they do different work](benchmarks/cross-language/FAIRNESS.md#two-tiers).
+
+To run just these two comparisons from a clone with the
+[required tools](benchmarks/cross-language/config.md), use a POSIX shell.
 
 ```bash
-make benchmark    # builds every language, runs the suite, serves the results at http://localhost:8080
+BENCH_LANGS=aether,go BENCH_PATTERNS=ping_pong,fork_join BENCH_STRICT=1 make benchmark-results
 ```
+
+Read the JSON files in `benchmarks/cross-language/visualize/`, or run
+`make benchmark` for the [full suite and results page](docs/performance-benchmarks.md#running-the-suite).
 
 ## Learn
 
@@ -131,7 +177,7 @@ Alongside them: [Coming from Go, Rust or Erlang](docs/coming-from-go-rust-erlang
 
 Aether is before 1.0. Real programs are built in it every day: the sibling projects below, ports such as [MicroQuickJS](https://github.com/aether-lang-dev/mquickjs-ae) and [zsync](https://github.com/aether-lang-dev/zsync-port), and [avn](https://github.com/aether-lang-dev/avn), a reimplementation of Subversion.
 
-- **Releases.** Each merge to `main` goes into the next release (`0.x.0`), and releases come out one to four times a day. [CHANGELOG.md](CHANGELOG.md) lists each release's changes, and `ae install <version>` pins one.
+- **Releases.** Each merge to `main` goes into the next release (`0.x.0`), and releases come out one to four times a day. Before upgrading, record `ae version` and read the [changelog](CHANGELOG.md). To [return to a release](docs/getting-started.md#version-management), install it with `ae install <version>` if needed, select it with `ae use <version>`, then check `ae version`.
 - **What can change.** The language can still change before 1.0. A change that makes the compiler refuse a program it used to accept says so in the changelog, and its error message names the form to write instead. Each `aether_<name>` export of an `--emit=lib` library keeps its name across releases.
 - **What CI holds on every pull request:**
   - builds on Linux (GCC, Clang, and a hardened build), macOS (ARM64 and x86_64), Windows and FreeBSD;
