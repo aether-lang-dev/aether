@@ -112,6 +112,8 @@ int aether_audio_limiter_off(void) { return 0; }
 int aether_audio_limiter_latency_frames(void) { return 0; }
 int aether_audio_set_resampler(int kind) { (void)kind; return 0; }
 int aether_audio_resampler(void) { return 0; }
+int aether_audio_set_period(int ms) { (void)ms; return 0; }
+int aether_audio_period(void) { return 0; }
 int aether_audio_filter(void* s, int st, int k, double hz, double q, double g) {
     (void)s; (void)st; (void)k; (void)hz; (void)q; (void)g; return 0;
 }
@@ -751,8 +753,36 @@ int aether_audio_resampler(void) {
     return k;
 }
 
+/* The device's period in milliseconds, 0 for miniaudio's: set before an open. */
+static int g_period_ms = 0;
+
+int aether_audio_set_period(int ms) {
+    if (ms < 0 || ms > 200) {
+        g_audio_err = "audio: a period is 1 to 200 ms, or 0 for the default";
+        return 0;
+    }
+    engine_lock();
+    int open = g_engine_ready;
+    if (!open) g_period_ms = ms;
+    engine_unlock();
+    if (open) {
+        g_audio_err = "audio: set the period before open";
+        return 0;
+    }
+    g_audio_err = "";
+    return 1;
+}
+
+int aether_audio_period(void) {
+    engine_lock();
+    int ms = g_period_ms;
+    engine_unlock();
+    return ms;
+}
+
 static ma_engine_config engine_config_with_limiter(void) {
     ma_engine_config cfg = ma_engine_config_init();
+    cfg.periodSizeInMilliseconds = (ma_uint32)g_period_ms;
     cfg.onProcess = limiter_process;
     cfg.pProcessUserData = &g_lim;
     if (g_resampler == 1) {
@@ -2194,6 +2224,7 @@ void* aether_audio_capture_open(const char* id, int sample_rate, int capacity_fr
     cfg.capture.format = ma_format_f32;
     cfg.capture.channels = 0;               /* as many as it has */
     cfg.sampleRate = (ma_uint32)sample_rate;
+    cfg.periodSizeInMilliseconds = (ma_uint32)aether_audio_period();
     cfg.dataCallback = capture_data;
     cfg.pUserData = c;
     if (ma_device_init(&c->ctx, &cfg, &c->dev) != MA_SUCCESS) {

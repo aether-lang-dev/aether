@@ -46,7 +46,7 @@ exports(
     generator_open, is_generator,
     render, rendered_peak, rendered_sample,
     set_limiter, limiter_off, limiter_latency_frames,
-    RESAMPLER_LINEAR, RESAMPLER_SINC, set_resampler, resampler,
+    RESAMPLER_LINEAR, RESAMPLER_SINC, set_resampler, resampler, set_period, period,
     FILTER_OFF, FILTER_LOW_PASS, FILTER_HIGH_SHELF,
     filter, tap, tap_filter, is_sounding,
     unload
@@ -112,6 +112,8 @@ extern aether_audio_limiter_off() -> int
 extern aether_audio_limiter_latency_frames() -> int
 extern aether_audio_set_resampler(kind: int) -> int
 extern aether_audio_resampler() -> int
+extern aether_audio_set_period(ms: int) -> int
+extern aether_audio_period() -> int
 extern aether_audio_filter(sound: ptr, stage: int, kind: int, hz: float, q: float, gain_db: float) -> int
 extern aether_audio_tap(sound: ptr, index: int, delay_ms: float, gain: float, pan: float) -> int
 extern aether_audio_tap_filter(sound: ptr, index: int, kind: int, hz: float, q: float, gain_db: float) -> int
@@ -232,6 +234,19 @@ set_resampler(kind: int) -> bool {
 // The resampler `set_resampler` chose: RESAMPLER_LINEAR until it is called.
 resampler() -> int {
     return aether_audio_resampler()
+}
+
+// How many milliseconds the device asks for at a time, 1 to 200, for the engine
+// the next `open` makes and the inputs opened after it; 0 for the default, 10.
+// A device holds a few such periods, so a short one is sooner heard and sooner
+// dry; it may round what it is given. False, with `last_error`, once open.
+set_period(ms: int) -> bool {
+    return aether_audio_set_period(ms) == 1
+}
+
+// What `set_period` chose: 0 until it is called.
+period() -> int {
+    return aether_audio_period()
 }
 
 // ---- loading ----

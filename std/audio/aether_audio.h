@@ -158,6 +158,14 @@ int aether_audio_limiter_latency_frames(void);
 int aether_audio_set_resampler(int kind);
 int aether_audio_resampler(void);
 
+/* How many milliseconds the device asks for at a time, 1 to 200; 0, as it is
+ * until this is called, for miniaudio's own (10). It asks for a few such
+ * periods ahead, so a short one is sooner heard and sooner dry. For the engine
+ * the next open makes, and inputs opened after it; a device may round it.
+ * Returns 1, or 0 with last_error set. */
+int aether_audio_set_period(int ms);
+int aether_audio_period(void);
+
 /* Per-source filter and delayed taps (#4082). Each source has two biquad
  * stages on its own output and up to four taps: copies of that filtered
  * output read later from a delay line of the source's own, each with a

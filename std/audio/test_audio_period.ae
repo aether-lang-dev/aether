@@ -1,0 +1,15 @@
+// The period is chosen before the engine is open, and only within reason.
+import std.audio
+
+_must(ok: bool, what: string) { if !ok { println("FAIL: ${what}: ${audio.last_error()}")  exit(1) } }
+
+main() {
+    _must(audio.period() == 0, "the default")
+    _must(!audio.set_period(-1) && !audio.set_period(500), "out of reason")
+    _must(audio.set_period(5) && audio.period() == 5, "chosen")
+    _must(audio.open(), "opens with it")
+    _must(!audio.set_period(10) && audio.period() == 5, "not once it is open")
+    audio.close()
+    _must(audio.set_period(0), "and again after")
+    println("ok")
+}
