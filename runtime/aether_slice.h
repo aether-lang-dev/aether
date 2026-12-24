@@ -578,9 +578,15 @@ static inline AetherSlice aether_slice_from(AetherSlice s, int64_t lo,
 
 /* The capacity of a buffer marked AETHER_SLICE_GROWN of length `len`. */
 static inline uint64_t aether_slice_grown_cap(uint64_t len) {
-    uint64_t c = 4;
-    while (c < len) c <<= 1;
-    return c;
+    if (len <= 4) return 4;
+    uint64_t c = len - 1;
+    c |= c >> 1;
+    c |= c >> 2;
+    c |= c >> 4;
+    c |= c >> 8;
+    c |= c >> 16;
+    c |= c >> 32;
+    return c + 1;
 }
 
 /* Why `append` cannot grow `s`, or NULL: a view of unknown length, a
@@ -683,6 +689,43 @@ static inline AetherSlice aether_slice_grow1(AetherSlice s, size_t elem_size,
     s.len = len + 1;
     h->len = len + 1;
     return s;
+}
+
+/* aether_slice_push_at's other half: a push that starts a buffer, fills
+ * one, copies a shared one or is refused. */
+AETHER_SLICE_COLD_PATH void* aether_slice_push_grow(AetherSlice* p, size_t elem_size,
+                                                    const AetherSliceOps* ops, int taken,
+                                                    const char* file, int line) {
+    AetherSlice s = aether_slice_grow1(*p, elem_size, ops, taken, file, line);
+    *p = s;
+    return (char*)s.ptr + (s.len - 1) * elem_size;
+}
+
+/* `xs.push(v)`, its first half: the slice at `p` one element longer, and
+ * the address of the new last element, for the generated code to store `v`
+ * into. Inline: a grown buffer that `p` holds whole and alone, with room.
+ * It is full only at a length that is a power of two (4 and up,
+ * aether_slice_grown_cap), so one that is not has room, and the test needs
+ * no capacity. `flags` with no other mark says the rest: not a view, not
+ * read-only, at offset 0. The new element is zeroed only for a type whose
+ * store gives back what the element held (`ops`): any other store writes it
+ * whole. */
+AETHER_SLICE_HOT_PATH void* aether_slice_push_at(AetherSlice* p, size_t elem_size,
+                                                 const AetherSliceOps* ops, int taken,
+                                                 const char* file, int line) {
+    if (p->flags == (AETHER_SLICE_MADE | AETHER_SLICE_GROWN) && p->off == 0) {
+        AetherSliceBuf* h = (AetherSliceBuf*)(void*)((char*)p->ptr - AETHER_SLICE_HEAD);
+        uint64_t len = p->len;
+        if ((len & (len - 1)) != 0 && len == h->len &&
+            (aether_count_load(&h->refs) & AETHER_SLICE_COUNT_MASK) == 1) {
+            char* e = (char*)p->ptr + len * elem_size;
+            if (ops) memset(e, 0, elem_size);
+            h->len = len + 1;
+            p->len = len + 1;
+            return e;
+        }
+    }
+    return aether_slice_push_grow(p, elem_size, ops, taken, file, line);
 }
 
 /* ---- Slice ownership (docs/memory-management.md, Slices) ----

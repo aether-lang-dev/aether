@@ -10191,8 +10191,7 @@ static int range_length(CodeGenerator* gen, ASTNode* limit, IndexRange* r) {
     if (!limit || limit->type != AST_MEMBER_ACCESS || !limit->value ||
         strcmp(limit->value, "len") || limit->child_count != 1) return 0;
     ASTNode* base = limit->children[0];
-    if (base && base->type == AST_MEMBER_ACCESS &&
-        !annotation_has_marker(limit->annotation, "len64") && range_slice_path(gen, base)) {
+    if (base && base->type == AST_MEMBER_ACCESS && range_slice_path(gen, base)) {
         r->slice_path = base;
         return 1;
     }
@@ -10201,10 +10200,11 @@ static int range_length(CodeGenerator* gen, ASTNode* limit, IndexRange* r) {
         r->upper = base->node_type->array_size;
         return 1;
     }
-    /* A synthesized for-in length can exceed INT_MAX on a slice. Only
-     * use its wide counter for fixed arrays with a known int extent. */
-    if (annotation_has_marker(limit->annotation, "len64") ||
-        !type_is_slice(range_type(gen->current_function, base)) ||
+    /* A for-in's own length (`len64`) can exceed INT_MAX on a slice. Its
+     * index is as wide, and no name in the program reaches it: it indexes
+     * the loop's element read and nothing else, so no sum or product of it
+     * is ever reasoned about. */
+    if (!type_is_slice(range_type(gen->current_function, base)) ||
         is_module_global_var(gen, base->value)) return 0;
     r->slice = base->value;
     return 1;
