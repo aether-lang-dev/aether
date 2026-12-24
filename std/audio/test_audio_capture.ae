@@ -10,7 +10,7 @@ import std.string
 const RATE: int = 48000
 
 ck(ok: bool, what: string) -> int {
-    if ok { print("ok   ${what}\n")  return 0 }
+    if ok { print("ok   ${what}\n") return 0 }
     print("FAIL ${what}\n")
     return 1
 }
@@ -43,14 +43,14 @@ main() {
     while os.now_monotonic_ms() - t0 < 5000 {
         while audio.stream_queued(out) < 4800 {
             b = bytes.new(960)
-            for (i = 0; i < 480; i++) { v = 0  if (pushed + i) % 12000 < 48 { v = 24000 }  bytes.set_le16(b, i * 2, v) }
+            for (i = 0; i < 480; i++) { v = 0 if (pushed + i) % 12000 < 48 { v = 24000 } bytes.set_le16(b, i * 2, v) }
             _, _ = audio.stream_push(out, bytes.finish(b, 960), 960)
             pushed = pushed + 480
         }
         n = audio.capture_read(mic, block as ptr, 4800)
-        for (i = 0; i < n && got < heard.len; i++) { heard[got] = block[i * ch]  got = got + 1 }
+        for (i = 0; i < n && got < heard.len; i++) { heard[got] = block[i * ch] got = got + 1 }
         long now = os.now_monotonic_ns()
-        if os.now_monotonic_ms() - t0 > 3000 { sum = sum + (audio.stream_heard_at(out, now) - audio.capture_taken_at(mic, now))  looks = looks + 1 }
+        if os.now_monotonic_ms() - t0 > 3000 { sum = sum + (audio.stream_heard_at(out, now) - audio.capture_taken_at(mic, now)) looks = looks + 1 }
         sleep(5)
     }
     ahead = sum / looks

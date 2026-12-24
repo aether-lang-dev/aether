@@ -6,7 +6,7 @@
 import std.spec
 
 struct Leaf { v: int }
-struct Batch { label: string  items: Cmd[] }
+struct Batch { label: string items: Cmd[] }
 type Cmd = Leaf | Batch
 
 struct Small { v: int }

@@ -1,7 +1,7 @@
 // The period is chosen before the engine is open, and only within reason.
 import std.audio
 
-_must(ok: bool, what: string) { if !ok { println("FAIL: ${what}: ${audio.last_error()}")  exit(1) } }
+_must(ok: bool, what: string) { if !ok { println("FAIL: ${what}: ${audio.last_error()}") exit(1) } }
 
 main() {
     _must(audio.period() == 0, "the default")

@@ -160,6 +160,37 @@ main() {
             avcodec.close(d)
         }
 
+        // seek and duration_ms: the clip is 2 s, and a seek to 1 s lands on
+        // the keyframe at or before it, from which reading on reaches 1 s.
+        // Before seek there was no way back but closing and reopening.
+        spec.it_when(have, "knows its duration and seeks back into it", reason) callback {
+            d, _e = avcodec.open(clip, 64, 48)
+            dur = avcodec.duration_ms(d)
+            spec.assert_true(dur >= 1800 && dur <= 2200, "about 2 s, got ${dur}")
+            buf = bytes.new(frame_bytes)
+            // Read past the middle first, so the seek goes back.
+            i = 0
+            while i < 15 {
+                avcodec.next_frame_into(d, bytes.data(buf), frame_bytes)
+                i = i + 1
+            }
+            spec.assert_str_eq(avcodec.seek(d, 1000), "", "seek to 1 s")
+            m, _e2 = avcodec.next_frame_into(d, bytes.data(buf), frame_bytes)
+            spec.assert_eq(m, frame_bytes, "a frame after the seek")
+            first = avcodec.pts_ms(d)
+            spec.assert_true(first <= 1000, "the keyframe at or before 1 s, got ${first}")
+            reached = first
+            guard = 0
+            while reached < 1000 && guard < 30 {
+                avcodec.next_frame_into(d, bytes.data(buf), frame_bytes)
+                reached = avcodec.pts_ms(d)
+                guard = guard + 1
+            }
+            spec.assert_true(reached >= 1000 && reached < 1300, "read on to 1 s, got ${reached}")
+            bytes.free(buf)
+            avcodec.close(d)
+        }
+
         // A buffer that is too small must be REFUSED, not overrun.
         //
         // This needs a FRESH decoder, and that is not incidental: on a

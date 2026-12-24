@@ -1,7 +1,9 @@
 // The inputs and what is played on them, with fake_seq.c for ALSA. Run it as
 //   gcc -shared -fPIC contrib/midi/fake_seq.c -o fake_seq.so && mkfifo keys
 //   AETHER_MIDI_LIB=./fake_seq.so FAKE_MIDI=./keys test_midi
-// With neither it is what a machine with no sequencer sees.
+// With neither it is what a machine with no sequencer sees: the library it
+// loads is pointed at nothing, so a machine that has one answers the same.
+// tests/integration/contrib_midi builds fake_seq.so and runs both.
 import contrib.midi
 import std.bytes
 import std.io
@@ -33,6 +35,8 @@ main() {
     if fifo == null {
         spec.describe(fw, "a machine with no sequencer") {
             spec.it("has no inputs and says why") callback {
+                // No ALSA library to load, whatever this machine has.
+                os.setenv("AETHER_MIDI_LIB", "/nonexistent/libasound.so.2")
                 spec.assert_true(midi.open("test") != "", "why")
                 spec.assert_eq(midi.scan(), 0, "none")
             }

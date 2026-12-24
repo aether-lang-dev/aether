@@ -89,11 +89,11 @@ open(url: string, want_w: int, want_h: int) -> {
 
 close(dec: ptr) { avc_close_raw(dec) }
 
-width(dec: ptr) -> int       { return avc_width_raw(dec) }
-height(dec: ptr) -> int      { return avc_height_raw(dec) }
+width(dec: ptr) -> int { return avc_width_raw(dec) }
+height(dec: ptr) -> int { return avc_height_raw(dec) }
 frame_bytes(dec: ptr) -> int { return avc_frame_bytes_raw(dec) }
-pts_ms(dec: ptr) -> int      { return avc_pts_ms_raw(dec) }
-errmsg(dec: ptr) -> string   { return avc_error_raw(dec) }
+pts_ms(dec: ptr) -> int { return avc_pts_ms_raw(dec) }
+errmsg(dec: ptr) -> string { return avc_error_raw(dec) }
 
 // Go to the last keyframe at or before `ms`. The next frame decoded is that
 // one, so read on until pts_ms(dec) reaches the frame wanted. "" or why not.

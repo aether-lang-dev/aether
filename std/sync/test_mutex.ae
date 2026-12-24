@@ -17,12 +17,12 @@ _add(m: ptr, t: *Tally) {
 
 main() {
     m = sync.mutex_new()
-    if m == null { println("FAIL: no mutex")  exit(1) }
+    if m == null { println("FAIL: no mutex") exit(1) }
     t = heap.new(Tally)
-    for (k = 0; k < 2; k++) { worker.run(|| { _add(m, t)  return null }, |_r: ptr| { return }) }
+    for (k = 0; k < 2; k++) { worker.run(|| { _add(m, t) return null }, | _r: ptr | { return }) }
     _add(m, t)
     _, _ = worker.wait()
     sync.mutex_free(m)
-    if t.n != TIMES * 3 { println("FAIL: ${t.n} of ${TIMES * 3}")  exit(1) }
+    if t.n != TIMES * 3 { println("FAIL: ${t.n} of ${TIMES * 3}") exit(1) }
     println("ok: ${t.n}")
 }
