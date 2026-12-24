@@ -234,7 +234,7 @@ int64_t aether_caps_now_ns(void);
 /* Test hook (runtime C tests and C hosts of tests only; generated code never
  * arms it): the n-th checked allocation from now on this thread fails as if
  * the allocator were out of memory, once; 0 turns it off. The checked ones
- * are the cap-aware allocators, a send's payload copy, every allocation
+ * are the cap-aware allocators, send and reply payload copies, every allocation
  * the generated code makes (_aether_alloc and _aether_alloc_or_null), and
  * the growth of a thread's list of timed ACTIVE accounts (#3409). */
 void aether_test_fail_alloc_after(int n);

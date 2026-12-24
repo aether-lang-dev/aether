@@ -2029,7 +2029,8 @@ HttpServer* http_server_create(int port) {
         server->wake_fds[0] = server->wake_fds[1] = -1;
     }
 #elif defined(_WIN32)
-    server->wake_fds[0] = http_wake_socket_open();   /* wake_fds[1] unused */
+    server->wake_fds[0] = http_wake_socket_open();
+    server->wake_fds[1] = http_wake_socket_open();
 #endif
     server->request_hook_chain = NULL;
     server->sse_routes = NULL;
@@ -6738,6 +6739,40 @@ static void conn_live_remove(HttpServer* server, int fd) {
     pthread_mutex_unlock(&server->live_lock);
 }
 
+#ifdef _WIN32
+/* shutdown(SD_BOTH) can leave a pending Winsock recv asleep until its
+ * receive timeout. Wait for the first byte alongside a stop socket. The
+ * accept loop drains its own wake socket, so the workers need a separate
+ * one that stays readable until every worker has left. Only an idle read
+ * waits here. A request already in progress keeps its own deadlines. */
+static int conn_wait_first_byte(HttpServer* server, HttpConn* conn) {
+    int idle = conn->applied_recv_timeout_ms;
+    int64_t end = idle > 0 ? (int64_t)GetTickCount64() + idle : 0;
+    WSAPOLLFD fds[2] = {
+        { .fd = (SOCKET)conn->fd, .events = POLLRDNORM },
+        { .fd = (SOCKET)server->wake_fds[1], .events = POLLRDNORM }
+    };
+    int count = server->wake_fds[1] >= 0 ? 2 : 1;
+    while (!atomic_load(&server->stopping)) {
+        /* Recheck stop even if the socket could not be opened or a
+         * datagram was lost. Keep the original absolute idle deadline. */
+        int64_t left = end ? end - (int64_t)GetTickCount64() : 1000;
+        if (left <= 0) {
+            conn_set_timeout_error();
+            return -1;
+        }
+        int r = WSAPoll(fds, count, left > 1000 ? 1000 : (int)left);
+        if (atomic_load(&server->stopping)) return 0;
+        if (r < 0) return -1;
+        if (r == 0) continue;
+        if (fds[0].revents) return 1;
+        /* A late wake from an earlier run must not cause a busy loop. */
+        count = 1;
+    }
+    return 0;
+}
+#endif
+
 /* conn_recv for the first bytes of a request, when nothing of it has been
  * read: the wait for a client's next request, which can last the idle
  * timeout. Listed for the wait so http_server_stop can end it (#2672), and
@@ -6805,6 +6840,12 @@ static int conn_recv_request_start(HttpServer* server, HttpConn* conn,
                 }
                 break;
             }
+#ifdef _WIN32
+        } else if (!conn->ssl && !conn->pure_tls && !conn->read_due_ms) {
+            conn->read_due_hit = 0;
+            n = conn_wait_first_byte(server, conn);
+            if (n > 0) n = conn_recv(conn, buf, len);
+#endif
         } else {
             n = conn_recv(conn, buf, len);
         }
@@ -9269,6 +9310,13 @@ static int server_run_begin(HttpServer* server) {
     server->serving = 1;
     server->error[0] = '\0';
     server->is_running = 1;
+#ifdef _WIN32
+    /* All readers of the previous run have joined. */
+    if (server->wake_fds[1] >= 0) {
+        char drain[16];
+        while (recv((SOCKET)server->wake_fds[1], drain, sizeof drain, 0) > 0) { }
+    }
+#endif
     atomic_store(&server->stopping, 0);
     pthread_mutex_unlock(&server->run_lock);
     return 0;
@@ -9743,6 +9791,10 @@ void http_server_stop(HttpServer* server) {
         char b = 1;
         send((SOCKET)server->wake_fds[0], &b, 1, 0);   /* a full buffer: a wake is pending */
     }
+    if (server->wake_fds[1] >= 0) {
+        char b = 1;
+        send((SOCKET)server->wake_fds[1], &b, 1, 0);
+    }
 #endif
 
     /* The accept pollers of actor dispatch mode, and multi-accept's listeners
@@ -9952,6 +10004,7 @@ static void server_destroy(HttpServer* server) {
     if (server->wake_fds[1] >= 0) close(server->wake_fds[1]);
 #elif defined(_WIN32)
     if (server->wake_fds[0] >= 0) closesocket((SOCKET)server->wake_fds[0]);
+    if (server->wake_fds[1] >= 0) closesocket((SOCKET)server->wake_fds[1]);
 #endif
     free(server);
 }

@@ -12,18 +12,18 @@ import (
 )
 
 type update struct {
-	add   bool
+	add   int // 0 reads, 1 adds with arithmetic, 2 adds without it
 	reply chan string
 }
 
 func counter(inbox <-chan update) {
 	var count int32
 	for u := range inbox {
-		if u.add {
+		if u.add != 0 {
 			count++
 		}
 		value := count
-		if u.add {
+		if u.add == 1 {
 			for i := int32(0); i < 150000; i++ {
 				value = (value*31 + i) % 65521
 			}
@@ -46,8 +46,15 @@ func main() {
 			return
 		}
 		reply := make(chan string, 1)
+		add := 0
+		switch r.URL.Path {
+		case "/add":
+			add = 1
+		case "/increment":
+			add = 2
+		}
 		select {
-		case workers[key] <- update{r.URL.Path == "/add", reply}:
+		case workers[key] <- update{add, reply}:
 			select {
 			case s := <-reply:
 				io.WriteString(w, s)
@@ -62,6 +69,7 @@ func main() {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /add", handle)
+	mux.HandleFunc("POST /increment", handle)
 	mux.HandleFunc("POST /read", handle)
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

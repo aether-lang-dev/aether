@@ -26,6 +26,22 @@ CPUs before and after the run. These samples cannot detect interference
 during a round. Keep the per-round ranges and repeat on another host
 before drawing a general conclusion.
 
+Run the same binaries with `--steps 0 --out increment.json.gz` to remove
+the integer loop. Each request still sends a message, increments a counter
+and confirms the sequence number. The `/increment` endpoint returns that
+number twice. This control includes HTTP, serialization, queueing and
+the load generator. Shorter requests change the degree of contention.
+Subtracting the two timings cannot isolate the cost of a single operation.
+
+For a separate diagnostic, repeat with `--workers 16` and a different
+output filename. With two server CPUs the default Aether HTTP worker pool
+starts at eight threads and can grow while handlers wait. Sixteen lets
+every client occupy a worker at once. This changes how requests reach
+the mailbox. The queue limit stays at two. Compare the process thread
+counts at startup and after the last wave, refusals and latency. Run
+the same binaries and alternate which configuration runs first. Keep
+these samples separate from the default comparison.
+
 ## Where does the CPU time go?
 
 The [comparison workflow](../../../.github/workflows/http-overload.yml)
@@ -53,6 +69,85 @@ A service can lower its latency by refusing more work. Compare the eight-key
 case first, where two arrivals per key fit the waiting slots. The single
 key shows the cost of overload. Check continuous message traffic separately
 before considering a change to the scheduler defaults.
+
+## Reading a proposed improvement
+
+Compare each round with its peers on the same machine. Repeat the workflow
+on independent runners at the same revision and save their artifacts under
+different names. Run the following from the directory containing this guide.
+
+```sh
+python3 compare.py first/run.json.gz second/run.json.gz
+```
+
+The report lists every reversal, including cases where the median improved.
+Positive values mean higher accepted throughput, less cost or fewer refusals.
+The report requires complete blocks of all six orderings and rejects reused
+samples, missing responses, failed probes and mismatched binaries, CPU
+counts or settings. It checks the recorded keys, arithmetic, sequence
+numbers and final counts, then recalculates the latency and recovery
+metrics from the request timestamps. It checks the rates against the
+recorded elapsed time and process CPU time. The trace alone cannot verify
+those clocks, peak memory, actual worker settings or host independence.
+Compare the `increment.json.gz` files in a separate invocation.
+Check the environment files, binary hashes,
+request counts and host utilization before interpreting a result.
+
+Treat a loss in any round as unresolved. Look for the same direction in
+both key distributions, with no increase in refusals, CPU per accepted
+request, peak memory, p50, p99 or recovery time. A tiny gain within host
+variation is inconclusive even if its direction holds. Report the range and
+the baseline alongside any proposed change.
+
+The workflow also builds the five existing actor programs twice with the
+same `ae build` settings as the HTTP binaries. After a warmup, `steady.py`
+alternates the two runtime builds over 12 pairs per program (26 for Skynet)
+at one million messages or leaves, verifies checksums and reports slower
+rounds. The raw pairs in `steady.json` are ordered stock then candidate
+and use each program's throughput in millions per second. These builds
+compare scheduler policies within Aether. The published cross-language
+suite uses different compiler flags.
+
+## Inspect the measured binaries on Linux
+
+After timing and the actor suite, the workflow runs a separate diagnostic.
+To repeat it from the repository root, use the three original executables
+and a directory containing both `run.json.gz` and `increment.json.gz`.
+
+```sh
+python3 benchmarks/http/overload/inspect_counter.py stock baseline short observations
+```
+
+The script checks both traces against the executables' hashes and reuses
+the CPU split, worker setting and wave count. Under `observations/diagnostics`
+the `.asm` files show the counter functions from GNU binutils. Each server
+runs once per key distribution and arithmetic setting. These runs include
+warmup and verification. Keep them out of the paired timing results.
+
+Each `diagnostic.json` includes response counts for the measured waves.
+The two thread snapshots bracket the whole exercise, including warmup and
+verification. The `accounting` section groups threads by the CPUs each can
+use. A single allowed CPU means pinned. The group names describe affinity
+only. Use the symbol samples to check which functions consumed CPU.
+
+For a thread present at both endpoints with the same ID and start tick,
+the report subtracts its starting counters. It counts the lifetime totals
+of new threads separately. It lists exits and incomplete readings, and
+fails if a snapshot shows a thread outside the server CPU budget. It cannot
+detect a temporary affinity change between snapshots.
+
+Compare CPU nanoseconds, runnable wait nanoseconds, time slices and context
+switches across groups. The signed `residual_ns` is process CPU time minus
+the CPU time accounted for by thread counters. Threads that exit, rounding
+and the time taken to read the counters can all affect this difference.
+Some kernels disable wait accounting. A thread asleep waiting for a reply
+is outside the run queue.
+
+Where permitted, `perf` samples the server's user-space CPU time. Check
+`symbols.txt` for sample counts and the share in the counter handler and
+scheduler. The sampler can miss the start of the run. Missing or denied
+sampling is reported under `samples` and leaves the scheduler snapshots
+available. No kernel setting changes are needed.
 
 ## Workload and accounting
 

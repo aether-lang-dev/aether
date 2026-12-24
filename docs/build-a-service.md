@@ -69,16 +69,16 @@ main() {
 }
 ```
 
+Run `ae run` in the project directory. Wait for
+`Server running at http://127.0.0.1:8080` before sending a request.
+In a second terminal, check the endpoint. In Windows PowerShell 5.1,
+use `curl.exe` for each `curl` command in this guide.
+
 ```bash
-ae run &
 curl http://127.0.0.1:8080/health     # ok
-kill %1                               # stops the server
 ```
 
-The server prints `Server running at http://127.0.0.1:8080` when it is
-ready. In PowerShell, run `ae run` in one window and `curl.exe` in
-another (PowerShell 5.1's `curl` is `Invoke-WebRequest`), and stop the
-server with Ctrl+C.
+Press Ctrl+C in the first terminal to free port 8080 for the next step.
 
 `server_set_host` keeps the service on this machine. Leave it out, and the
 server listens on every interface, which a service exposed on purpose
@@ -87,7 +87,7 @@ wants and a development copy does not.
 ## 3. State in an actor
 
 The notes live in an actor. It handles one message at a time, so two
-requests that add a note at once cannot lose one, and no lock is written.
+requests can update the same list without taking a lock in the handler.
 A handler reaches the actor through `ud`, the per-route pointer each route
 passes back to its handler ([handler context](http-handler-context.md)),
 and asks it with `?`, so the response waits for the actor's answer:
@@ -178,14 +178,19 @@ main() {
 }
 ```
 
+Replace `src/main.ae` with the program above. Start it with `ae run`
+and wait for the server to start. Use the second terminal again.
+
 ```bash
-ae run &
 curl -X POST --data "buy milk" http://127.0.0.1:8080/notes       # note 1
 curl -X POST --data "call the bank" http://127.0.0.1:8080/notes  # note 2
 curl -i -X POST --data "  " http://127.0.0.1:8080/notes          # HTTP/1.1 400 Bad Request
 curl http://127.0.0.1:8080/notes                                 # ["buy milk","call the bank"]
-kill %1
 ```
+
+Stop the server with Ctrl+C. Restart it and repeat the GET request.
+The result is `[]` because the notes lived in the previous actor's memory.
+Stop the server again before continuing.
 
 Three choices in it are worth keeping:
 
@@ -208,13 +213,10 @@ calls it. The last case ends the actor while the HTTP server is still
 listening. The client should see 503 for both reads and writes.
 `std.spec` groups the cases and gives `ae test` its verdict.
 
-In the project, the actor and the handlers move to a module, say
-`lib/notes/module.ae`, which `src/main.ae` and `tests/notes_test.ae` both
-import; the page keeps them in one file so CI can run it whole. The notes
-test replaces the `tests/main_test.ae` that `ae init` wrote, so delete that
-one. Its types
-are named qualified (`heap.new(notes.App)`), its actor and messages too:
-`spawn(notes.Notes())`, `n ! notes.Add { ... }`, `n ? notes.ListNotes {}`.
+Replace the contents of `tests/main_test.ae` with the following program.
+Leave `src/main.ae` in place. The test starts its own server and includes
+a copy of the handlers. Run `ae run tests/main_test.ae` from the project
+directory to see the four individual results below.
 
 ```aether,run
 import std.actors
@@ -347,9 +349,14 @@ the notes service
   4 passing
 ```
 
-`ae test` in the project runs every `*_test.ae` under `tests/`. Before
-trusting a case, break the code it tests (drop the empty-note check) and
-watch it fail ([testing](testing.md)).
+Run `ae test` to check every `*_test.ae` under `tests/`. It reports one
+passing file for the four cases above. To check the test itself, remove the empty-note check in
+`tests/main_test.ae`, run the tests again and restore the check.
+
+Before extending the service, move the actor, messages and handlers to
+`lib/notes/module.ae` and import `notes` from both programs so the tests
+exercise the same code you ship. Use qualified names such as
+`heap.new(notes.App)` and `spawn(notes.Notes())`. See [testing](testing.md).
 
 The actor holds the notes in memory. A new instance starts empty.
 The next step shows how to restrict file access. A durable service also

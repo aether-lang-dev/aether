@@ -6623,6 +6623,9 @@ void* scheduler_ask_message_status(ActorBase* target, void* msg_data, size_t msg
             AETHER_PAUSE();
     }
     reply_slot_decref(slot);
+    // The reply copy can fail on another thread. Report it in the asker's
+    // execution, after restoring the core and returning the slot.
+    if (*status == AETHER_ASK_NO_MEMORY) aether_alloc_failed(AETHER_STOP_OUT_OF_MEMORY);
     return result;
 }
 
@@ -6644,14 +6647,16 @@ void scheduler_reply_owned(ActorBase* self, void* data, size_t data_size,
     int delivered = 0;
     if (!slot->timed_out) {
         if (data && data_size > 0) {
-            slot->reply_data = malloc(data_size);
+            slot->reply_data = aether_alloc_test_refuses() ? NULL : malloc(data_size);
             if (slot->reply_data) {
                 memcpy(slot->reply_data, data, data_size);
                 slot->reply_size = data_size;
                 delivered = 1;
+            } else {
+                slot->failed = AETHER_ASK_NO_MEMORY;
             }
         }
-        slot->reply_ready = 1;
+        slot->reply_ready = !slot->failed;
         pthread_cond_signal(&slot->cond);
     }
     pthread_mutex_unlock(&slot->mutex);

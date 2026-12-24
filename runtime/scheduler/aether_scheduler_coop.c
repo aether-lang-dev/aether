@@ -892,6 +892,7 @@ void* scheduler_ask_message_status(ActorBase* target, void* msg_data, size_t msg
     else if (slot.failed) *status = slot.failed;
     else if (atomic_load_explicit(&target->dead, memory_order_relaxed)) *status = AETHER_ASK_DIED;
     else *status = AETHER_ASK_TIMED_OUT;
+    if (*status == AETHER_ASK_NO_MEMORY) aether_alloc_failed(AETHER_STOP_OUT_OF_MEMORY);
     return slot.reply_data;
 }
 
@@ -909,13 +910,15 @@ void scheduler_reply_owned(ActorBase* self, void* data, size_t data_size,
     if (slot && !slot->timed_out && slot->deadline_ns && aether_now_ns() > slot->deadline_ns)
         slot->timed_out = 1;
     if (slot && !slot->timed_out) {
-        slot->reply_data = malloc(data_size);
+        slot->reply_data = aether_alloc_test_refuses() ? NULL : malloc(data_size);
         if (slot->reply_data) {
             memcpy(slot->reply_data, data, data_size);
             slot->reply_size = data_size;
             delivered = 1;
+        } else if (data_size > 0) {
+            slot->failed = AETHER_ASK_NO_MEMORY;
         }
-        slot->reply_ready = 1;
+        slot->reply_ready = !slot->failed;
     }
     // Not delivered: what the reply owns stays the replier's to release
     // (#2528); delivered, the bytes are the asker's.

@@ -45,6 +45,7 @@ jobs:
     environment: emitted-c-mirror
     concurrency:
       group: emitted-c-mirror
+      queue: max
       cancel-in-progress: false
     permissions:
       contents: read
@@ -155,7 +156,7 @@ jobs:
         set -eu
         mirror="$RUNNER_TEMP/mirror"
         url="https://x-access-token:$TOKEN@github.com/aether-lang-dev/aether-emitted-c.git"
-        git clone --quiet "$url" "$mirror"
+        git clone --quiet --tags "$url" "$mirror"
         cd "$mirror"
         git config user.name "Aether release workflow"
         git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -179,6 +180,14 @@ jobs:
         commit="$(sed -n 's|^source: *https://github.com/aether-lang-dev/aether at \([0-9a-f]*\).*|\1|p' PROVENANCE)"
         git commit --quiet -m "Aether $TAG" -m "The C that Aether $TAG's aetherc emits, from aether-lang-dev/aether@$commit. See PROVENANCE."
         git tag -a "$TAG" -m "Aether $TAG, from aether-lang-dev/aether@$commit"
-        git push --quiet origin HEAD:main "refs/tags/$TAG"
+        # Backfills and slow builds still get their own tag. Only the
+        # highest version in the mirror advances its default branch.
+        git tag --list > "$RUNNER_TEMP/mirror-tags"
+        latest=$(sh "$GITHUB_WORKSPACE/wf/.github/scripts/release_is_latest.sh" "$TAG" "$RUNNER_TEMP/mirror-tags")
+        if [ "$latest" = true ]; then
+          git push --quiet --atomic origin HEAD:main "refs/tags/$TAG"
+        else
+          git push --quiet origin "refs/tags/$TAG"
+        fi
         echo "Published $TAG to aether-lang-dev/aether-emitted-c."
         echo "### Published $TAG's emitted C to aether-lang-dev/aether-emitted-c" >> "$GITHUB_STEP_SUMMARY"
