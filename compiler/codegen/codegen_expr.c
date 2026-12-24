@@ -9058,6 +9058,64 @@ static long long ie_in_width(long long v, AeIntWidth w) {
     }
 }
 
+/* Only consider a scalar that feeds its own next iteration through
+ * signed arithmetic. Independent remainders can vectorize as written. */
+static int serial_input(ASTNode* e, const char* name, int depth) {
+    if (!e || depth > 32 || !e->node_type || e->node_type->kind != TYPE_INT) return -1;
+    if (e->type == AST_LITERAL) return 0;
+    if (e->type == AST_IDENTIFIER && e->value) return !strcmp(e->value, name);
+    if (e->type != AST_BINARY_EXPRESSION || e->child_count != 2 || !e->value ||
+        (strcmp(e->value, "+") && strcmp(e->value, "-") && strcmp(e->value, "*"))) return -1;
+    int a = serial_input(e->children[0], name, depth + 1);
+    int b = serial_input(e->children[1], name, depth + 1);
+    return a < 0 || b < 0 ? -1 : a || b;
+}
+
+static int emit_serial_remainder(CodeGenerator* gen, ASTNode* e) {
+    ASTNode* block = gen->range_block;
+    if (!gen->loop_nest_depth || !block || block->child_count != 1 ||
+        !e->node_type || e->node_type->kind != TYPE_INT) return 0;
+    ASTNode* s = block->children[0];
+    if (!s) return 0;
+    if (s->type == AST_EXPRESSION_STATEMENT && s->child_count == 1) s = s->children[0];
+    if (!s) return 0;
+    const char* name = NULL;
+    if (s->type == AST_VARIABLE_DECLARATION && s->child_count == 1 && s->children[0] == e)
+        name = s->value;
+    else if ((s->type == AST_ASSIGNMENT || (s->type == AST_BINARY_EXPRESSION &&
+              s->value && !strcmp(s->value, "="))) && s->child_count == 2 &&
+              s->children[1] == e && s->children[0]->type == AST_IDENTIFIER)
+        name = s->children[0]->value;
+    ASTNode* x = e->children[0];
+    ASTNode* divisor = e->children[1];
+    long long d;
+    if (!name || divisor->type != AST_LITERAL || !divisor->node_type ||
+        divisor->node_type->kind != TYPE_INT || !ie_const_value(gen, divisor, &d, 0) ||
+        d < 3 || d > INT32_MAX || !(d & (d - 1)) ||
+        serial_input(x, name, 0) != 1) return 0;
+
+    /* x is evaluated once with its original wrapping arithmetic. Find the
+     * smallest shift for which rounding the reciprocal up changes x/d by
+     * less than 1/d, except at INT_MIN where the error can be -1/d.
+     * A negative input can land exactly on the next lower integer: floor
+     * still gives trunc(x/d) - 1. For a negative exact multiple, the
+     * nonzero error is essential. Correct the dividend in parallel with
+     * the product. The multiplier fits in 32 unsigned bits, so the signed
+     * 64-bit product also fits when x is INT_MIN. */
+    for (unsigned k = 31; k <= 62; k++) {
+        int64_t scale = INT64_C(1) << k;
+        int64_t m = scale / d + 1;
+        if (m > UINT32_MAX) return 0;
+        if (m * d - scale > (scale >> 31)) continue;
+        if (m <= INT32_MAX) return 0;  /* Native signed multiply suffices. */
+        fprintf(gen->output, "_ae_serial_mod_i32(");
+        generate_read(gen, x);
+        fprintf(gen->output, ", %lld, %lldLL, %u)", d, (long long)m, k);
+        return 1;
+    }
+    return 0;
+}
+
 static void ie_emit_operand(CodeGenerator* gen, ASTNode* n, const char* text) {
     if (text) fputs(text, gen->output);
     else generate_read(gen, n);
@@ -12134,6 +12192,9 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                     fprintf(gen->output, "_AE_FDIV0(");
                     generate_expression(gen, expr->children[0]);
                     fprintf(gen->output, ", %d)", neg ? -1 : 1);
+                } else if (!is_assignment && expr->value && !strcmp(expr->value, "%") &&
+                           emit_serial_remainder(gen, expr)) {
+                    /* A loop-carried scalar remainder with a constant divisor. */
                 } else if (!is_assignment &&
                            emit_int_edge_op(gen, expr->value, expr->children[0], NULL,
                                             expr->children[0]->node_type, expr->children[1],

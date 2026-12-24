@@ -1,0 +1,21 @@
+// The recurrence can start negative and the multiply can wrap before %.
+// Exercise exact multiples, int boundaries and repeated updates.
+extern exit(code: int)
+
+roll(x: int, n: int) -> int {
+    for i in 0..n {
+        x = (x * 17 + i) % 1009
+    }
+    return x
+}
+
+main() {
+    low = -2147483647 - 1
+    if roll(low, 0) != low { exit(1) }
+    if roll(low, 1) != -696 { exit(2) }
+    if roll(-1009, 1) != 0 { exit(3) }
+    if roll(-1, 37) != -180 { exit(4) }
+    if roll(2147483647, 37) != 21 { exit(5) }
+    if roll(1, 37) != 430 { exit(6) }
+    println("PASS")
+}
