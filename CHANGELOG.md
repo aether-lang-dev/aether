@@ -14,6 +14,66 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1024.0]
+
+### Added
+
+- **`time.local_offset(epoch)` and `os.local_offset(epoch)`: the local time
+  zone's offset from UTC at an instant.** In seconds east of UTC, with
+  daylight saving time and past rule changes as the OS's zone data has them,
+  and `TZ` read at the call. The calendar stays UTC; local time is
+  `time.from_unix(t.epoch + time.local_offset(t.epoch))`, and
+  `strftime_at(t, off, fmt)` formats it with its `%z`. Windows works the
+  offset out from the local fields rather than adding an hour for DST. 0 when
+  the OS cannot convert the instant. `std.time.calendar` still reads no clock
+  and no zone.
+
+- **`std.time.jalali`: the Jalali (Solar Hijri, Persian) calendar.**
+  `from_date(dt)` / `from_unix(epoch)` give a `JalaliDate { year, month,
+  day }` for a UTC day, and `to_date(y, m, d)` / `to_unix(y, m, d)` go back;
+  with `is_leap_year`, `days_in_month`, `is_valid`, `to_string`
+  ("1403-01-01") and the month names in English and Persian. The 33-year
+  arithmetic cycle, anchored at 1 Farvardin 1403 = 2024-03-20, for the years
+  1278 to 1479 only; outside them, an error. Pure Aether, and no clock, so
+  no `--with=os` under `--emit=lib`. Ported from moi-datetime (MIT); every
+  day of the range agrees with it and with ICU's Persian calendar.
+
+### Changed
+
+- **`fs.stat`'s error says why.** It was "stat failed" whatever the cause;
+  it is now "stat failed: Not a directory", "stat failed: No such file or
+  directory" and so on (the system's own text on Windows). The kind slot is
+  as before, so code branching on `KIND_*` is unaffected; like `fs.read`'s,
+  the message is borrowed until this thread's next failed stat.
+
+- **A second trailing block is explained.** `f() callback { … } callback
+  { … }` was refused with "'callback' is a reserved keyword … rename it",
+  which was no help. It now says a call takes one trailing block and how to
+  pass the other closure: `f(|| { … }) callback { … }`.
+
+### Fixed
+
+- **`unicode.grapheme_len` and `grapheme_substring` no longer join a consonant
+  to a virama that follows something other than a consonant.** Unicode's rule
+  GB9c keeps a consonant, a virama and a consonant together only when the run
+  before the virama began at a consonant. The vendored utf8proc 2.12 joined
+  after any virama, so `"1"` + U+09CD + U+0995 (a digit, the Bengali virama,
+  KA) counted as one cluster instead of two. Our wrapper now tracks where the
+  run began and restores the break; utf8proc itself is unchanged. Conjuncts
+  such as क्ष are still one cluster.
+
+- **`fs.write_atomic` syncs on Windows too.** The temporary file was only
+  flushed to the C library there, not to the disk, before the rename, so a
+  power cut could leave the destination neither old nor new. It is now
+  `_commit`ted (Windows' fsync) first, and the rename (MoveFileExW) is asked
+  to return only once it is on the disk. `fs.rename` is unchanged.
+
+- **`std.recoverable` says "newer" for a newer copy before.** With `path`
+  damaged or gone and `path.prev` from a newer version, `read` and `write`
+  said "no good copy" rather than that the copy before is newer, as they do
+  for a newer `path`. Nothing was written either way; now the error says so,
+  as moi-settings does.
+
 ## [0.1023.0]
 
 ### Added
