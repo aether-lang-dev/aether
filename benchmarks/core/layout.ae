@@ -1,0 +1,1227 @@
+// Data layout and growth: large slices built by `push`, scanned, indexed and
+// walked. The sixteen programs of Goose's benchmark suite
+// (https://github.com/aardappel/goose, bench/), written in Aether with the
+// same generator, so each does the work its Goose and C++ versions do at the
+// size its constants name (#4189).
+//
+// Prints `row <name> <value> <unit>` lines for benchmarks/core/run.ae, and
+// exits 1 when a program's checksum is not the one those versions give: the
+// numbers a C++ version prints, added up (weighted in `lru` and `calc`).
+
+import std.os
+import std.string
+
+extern exit(code: int)
+
+xs_next(x: uint64) -> uint64 {
+    uint64 v = x
+    v = v ^ (v << 13)
+    v = v ^ (v >> 7)
+    v = v ^ (v << 17)
+    return v
+}
+
+xs_mod(x: uint64, k: long) -> long {
+    return (x % (k as uint64)) as long
+}
+
+const SUM_N = 16000000
+const SUM_PASSES = 8
+
+// Append 16 M ints, then add them up eight times.
+run_sum() -> long {
+    int[] data = []
+    uint64 r = 12345
+    for i in 0..SUM_N {
+        r = xs_next(r)
+        data.push(xs_mod(r, 1000) as int)
+    }
+    long total = 0
+    for p in 0..SUM_PASSES {
+        for x in data { total = total + (x ^ p) }
+    }
+    return total
+}
+
+const PUSH_N = 16000000
+
+struct Item { key: int val: int }
+
+// Append 16 M two-int structs and keep every 64th index.
+run_push() -> long {
+    Item[] items = []
+    int[] marks = []
+    uint64 r = 12345
+    for i in 0..PUSH_N {
+        r = xs_next(r)
+        if i % 64 == 0 { marks.push(items.len) }
+        items.push(Item { key: xs_mod(r, 1000000) as int, val: i % 97 })
+    }
+    long total = 0
+    for i in 0..items.len { total = total + items[i].key }
+    long mt = 0
+    for m in marks { mt = mt + items[m].val }
+    return total + mt
+}
+
+const TREE_DEPTH = 20
+const TREE_PASSES = 8
+
+struct TNode { v: int l: int r: int }
+
+struct Pool { nodes: TNode[] }
+
+build(pool: *Pool, depth: int, seed: uint64) -> int {
+    if depth == 0 {
+        pool.nodes.push(TNode { v: xs_mod(seed, 1000) as int, l: -1, r: -1 })
+        return pool.nodes.len - 1
+    }
+    l = build(pool, depth - 1, xs_next(seed))
+    r = build(pool, depth - 1, xs_next(seed + 1))
+    pool.nodes.push(TNode { v: xs_mod(seed, 1000) as int, l: l, r: r })
+    return pool.nodes.len - 1
+}
+
+sum_tree(ns: TNode[], n: int, p: int) -> long {
+    long t = ns[n].v ^ p
+    l = ns[n].l
+    if l >= 0 { t = t + sum_tree(ns, l, p) }
+    r = ns[n].r
+    if r >= 0 { t = t + sum_tree(ns, r, p) }
+    return t
+}
+
+// Build a two-million node tree in one slice of structs, the children as
+// indexes, and walk it eight times.
+run_tree() -> long {
+    pool = heap.new(Pool)
+    root = build(pool, TREE_DEPTH, 12345)
+    long total = 0
+    for p in 0..TREE_PASSES { total = total + sum_tree(pool.nodes, root, p) }
+    free(pool.nodes)
+    heap.free(pool)
+    return total
+}
+
+const PARTICLES_N = 200000
+const PARTICLES_STEPS = 200
+
+struct P { px: f32 py: f32 pz: f32 vx: f32 vy: f32 vz: f32 }
+
+// Step 200 k particles of six floats 200 times, field by field.
+run_particles() -> long {
+    P[] ps = []
+    uint64 r = 12345
+    for i in 0..PARTICLES_N {
+        r = xs_next(r)
+        ps.push(P { px: xs_mod(r, 1024) as f32, py: xs_mod(r >> 12, 1024) as f32, pz: xs_mod(r >> 24, 1024) as f32, vx: (xs_mod(r >> 36, 256) - 128) as f32 / 16.0, vy: (xs_mod(r >> 44, 256) - 128) as f32 / 16.0, vz: (xs_mod(r >> 52, 256) - 128) as f32 / 16.0 })
+    }
+    for s in 0..PARTICLES_STEPS {
+        for i in 0..ps.len {
+            ps[i].vy = ps[i].vy - 0.0625
+            ps[i].px = ps[i].px + ps[i].vx
+            ps[i].py = ps[i].py + ps[i].vy
+            ps[i].pz = ps[i].pz + ps[i].vz
+            if ps[i].py < 0.0 {
+                ps[i].py = 0.0 - ps[i].py
+                ps[i].vy = 0.0 - ps[i].vy * 0.5
+            }
+        }
+    }
+    long total = 0
+    for i in 0..ps.len {
+        total = total + ((ps[i].px * 16.0) as long) + ((ps[i].py * 16.0) as long) + ((ps[i].pz * 16.0) as long)
+    }
+    return total
+}
+
+const BLUR_W = 2048
+const BLUR_PASSES = 16
+
+blur(src: uint8[], dst: uint8[]) {
+    for y in 1..BLUR_W - 1 {
+        for x in 1..BLUR_W - 1 {
+            i = y * BLUR_W + x
+            s = src[i - BLUR_W - 1] + src[i - BLUR_W] * 2 + src[i - BLUR_W + 1] + src[i - 1] * 2 + src[i] * 4 + src[i + 1] * 2 + src[i + BLUR_W - 1] + src[i + BLUR_W] * 2 + src[i + BLUR_W + 1]
+            dst[i] = (s >> 4) as uint8
+        }
+    }
+}
+
+// A 3x3 blur over a 2048 square byte image, 16 passes.
+run_blur() -> long {
+    uint8[] a = []
+    uint8[] b = []
+    uint64 r = 12345
+    for i in 0..BLUR_W * BLUR_W {
+        r = xs_next(r)
+        a.push(xs_mod(r, 256) as uint8)
+        b.push(0 as uint8)
+    }
+    for p in 0..BLUR_PASSES / 2 {
+        blur(a, b)
+        blur(b, a)
+    }
+    long total = 0
+    for v in a { total = total + v }
+    return total
+}
+
+const BINTREES_MAXDEPTH = 17
+const BINTREES_MINDEPTH = 4
+
+struct BNode { l: int r: int }
+struct BPool { nodes: BNode[] }
+
+make_tree(pool: *BPool, depth: int) -> int {
+    if depth == 0 {
+        pool.nodes.push(BNode { l: -1, r: -1 })
+        return pool.nodes.len - 1
+    }
+    l = make_tree(pool, depth - 1)
+    r = make_tree(pool, depth - 1)
+    pool.nodes.push(BNode { l: l, r: r })
+    return pool.nodes.len - 1
+}
+
+check(ns: BNode[], n: int) -> long {
+    l = ns[n].l
+    if l < 0 { return 1 }
+    r = ns[n].r
+    if r < 0 { return 1 }
+    return 1 + check(ns, l) + check(ns, r)
+}
+
+tree_check(depth: int) -> long {
+    pool = heap.new(BPool)
+    root = make_tree(pool, depth)
+    long c = check(pool.nodes, root)
+    free(pool.nodes)
+    heap.free(pool)
+    return c
+}
+
+// Build, count and free many small trees, each in a slice of its own.
+run_bintrees() -> long {
+    long all = tree_check(BINTREES_MAXDEPTH + 1)
+    keep = heap.new(BPool)
+    lroot = make_tree(keep, BINTREES_MAXDEPTH)
+    d = BINTREES_MINDEPTH
+    while d <= BINTREES_MAXDEPTH {
+        iters = 1 << (BINTREES_MAXDEPTH - d + BINTREES_MINDEPTH)
+        long sum = 0
+        for i in 0..iters { sum = sum + tree_check(d) }
+        all = all + sum
+        d = d + 2
+    }
+    all = all + check(keep.nodes, lroot)
+    free(keep.nodes)
+    heap.free(keep)
+    return all
+}
+
+const GRAPH_V = 1000000
+const GRAPH_DEG = 8
+const GRAPH_SOURCES = 4
+
+bfs(src: int, start: int[], out: int[], dist: int[], q: int[]) -> long {
+    dist[src] = 0
+    q[0] = src
+    n = 1
+    long total = 0
+    qh = 0
+    while qh < n {
+        u = q[qh]
+        qh = qh + 1
+        d = dist[u]
+        total = total + d
+        for k in start[u]..start[u + 1] {
+            w = out[k]
+            if dist[w] < 0 {
+                dist[w] = d + 1
+                q[n] = w
+                n = n + 1
+            }
+        }
+    }
+    return total
+}
+
+// A graph of 1 M vertices and 8 M edges as offset arrays, and four
+// breadth-first walks of it.
+run_graph() -> long {
+    ne = GRAPH_V * GRAPH_DEG
+    dist = make([]int, GRAPH_V)
+    out = make([]int, ne)
+    esrc = make([]int, ne)
+    edst = make([]int, ne)
+    start = make([]int, GRAPH_V + 1)
+    uint64 r = 12345
+    for e in 0..ne {
+        r = xs_next(r)
+        u = xs_mod(r, GRAPH_V) as int
+        esrc[e] = u
+        edst[e] = xs_mod(r >> 24, GRAPH_V) as int
+        start[u + 1] = start[u + 1] + 1
+    }
+    for v in 0..GRAPH_V { start[v + 1] = start[v + 1] + start[v] }
+    cursor = make([]int, GRAPH_V + 1)
+    for v in 0..GRAPH_V + 1 { cursor[v] = start[v] }
+    for e in 0..ne {
+        s = esrc[e]
+        out[cursor[s]] = edst[e]
+        cursor[s] = cursor[s] + 1
+    }
+    q = make([]int, GRAPH_V)
+    long total = 0
+    uint64 seed = 999
+    for s in 0..GRAPH_SOURCES {
+        seed = xs_next(seed)
+        src = xs_mod(seed, GRAPH_V) as int
+        for i in 0..dist.len { dist[i] = -1 }
+        total = total + bfs(src, start, out, dist, q)
+    }
+    return total
+}
+
+const STRLIST_N = 2000000
+const STRLIST_PASSES = 4
+
+// Split 25 MB of text into two million views and scan them four times.
+run_strlist() -> long {
+    uint8[] text = []
+    uint64 r = 12345
+    for i in 0..STRLIST_N {
+        r = xs_next(r)
+        wl = 3 + (xs_mod(r, 18) as int)
+        for j in 0..wl {
+            r = xs_next(r)
+            text.push((97 + xs_mod(r, 26)) as uint8)
+        }
+        text.push(32 as uint8)
+    }
+    let words: uint8[][] = []
+    start = 0
+    for i in 0..text.len {
+        if text[i] == 32 {
+            if i > start { words.push(text[start..i]) }
+            start = i + 1
+        }
+    }
+    long total = 0
+    for p in 0..STRLIST_PASSES {
+        for w in words { total = total + w.len + w[0] + w[w.len - 1] }
+    }
+    return total
+}
+
+const RECORDS_N = 1000000
+
+struct Tick { pad: uint8 }
+struct Move { id: int dx: int16_t dy: int16_t }
+struct Say { id: int text: uint8[] }
+struct Quit { id: int code: uint8 }
+type Event = Tick | Move | Say | Quit
+
+record_word(seed: uint64) -> uint8[] {
+    r = xs_next(seed)
+    n = 4 + (xs_mod(r, 12) as int)
+    w = make([]uint8, n)
+    for i in 0..n {
+        r = xs_next(r)
+        w[i] = (97 + xs_mod(r, 26)) as uint8
+    }
+    return w
+}
+
+// A log of a million events of four kinds, one carrying its own bytes,
+// added up four times with a match per event.
+run_records() -> long {
+    Event[] log = []
+    uint64 r = 12345
+    for i in 0..RECORDS_N {
+        r = xs_next(r)
+        k = xs_mod(r, 8)
+        id = xs_mod(r >> 3, 100000) as int
+        if k < 4 {
+            log.push(Move { id: id, dx: (xs_mod(r >> 20, 201) - 100) as int16_t, dy: (xs_mod(r >> 40, 201) - 100) as int16_t })
+        } else if k < 6 {
+            log.push(Say { id: id, text: record_word(r) })
+        } else if k < 7 {
+            log.push(Quit { id: id, code: xs_mod(r >> 20, 256) as uint8 })
+        } else {
+            log.push(Tick { pad: 0 as uint8 })
+        }
+    }
+    long total = 0
+    for p in 0..4 {
+        for e in log {
+            match e {
+                Tick -> { total = total + 1 }
+                Move -> { total = total + e.id + e.dx + e.dy }
+                Say -> { total = total + e.id + e.text.len + e.text[0] }
+                Quit -> { total = total + e.id + e.code }
+            }
+        }
+    }
+    return total + log.len
+}
+
+const INTERP_DEPTH = 22
+const INTERP_M = 1000003
+
+struct Num { v: int }
+struct Add { l: int r: int }
+struct Mul { l: int r: int }
+struct Neg { of: int }
+type Expr = Num | Add | Mul | Neg
+
+struct ExprPool { nodes: Expr[] }
+
+expr_build(pool: *ExprPool, depth: int, seed: uint64) -> int {
+    s = xs_next(seed)
+    if depth == 0 {
+        pool.nodes.push(Num { v: xs_mod(s, 1000) as int })
+        return pool.nodes.len - 1
+    }
+    k = xs_mod(s, 8)
+    a = expr_build(pool, depth - 1, s)
+    if k < 1 {
+        pool.nodes.push(Neg { of: a })
+        return pool.nodes.len - 1
+    }
+    b = expr_build(pool, depth - 1, xs_next(s))
+    if k < 5 {
+        pool.nodes.push(Add { l: a, r: b })
+    } else {
+        pool.nodes.push(Mul { l: a, r: b })
+    }
+    return pool.nodes.len - 1
+}
+
+expr_eval(ns: Expr[], i: int, p: long) -> long {
+    n = ns[i]
+    match n {
+        Num -> { return (n.v + p) % INTERP_M }
+        Add -> { return (expr_eval(ns, n.l, p) + expr_eval(ns, n.r, p)) % INTERP_M }
+        Mul -> { return (expr_eval(ns, n.l, p) * expr_eval(ns, n.r, p)) % INTERP_M }
+        Neg -> { return (INTERP_M - expr_eval(ns, n.of, p)) % INTERP_M }
+    }
+}
+
+// Build an expression tree of a sum type in one slice, and evaluate it eight
+// times with a match per node.
+run_interp() -> long {
+    pool = heap.new(ExprPool)
+    root = expr_build(pool, INTERP_DEPTH, 12345)
+    long total = 0
+    for p in 0..8 { total = (total + expr_eval(pool.nodes, root, p)) % INTERP_M }
+    total = total + pool.nodes.len
+    free(pool.nodes)
+    heap.free(pool)
+    return total
+}
+
+const WORDS_N = 1000000
+
+struct WordSlot { key: uint8[] count: int }
+
+word_hash(s: uint8[]) -> uint64 {
+    uint64 h = 0xcbf29ce484222325
+    for c in s { h = (h ^ (c as uint64)) * 0x100000001b3 }
+    return h
+}
+
+same_word(a: uint8[], b: uint8[]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len {
+        if a[i] != b[i] { return false }
+    }
+    return true
+}
+
+// Count the words of a text in an open-addressed table whose keys are views
+// of the text.
+run_words() -> long {
+    vocab = WORDS_N / 10 + 16
+    uint64 r = 12345
+    uint8[] letters = []
+    int[] starts = []
+    starts.push(0)
+    for i in 0..vocab {
+        r = xs_next(r)
+        len = 3 + (xs_mod(r, 12) as int)
+        for j in 0..len {
+            r = xs_next(r)
+            letters.push((97 + xs_mod(r, 26)) as uint8)
+        }
+        starts.push(letters.len)
+    }
+    uint8[] text = []
+    for i in 0..WORDS_N {
+        r = xs_next(r)
+        a = xs_mod(r, vocab)
+        w = (a * a / vocab) as int
+        for c in letters[starts[w]..starts[w + 1]] { text.push(c) }
+        text.push(32 as uint8)
+    }
+    nslots = 16
+    while nslots < vocab * 4 { nslots = nslots * 2 }
+    mask = (nslots - 1) as uint64
+    slots = make([]WordSlot, nslots)
+    long words = 0
+    long distinct = 0
+    start = 0
+    for i in 0..text.len {
+        if text[i] == 32 {
+            w = text[start..i]
+            start = i + 1
+            words = words + 1
+            idx = (word_hash(w) & mask) as int
+            while slots[idx].count > 0 && !same_word(slots[idx].key, w) {
+                idx = (idx + 1) & (nslots - 1)
+            }
+            if slots[idx].count == 0 {
+                slots[idx].key = w
+                distinct = distinct + 1
+            }
+            slots[idx].count = slots[idx].count + 1
+        }
+    }
+    long total = 0
+    for i in 0..nslots {
+        if slots[i].count > 0 {
+            long n = slots[i].count
+            total = total + n * (slots[i].key.len + slots[i].key[0])
+        }
+    }
+    return total + words + distinct
+}
+
+const SEXP_N = 20000
+const SEXP_DEPTH = 4
+
+struct SexpNode { kind: uint8 v: int text: uint8[] first: int next: int }
+struct Sexp { text: uint8[] pos: int nodes: SexpNode[] }
+
+sexp_gen(s: *Sexp, depth: int, seed: uint64) -> uint64 {
+    r = xs_next(seed)
+    if depth == 0 || xs_mod(r, 4) == 0 {
+        if xs_mod(r >> 8, 2) == 0 {
+            w = r
+            n = 3 + (xs_mod(w, 12) as int)
+            for i in 0..n {
+                w = xs_next(w)
+                s.text.push((97 + xs_mod(w, 26)) as uint8)
+            }
+        } else {
+            long v = xs_mod(r >> 16, 100000)
+            long unit = 1
+            while unit * 10 <= v { unit = unit * 10 }
+            while unit > 0 {
+                s.text.push((48 + v / unit % 10) as uint8)
+                unit = unit / 10
+            }
+        }
+        s.text.push(32 as uint8)
+        return r
+    }
+    s.text.push(40 as uint8)
+    kids = 2 + (xs_mod(r >> 24, 4) as int)
+    for k in 0..kids { r = sexp_gen(s, depth - 1, r) }
+    s.text.push(41 as uint8)
+    s.text.push(32 as uint8)
+    return r
+}
+
+sexp_space(s: *Sexp) {
+    while s.pos < s.text.len && s.text[s.pos] == 32 { s.pos = s.pos + 1 }
+}
+
+// The node at the reading position, linked to the one before it.
+sexp_parse(s: *Sexp, prev: int) -> int {
+    sexp_space(s)
+    c = s.text[s.pos]
+    if c == 40 {
+        s.pos = s.pos + 1
+        chain = 0
+        while true {
+            sexp_space(s)
+            if s.text[s.pos] == 41 {
+                s.pos = s.pos + 1
+                break
+            }
+            chain = sexp_parse(s, chain)
+        }
+        s.nodes.push(SexpNode { kind: 2 as uint8, first: chain, next: prev })
+        return s.nodes.len - 1
+    }
+    start = s.pos
+    if c >= 48 && c <= 57 {
+        v = 0
+        while s.pos < s.text.len && s.text[s.pos] >= 48 && s.text[s.pos] <= 57 {
+            v = v * 10 + s.text[s.pos] - 48
+            s.pos = s.pos + 1
+        }
+        s.nodes.push(SexpNode { kind: 1 as uint8, v: v, next: prev })
+        return s.nodes.len - 1
+    }
+    while s.pos < s.text.len && s.text[s.pos] != 32 && s.text[s.pos] != 40 && s.text[s.pos] != 41 {
+        s.pos = s.pos + 1
+    }
+    s.nodes.push(SexpNode { kind: 0 as uint8, text: s.text[start..s.pos], next: prev })
+    return s.nodes.len - 1
+}
+
+sexp_walk(ns: SexpNode[], i: int, p: int) -> long {
+    if ns[i].kind == 0 { return ns[i].text.len + ns[i].text[0] + p }
+    if ns[i].kind == 1 { return ns[i].v ^ p }
+    long t = 1
+    c = ns[i].first
+    while c != 0 {
+        t = t + sexp_walk(ns, c, p)
+        c = ns[c].next
+    }
+    return t
+}
+
+// Write s-expressions, parse them into nodes whose symbols are views of the
+// text, and walk the trees four times.
+run_sexp() -> long {
+    s = heap.new(Sexp)
+    uint64 seed = 12345
+    for i in 0..SEXP_N { seed = sexp_gen(s, SEXP_DEPTH, seed) }
+    // Index 0 stands for no node.
+    s.nodes.push(SexpNode { kind: 1 as uint8 })
+    int[] roots = []
+    sexp_space(s)
+    while s.pos < s.text.len {
+        roots.push(sexp_parse(s, 0))
+        sexp_space(s)
+    }
+    long total = 0
+    for p in 0..4 {
+        for r in roots { total = total + sexp_walk(s.nodes, r, p) }
+    }
+    total = total + s.text.len + s.nodes.len - 1 + roots.len
+    free(s.nodes)
+    free(s.text)
+    heap.free(s)
+    return total
+}
+
+const LRU_N = 4000000
+const LRU_CAP = 500000
+const LRU_KEYS = 1000000
+
+struct LruNode { key: int val: int prev: int next: int }
+struct LruSlot { key: int idx: int }
+struct Lru { pool: LruNode[] spare: int[] nspare: int slots: LruSlot[] mask: int }
+
+lru_home(c: *Lru, key: int) -> int {
+    uint64 h = (key as uint64) * 0x9E3779B97F4A7C15
+    return ((h >> 24) & (c.mask as uint64)) as int
+}
+
+// The slot holding `key`, or the empty slot where it would go.
+lru_find(c: *Lru, key: int) -> int {
+    i = lru_home(c, key)
+    while c.slots[i].idx >= 0 && c.slots[i].key != key { i = (i + 1) & c.mask }
+    return i
+}
+
+// Later entries of the probe run slide down over the hole.
+lru_remove(c: *Lru, at: int) {
+    i = at
+    j = at
+    while true {
+        j = (j + 1) & c.mask
+        s = c.slots[j]
+        if s.idx < 0 { break }
+        h = lru_home(c, s.key)
+        if (i < j && (h <= i || h > j)) || (i > j && h <= i && h > j) {
+            c.slots[i] = s
+            i = j
+        }
+    }
+    c.slots[i].idx = -1
+}
+
+lru_node(c: *Lru, key: int, val: int) -> int {
+    if c.nspare > 0 {
+        c.nspare = c.nspare - 1
+        k = c.spare[c.nspare]
+        c.pool[k].key = key
+        c.pool[k].val = val
+        return k
+    }
+    c.pool.push(LruNode { key: key, val: val, prev: 0, next: 0 })
+    return c.pool.len - 1
+}
+
+lru_free(c: *Lru, n: int) {
+    if c.nspare < c.spare.len {
+        c.spare[c.nspare] = n
+    } else {
+        c.spare.push(n)
+    }
+    c.nspare = c.nspare + 1
+}
+
+lru_unlink(c: *Lru, n: int) {
+    p = c.pool[n].prev
+    q = c.pool[n].next
+    c.pool[p].next = q
+    c.pool[q].prev = p
+}
+
+lru_front(c: *Lru, head: int, n: int) {
+    q = c.pool[head].next
+    c.pool[n].prev = head
+    c.pool[n].next = q
+    c.pool[q].prev = n
+    c.pool[head].next = n
+}
+
+// A least recently used cache under a skewed stream of keys: a linked list
+// in a slice, a free list and an open-addressed table.
+run_lru() -> long {
+    c = heap.new(Lru)
+    nslots = 16
+    while nslots < LRU_CAP * 2 { nslots = nslots * 2 }
+    c.mask = nslots - 1
+    c.slots = make([]LruSlot, nslots)
+    for i in 0..nslots { c.slots[i].idx = -1 }
+    // Two sentinels, so the list is never empty.
+    hi = lru_node(c, -1, 0)
+    ti = lru_node(c, -1, 0)
+    c.pool[hi].next = ti
+    c.pool[ti].prev = hi
+    long count = 0
+    long hits = 0
+    long misses = 0
+    long removes = 0
+    uint64 r = 12345
+    for op in 0..LRU_N {
+        r = xs_next(r)
+        a = xs_mod(r, LRU_KEYS)
+        key = (a * a / LRU_KEYS) as int
+        at = lru_find(c, key)
+        fi = c.slots[at].idx
+        if xs_mod(r >> 40, 16) == 0 {
+            if fi >= 0 {
+                lru_unlink(c, fi)
+                lru_remove(c, at)
+                lru_free(c, fi)
+                count = count - 1
+                removes = removes + 1
+            }
+            continue
+        }
+        if fi >= 0 {
+            c.pool[fi].val = c.pool[fi].val + 1
+            lru_unlink(c, fi)
+            lru_front(c, hi, fi)
+            hits = hits + 1
+            continue
+        }
+        misses = misses + 1
+        if count == LRU_CAP {
+            last = c.pool[ti].prev
+            lru_unlink(c, last)
+            lru_remove(c, lru_find(c, c.pool[last].key))
+            lru_free(c, last)
+            count = count - 1
+            // The removal may have moved entries of this key's probe run.
+            at = lru_find(c, key)
+        }
+        ni = lru_node(c, key, key % 1000)
+        c.slots[at] = LruSlot { key: key, idx: ni }
+        lru_front(c, hi, ni)
+        count = count + 1
+    }
+    // From the most to the least recent, so the order is checked too.
+    uint64 walk = 0
+    long vals = 0
+    cur = c.pool[hi].next
+    while c.pool[cur].key >= 0 {
+        walk = walk * 31 + (c.pool[cur].key as uint64)
+        vals = vals + c.pool[cur].val
+        cur = c.pool[cur].next
+    }
+    free(c.pool)
+    free(c.spare)
+    free(c.slots)
+    heap.free(c)
+    return (walk as long) + hits + misses * 3 + removes * 5 + count * 7 + vals
+}
+
+const SCENE_DEPTH = 13
+const SCENE_FRAMES = 16
+
+struct Xform { m: f32[9] x: f32 y: f32 z: f32 }
+struct SceneNode { id: int local: Xform world: Xform kids: int[4] nkids: int }
+struct Scene { nodes: SceneNode[] }
+
+// One of twelve axis-aligned rotations, from the seed.
+scene_rotation(seed: uint64, m: *Xform) {
+    axis = xs_mod(seed, 3)
+    quarter = xs_mod(seed >> 8, 4)
+    f32 c = 1.0
+    f32 s = 0.0
+    if quarter == 1 {
+        c = 0.0
+        s = 1.0
+    } else if quarter == 2 {
+        c = -1.0
+    } else if quarter == 3 {
+        c = 0.0
+        s = -1.0
+    }
+    for i in 0..9 { m.m[i] = 0.0 }
+    if axis == 0 {
+        m.m[0] = 1.0
+        m.m[4] = c
+        m.m[5] = 0.0 - s
+        m.m[7] = s
+        m.m[8] = c
+    } else if axis == 1 {
+        m.m[0] = c
+        m.m[2] = s
+        m.m[4] = 1.0
+        m.m[6] = 0.0 - s
+        m.m[8] = c
+    } else {
+        m.m[0] = c
+        m.m[1] = 0.0 - s
+        m.m[3] = s
+        m.m[4] = c
+        m.m[8] = 1.0
+    }
+}
+
+// w = p o l: a 3x3 product and a transformed translation.
+scene_compose(p: *Xform, l: *Xform, w: *Xform) {
+    for i in 0..3 {
+        for j in 0..3 {
+            f32 s = 0.0
+            for k in 0..3 { s = s + p.m[i * 3 + k] * l.m[k * 3 + j] }
+            w.m[i * 3 + j] = s
+        }
+    }
+    w.x = p.m[0] * l.x + p.m[1] * l.y + p.m[2] * l.z + p.x
+    w.y = p.m[3] * l.x + p.m[4] * l.y + p.m[5] * l.z + p.y
+    w.z = p.m[6] * l.x + p.m[7] * l.y + p.m[8] * l.z + p.z
+}
+
+scene_build(sc: *Scene, depth: int, seed: uint64) -> int {
+    r = xs_next(seed)
+    me = sc.nodes.len
+    SceneNode nd = SceneNode { id: me, nkids: 0 }
+    scene_rotation(r, &nd.local)
+    nd.local.x = xs_mod(r >> 16, 9) as f32
+    nd.local.y = xs_mod(r >> 24, 9) as f32
+    nd.local.z = xs_mod(r >> 32, 9) as f32
+    sc.nodes.push(nd)
+    if depth == 0 { return me }
+    n = 1 + (xs_mod(r >> 40, 4) as int)
+    for i in 0..n {
+        kid = scene_build(sc, depth - 1, xs_next(r + (i as uint64)))
+        sc.nodes[me].kids[i] = kid
+        sc.nodes[me].nkids = i + 1
+    }
+    return me
+}
+
+scene_update(ns: SceneNode[], i: int, parent: *Xform) {
+    scene_compose(parent, &ns[i].local, &ns[i].world)
+    for k in 0..ns[i].nkids { scene_update(ns, ns[i].kids[k], &ns[i].world) }
+}
+
+// A tree of 3x3 transforms in one slice, recomposed from the parents' over
+// sixteen frames while a seventh of the nodes move.
+run_scene() -> long {
+    sc = heap.new(Scene)
+    root = scene_build(sc, SCENE_DEPTH, 12345)
+    Xform ident = Xform { x: 0.0, y: 0.0, z: 0.0 }
+    ident.m[0] = 1.0
+    ident.m[4] = 1.0
+    ident.m[8] = 1.0
+    ns = sc.nodes
+    long total = 0
+    for f in 0..SCENE_FRAMES {
+        phase = f % 7
+        f32 step = (f % 5) as f32
+        for i in 0..ns.len {
+            if ns[i].id % 7 == phase {
+                ns[i].local.x = step
+                ns[i].local.z = 8.0 - step
+            }
+        }
+        scene_update(ns, root, &ident)
+        for i in 0..ns.len { total = total + ((ns[i].world.x + ns[i].world.y + ns[i].world.z) as long) }
+    }
+    total = total + ns.len
+    free(sc.nodes)
+    heap.free(sc)
+    return total
+}
+
+const CALC_N = 200000
+const CALC_EOF = 1
+const CALC_PAREN = 2
+const CALC_TOKEN = 3
+const CALC_DIV0 = 4
+
+struct CalcNode { kind: uint8 op: uint8 v: int l: int r: int }
+struct Calc { text: uint8[] len: int pos: int nodes: CalcNode[] used: int built: long }
+
+calc_put(c: *Calc, b: int) {
+    if c.len < c.text.len {
+        c.text[c.len] = b as uint8
+    } else {
+        c.text.push(b as uint8)
+    }
+    c.len = c.len + 1
+}
+
+calc_gen(c: *Calc, depth: int, seed: uint64) -> uint64 {
+    r = xs_next(seed)
+    k = xs_mod(r, 8)
+    if depth == 0 || k == 0 {
+        v = 1 + (xs_mod(r >> 8, 99) as int)
+        if v >= 10 { calc_put(c, 48 + v / 10) }
+        calc_put(c, 48 + v % 10)
+        return r
+    }
+    if k == 1 {
+        calc_put(c, 45)
+        return calc_gen(c, depth - 1, r)
+    }
+    if k == 2 {
+        calc_put(c, 40)
+        r = calc_gen(c, depth - 1, r)
+        calc_put(c, 41)
+        return r
+    }
+    r = calc_gen(c, depth - 1, r)
+    op = xs_mod(r >> 16, 4)
+    calc_put(c, 32)
+    calc_put(c, if op == 0 { 43 } else if op == 1 { 45 } else if op == 2 { 42 } else { 47 })
+    calc_put(c, 32)
+    return calc_gen(c, depth - 1, xs_next(r))
+}
+
+// One text in four is damaged.
+calc_corrupt(c: *Calc, seed: uint64) {
+    kind = xs_mod(seed, 16)
+    if kind == 0 {
+        i = c.len
+        while i > 0 {
+            i = i - 1
+            if c.text[i] == 41 {
+                c.text[i] = 32 as uint8
+                return
+            }
+        }
+        c.text[0] = 35 as uint8
+    } else if kind == 1 {
+        c.text[xs_mod(seed >> 8, c.len) as int] = 35 as uint8
+    } else if kind == 2 {
+        c.len = c.len / 2
+    } else if kind == 3 {
+        calc_put(c, 32)
+        calc_put(c, 47)
+        calc_put(c, 32)
+        calc_put(c, 48)
+    }
+}
+
+// The byte at the reading position past spaces, or -1 at the end.
+calc_peek(c: *Calc) -> int {
+    while c.pos < c.len && c.text[c.pos] == 32 { c.pos = c.pos + 1 }
+    if c.pos >= c.len { return -1 }
+    return c.text[c.pos]
+}
+
+// The nodes of the last text are written over.
+calc_node(c: *Calc, kind: int, op: int, v: int, l: int, r: int) -> int {
+    nd = CalcNode { kind: kind as uint8, op: op as uint8, v: v, l: l, r: r }
+    if c.used < c.nodes.len {
+        c.nodes[c.used] = nd
+    } else {
+        c.nodes.push(nd)
+    }
+    c.used = c.used + 1
+    c.built = c.built + 1
+    return c.used - 1
+}
+
+calc_factor(c: *Calc) -> (int, int) {
+    b = calc_peek(c)
+    if b < 0 { return 0, CALC_EOF }
+    if b >= 48 && b <= 57 {
+        v = 0
+        while c.pos < c.len && c.text[c.pos] >= 48 && c.text[c.pos] <= 57 {
+            v = v * 10 + c.text[c.pos] - 48
+            c.pos = c.pos + 1
+        }
+        return calc_node(c, 0, 0, v, 0, 0), 0
+    }
+    if b == 45 {
+        c.pos = c.pos + 1
+        f, e = calc_factor(c)
+        if e != 0 { return 0, e }
+        return calc_node(c, 1, 0, 0, f, 0), 0
+    }
+    if b != 40 { return 0, CALC_TOKEN }
+    c.pos = c.pos + 1
+    inner, e = calc_expr(c)
+    if e != 0 { return 0, e }
+    if calc_peek(c) != 41 { return 0, CALC_PAREN }
+    c.pos = c.pos + 1
+    return calc_node(c, 2, 0, 0, inner, 0), 0
+}
+
+calc_term(c: *Calc) -> (int, int) {
+    lhs, e = calc_factor(c)
+    if e != 0 { return 0, e }
+    while true {
+        op = calc_peek(c)
+        if op != 42 && op != 47 { break }
+        c.pos = c.pos + 1
+        rhs, e2 = calc_factor(c)
+        if e2 != 0 { return 0, e2 }
+        lhs = calc_node(c, 3, op, 0, lhs, rhs)
+    }
+    return lhs, 0
+}
+
+calc_expr(c: *Calc) -> (int, int) {
+    lhs, e = calc_term(c)
+    if e != 0 { return 0, e }
+    while true {
+        op = calc_peek(c)
+        if op != 43 && op != 45 { break }
+        c.pos = c.pos + 1
+        rhs, e2 = calc_term(c)
+        if e2 != 0 { return 0, e2 }
+        lhs = calc_node(c, 3, op, 0, lhs, rhs)
+    }
+    return lhs, 0
+}
+
+calc_eval(ns: CalcNode[], i: int) -> (uint64, int) {
+    n = ns[i]
+    if n.kind == 0 { return n.v as uint64, 0 }
+    a, e = calc_eval(ns, n.l)
+    if e != 0 { return 0, e }
+    if n.kind == 1 { return 0 - a, 0 }
+    if n.kind == 2 { return a, 0 }
+    b, e2 = calc_eval(ns, n.r)
+    if e2 != 0 { return 0, e2 }
+    if n.op == 43 { return a + b, 0 }
+    if n.op == 45 { return a - b, 0 }
+    if n.op == 42 { return a * b, 0 }
+    if b == 0 { return 0, CALC_DIV0 }
+    return a / b, 0
+}
+
+calc_one(c: *Calc) -> (uint64, int) {
+    c.used = 0
+    c.pos = 0
+    root, e = calc_expr(c)
+    if e != 0 { return 0, e }
+    if calc_peek(c) >= 0 { return 0, CALC_TOKEN }
+    return calc_eval(c.nodes, root)
+}
+
+// Parse and evaluate 200 k small expressions, one in four damaged, the error
+// returned beside the value through every level.
+run_calc() -> long {
+    c = heap.new(Calc)
+    uint64 seed = 12345
+    uint64 sum = 0
+    long chars = 0
+    long marks = 0
+    for i in 0..CALC_N {
+        seed = xs_next(seed)
+        c.len = 0
+        s = calc_gen(c, 3 + (xs_mod(seed, 4) as int), seed >> 8)
+        calc_corrupt(c, s)
+        chars = chars + c.len
+        v, e = calc_one(c)
+        if e == 0 { sum = sum * 31 + v }
+        // How many texts ended in each way.
+        marks = marks + (e + 1) * (e + 1)
+    }
+    long built = c.built
+    free(c.text)
+    free(c.nodes)
+    heap.free(c)
+    return (sum as long) + chars + built + marks
+}
+
+const RESPOND_N = 200000
+
+struct Reply { b: uint8[] n: int }
+
+// The buffer of the last request, written over.
+reply_byte(o: *Reply, c: int) {
+    if o.n < o.b.len {
+        o.b[o.n] = c as uint8
+    } else {
+        o.b.push(c as uint8)
+    }
+    o.n = o.n + 1
+}
+
+reply_text(o: *Reply, s: string) {
+    n = string.length(s)
+    for i in 0..n { reply_byte(o, string.char_at(s, i)) }
+}
+
+reply_int(o: *Reply, v: long) {
+    if v >= 10 { reply_int(o, v / 10) }
+    reply_byte(o, 48 + ((v % 10) as int))
+}
+
+reply_name(o: *Reply, seed: uint64) {
+    r = xs_next(seed)
+    n = 3 + (xs_mod(r, 8) as int)
+    odd = xs_mod(r >> 8, 8) == 0
+    reply_byte(o, 34)
+    for i in 0..n {
+        r = xs_next(r)
+        if odd && i == 1 {
+            reply_byte(o, 92)
+            reply_byte(o, if xs_mod(r, 2) == 0 { 34 } else { 92 })
+        } else {
+            reply_byte(o, 97 + (xs_mod(r, 26) as int))
+        }
+    }
+    reply_byte(o, 34)
+}
+
+reply_sku(o: *Reply, seed: uint64) {
+    r = xs_next(seed)
+    reply_byte(o, 34)
+    reply_byte(o, 65 + (xs_mod(r, 26) as int))
+    reply_byte(o, 65 + (xs_mod(r >> 8, 26) as int))
+    for i in 0..4 {
+        r = xs_next(r)
+        reply_byte(o, 48 + (xs_mod(r, 10) as int))
+    }
+    reply_byte(o, 34)
+}
+
+reply_one(o: *Reply, seed: uint64) -> uint64 {
+    r0 = xs_next(seed)
+    n = 1 + (xs_mod(r0, 8) as int)
+    o.n = 0
+    reply_text(o, "{\"id\":")
+    reply_int(o, xs_mod(r0 >> 4, 1000000))
+    reply_text(o, ",\"user\":")
+    reply_name(o, r0 >> 8)
+    reply_text(o, ",\"items\":[")
+    long total = 0
+    r = r0 >> 16
+    for i in 0..n {
+        r = xs_next(r)
+        if i > 0 { reply_byte(o, 44) }
+        qty = 1 + xs_mod(r >> 8, 5)
+        price = 100 + xs_mod(r >> 16, 99900)
+        reply_text(o, "{\"sku\":")
+        reply_sku(o, r)
+        reply_text(o, ",\"qty\":")
+        reply_int(o, qty)
+        reply_text(o, ",\"price\":")
+        reply_int(o, price)
+        reply_byte(o, 125)
+        total = total + qty * price
+    }
+    reply_text(o, "],\"total\":")
+    reply_int(o, total)
+    reply_byte(o, 125)
+    uint64 h = 0xcbf29ce484222325
+    for c in o.b[0..o.n] { h = (h ^ (c as uint64)) * 0x100000001b3 }
+    return h
+}
+
+// Render 200 k JSON replies byte by byte into one buffer and hash each.
+run_respond() -> long {
+    o = heap.new(Reply)
+    uint64 seed = 12345
+    uint64 h = 0
+    long bytes = 0
+    for i in 0..RESPOND_N {
+        seed = xs_next(seed)
+        hh = reply_one(o, seed)
+        h = h ^ (hh * 31 + (i as uint64))
+        bytes = bytes + o.n
+    }
+    free(o.b)
+    heap.free(o)
+    return (h as long) + bytes
+}
+
+// One program's row: its time in milliseconds, once its checksum is right.
+report(name: string, t0: long, got: long, want: long) {
+    ms = (os.now_monotonic_ns() - t0) as float / 1000000.0
+    if got != want {
+        println("layout: ${name} summed ${got}, not ${want}")
+        exit(1)
+    }
+    println("row layout_${name} ${ms} ms")
+}
+
+main() {
+    t0 = os.now_monotonic_ns()
+    got = run_sum()
+    report("sum", t0, got, 63945983872)
+    t0 = os.now_monotonic_ns()
+    got = run_push()
+    report("push", t0, got, 7999232817424)
+    t0 = os.now_monotonic_ns()
+    got = run_tree()
+    report("tree", t0, got, 8377899684)
+    t0 = os.now_monotonic_ns()
+    got = run_particles()
+    report("particles", t0, got, 3866765125)
+    t0 = os.now_monotonic_ns()
+    got = run_blur()
+    report("blur", t0, got, 502239988)
+    t0 = os.now_monotonic_ns()
+    got = run_bintrees()
+    report("bintrees", t0, got, 29971806)
+    t0 = os.now_monotonic_ns()
+    got = run_graph()
+    report("graph", t0, got, 27635866)
+    t0 = os.now_monotonic_ns()
+    got = run_strlist()
+    report("strlist", t0, got, 1843958476)
+    t0 = os.now_monotonic_ns()
+    got = run_records()
+    report("records", t0, got, 175145749080)
+    t0 = os.now_monotonic_ns()
+    got = run_interp()
+    report("interp", t0, got, 1711727)
+    t0 = os.now_monotonic_ns()
+    got = run_words()
+    report("words", t0, got, 119064461)
+    t0 = os.now_monotonic_ns()
+    got = run_sexp()
+    report("sexp", t0, got, 109578945043)
+    t0 = os.now_monotonic_ns()
+    got = run_lru()
+    report("lru", t0, got, 1043226276620275713)
+    t0 = os.now_monotonic_ns()
+    got = run_scene()
+    report("scene", t0, got, 3110877)
+    t0 = os.now_monotonic_ns()
+    got = run_calc()
+    report("calc", t0, got, 7598988412273884475)
+    t0 = os.now_monotonic_ns()
+    got = run_respond()
+    report("respond", t0, got, 759472837318430433)
+}
