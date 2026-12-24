@@ -129,14 +129,24 @@ add_note(req: ptr, res: ptr, ud: ptr) {
         http.response_set_body(res, "a note needs text")
         return
     }
-    n = app.notes ? Add { text: text }
+    n, err = app.notes ? Add { text: text }
+    if err != "" {
+        http.response_set_status(res, 503)
+        http.response_set_body(res, "could not confirm the write")
+        return
+    }
     http.response_set_status(res, 201)
     http.response_set_body(res, "note ${n}")
 }
 
 list_notes(req: ptr, res: ptr, ud: ptr) {
     app = ud as *App
-    body = app.notes ? ListNotes {}
+    body, err = app.notes ? ListNotes {}
+    if err != "" {
+        http.response_set_status(res, 503)
+        http.response_set_body(res, "notes unavailable")
+        return
+    }
     http.response_set_status(res, 200)
     http.response_set_header(res, "Content-Type", "application/json")
     http.response_set_body(res, body)
@@ -170,9 +180,12 @@ kill %1
 
 Three choices in it are worth keeping:
 
-- **The handler asks, it does not just send.** A send returns at once, so a
-  list read right after could miss the note. Asking makes the answer part
-  of the response.
+- **A 201 means the actor confirmed the write.** A send returns immediately.
+  An [ask with two results](language-reference.md#ask-pattern-request-reply)
+  gives the reply and an error string. If the actor dies or the ask times
+  out, both handlers return 503. With only one result, a missing reply
+  would look like note number zero or an empty response. A timeout leaves
+  the write's outcome uncertain, so retrying it could add the note twice.
 - **A bad request is answered, not crashed on.** An empty note gets a 400
   and a reason.
 - **The JSON array belongs to the actor.** It is built in the actor's
@@ -239,14 +252,24 @@ add_note(req: ptr, res: ptr, ud: ptr) {
         http.response_set_body(res, "a note needs text")
         return
     }
-    n = app.notes ? Add { text: text }
+    n, err = app.notes ? Add { text: text }
+    if err != "" {
+        http.response_set_status(res, 503)
+        http.response_set_body(res, "could not confirm the write")
+        return
+    }
     http.response_set_status(res, 201)
     http.response_set_body(res, "note ${n}")
 }
 
 list_notes(req: ptr, res: ptr, ud: ptr) {
     app = ud as *App
-    body = app.notes ? ListNotes {}
+    body, err = app.notes ? ListNotes {}
+    if err != "" {
+        http.response_set_status(res, 503)
+        http.response_set_body(res, "notes unavailable")
+        return
+    }
     http.response_set_status(res, 200)
     http.response_set_header(res, "Content-Type", "application/json")
     http.response_set_body(res, body)
