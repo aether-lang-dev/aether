@@ -25,4 +25,5 @@ main() {
     sync.mutex_free(m)
     if t.n != TIMES * 3 { println("FAIL: ${t.n} of ${TIMES * 3}") exit(1) }
     println("ok: ${t.n}")
+    heap.free(t)
 }
