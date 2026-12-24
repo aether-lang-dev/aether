@@ -6160,6 +6160,7 @@ const char* call_c_name(CodeGenerator* gen, const char* func_name) {
     if (gen && gen->program) {
         ASTNode* def = find_function_definition_by_name(gen->program, codegen_normalise_callee(func_name));
         if (def && fn_inline_split(def)) return fn_inline_body_name(def);
+        if (def && fn_own_body_split(gen, def)) return fn_own_body_name(def);   /* #4187 */
     }
     /* #2664: a @c_callback function is the C symbol its annotation binds
      * (#235), whatever it is called by: its own name, or `mod.f` from a

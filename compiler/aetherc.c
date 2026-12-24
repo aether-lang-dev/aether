@@ -2147,6 +2147,7 @@ int compile_source(const char* input_path, const char* output_path) {
         }
         codegen_set_obj_exports(obj_exports_csv);
     }
+    codegen_set_divided(g_c_units > 1);
     codegen->lib_shared_runtime = g_lib_shared_runtime;
     codegen->lib_actors = g_lib_actors;
     // #996 --emit=csrc: open the catalog header if requested. Distinct from the

@@ -929,6 +929,9 @@ const char* lib_string_release_symbol_for(const char* lib_id, const char* packag
  * outcome and check hooks) is emitted, so any number of such objects link
  * into one program. NULL or "" turns it off. */
 void codegen_set_obj_exports(const char* csv);
+/* --units=<n> with n above 1: the C is divided afterwards (c_units.h), and a
+   function private to one unit would be another's. */
+void codegen_set_divided(int divided);
 int codegen_obj_scope(void);
 int codegen_obj_exported(const char* name);
 

@@ -1501,6 +1501,23 @@ const DefClauses* program_index_clauses(ASTNode* program, const char* name) {
     return strmap_get(&ix->defs, name);
 }
 
+static int calls_by_name(ASTNode* n, const char* name) {
+    if (!n) return 0;
+    if (n->type == AST_FUNCTION_CALL && n->value && strcmp(n->value, name) == 0) return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (calls_by_name(n->children[i], name)) return 1;
+    return 0;
+}
+
+int program_fn_calls_itself(ASTNode* program, ASTNode* func) {
+    ProgramIndex* ix = program_index(program);
+    if (!ix || !func || !func->value) return 0;
+    DefClauses* dc = strmap_get(&ix->defs, func->value);
+    if (!dc || dc->count != 1 || dc->nodes[0] != func) return 0;
+    if (!dc->self_calls) dc->self_calls = calls_by_name(func, func->value) ? 2 : 1;
+    return dc->self_calls == 2;
+}
+
 ASTNode* program_index_def_of_child(ASTNode* program, ASTNode* child) {
     ProgramIndex* ix = program_index(program);
     if (!ix || !child) return NULL;
@@ -4134,6 +4151,7 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
         ASTNode* cb_def = fn_c_callback_def(gen, fn);
         /* An @inline export's always-inline body, which C puts here (#3849). */
         fprintf(gen->output, "%s(", fn_inline_split(fn) ? fn_inline_body_name(fn)
+                                    : fn_own_body_split(gen, fn) ? fn_own_body_name(fn)
                                     : cb_def ? c_callback_symbol(cb_def) : safe_c_name(fn->value));
         for (int k = 0; k < param_count; k++) {
             if (k > 0) fprintf(gen->output, ", ");
@@ -11287,6 +11305,16 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     /* #3849: an `@inline` function, inlined at every call site whatever the
        optimisation level (GCC and Clang honour always_inline at -O0 too);
        a compiler with neither form gets C99 `inline`, a hint. */
+    /* #4187: a recursive function's body is a static function of its own
+     * when the C is optimised (fn_own_body_split). Unoptimised it gains
+     * nothing, and a debugger's breakpoint on the function's name would stop
+     * in the symbol that calls the body: there the two are one function. */
+    print_line(gen, "#ifdef __OPTIMIZE__");
+    print_line(gen, "#    define AETHER_OWN_BODIES 1");
+    print_line(gen, "#    define AETHER_OWN_BODY static");
+    print_line(gen, "#else");
+    print_line(gen, "#    define AETHER_OWN_BODY");
+    print_line(gen, "#endif");
     print_line(gen, "#ifndef AETHER_ALWAYS_INLINE");
     print_line(gen, "#  if defined(__GNUC__) || defined(__clang__)");
     print_line(gen, "#    define AETHER_ALWAYS_INLINE inline __attribute__((always_inline))");
@@ -13150,10 +13178,21 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
         /* #3849: an @inline function keeping an external symbol is declared
          * twice: its always-inline body, then its external definition. */
         int split = fn_inline_split(child);
+        /* #4187: a recursive function's body is declared the same way, when
+         * the C is optimised; otherwise its name is the function's. */
+        int own_body = fn_own_body_split(gen, child);
+        if (own_body) {
+            fprintf(gen->output, "#ifndef AETHER_OWN_BODIES\n#define %s %s\n#else\n",
+                    fn_own_body_name(child), safe_c_name(child->value));
+            split = 1;
+        }
         for (int pass = split ? 0 : 1; pass < 2; pass++) {
             const char* cb_sym = cb_def ? c_callback_symbol(cb_def) : NULL;
             const char* cname = cb_sym ? cb_sym : safe_c_name(child->value);
-            if (pass == 0) {
+            if (pass == 0 && own_body) {
+                fprintf(gen->output, "AETHER_OWN_BODY ");
+                cname = fn_own_body_name(child);
+            } else if (pass == 0) {
                 fprintf(gen->output, "static AETHER_ALWAYS_INLINE AETHER_MAYBE_UNUSED ");
                 cname = fn_inline_body_name(child);
             } else if (fn_is_forced_inline(child) && !split) {
@@ -13202,7 +13241,7 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
             } else if (param_count == 0) {
                 fprintf(gen->output, "void");
             }
-            fprintf(gen->output, ");\n");
+            fprintf(gen->output, pass == 0 && own_body ? ");\n#endif\n" : ");\n");
         }
     }
     lane_region_close(gen);   /* #2607 */

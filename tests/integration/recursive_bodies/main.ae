@@ -1,0 +1,49 @@
+// The program of test_recursive_bodies.sh (#4187): functions that call
+// themselves, in the shapes codegen treats differently.
+
+import walker
+
+extern c_fib(n: int) -> int
+
+fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+// A slice parameter: the body has a view beside it.
+total(xs: int[], from: int) -> int {
+    if from >= xs.len { return 0 }
+    return xs[from] + total(xs, from + 1)
+}
+
+// An owned result, handed from one call to the next.
+stars(n: int) -> string {
+    if n == 0 { return "" }
+    return "*${stars(n - 1)}"
+}
+
+pair(n: int) -> (int, int) {
+    if n == 0 { return 0, 1 }
+    a, b = pair(n - 1)
+    return b, a + b
+}
+
+// A clause set is its own dispatcher.
+fact(0) -> 1
+fact(n: int) -> n * fact(n - 1)
+
+// Not recursive.
+twice(n: int) -> int {
+    return n * 2
+}
+
+apply(f: fn(int) -> int, n: int) -> int {
+    return f(n)
+}
+
+main() {
+    int[4] a = [1, 2, 3, 4]
+    lo, hi = pair(10)
+    println("${fib(20)} ${total(a[0..4], 0)} ${stars(5)} ${lo} ${hi} ${fact(5)}")
+    println("${twice(4)} ${apply(fib, 10)} ${walker.depth(6)} ${c_fib(12)}")
+}

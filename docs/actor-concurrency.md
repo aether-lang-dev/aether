@@ -345,7 +345,9 @@ Stack trace (most recent call first):
   2: main
 ```
 
-The trace is captured at the call site (codegen wires `aether_panic_capture_stack` in front of every `panic` it lowers) so the user's caller frames survive `-O2` tail-call optimisation. Symbols starting with `aether_` are pretty-printed back to their dotted Aether names, `aether_std_string_concat` reads as `std.string.concat`. User-code symbols pass through verbatim.
+The trace is captured at the call site (codegen wires `aether_panic_capture_stack` in front of every `panic` it lowers) so the user's caller frames survive `-O2` tail-call optimisation. Symbols starting with `aether_` are pretty-printed back to their dotted Aether names, `aether_std_string_concat` reads as `std.string.concat`. User-code symbols pass through verbatim, without what the compiler adds to a copy of a function (`fib__aether_body` reads as `fib`).
+
+On Linux and FreeBSD the names come from the program's symbol table, which has every function. A stripped program (`ae build --size`) has only its dynamic symbols: a frame of an imported function, or of the body of a recursive one, has no name there.
 
 The trace is **best-effort diagnostic info**. Under `-O2`, function inlining can fuse callers into one frame; a panic deep inside a chain of small helpers may show only `main`. For richer development-time traces, build with `ae build --quick`, which compiles at `-O0 -g` instead of the default `-O2`; the per-call frames return.
 

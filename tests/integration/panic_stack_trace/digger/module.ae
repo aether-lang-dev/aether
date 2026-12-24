@@ -1,0 +1,8 @@
+// A module's function: static in the program, so it has no dynamic symbol.
+
+exports(bottom)
+
+bottom(n: int) -> int {
+    if n >= 0 { panic("at the bottom") }
+    return n
+}

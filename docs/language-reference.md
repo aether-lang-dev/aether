@@ -1172,6 +1172,25 @@ main() {
   `switch`, not the computed goto table it gets elsewhere (C does not inline
   a computed goto).
 
+### Recursive functions
+
+A program's own function has an external C symbol, so that a C header may
+declare it and C code may call it. C has to call such a function as any
+other file would, which costs most in a function that calls itself. So the
+body of a function that calls itself is emitted as a static function,
+`<name>__aether_body`, which the calls in the program name, and the symbol
+calls that body. Nothing about the function changes for the program or for C.
+
+- It applies when the C is optimised (`ae build`). At `-O0` (`ae run`,
+  `ae build --quick`) the function is one C function, under its own name, so
+  a debugger's breakpoint stops where it did.
+- It does not apply to a function written as several clauses, a variadic
+  one, a `@c_callback`, or a program built with `--units`. A module's
+  function is static in the program that imports it, and needs none of this.
+- On the recursive programs of `benchmarks/core/layout.ae` a tree sum runs
+  1.96x faster, building and checking binary trees 1.62x, and a scene graph
+  update 1.35x (GCC 16.2, Windows).
+
 ### Calling a function value
 
 Parentheses after any expression whose value is a function call it: a
