@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "slice_own.h"
+#include "../aether_module.h"
 #include "hoist.h"
 #include "slice_coerce.h"
 #include "../aether_error.h"
@@ -136,6 +137,9 @@ typedef struct {
     StrMap globals;     /* module-level `var` names */
     StrMap state;       /* the state fields of the actor being walked */
     StrMap fns;         /* name -> function definition */
+    StrMap externs;     /* name -> extern declaration, the program's and its
+                         * imports'; of several, one that does not only read
+                         * strings (add_extern) */
     int has_append;     /* the program defines a function `append` */
     int errors;
     PtrMap reported;    /* the nodes an error was reported at */
@@ -159,6 +163,7 @@ static int is_global(const Ctx* c, const char* name) {
 }
 
 typedef struct Frame {
+    Ctx* c;
     ASTNode* owner;
     ASTNode* body;
     Local** locals;
@@ -743,20 +748,81 @@ static int is_plain_number(const Type* t) {
     }
 }
 
+int c_only_reads_strings(const char* c_symbol) {
+    static const char* const names[] = {
+        "aether_string_length_inline", "aether_string_char_at_inline",
+        "string_length", "string_length_n", "string_char_at", "string_char_at_n",
+        "string_equals", "string_compare", "string_starts_with", "string_ends_with",
+        "string_contains", "string_index_of", "string_index_of_from", NULL
+    };
+    for (int i = 0; c_symbol && names[i]; i++)
+        if (strcmp(c_symbol, names[i]) == 0) return 1;
+    return 0;
+}
+
+static ASTNode* call_named(const StrMap* map, ASTNode* call);
+
+/* Does `ext` bind such a function? */
+static int extern_only_reads_strings(const ASTNode* ext) {
+    if (!ext->annotation || strncmp(ext->annotation, "c_symbol:", 9) != 0)
+        return c_only_reads_strings(ext->value);
+    char sym[64];
+    size_t n = strcspn(ext->annotation + 9, ";");
+    if (n >= sizeof(sym)) return 0;
+    memcpy(sym, ext->annotation + 9, n);
+    sym[n] = '\0';
+    return c_only_reads_strings(sym);
+}
+
+/* Two modules may bind one Aether name to two C functions; a name is known
+ * to only read when every extern of it does. */
+static void add_extern(Ctx* c, ASTNode* ext) {
+    if (!ext || ext->type != AST_EXTERN_FUNCTION || !ext->value) return;
+    if (!strmap_has(&c->externs, ext->value) || !extern_only_reads_strings(ext))
+        strmap_put(&c->externs, ext->value, ext);
+}
+
+static int calls_string_reader(Ctx* c, ASTNode* call) {
+    if (call_named(&c->fns, call)) return 0;
+    ASTNode* ext = call_named(&c->externs, call);
+    return ext && extern_only_reads_strings(ext);
+}
+
+/* Is `op` a comparison? */
+static int is_comparison(const char* op) {
+    return op && (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0 || strcmp(op, "<") == 0 ||
+                  strcmp(op, ">") == 0 || strcmp(op, "<=") == 0 || strcmp(op, ">=") == 0);
+}
+
 /* Does running `n`, part of the body of a `for w in words`, leave every slice
- * in the program with the references it has, and use `w` only to index it and
- * to read its `.len`? Asked of the forms listed, any other answering no: a
- * call may drop the container from anywhere, and a store of anything but a
- * number may release what it replaces. `parent` is what `n` stands in. */
+ * in the program with the references it has, and use `w` only to index it, to
+ * read its `.len` and, a string, to compare it, store it in a string variable
+ * and give it to a function that only reads it (c_only_reads_strings)? Asked
+ * of the forms listed, any other answering no: a call may drop the container
+ * from anywhere, and a store of anything but a number or a string variable
+ * may release what it replaces. `parent` is what `n`
+ * stands in. */
 static int only_reads_elem(Frame* f, ASTNode* n, ASTNode* parent, int at, const Local* w) {
     if (!n) return 1;
     switch (n->type) {
+        case AST_FUNCTION_CALL:
+            if (!calls_string_reader(f->c, n)) return 0;
+            break;
         case AST_IDENTIFIER:
+            if (pm_get(&f->uses, n) == w && !w->is_slice && parent &&
+                (parent->type == AST_FUNCTION_CALL || parent->type == AST_VARIABLE_DECLARATION ||
+                 (parent->type == AST_BINARY_EXPRESSION && is_comparison(parent->value)))) return 1;
             return pm_get(&f->uses, n) != w ||
                    (at == 0 && parent && (parent->type == AST_ARRAY_ACCESS ||
                     (parent->type == AST_MEMBER_ACCESS && parent->value &&
                      strcmp(parent->value, "len") == 0)));
-        case AST_VARIABLE_DECLARATION: case AST_COMPOUND_ASSIGNMENT:
+        case AST_VARIABLE_DECLARATION:
+            /* A string's place takes a reference of its own and gives back
+             * only the one it held (R3). */
+            if (n->node_type && n->node_type->kind == TYPE_STRING) break;
+            if (!is_plain_number(n->node_type)) return 0;
+            break;
+        case AST_COMPOUND_ASSIGNMENT:
             if (!is_plain_number(n->node_type)) return 0;
             break;
         case AST_BINARY_EXPRESSION:
@@ -799,7 +865,14 @@ static int borrows_elem(Frame* f, const Local* l) {
 static void classify(Frame* f) {
     for (int i = 0; i < f->nlocals; i++) {
         Local* l = f->locals[i];
-        if (!l->is_slice) l->kind = K_NONE;
+        if (!l->is_slice) {
+            l->kind = K_NONE;
+            /* Codegen declares it as a borrow (#4188). */
+            Type* t = l->type ? l->type : l->decl ? l->decl->node_type : NULL;
+            if (t && t->kind == TYPE_STRING && !strmap_has(&f->promoted, l->name) &&
+                borrows_elem(f, l) && !has_marker(l->decl, "borrowed_elem"))
+                l->decl->annotation = annotation_add_marker(l->decl->annotation, "borrowed_elem");
+        }
         /* A `@keep` parameter a closure assigns too: its cell takes over the
          * parameter's reference (codegen's emit_promoted_cell_declaration
          * seeded with it), and the cell's last holder gives it back. */
@@ -1000,9 +1073,10 @@ static Use child_use(ASTNode* p, int i) {
     }
 }
 
-static ASTNode* call_def(Ctx* c, ASTNode* call) {
+/* What `call` names in `map`, by its name or its qualified one flattened. */
+static ASTNode* call_named(const StrMap* map, ASTNode* call) {
     if (!call->value) return NULL;
-    ASTNode* d = (ASTNode*)strmap_get(&c->fns, call->value);
+    ASTNode* d = (ASTNode*)strmap_get(map, call->value);
     if (!d && strchr(call->value, '.')) {
         /* The whole name (#3574): 256 bytes cut a long qualified one, and
          * the call found no definition, so a `@keep` it has went unseen. */
@@ -1010,11 +1084,13 @@ static ASTNode* call_def(Ctx* c, ASTNode* call) {
         if (!flat) return NULL;
         for (char* q = flat; *q; q++)
             if (*q == '.') *q = '_';
-        d = (ASTNode*)strmap_get(&c->fns, flat);
+        d = (ASTNode*)strmap_get(map, flat);
         free(flat);
     }
     return d;
 }
+
+static ASTNode* call_def(Ctx* c, ASTNode* call) { return call_named(&c->fns, call); }
 
 /* Does argument `i` of `call` go to a slice parameter declared `@keep`, of
  * the function the call names or of the function type it calls through? */
@@ -2147,6 +2223,7 @@ static void check_frame(Ctx* c, ASTNode* owner, const StrMap* outer) {
     if (!body) return;
     Frame f;
     memset(&f, 0, sizeof(f));
+    f.c = c;
     f.owner = owner;
     f.body = body;
     f.outer = outer;
@@ -2280,11 +2357,19 @@ int check_slice_ownership(ASTNode* program) {
     strmap_init(&c.globals);
     strmap_init(&c.state);
     strmap_init(&c.fns);
+    strmap_init(&c.externs);
     strmap_init(&c.cells);
     strmap_init(&c.structs);
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* d = unwrap_export(program->children[i]);
         if (!d || !d->value) continue;
+        if (d->type == AST_IMPORT_STATEMENT) {
+            /* An import's externs stay in the module's own tree. */
+            AetherModule* m = module_find(d->value);
+            for (int j = 0; m && m->ast && j < m->ast->child_count; j++)
+                add_extern(&c, unwrap_export(m->ast->children[j]));
+        }
+        add_extern(&c, d);
         if (d->type == AST_CONST_DECLARATION && d->annotation &&
             strcmp(d->annotation, "global_var") == 0)
             strmap_put(&c.globals, d->value, d);
@@ -2304,6 +2389,7 @@ int check_slice_ownership(ASTNode* program) {
     strmap_free(&c.globals);
     strmap_free(&c.state);
     strmap_free(&c.fns);
+    strmap_free(&c.externs);
     strmap_free(&c.cells);
     strmap_free(&c.structs);
     pm_free(&c.reported);

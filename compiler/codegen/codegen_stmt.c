@@ -4510,6 +4510,8 @@ static void collect_heap_string_var_names(CodeGenerator* gen, ASTNode* node,
         // skipped here so a string-typed `_` destructure slot doesn't
         // get hoisted as a `const char* _` the codegen then reuses.
         int needs_tracker = 0;
+        /* #4188: a loop variable that borrows its element holds nothing. */
+        if (annotation_has_marker(node->annotation, "borrowed_elem")) return;
         if (node->child_count > 0 && is_heap_string_expr(gen, node->children[0])) {
             needs_tracker = 1;
         }
@@ -11619,6 +11621,19 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
         }
 
         case AST_VARIABLE_DECLARATION: {
+            /* #4188: `w` of a `for w in words` whose body only reads it
+             * borrows the element, which the container holds for the step.
+             * Where the function has another string of this name, they share
+             * one place that owns what it holds, and `w` takes as any store. */
+            if (annotation_has_marker(stmt->annotation, "borrowed_elem") &&
+                !is_heap_string_var(gen, stmt->value)) {
+                print_indent(gen);
+                fprintf(gen->output, "const char* %s = ", stmt->value);
+                generate_expression(gen, stmt->children[0]);
+                fprintf(gen->output, ";\n");
+                mark_var_declared(gen, stmt->value);
+                break;
+            }
             if (emit_composite_local_binding(gen, stmt)) break;   /* #2921 */
             /* #3142: an owned pointer, in a local (declared by
              * hoist_owned_locals) or a state field: the place takes the new
