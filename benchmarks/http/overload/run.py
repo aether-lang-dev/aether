@@ -14,6 +14,7 @@ import subprocess
 import threading
 import time
 from collections import Counter
+from contextlib import nullcontext
 from pathlib import Path
 
 import psutil
@@ -132,7 +133,7 @@ def measure(proc, port, mode, waves, steps):
     return dict(summary=summary, totals=totals, rows=rows)
 
 
-def run(binary, cores, mode, waves, workers, steps):
+def run(binary, cores, mode, waves, workers, steps, observe=None):
     parent = psutil.Process()
     saved = parent.cpu_affinity()
     env = dict(os.environ, GOMAXPROCS=str(len(cores)))
@@ -160,7 +161,8 @@ def run(binary, cores, mode, waves, workers, steps):
         if sorted(proc.cpu_affinity()) != sorted(cores):
             raise RuntimeError("server CPU affinity changed")
         initial = proc.num_threads()
-        record = measure(proc, port, mode, waves, steps)
+        with observe(proc) if observe else nullcontext():
+            record = measure(proc, port, mode, waves, steps)
         record.update(threads_start=initial, threads_end=proc.num_threads())
         return record
     finally:

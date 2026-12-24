@@ -108,6 +108,47 @@ and use each program's throughput in millions per second. These builds
 compare scheduler policies within Aether. The published cross-language
 suite uses different compiler flags.
 
+## Inspect the measured binaries on Linux
+
+After timing and the actor suite, the workflow runs a separate diagnostic.
+To repeat it from the repository root, use the three original executables
+and a directory containing both `run.json.gz` and `increment.json.gz`.
+
+```sh
+python3 benchmarks/http/overload/inspect_counter.py stock baseline short observations
+```
+
+The script checks both traces against the executables' hashes and reuses
+the CPU split, worker setting and wave count. Under `observations/diagnostics`
+the `.asm` files show the counter functions from GNU binutils. Each server
+runs once per key distribution and arithmetic setting. These runs include
+warmup and verification. Keep them out of the paired timing results.
+
+Each `diagnostic.json` includes response counts for the measured waves.
+The two thread snapshots bracket the whole exercise, including warmup and
+verification. The `accounting` section groups threads by the CPUs each can
+use. A single allowed CPU means pinned. The group names describe affinity
+only. Use the symbol samples to check which functions consumed CPU.
+
+For a thread present at both endpoints with the same ID and start tick,
+the report subtracts its starting counters. It counts the lifetime totals
+of new threads separately. It lists exits and incomplete readings, and
+fails if a snapshot shows a thread outside the server CPU budget. It cannot
+detect a temporary affinity change between snapshots.
+
+Compare CPU nanoseconds, runnable wait nanoseconds, time slices and context
+switches across groups. The signed `residual_ns` is process CPU time minus
+the CPU time accounted for by thread counters. Threads that exit, rounding
+and the time taken to read the counters can all affect this difference.
+Some kernels disable wait accounting. A thread asleep waiting for a reply
+is outside the run queue.
+
+Where permitted, `perf` samples the server's user-space CPU time. Check
+`symbols.txt` for sample counts and the share in the counter handler and
+scheduler. The sampler can miss the start of the run. Missing or denied
+sampling is reported under `samples` and leaves the scheduler snapshots
+available. No kernel setting changes are needed.
+
 ## Workload and accounting
 
 - [Aether](counter.ae) uses an actor per key. [Go](counter.go) uses a
