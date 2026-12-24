@@ -97,6 +97,18 @@ int aether_sync_atomic_cas(void* cell, int64_t expected, int64_t desired);
 /* Free the cell. NULL is a no-op (mirrors libc free). */
 void aether_sync_atomic_free(void* cell);
 
+/* A mutex, for state two threads take turns with where neither may be an actor:
+ * an audio thread and a window's. The thread that locks it unlocks it, and does
+ * not lock it twice. Where the system can, a thread that holds it runs at the
+ * priority of the most urgent one waiting (priority inheritance). NULL from new
+ * is out of memory; lock and unlock of NULL are fatal, as the cell's calls are.
+ * Without threads they do nothing. */
+void* aether_sync_mutex_new(void);
+void aether_sync_mutex_lock(void* mutex);
+void aether_sync_mutex_unlock(void* mutex);
+/* Free it, unlocked. NULL is a no-op. */
+void aether_sync_mutex_free(void* mutex);
+
 #ifdef __cplusplus
 }
 #endif

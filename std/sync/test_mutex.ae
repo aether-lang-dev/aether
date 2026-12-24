@@ -1,0 +1,28 @@
+// Two workers and this thread add to one plain number, each in turn: without the
+// mutex some of the additions would be lost.
+import std.sync
+import std.worker
+
+struct Tally { n: int }
+
+const TIMES: int = 200000
+
+_add(m: ptr, t: *Tally) {
+    for (i = 0; i < TIMES; i++) {
+        sync.mutex_lock(m)
+        t.n = t.n + 1
+        sync.mutex_unlock(m)
+    }
+}
+
+main() {
+    m = sync.mutex_new()
+    if m == null { println("FAIL: no mutex")  exit(1) }
+    t = heap.new(Tally)
+    for (k = 0; k < 2; k++) { worker.run(|| { _add(m, t)  return null }, |_r: ptr| { return }) }
+    _add(m, t)
+    _, _ = worker.wait()
+    sync.mutex_free(m)
+    if t.n != TIMES * 3 { println("FAIL: ${t.n} of ${TIMES * 3}")  exit(1) }
+    println("ok: ${t.n}")
+}
