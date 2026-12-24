@@ -1,0 +1,86 @@
+// The inputs and what is played on them, with fake_seq.c for ALSA. Run it as
+//   gcc -shared -fPIC contrib/midi/fake_seq.c -o fake_seq.so && mkfifo keys
+//   AETHER_MIDI_LIB=./fake_seq.so FAKE_MIDI=./keys test_midi
+// With neither it is what a machine with no sequencer sees.
+import contrib.midi
+import std.bytes
+import std.io
+import std.os
+import std.spec
+
+press(fd: int, source: int, status: int, a: int, b: int) {
+    m = bytes.new(4)
+    bytes.set(m, 0, source)
+    bytes.set(m, 1, status)
+    bytes.set(m, 2, a)
+    bytes.set(m, 3, b)
+    io.fd_write(fd, bytes.view(m))
+    bytes.free(m)
+}
+
+next() -> (int, long, int) {
+    for (i = 0; i < 200; i++) {
+        got, msg, ns, from = midi.take()
+        if got { return msg, ns, from }
+        sleep(5)
+    }
+    return 0, 0, -1
+}
+
+main() {
+    fw = spec.init()
+    fifo = os.getenv("FAKE_MIDI")
+    if fifo == null {
+        spec.describe(fw, "a machine with no sequencer") {
+            spec.it("has no inputs and says why") callback {
+                spec.assert_true(midi.open("test") != "", "why")
+                spec.assert_eq(midi.scan(), 0, "none")
+            }
+        }
+        return spec.run_summary(fw)
+    }
+    spec.describe(fw, "midi inputs") {
+        spec.it("are the sources, alike ones told apart") callback {
+            spec.assert_str_eq(midi.open("test"), "", "open")
+            spec.assert_eq(midi.scan(), 2, "two: not the system's, nor a port to write to")
+            spec.assert_str_eq(midi.port_id(0), "Keys:Keys MIDI 1", "the first")
+            spec.assert_str_eq(midi.port_id(1), "Keys:Keys MIDI 1#2", "the second")
+            spec.assert_str_eq(midi.port_name(1), "Keys MIDI 1 2", "as a person sees it")
+        }
+        spec.it("are heard when listened to, with when it was") callback {
+            midi.listen(0, true)
+            fd, _e = io.fd_open_write(fifo)
+            long a = os.now_monotonic_ns()
+            press(fd, 1, 0x90, 50, 100)
+            press(fd, 0, 0x93, 60, 101)
+            msg, ns, from = next()
+            spec.assert_eq(msg, 0x93 | (60 << 8) | (101 << 16), "the note, not the one from the input nobody listens to")
+            spec.assert_eq(from, 0, "from the first")
+            spec.assert_true(ns >= a && ns - a < 200000000, "at once")
+            spec.assert_true(midi.is_on(msg) && midi.note_of(msg) == 60 && midi.velocity_of(msg) == 101, "read")
+            press(fd, 0, 0x90, 60, 0)
+            off, _n, _f = next()
+            spec.assert_true(midi.is_off(off) && !midi.is_on(off), "no velocity is off")
+            press(fd, 0, 0xB1, 64, 127)
+            ped, _n2, _f2 = next()
+            spec.assert_eq(ped, 0xB1 | (64 << 8) | (127 << 16), "the pedal")
+            press(fd, 0, 0xE0, 5, 70)
+            bend, _n3, _f3 = next()
+            spec.assert_eq(bend, 0xE0 | (5 << 8) | (70 << 16), "a bend")
+            io.fd_close(fd)
+        }
+        spec.it("stay as they were through a scan, and stop when told") callback {
+            midi.scan()
+            spec.assert_true(midi.port_open(0) && !midi.port_open(1), "still open")
+            midi.listen(0, false)
+            fd, _e = io.fd_open_write(fifo)
+            press(fd, 0, 0x90, 61, 100)
+            sleep(60)
+            got, _m, _n, _f = midi.take()
+            spec.assert_false(got, "nothing")
+            io.fd_close(fd)
+            midi.close()
+        }
+    }
+    return spec.run_summary(fw)
+}

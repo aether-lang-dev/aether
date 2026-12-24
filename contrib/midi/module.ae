@@ -1,0 +1,70 @@
+// contrib.midi: what is played on the MIDI keyboards plugged in.
+//
+//   midi.open("My app")            -> string     // "" or why there is no MIDI
+//   midi.scan()                    -> int        // how many inputs there are now
+//   midi.port_id(i), port_name(i)  -> string     // an id lasts, plugged out and in
+//   midi.listen(i, true)           -> string     // "" or why not
+//   midi.take()                    -> (bool, int, long, int)
+//   midi.close()
+//
+// A message is status | first << 8 | second << 16, as it is on the wire: a note
+// on is 0x9n, off 0x8n (or an on with no velocity), a controller 0xBn. Each has
+// the time it came, by os.now_monotonic_ns, whenever it is taken: a program
+// that looks every 20 ms still knows to the millisecond when a key went down.
+//
+// Linux, by the ALSA sequencer, which is loaded when it is there and needs
+// nothing to build. Anywhere else there are no inputs.
+@source("aether_midi.c")
+
+exports(
+    open, close, scan, port_id, port_name, port_open, listen, take, dropped,
+    is_on, is_off, note_of, velocity_of,
+    ae_midi_open, ae_midi_close, ae_midi_scan, ae_midi_listen, ae_midi_port_id, ae_midi_port_name, ae_midi_port_open,
+    ae_midi_take, ae_midi_taken_msg, ae_midi_taken_ns, ae_midi_taken_port, ae_midi_dropped, ae_midi_error
+)
+
+extern ae_midi_open(client: string) -> int
+extern ae_midi_close()
+extern ae_midi_scan() -> int
+extern ae_midi_listen(i: int, on: int) -> int
+extern ae_midi_port_id(i: int) -> string
+extern ae_midi_port_name(i: int) -> string
+extern ae_midi_port_open(i: int) -> int
+extern ae_midi_take() -> int
+extern ae_midi_taken_msg() -> int
+extern ae_midi_taken_ns() -> long
+extern ae_midi_taken_port() -> int
+extern ae_midi_dropped() -> long
+extern ae_midi_error() -> string
+
+open(client: string) -> string { if ae_midi_open(client) == 1 { return "" } return ae_midi_error() }
+close() { ae_midi_close() }
+
+// Look for what is plugged in now. Numbers from the last scan are no good after
+// it; an input that was listened to and is still there still is.
+scan() -> int { return ae_midi_scan() }
+port_id(i: int) -> string { return ae_midi_port_id(i) }
+port_name(i: int) -> string { return ae_midi_port_name(i) }
+port_open(i: int) -> bool { return ae_midi_port_open(i) == 1 }
+
+listen(i: int, on: bool) -> string {
+    k = 0
+    if on { k = 1 }
+    if ae_midi_listen(i, k) == 1 { return "" }
+    return ae_midi_error()
+}
+
+// The oldest message not taken: whether there was one, what it says, when it
+// came, and the input it came from.
+take() -> (bool, int, long, int) {
+    if ae_midi_take() == 0 { return false, 0, 0, -1 }
+    return true, ae_midi_taken_msg(), ae_midi_taken_ns(), ae_midi_taken_port()
+}
+
+// Messages lost because nobody took those before them.
+dropped() -> long { return ae_midi_dropped() }
+
+is_on(msg: int) -> bool { return (msg & 0xf0) == 0x90 && ((msg >> 16) & 127) > 0 }
+is_off(msg: int) -> bool { return (msg & 0xf0) == 0x80 || ((msg & 0xf0) == 0x90 && ((msg >> 16) & 127) == 0) }
+note_of(msg: int) -> int { return (msg >> 8) & 127 }
+velocity_of(msg: int) -> int { return (msg >> 16) & 127 }
