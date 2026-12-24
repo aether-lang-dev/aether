@@ -7,13 +7,13 @@ extern exit(code: int)
 
 struct Host { linux: int unix: int }
 
-fn sun(i386: int) -> int { return i386 + 1 }
+fn bump(i386: int) -> int { return i386 + 1 }
 
 main() {
     linux = 3
     unix = linux + 1
     h = Host { linux: linux, unix: unix }
-    total = h.linux + h.unix + sun(10)
+    total = h.linux + h.unix + bump(10)
     if total != 18 {
         println("FAIL got ${total}")
         exit(1)

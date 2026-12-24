@@ -15270,7 +15270,14 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
             } else {
                 fprintf(gen->output, "(void*[]){ ");
                 for (int k = 0; k < q->ncaps; k++) {
-                    ASTNode* id = create_ast_node(AST_IDENTIFIER, q->caps[k].name,
+                    /* The capture list was made before mangle_value_idents_in
+                     * renamed the tree, so a global's name is given the C
+                     * spelling its declaration has (`var sun` is `ae_sun`). A
+                     * local's cell is found by the name as written. */
+                    ASTNode* id = create_ast_node(AST_IDENTIFIER,
+                                                  q->caps[k].global
+                                                      ? mangled_value_name(gen->program, q->caps[k].name)
+                                                      : q->caps[k].name,
                                                   expr->line, expr->column);
                     codegen_own_node(gen, id);
                     if (k) fprintf(gen->output, ", ");
