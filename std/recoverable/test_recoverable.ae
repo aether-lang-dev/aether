@@ -43,6 +43,22 @@ fn put(path: string, text: string) -> string {
     return recoverable.write(path, text, check)
 }
 
+fn put_with(path: string, text: string, o: recoverable.Options) -> string {
+    check = | t: string | {
+        return verdict(t)
+    }
+    return recoverable.write_with(path, text, check, o)
+}
+
+fn got_with(path: string, o: recoverable.Options) -> string {
+    check = | text: string | {
+        return verdict(text)
+    }
+    text, origin, err = recoverable.read_with(path, check, o)
+    if err != "" { return "error" }
+    return "${origin}:${text}"
+}
+
 fn raw(path: string, data: byte[]) {
     fs.write_atomic(path, data)
 }
@@ -200,6 +216,56 @@ main() {
             fs.write(p, "v1 ${body}x")
             spec.assert_str_eq(got(p), "error", "a file past the limit is an error, not damage to recover from")
             spec.assert_true(put(p, "v1 new") != "", "and is not written over")
+        }
+
+        spec.it("takes a larger limit from the caller, for the file, the copy before and the text") callback {
+            p = "${dir}/big.txt"
+            o = recoverable.options()
+            o.limit = recoverable.LIMIT * 2
+            body = xs(recoverable.LIMIT + 1000)
+            spec.assert_str_eq(put_with(p, "v1 ${body}", o), "", "past 1 MiB is written with the larger limit")
+            spec.assert_str_eq(got_with(p, o), "${recoverable.CURRENT}:v1 ${body}", "and read with it")
+            spec.assert_str_eq(got(p), "error", "the default limit still refuses it")
+            spec.assert_true(put(p, "v1 small") != "", "and will not write over it")
+            spec.assert_str_eq(put_with(p, "v1 ${body}y", o), "", "the big copy goes to path.prev")
+            fs.write(p, "damaged")
+            spec.assert_str_eq(got_with(p, o), "${recoverable.PREVIOUS}:v1 ${body}", "and the copy before is read with the larger limit too")
+        }
+
+        spec.it("sets a damaged pair aside when asked, never over one set aside before") callback {
+            p = "${dir}/aside.txt"
+            o = recoverable.options()
+            o.set_aside_damaged = true
+            fs.write(recoverable.previous_path(p), "junk before")
+            fs.write(p, "junk one")
+            spec.assert_true(put(p, "v1 x") != "", "the default still refuses")
+            spec.assert_str_eq(put_with(p, "v1 first", o), "", "asked to, it writes")
+            spec.assert_str_eq(on_disk(p), "v1 first", "a good new file")
+            spec.assert_str_eq(on_disk("${p}.damaged"), "junk one", "the damaged text kept")
+            fs.write(p, "junk two")
+            spec.assert_str_eq(put_with(p, "v1 second", o), "", "again")
+            spec.assert_str_eq(on_disk("${p}.damaged"), "junk one", "the first set aside is kept")
+            spec.assert_str_eq(on_disk("${p}.damaged-2"), "junk two", "the second beside it")
+            spec.assert_str_eq(got(p), "${recoverable.CURRENT}:v1 second", "and the new file reads")
+        }
+
+        spec.it("sets aside only damage: newer, too big and unreadable stay errors") callback {
+            o = recoverable.options()
+            o.set_aside_damaged = true
+            n = "${dir}/aside_newer.txt"
+            fs.write(recoverable.previous_path(n), "junk")
+            fs.write(n, "v2 from the next release")
+            spec.assert_true(put_with(n, "v1 x", o) != "", "a newer file is refused")
+            spec.assert_str_eq(on_disk(n), "v2 from the next release", "and left as it is")
+            spec.assert_str_eq(on_disk("${n}.damaged"), "<absent>", "nothing set aside")
+            b = "${dir}/aside_big.txt"
+            fs.write(b, "v1 ${xs(recoverable.LIMIT + 10)}")
+            spec.assert_true(put_with(b, "v1 x", o) != "", "a file past the limit is refused")
+            spec.assert_str_eq(on_disk("${b}.damaged"), "<absent>", "nothing set aside")
+            d = "${dir}/aside_dir"
+            fs.mkdir_p(d)
+            spec.assert_true(put_with(d, "v1 x", o) != "", "a folder where the file should be is refused")
+            spec.assert_str_eq(on_disk("${d}.damaged"), "<absent>", "nothing set aside")
         }
 
         spec.it("takes a directory where the file should be for an error, not a first run") callback {

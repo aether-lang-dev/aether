@@ -104,6 +104,30 @@ defaults for this run and do not save.
 When neither copy is good, both are left as they are, so there is
 something to mend by hand.
 
+## Options: a larger limit, and setting damage aside
+
+`read_with(path, check, o)` and `write_with(path, text, check, o)` take an
+`Options`; `recoverable.options()` gives the defaults, which are what `read`
+and `write` use.
+
+```aether,fragment
+o = recoverable.options()
+o.limit = 8 * recoverable.LIMIT       // for path, path.prev and the text
+o.set_aside_damaged = true            // write: move damage aside, save
+err = recoverable.write_with(path, text, check, o)
+```
+
+`limit` replaces `LIMIT` for the file, the copy before and the text written.
+
+With `set_aside_damaged`, a write that finds no good copy moves a damaged
+`path` to `path.damaged` (or `path.damaged-2`, -3 and on, never over one set
+aside before) and writes the new file, instead of refusing. A program that
+cannot ask a person to mend its file by hand, a desktop app's settings say,
+keeps saving, and the damaged text is still there. Only a copy the check calls
+`DAMAGED`, or that is not UTF-8, is set aside: a file that cannot be read, is
+past the limit, or is from a newer version is an error as before, with
+nothing touched. A damaged `path.prev` stays until the next write replaces it.
+
 ## Limits
 
 `path` is replaced by a rename, so where it is a symbolic link the link is

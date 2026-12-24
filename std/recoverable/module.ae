@@ -54,7 +54,7 @@ import std.string
 
 exports(
     GOOD, DAMAGED, NEWER, MISSING, CURRENT, PREVIOUS, LIMIT,
-    read, write, previous_path
+    Options, options, read, write, read_with, write_with, previous_path
 )
 
 // What a check returns.
@@ -68,8 +68,27 @@ const MISSING = 10
 const CURRENT = 11
 const PREVIOUS = 12
 
-// The most bytes a copy may have: 1 MiB.
+// The most bytes a copy may have unless the caller says otherwise: 1 MiB.
 const LIMIT = 1048576
+
+// What read_with and write_with may be told; options() gives the defaults,
+// which are what read and write use.
+//
+// `limit`: the most bytes `path`, `path.prev` and the text written may have.
+// `set_aside_damaged`: when write finds no good copy, move a damaged `path`
+// aside, to `path.damaged` (or `path.damaged-2`, -3 and on, never over an
+// earlier one), and write the new file, rather than refuse. Only a copy the
+// check calls DAMAGED, or that is not UTF-8, is moved: a file that cannot be
+// read, is past the limit, or is from a newer version is still an error, with
+// nothing touched.
+struct Options {
+    limit: long
+    set_aside_damaged: bool
+}
+
+options() -> Options {
+    return Options { limit: LIMIT, set_aside_damaged: false }
+}
 
 // What load found at one path.
 const absent = 0
@@ -150,7 +169,7 @@ fn nearest_folder(path: string) -> (int, string, string) {
 }
 
 // One copy: (what it is, its text, an error for `failed`).
-fn load(path: string, check: fn) -> (int, string, string) {
+fn load(path: string, check: fn, limit: long) -> (int, string, string) {
     // Only "nothing is there" is absent. fs.exists would say the same of a
     // path it was refused: no permission, a sandbox, a file for a parent.
     st, kind, serr = fs.stat(path, 1)
@@ -158,12 +177,12 @@ fn load(path: string, check: fn) -> (int, string, string) {
     if kind != fs.KIND_OK { return failed, "", "${path}: ${serr}" }
     if st.kind != fs.STAT_KIND_FILE { return failed, "", "${path}: not a file" }
     size = st.size
-    if size > LIMIT { return failed, "", "${path}: more than ${LIMIT} bytes" }
+    if size > limit { return failed, "", "${path}: more than ${limit} bytes" }
     text, rerr = fs.read(path)
     if rerr != "" { return failed, "", string.copy(rerr) }
     data = string.bytes(text)
     // it may have grown since its size was taken
-    if data.len > LIMIT { return failed, "", "${path}: more than ${LIMIT} bytes" }
+    if data.len > limit { return failed, "", "${path}: more than ${limit} bytes" }
     if !utf8(data) { return invalid, "", "" }
     let verdict: int = call(check, text)
     if verdict == GOOD { return good, text, "" }
@@ -171,19 +190,34 @@ fn load(path: string, check: fn) -> (int, string, string) {
     return invalid, "", ""
 }
 
-// The copy to use: (origin, text, error).
-fn choose(path: string, check: fn) -> (int, string, string) {
-    state, text, err = load(path, check)
-    if state == failed { return MISSING, "", err }
-    if state == good { return CURRENT, text, "" }
-    if state == newer { return MISSING, "", "${path}: from a newer version, left as it is" }
+// The copy to use: (origin, text, error, what `path` itself was). The last
+// is `invalid` only for "no good copy", where write may set `path` aside.
+fn choose(path: string, check: fn, limit: long) -> (int, string, string, int) {
+    state, text, err = load(path, check, limit)
+    if state == failed { return MISSING, "", err, failed }
+    if state == good { return CURRENT, text, "", good }
+    if state == newer { return MISSING, "", "${path}: from a newer version, left as it is", newer }
     before = previous_path(path)
-    pstate, ptext, perr = load(before, check)
-    if pstate == failed { return MISSING, "", perr }
-    if pstate == good { return PREVIOUS, ptext, "" }
-    if pstate == newer { return MISSING, "", "${before}: from a newer version, left as it is" }
-    if state == absent && pstate == absent { return MISSING, "", "" }
-    return MISSING, "", "${path}: no good copy, both left as they are"
+    pstate, ptext, perr = load(before, check, limit)
+    if pstate == failed { return MISSING, "", perr, failed }
+    if pstate == good { return PREVIOUS, ptext, "", state }
+    if pstate == newer { return MISSING, "", "${before}: from a newer version, left as it is", newer }
+    if state == absent && pstate == absent { return MISSING, "", "", absent }
+    return MISSING, "", "${path}: no good copy, both left as they are", invalid
+}
+
+// The first of `path.damaged`, `path.damaged-2`, ... with nothing there:
+// (name, "") or ("", why), a name that cannot be looked at being a reason.
+fn damaged_name(path: string) -> (string, string) {
+    n = 1
+    while n < 1000 {
+        name = if n == 1 { "${path}.damaged" } else { "${path}.damaged-${n}" }
+        _st, kind, serr = fs.stat(name, 0)
+        if kind == fs.KIND_NOT_FOUND { return name, "" }
+        if kind != fs.KIND_OK { return "", "${name}: ${serr}" }
+        n = n + 1
+    }
+    return "", "${path}: 999 damaged copies set aside already"
 }
 
 // read(path, check) — the text of `path`, or of the copy before it when
@@ -193,7 +227,13 @@ fn choose(path: string, check: fn) -> (int, string, string) {
 // good copy) comes with "" and MISSING; nothing is changed on disk by a
 // read, whatever it finds.
 read(path: string, check: fn) -> (string, int, string) {
-    origin, text, err = choose(path, check)
+    return read_with(path, check, options())
+}
+
+// read_with(path, check, o) — read with `o.limit` in place of LIMIT.
+// `o.set_aside_damaged` is write's; a read changes nothing on disk.
+read_with(path: string, check: fn, o: Options) -> (string, int, string) {
+    origin, text, err, _state = choose(path, check, o.limit)
     return text, origin, err
 }
 
@@ -204,12 +244,32 @@ read(path: string, check: fn) -> (string, int, string) {
 // not written over. Where `path` is damaged and the copy before it is
 // good, that copy stays and only `path` is written.
 write(path: string, text: string, check: fn) -> string {
+    return write_with(path, text, check, options())
+}
+
+// write_with(path, text, check, o) — write with `o.limit` in place of
+// LIMIT, and, with `o.set_aside_damaged`, a damaged pair no longer refused:
+// a damaged `path` is moved to the first free `path.damaged[-n]` and the new
+// file written (a damaged `path.prev` stays, and the next write replaces it).
+write_with(path: string, text: string, check: fn, o: Options) -> string {
     data = string.bytes(text)
-    if data.len > LIMIT { return "${path}: more than ${LIMIT} bytes" }
+    if data.len > o.limit { return "${path}: more than ${o.limit} bytes" }
     if !utf8(data) { return "${path}: the text to write is not UTF-8 without NUL" }
     let verdict: int = call(check, text)
     if verdict != GOOD { return "${path}: the text to write does not pass its own check" }
-    origin, current, err = choose(path, check)
+    origin, current, err, state = choose(path, check, o.limit)
+    if err != "" && o.set_aside_damaged && state == invalid {
+        // No good copy, and no copy that is anything but damaged or gone.
+        _st, kind, _serr = fs.stat(path, 0)
+        if kind == fs.KIND_OK {
+            aside, aerr = damaged_name(path)
+            if aerr != "" { return aerr }
+            rerr = fs.rename(path, aside)
+            if rerr != "" { return string.copy(rerr) }
+        }
+        err = ""
+        origin = MISSING
+    }
     if err != "" { return err }
     if origin == CURRENT {
         // `path` stays readable until its copy is in place.
