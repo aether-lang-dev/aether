@@ -264,7 +264,7 @@ extern fs_get_stat_mtime() -> long
 
 // Split-accessor statvfs (#1117): fs_try_statvfs first, then read the
 // three byte-count getters. All `long` (exact bytes, 64-bit). Thread-local
-// like the stat pair. fs_try_statvfs returns 0 on failure (incl. Windows).
+// like the stat pair. fs_try_statvfs returns 0 on failure.
 extern fs_try_statvfs(path: string) -> int
 extern fs_get_statvfs_total() -> long
 extern fs_get_statvfs_free() -> long
@@ -989,8 +989,8 @@ file_stat(path: string) -> {
 // Returns (total, free, avail, "") on success, (0, 0, 0, error) on failure.
 // `avail` (POSIX f_bavail) is the space usable by an unprivileged process —
 // the one you want for "how much can I actually write here" (e.g. auto-filling
-// a write range: `end = avail / file_size`). POSIX statvfs(2); portable across
-// Linux/macOS/BSD. Not available on Windows (returns the error branch there).
+// a write range: `end = avail / file_size`). POSIX statvfs(2) on Linux, macOS
+// and the BSDs; GetDiskFreeSpaceExW on Windows, for the volume `path` is on.
 //
 // Same `long`-inference discipline as file_stat (#1021): bind the getters to
 // locals so they keep their `long` type, and return the success arm first so

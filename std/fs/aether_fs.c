@@ -2404,7 +2404,8 @@ int64_t fs_get_stat_mtime(void) { return s_last_mtime; }
  * wrapper reads three int64 fields without C out-params. total/free/avail are
  * bytes; `avail` is the space usable by an unprivileged process (f_bavail),
  * which is the one callers usually want for "how much can I actually write".
- * Not available on Windows (no statvfs) — stubbed there to return 0/failure. */
+ * On Windows, GetDiskFreeSpaceExW on the volume `path` is on (found with
+ * GetVolumePathNameW, so a file's path works as it does with statvfs). */
 #if defined(AETHER_NO_THREADING)
 typedef struct { int64_t total; int64_t free_bytes; int64_t avail; } FsVfsCache;
 static const char s_vfs_key = 0;
@@ -2423,8 +2424,25 @@ int fs_try_statvfs(const char* path) {
     if (!path) return 0;
     if (!aether_sandbox_check("fs_read", path)) return 0;   /* #3743 */
 #ifdef _WIN32
-    (void)path;
-    return 0;   /* no statvfs on Windows; caller gets the error branch */
+    size_t wbytes = 0;
+    wchar_t* wpath = fs_win_wide(path, &wbytes);
+    if (!wpath) return 0;
+    /* GetVolumePathNameW only parses: a path that is not there still names
+     * a volume. statvfs fails on one, so this does too. */
+    if (GetFileAttributesW(wpath) == INVALID_FILE_ATTRIBUTES) {
+        aether_caps_free(wpath, wbytes);
+        return 0;
+    }
+    wchar_t root[MAX_PATH + 1];
+    BOOL found = GetVolumePathNameW(wpath, root, MAX_PATH + 1);
+    aether_caps_free(wpath, wbytes);
+    if (!found) return 0;
+    ULARGE_INTEGER avail, total, free_bytes;
+    if (!GetDiskFreeSpaceExW(root, &avail, &total, &free_bytes)) return 0;
+    s_vfs_total = (int64_t)total.QuadPart;
+    s_vfs_free  = (int64_t)free_bytes.QuadPart;
+    s_vfs_avail = (int64_t)avail.QuadPart;
+    return 1;
 #else
     struct statvfs st;
     if (aether_sandbox_levels_here() > 0) {
