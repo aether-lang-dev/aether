@@ -20,7 +20,7 @@ def measure(binary, pattern):
     checksum = re.search(r"Checksum:\s*(\d+)", output)
     rate = re.search(r"Throughput:\s*([\d.]+)", output)
     if (not checksum or int(checksum[1]) != EXPECTED[pattern] or not rate
-            or float(rate[1]) <= 0 or "INCOMPLETE" in output
+            or float(rate[1]) <= 0 or "INCOMPLETE" in output or "VALIDATION FAILED" in output
             or (pattern == "skynet" and not re.search(r"concurrency units:\s*1111\b", output))):
         raise ValueError(f"{binary}: {output}")
     return float(rate[1])

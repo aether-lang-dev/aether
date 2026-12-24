@@ -20,9 +20,11 @@ def read_session(path, seen, configurations):
         raise ValueError(f"{path}: three distinct binaries required")
     if set(data["cpus"]) & set(data["client_cpus"]):
         raise ValueError(f"{path}: load generator shares a logical CPU with the server")
-    configurations.add((data["clients"], data["waves"], data.get("initial_workers")))
+    configurations.add((data["clients"], data["waves"], data.get("initial_workers"),
+                        data.get("steps", 150000), len(data["cpus"]), len(data["client_cpus"]),
+                        tuple(sorted(data["binaries"].items()))))
     if len(configurations) != 1:
-        raise ValueError(f"{path}: compare equal client counts, waves and worker settings")
+        raise ValueError(f"{path}: need matching binaries, workload, CPU counts and worker settings")
     samples = {}
     orders = {}
     for record in data["runs"]:

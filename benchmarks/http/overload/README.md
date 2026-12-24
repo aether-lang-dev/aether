@@ -26,6 +26,13 @@ CPUs before and after the run. These samples cannot detect interference
 during a round. Keep the per-round ranges and repeat on another host
 before drawing a general conclusion.
 
+Run the same binaries with `--steps 0 --out increment.json.gz` to remove
+the integer loop. Each request still sends a message, increments a counter
+and confirms the sequence number. The `/increment` endpoint returns that
+number twice. This control includes HTTP, serialization, queueing and
+the load generator. Shorter requests change the degree of contention.
+Subtracting the two timings cannot isolate the cost of a single operation.
+
 For a separate diagnostic, repeat with `--workers 16` and a different
 output filename. With two server CPUs the default Aether HTTP worker pool
 starts at eight threads and can grow while handlers wait. Sixteen lets
@@ -76,7 +83,9 @@ python3 compare.py first/run.json.gz second/run.json.gz
 The report lists every reversal, including cases where the median improved.
 Positive values mean higher accepted throughput, less cost or fewer refusals.
 The report requires complete blocks of all six orderings and rejects reused
-samples, missing responses and failed probes. It cannot establish that the
+samples, missing responses, failed probes and mismatched binaries, CPU
+counts or settings. Compare the `increment.json.gz` files in a separate
+invocation. It cannot establish that the
 hosts were quiet or independent. Check the environment files, binary hashes,
 request counts and host utilization before interpreting a result.
 

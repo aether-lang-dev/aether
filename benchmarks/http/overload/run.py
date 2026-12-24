@@ -37,9 +37,9 @@ def request(conn, path, key, gate=None):
     return [key, status, body, start, CLOCK()]
 
 
-def burst(pool, conns, keys):
+def burst(pool, conns, keys, path):
     gate = threading.Barrier(len(keys) + 1)
-    tasks = [pool.submit(request, conn, "/add", k, gate)
+    tasks = [pool.submit(request, conn, path, k, gate)
              for conn, k in zip(conns, keys)]
     gate.wait(timeout=10)
     return [t.result() for t in tasks]
@@ -59,7 +59,8 @@ def peak_bytes(proc):
     raise RuntimeError("no resident high-water mark")
 
 
-def measure(proc, port, mode, waves):
+def measure(proc, port, mode, waves, steps):
+    path = "/add" if steps else "/increment"
     conns = [http.client.HTTPConnection("127.0.0.1", port, timeout=6)
              for _ in range(CLIENTS)]
     rows = []
@@ -74,8 +75,8 @@ def measure(proc, port, mode, waves):
                 if i == 4:
                     before = cpu(proc)
                     start = CLOCK()
-                batch = burst(pool, conns, keys)
-                probe = request(conns[0], "/add", keys[0])
+                batch = burst(pool, conns, keys, path)
+                probe = request(conns[0], path, keys[0])
                 rows.append([batch, probe])
             elapsed = (CLOCK() - start) / 1e9
             used = cpu(proc) - before
@@ -88,14 +89,15 @@ def measure(proc, port, mode, waves):
     # Validate after timing. Each successful write must own one unique position.
     # The work loop is affine modulo 65521. Compute its coefficients once.
     scale, offset = 1, 0
-    for i in range(150000):
+    for i in range(steps):
         scale, offset = scale * 31 % 65521, (offset * 31 + i) % 65521
     ids = [[] for _ in range(8)]
     for batch, probe in rows:
         for k, status, body, _, _ in batch + [probe]:
             if status == 200:
                 seq, value = map(int, body.split(":"))
-                if value != (scale * seq + offset) % 65521:
+                expected = (scale * seq + offset) % 65521 if steps else seq
+                if value != expected:
                     raise ValueError(body)
                 ids[k].append(seq)
             elif (status, body) != (429, "full") and status not in (0, 503):
@@ -130,7 +132,7 @@ def measure(proc, port, mode, waves):
     return dict(summary=summary, totals=totals, rows=rows)
 
 
-def run(binary, cores, mode, waves, workers):
+def run(binary, cores, mode, waves, workers, steps):
     parent = psutil.Process()
     saved = parent.cpu_affinity()
     env = dict(os.environ, GOMAXPROCS=str(len(cores)))
@@ -158,7 +160,7 @@ def run(binary, cores, mode, waves, workers):
         if sorted(proc.cpu_affinity()) != sorted(cores):
             raise RuntimeError("server CPU affinity changed")
         initial = proc.num_threads()
-        record = measure(proc, port, mode, waves)
+        record = measure(proc, port, mode, waves, steps)
         record.update(threads_start=initial, threads_end=proc.num_threads())
         return record
     finally:
@@ -172,6 +174,8 @@ def main():
     parser.add_argument("aether", type=Path)
     parser.add_argument("go", type=Path)
     parser.add_argument("--candidate", type=Path, help="second Aether build")
+    parser.add_argument("--steps", type=int, choices=(0, 150000), default=150000,
+                        help="arithmetic steps on each accepted write, including probes")
     parser.add_argument("--workers", type=int, choices=(8, 16, 32),
                         help="initial Aether HTTP workers (default follows runtime policy)")
     parser.add_argument("--rounds", type=int, default=6)
@@ -196,7 +200,7 @@ def main():
     client = sorted(set(allowed)-set(cores))
     psutil.Process().cpu_affinity(client)
     data = dict(os=platform.system(), release=platform.release(), python=platform.python_version(),
-                binaries=fingerprints, client_cpus=client, initial_workers=args.workers,
+                binaries=fingerprints, client_cpus=client, initial_workers=args.workers, steps=args.steps,
                 psutil=psutil.__version__, cpus=cores, clients=CLIENTS, waves=args.waves, runs=[])
     # Sample background usage outside the timed intervals.
     def background():
@@ -206,7 +210,7 @@ def main():
     for i in range(args.rounds):
         for mode in ("hot", "spread"):
             for name in orders[i % len(orders)]:
-                record = run(binaries[name], cores, mode, args.waves, args.workers)
+                record = run(binaries[name], cores, mode, args.waves, args.workers, args.steps)
                 record.update(server=name, mode=mode, round=i+1)
                 data["runs"].append(record)
                 print(name, mode, json.dumps(record["summary"]), flush=True)

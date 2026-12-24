@@ -70,13 +70,19 @@ jobs:
           if [[ "$WORKERS" != default ]]; then
             args+=(--workers "$WORKERS")
           fi
-          .meter/bin/python benchmarks/http/overload/run.py counter-stock counter-go \
-            --candidate counter-short "${args[@]}" --out observations/run.json.gz | tee observations/summary.txt
+          dir=benchmarks/http/overload
+          compare_workload() {
+            local steps="$1" trace="$2" summary="$3" pairs="$4"
+            .meter/bin/python "$dir/run.py" counter-stock counter-go --candidate counter-short \
+              "${args[@]}" --steps "$steps" --out "observations/$trace.json.gz" | tee "observations/$summary.txt"
+            python3 "$dir/compare.py" "observations/$trace.json.gz" | tee "observations/$pairs.txt"
+          }
+          compare_workload 150000 run summary pairs
+          compare_workload 0 increment increment increment-pairs
         shell: bash
-      - name: Report paired changes and check continuous traffic
+      - name: Check continuous traffic
         shell: bash
         run: |
-          python3 benchmarks/http/overload/compare.py observations/run.json.gz | tee observations/pairs.txt
           python3 benchmarks/http/overload/steady.py stock short --out observations/steady.json | tee observations/steady.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
