@@ -30,14 +30,12 @@
 // `path.prev` the same way. read gives `path` when it is good and
 // `path.prev` when only that is.
 //
-// "The old file or the new one" is what holds, on Linux, macOS and the
-// BSDs: the data is synced before the rename, the directory is not synced
-// after it. So a write that has returned may be undone by a power cut,
+// "The old file or the new one" is what holds: the data is synced before
+// the rename. On Linux, macOS and the BSDs the directory is not synced
+// after it, so a write that has returned may be undone by a power cut,
 // leaving the file before it, and `path` may come back new with
 // `path.prev` a version older than the one it replaced. Each file is still
-// whole. On Windows the data is not synced before the rename, so there a
-// power cut may leave a file that is not whole: that is what the check and
-// the copy before are for, and it is best effort.
+// whole. On Windows the rename waits until it is on the disk.
 //
 // Only the check chooses the copy. A file that cannot be read (no
 // permission, a failing disk) is an error, not a missing file: a program
@@ -183,6 +181,7 @@ fn choose(path: string, check: fn) -> (int, string, string) {
     pstate, ptext, perr = load(before, check)
     if pstate == failed { return MISSING, "", perr }
     if pstate == good { return PREVIOUS, ptext, "" }
+    if pstate == newer { return MISSING, "", "${before}: from a newer version, left as it is" }
     if state == absent && pstate == absent { return MISSING, "", "" }
     return MISSING, "", "${path}: no good copy, both left as they are"
 }

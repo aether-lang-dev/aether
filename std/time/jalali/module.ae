@@ -1,0 +1,212 @@
+// std.time.jalali — the Jalali (Solar Hijri, Persian) calendar, converted to
+// and from std.time.calendar's UTC dates. Reads no clock.
+//
+// MIT License (https://opensource.org/licenses/MIT)
+//
+// Portions copyright (c) 2026 Mohammadreza Hajianpour (moi-datetime,
+// https://github.com/moi-meta/moi-datetime).
+//
+// Portions copyright (c) 2026 Aether Developers.
+//
+// The calendar is the 33-year arithmetic cycle: year `y` is a leap year
+// (Esfand has 30 days) when `y mod 33` is 1, 5, 9, 13, 17, 22, 26 or 30,
+// and 1 Farvardin 1403 is 2024-03-20. It is kept to the years FIRST_YEAR
+// to LAST_YEAR (Gregorian 1899-03-21 to 2101-03-20) and not extended past
+// them, where an arithmetic cycle drifts from the astronomical calendar
+// Iran uses: a date outside them is an error, not a guess.
+// Farvardin to Shahrivar have 31 days, Mehr to Bahman 30, Esfand 29 or 30.
+//
+// Ported from moi-datetime 0.1.0 (`leap-year?`, `jalali-days` and
+// `from-index` in src/moi-datetime.sls), with its range, rule and anchor as
+// they are, so the two give the same dates. See THIRD_PARTY_LICENSES.md.
+//
+//     import std.time.calendar
+//     import std.time.jalali
+//
+//     j, err = jalali.from_date(calendar.from_civil(2024, 3, 20, 0, 0, 0))
+//     // j.year 1403, j.month 1, j.day 1; jalali.to_string(j) "1403-01-01"
+//     dt, err2 = jalali.to_date(1404, 1, 1)
+//     // calendar.to_iso8601(dt) "2025-03-21T00:00:00Z"
+
+import std.time.calendar
+
+exports(
+    JalaliDate,
+    FIRST_YEAR, LAST_YEAR,
+    is_leap_year, days_in_month, is_valid,
+    from_date, from_unix, to_date, to_unix,
+    to_string, month_name, month_name_fa
+)
+
+// A Jalali calendar date: no time of day and no zone.
+struct JalaliDate {
+    year: int
+    month: int // 1 (Farvardin) .. 12 (Esfand)
+    day: int // 1..31
+}
+
+// The years this calendar is kept for, the same as moi-datetime's.
+const FIRST_YEAR = 1278
+const LAST_YEAR = 1479
+
+const SECS_PER_DAY = 86400
+
+// Is Jalali year `y` a leap year (Esfand has 30 days)? false outside
+// FIRST_YEAR..LAST_YEAR.
+is_leap_year(y: int) -> bool {
+    if y < FIRST_YEAR || y > LAST_YEAR { return false }
+    match y % 33 {
+        1 -> { return true }
+        5 -> { return true }
+        9 -> { return true }
+        13 -> { return true }
+        17 -> { return true }
+        22 -> { return true }
+        26 -> { return true }
+        30 -> { return true }
+        _ -> { return false }
+    }
+}
+
+// The days in month `m` of Jalali year `y`, or 0 for a year outside the
+// range or a month outside 1..12.
+days_in_month(y: int, m: int) -> int {
+    if y < FIRST_YEAR || y > LAST_YEAR || m < 1 || m > 12 { return 0 }
+    if m <= 6 { return 31 }
+    if m <= 11 { return 30 }
+    if is_leap_year(y) { return 30 }
+    return 29
+}
+
+// Is (y, m, d) a Jalali date this calendar keeps?
+is_valid(y: int, m: int, d: int) -> bool {
+    return d >= 1 && d <= days_in_month(y, m)
+}
+
+// Days from 1 Farvardin of year 1 to 1 Farvardin of `y`, by the cycle.
+fn cycle_days(y: int) -> long {
+    n = y - 1
+    r = n % 33
+    count = 0
+    if r >= 1 { count = count + 1 }
+    if r >= 5 { count = count + 1 }
+    if r >= 9 { count = count + 1 }
+    if r >= 13 { count = count + 1 }
+    if r >= 17 { count = count + 1 }
+    if r >= 22 { count = count + 1 }
+    if r >= 26 { count = count + 1 }
+    if r >= 30 { count = count + 1 }
+    return (n as long) * 365 + ((n / 33) as long) * 8 + (count as long)
+}
+
+// 1 Farvardin of `y` as days since 1970-01-01. 2024-03-20, which is
+// 1 Farvardin 1403, is day 19802.
+fn year_start(y: int) -> long {
+    return 19802 - cycle_days(1403) + cycle_days(y)
+}
+
+// Days since 1970-01-01 of a valid Jalali date.
+fn day_number(y: int, m: int, d: int) -> long {
+    before = 31 * (m - 1)
+    if m > 7 { before = 186 + 30 * (m - 7) }
+    return year_start(y) + (before as long) + ((d - 1) as long)
+}
+
+// The Jalali date of a day number, or (_, error) outside the range.
+fn from_day(day: long) -> (JalaliDate, string) {
+    if day < year_start(FIRST_YEAR) || day >= year_start(LAST_YEAR + 1) {
+        return JalaliDate { year: 0, month: 0, day: 0 }, "jalali: the date is outside the years ${FIRST_YEAR} to ${LAST_YEAR}"
+    }
+    // A year is 365 or 366 days, so this lands on the year or the one
+    // after it.
+    y = FIRST_YEAR + ((day - year_start(FIRST_YEAR)) / 366) as int
+    while y < LAST_YEAR && day >= year_start(y + 1) {
+        y = y + 1
+    }
+    left = (day - year_start(y)) as int
+    m = 1
+    while left >= days_in_month(y, m) {
+        left = left - days_in_month(y, m)
+        m = m + 1
+    }
+    return JalaliDate { year: y, month: m, day: left + 1 }, ""
+}
+
+// The Jalali date of a UTC DateTime's day: (date, "") or (_, error) when it
+// is outside the years kept.
+from_date(dt: DateTime) -> (JalaliDate, string) {
+    return from_unix(dt.epoch)
+}
+
+// The Jalali date, in UTC, of epoch seconds `epoch`.
+from_unix(epoch: long) -> (JalaliDate, string) {
+    day = epoch / SECS_PER_DAY
+    if epoch - day * SECS_PER_DAY < 0 { day = day - 1 }
+    return from_day(day)
+}
+
+// Midnight UTC at the start of Jalali date (y, m, d) as a DateTime, or
+// (_, error) for a date this calendar does not keep.
+to_date(y: int, m: int, d: int) -> (DateTime, string) {
+    t, err = to_unix(y, m, d)
+    return calendar.from_unix(t), err
+}
+
+// Midnight UTC at the start of Jalali date (y, m, d) as epoch seconds, or
+// (0, error) for a date this calendar does not keep.
+to_unix(y: int, m: int, d: int) -> (long, string) {
+    if y < FIRST_YEAR || y > LAST_YEAR {
+        return 0, "jalali: year ${y} is outside ${FIRST_YEAR} to ${LAST_YEAR}"
+    }
+    if !is_valid(y, m, d) {
+        return 0, "jalali: ${y}-${m}-${d} is not a date"
+    }
+    return day_number(y, m, d) * SECS_PER_DAY, ""
+}
+
+// "YYYY-MM-DD", as moi-datetime's numeric English form.
+to_string(j: JalaliDate) -> string {
+    mm = if j.month < 10 { "0${j.month}" } else { "${j.month}" }
+    dd = if j.day < 10 { "0${j.day}" } else { "${j.day}" }
+    return "${j.year}-${mm}-${dd}"
+}
+
+// The month's name, transliterated ("Farvardin" .. "Esfand"), or "" for a
+// month outside 1..12.
+month_name(m: int) -> string {
+    match m {
+        1 -> { return "Farvardin" }
+        2 -> { return "Ordibehesht" }
+        3 -> { return "Khordad" }
+        4 -> { return "Tir" }
+        5 -> { return "Mordad" }
+        6 -> { return "Shahrivar" }
+        7 -> { return "Mehr" }
+        8 -> { return "Aban" }
+        9 -> { return "Azar" }
+        10 -> { return "Dey" }
+        11 -> { return "Bahman" }
+        12 -> { return "Esfand" }
+        _ -> { return "" }
+    }
+}
+
+// The month's name in Persian ("فروردین" .. "اسفند"), or "" for a month
+// outside 1..12.
+month_name_fa(m: int) -> string {
+    match m {
+        1 -> { return "فروردین" }
+        2 -> { return "اردیبهشت" }
+        3 -> { return "خرداد" }
+        4 -> { return "تیر" }
+        5 -> { return "مرداد" }
+        6 -> { return "شهریور" }
+        7 -> { return "مهر" }
+        8 -> { return "آبان" }
+        9 -> { return "آذر" }
+        10 -> { return "دی" }
+        11 -> { return "بهمن" }
+        12 -> { return "اسفند" }
+        _ -> { return "" }
+    }
+}

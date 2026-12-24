@@ -70,17 +70,39 @@ Tuesday 5 March 2024, 7:04 AM
 12:34 +05:30
 ```
 
+## Local time
+
+The calendar is UTC. `local_offset(epoch)` says how far the local time zone
+is from UTC at an instant, in seconds east of it, with daylight saving time
+as the OS's zone data has it. Local time is the calendar moved by that much:
+
+```aether,fragment
+t = time.now()
+off = time.local_offset(t.epoch)
+here = time.from_unix(t.epoch + off)    // here.day is today's date here
+println(time.strftime_at(t, off, "%Y-%m-%d %H:%M %z"))
+```
+
+It reads `TZ` as it is at the call, and gives 0 when the OS cannot convert
+the instant (one before 1970 on Windows).
+
 ## Without the clock: `std.time.calendar`
 
-Everything above except `now` and `now_ms` is `std.time.calendar`, which
+Everything above except `now`, `now_ms` and `local_offset` is `std.time.calendar`, which
 std.time builds on. The clock comes through `std.os`, which `--emit=lib`
 gates behind `--with=os`. Code that only converts, computes and formats
 dates, such as a template engine, imports `std.time.calendar` and needs no
 such grant. Its functions have the same names (`calendar.strftime(dt, fmt)`).
 
+## The Jalali calendar: `std.time.jalali`
+
+`std.time.jalali` converts the calendar's UTC dates to and from the Jalali
+(Solar Hijri, Persian) calendar, for the years 1278 to 1479. It reads no
+clock either. See `std/time/jalali/README.md`.
+
 ## Exports
 
-`DateTime`, `now`, `now_ms`, `from_civil`, `from_unix`, `to_unix`, `weekday`,
+`DateTime`, `now`, `now_ms`, `local_offset`, `from_civil`, `from_unix`, `to_unix`, `weekday`,
 `day_of_year`, `is_leap_year`, `days_in_month`, `add_seconds`, `add_minutes`,
 `add_hours`, `add_days`, `diff_seconds`, `is_before`, `is_after`,
 `to_iso8601`, `parse_iso8601`, `parse_iso8601_offset`, `strftime`,

@@ -2020,8 +2020,11 @@ int fs_write_binary_raw(const char* path, const char* data, int length) {
  * (and write_atomic deleted the destination first, so a reader could find
  * it missing). MoveFileExW with MOVEFILE_REPLACE_EXISTING replaces it in
  * one call; without MOVEFILE_COPY_ALLOWED a move across volumes fails, as
- * EXDEV does. 0, or -1 with errno set. */
-static int aether_fs_rename_over(const char* from, const char* to) {
+ * EXDEV does. `durable` adds MOVEFILE_WRITE_THROUGH, so the call returns
+ * once the move is on the disk, as write_atomic needs; rename(2) has no
+ * such flag, and POSIX callers sync what they need themselves. 0, or -1
+ * with errno set. */
+static int aether_fs_rename_over(const char* from, const char* to, int durable) {
 #ifdef _WIN32
     size_t fb = 0, tb = 0;
     wchar_t* wf = fs_win_wide(from, &fb);
@@ -2031,7 +2034,9 @@ static int aether_fs_rename_over(const char* from, const char* to) {
         errno = EINVAL;
         return -1;
     }
-    BOOL ok = MoveFileExW(wf, wt, MOVEFILE_REPLACE_EXISTING);
+    DWORD flags = MOVEFILE_REPLACE_EXISTING;
+    if (durable) flags |= MOVEFILE_WRITE_THROUGH;
+    BOOL ok = MoveFileExW(wf, wt, flags);
     DWORD err = ok ? ERROR_SUCCESS : GetLastError();
     aether_caps_free(wf, fb);
     aether_caps_free(wt, tb);
@@ -2039,6 +2044,7 @@ static int aether_fs_rename_over(const char* from, const char* to) {
     fs_win_set_errno(err);
     return -1;
 #else
+    (void)durable;
     return rename(from, to);
 #endif
 }
@@ -2069,6 +2075,8 @@ static int fs_write_staged(int fd, AetherSandboxStaged* staged, const char* byte
     if (ok && fflush(fp) != 0) { ok = 0; err = errno; }
 #ifndef _WIN32
     if (ok && fsync(fileno(fp)) != 0) { ok = 0; err = errno; }
+#else
+    if (ok && _commit(_fileno(fp)) != 0) { ok = 0; err = errno; }
 #endif
     if (fclose(fp) != 0 && ok) { ok = 0; err = errno; }
     if (!ok) {
@@ -2193,9 +2201,14 @@ int fs_write_atomic_raw(const char* path, const char* data, int length) {
         }
     }
 #else
+    // _commit is Windows' fsync (FlushFileBuffers): the data is on the
+    // disk before the rename below, which waits for its own write too.
     int fsync_ok = 1;
     if (fwrite_ok) {
         if (fflush(fp) != 0) {
+            fsync_ok = 0;
+            err_save = errno;
+        } else if (_commit(_fileno(fp)) != 0) {
             fsync_ok = 0;
             err_save = errno;
         }
@@ -2226,7 +2239,7 @@ int fs_write_atomic_raw(const char* path, const char* data, int length) {
     // destination on Windows too, in one MoveFileExW, so a reader there
     // never finds it missing either.
     aether_sandbox_stage(tmp, path);
-    if (aether_fs_rename_over(tmp, path) != 0) {
+    if (aether_fs_rename_over(tmp, path, 1) != 0) {
         int err_rename = errno;
         fs_remove_named(tmp);
         aether_sandbox_stage(NULL, NULL);
@@ -2252,7 +2265,7 @@ int fs_rename_raw(const char* from, const char* to) {
         errno = EACCES;
         return 0;
     }
-    return aether_fs_rename_over(from, to) == 0 ? 1 : 0;
+    return aether_fs_rename_over(from, to, 0) == 0 ? 1 : 0;
 #else
     return aether_sandbox_rename(from, to) == 0 ? 1 : 0;
 #endif
@@ -5897,6 +5910,22 @@ static _tuple_int_int_string aether_fs_iks_errno(const char* msg) {
     return aether_fs_iks_err(aether_fs_errno_to_kind(errno), msg);
 }
 
+/* fs.stat's error says why ("stat failed: Not a directory"), not only that
+ * it failed. Borrowed, as fs.read's message is: valid until this thread's
+ * next failed stat. */
+#if defined(AETHER_NO_THREADING)
+typedef struct { char msg[160]; } FsStatFail;
+static const char s_stat_fail_key = 0;
+#define s_stat_fail_msg (((FsStatFail*)fs_context_block(&s_stat_fail_key, sizeof(FsStatFail), NULL))->msg)
+#else
+static AETHER_FS_TLS char s_stat_fail_msg[160];
+#endif
+
+static _tuple_int_int_string aether_fs_stat_fail(int kind, const char* why) {
+    snprintf(s_stat_fail_msg, sizeof s_stat_fail_msg, "stat failed: %s", why);
+    return aether_fs_iks_err(kind, s_stat_fail_msg);
+}
+
 #ifdef _WIN32
 #include <share.h>
 
@@ -5933,6 +5962,20 @@ static int aether_fs_win_kind(DWORD err) {
 
 static _tuple_int_int_string aether_fs_iks_win(const char* msg) {
     return aether_fs_iks_err(aether_fs_win_kind(GetLastError()), msg);
+}
+
+/* fs.stat's failure with the system's own text for `err` ("The system
+ * cannot find the path specified"), its line end and full stop dropped. */
+static _tuple_int_int_string aether_fs_stat_fail_win(DWORD err) {
+    int kind = aether_fs_win_kind(err);
+    char why[128];
+    DWORD n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                             NULL, err, 0, why, (DWORD)sizeof why, NULL);
+    while (n > 0 && (why[n - 1] == '\r' || why[n - 1] == '\n' ||
+                     why[n - 1] == ' ' || why[n - 1] == '.')) n--;
+    if (n == 0) snprintf(why, sizeof why, "error %lu", (unsigned long)err);
+    else why[n] = '\0';
+    return aether_fs_stat_fail(kind, why);
 }
 
 /* The OS handle behind a CRT descriptor, or INVALID_HANDLE_VALUE. */
@@ -5973,12 +6016,12 @@ _tuple_int_int_string fs_stat_fill_raw(const char* path, int follow, void* out) 
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                            OPEN_EXISTING, flags, NULL);
     aether_caps_free(wpath, wbytes);
-    if (h == INVALID_HANDLE_VALUE) return aether_fs_iks_win("stat failed");
+    if (h == INVALID_HANDLE_VALUE) return aether_fs_stat_fail_win(GetLastError());
     BY_HANDLE_FILE_INFORMATION info;
     if (!GetFileInformationByHandle(h, &info)) {
-        _tuple_int_int_string e = aether_fs_iks_win("stat failed");
+        DWORD werr = GetLastError();
         CloseHandle(h);
-        return e;
+        return aether_fs_stat_fail_win(werr);
     }
     int is_link = 0;
     if (!follow && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
@@ -6001,8 +6044,12 @@ _tuple_int_int_string fs_stat_fill_raw(const char* path, int follow, void* out) 
     return aether_fs_iks_val(1);
 #else
     struct stat st;
-    if ((follow ? stat(path, &st) : lstat(path, &st)) != 0)
-        return aether_fs_iks_errno("stat failed");
+    if ((follow ? stat(path, &st) : lstat(path, &st)) != 0) {
+        int err = errno;
+        char why[128];
+        return aether_fs_stat_fail(aether_fs_errno_to_kind(err),
+                                   aether_fs_strerror(err, why, sizeof why));
+    }
     if (S_ISREG(st.st_mode))       s->kind = FS_STAT_KIND_FILE;
     else if (S_ISDIR(st.st_mode))  s->kind = FS_STAT_KIND_DIR;
     else if (S_ISLNK(st.st_mode))  s->kind = FS_STAT_KIND_SYMLINK;

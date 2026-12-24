@@ -1076,7 +1076,7 @@
       <h3 class="function-name">write_atomic <span class="kind">fn</span></h3>
       <pre class="usage"><code>write_atomic(path, data)</code></pre>
       <p class="signature"><span class="sig-params">path: string, data: byte[]</span></p>
-      <p class="doc">Durable write: stage `data` into a sibling tmp file, fsync (F_FULLFSYNC on macOS, as fsync does), then rename(2) over `path`. On crash between write and rename, the destination is either the old contents or the new — never a partial write. Binary-safe: the length travels with the slice (#2301), so embedded NULs survive. For a string pass `string.bytes(s)`; for a `std.bytes` buffer, `bytes.view(buf)`. Returns &quot;&quot; on success, error on failure (tmp create, write, fsync, rename — the tmp is removed if any step fails so the filesystem isn't littered with aborted writes).</p>
+      <p class="doc">Durable write: stage `data` into a sibling tmp file, fsync (F_FULLFSYNC on macOS, as fsync does; _commit on Windows), then rename(2) over `path` (on Windows MoveFileExW, which returns once the move is on the disk). On crash between write and rename, the destination is either the old contents or the new — never a partial write. Binary-safe: the length travels with the slice (#2301), so embedded NULs survive. For a string pass `string.bytes(s)`; for a `std.bytes` buffer, `bytes.view(buf)`. Returns &quot;&quot; on success, error on failure (tmp create, write, fsync, rename — the tmp is removed if any step fails so the filesystem isn't littered with aborted writes).</p>
     </div>
     <div class="function" id="rename" data-name="rename">
       <h3 class="function-name">rename <span class="kind">fn</span></h3>

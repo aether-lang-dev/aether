@@ -13,14 +13,14 @@ exports(
     os_wall_seconds_raw, os_wall_micros_raw,
     os_now_monotonic_ms_raw, os_now_monotonic_ns_raw,
     os_now_unix_ms_raw,
-    os_now_local_fill_raw, os_now_local_iso8601_raw,
+    os_now_local_fill_raw, os_now_local_iso8601_raw, os_local_offset_raw,
     os_platform_raw, os_arch_raw, os_temp_dir_raw, os_cpu_count_raw,
     io_setenv_raw, io_unsetenv_raw,
     exec, run_capture, argv0, now_utc_iso8601, getpid, user_id,
     wall_seconds, wall_micros,
     now_monotonic_ms, now_monotonic_ns,
     now_unix_ms,
-    now_local, now_local_iso8601, LocalTime,
+    now_local, now_local_iso8601, LocalTime, local_offset,
     platform, arch, temp_dir, cpu_count,
     setenv, unsetenv,
     run_pipe, wait_pid, run_pipe_drain_and_wait,
@@ -929,6 +929,18 @@ now_local_iso8601() -> string {
         return ""
     }
     return string_concat(s, "")
+}
+
+extern os_local_offset_raw(epoch: long) -> int
+
+// The local time zone's offset from UTC, in seconds east of it (so -18000
+// for New York in winter, 19800 for India), at the instant `epoch` (Unix
+// seconds). Daylight saving time and the zone's past rule changes are as
+// the OS's zone data has them, and TZ is read as it is at the call. 0 when
+// the OS cannot convert the instant (before 1970 on Windows), and on a
+// build without the OS layer.
+local_offset(epoch: long) -> int {
+    return os_local_offset_raw(epoch)
 }
 
 // Current OS platform as a flat lowercase string. Picked at compile

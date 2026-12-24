@@ -62,15 +62,12 @@ good copy before the one there now.
 ## What a crash leaves
 
 Each of the two files is written with `fs.write_atomic`: a temporary file,
-synced, then renamed into place. On Linux, macOS and the BSDs that leaves
-the old file or the new one, whole, never part of each. The directory is
+synced, then renamed into place. That leaves the old file or the new one,
+whole, never part of each. On Linux, macOS and the BSDs the directory is
 not synced after the rename, so a write that has returned may still be
 undone by a power cut, leaving the file before it; and `path` may come back
-new with `path.prev` a version older than the one it replaced.
-
-On Windows the data is not synced before the rename today, so a power cut
-may leave a file that is not whole. The check and the copy before are what
-cover that, and it is best effort there.
+new with `path.prev` a version older than the one it replaced. On Windows
+the rename itself waits until it is on the disk.
 
 ## The check
 
@@ -96,6 +93,7 @@ Only the check chooses a copy. That is the rule the rest follows from:
 | `path` damaged or gone, `path.prev` good | `PREVIOUS` | writes `path`; `path.prev` stays |
 | no good copy | an error | nothing |
 | `path` from a newer version | an error | nothing |
+| `path` damaged or gone, `path.prev` from a newer version | an error | nothing |
 | a file that cannot be read, or is past `LIMIT` | an error | nothing |
 
 A file that cannot be read (no permission, a failing disk, a directory in

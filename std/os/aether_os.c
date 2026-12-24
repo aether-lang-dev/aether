@@ -176,6 +176,7 @@ _tuple_string_int_string os_run_pipe_drain_and_wait_raw(const char* p, void* a, 
 char* os_now_utc_iso8601_raw(void) { return NULL; }
 char* os_now_local_iso8601_raw(void) { return NULL; }
 void os_now_local_fill_raw(void* out) { (void)out; }
+int os_local_offset_raw(int64_t epoch) { (void)epoch; return 0; }
 char* os_platform_raw(void) { return NULL; }
 char* os_arch_raw(void) { return NULL; }
 char* os_temp_dir_raw(void) { return NULL; }
@@ -912,6 +913,30 @@ void os_now_local_fill_raw(void* out_ptr) {
     out->second            = tm_buf.tm_sec;
     out->nanos             = usec * 1000;
     out->tz_offset_minutes = tz_seconds / 60;
+}
+
+/* The local zone's offset from UTC, in seconds east of it, at the instant
+ * `epoch` (Unix seconds): daylight saving time and the zone's past rule
+ * changes as the OS's zone data has them, and TZ as it is at the call (the
+ * tzset). 0 for an instant the OS cannot convert: one before 1970 on
+ * Windows, or past time_t. Windows works the offset out as the local fields
+ * read back as UTC, less the instant, so it is right in either half of the
+ * year, which the _get_timezone + 3600 of os_now_local_fill_raw assumes. */
+int os_local_offset_raw(int64_t epoch) {
+    time_t t = (time_t)epoch;
+    if ((int64_t)t != epoch) return 0;
+    struct tm tm_buf;
+#ifdef _WIN32
+    _tzset();
+    if (localtime_s(&tm_buf, &t) != 0) return 0;
+    time_t back = _mkgmtime(&tm_buf);
+    if (back == (time_t)-1) return 0;
+    return (int)((int64_t)back - epoch);
+#else
+    tzset();
+    if (!localtime_r(&t, &tm_buf)) return 0;
+    return (int)tm_buf.tm_gmtoff;
+#endif
 }
 
 /* RFC-3339 / ISO-8601 with explicit timezone offset:

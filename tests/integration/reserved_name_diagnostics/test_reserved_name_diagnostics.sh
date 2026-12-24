@@ -185,7 +185,31 @@ elif ! printf '%s' "$out" | grep -q "noise/module.ae:4:"; then
     fail=1
 fi
 
+# 6. a second trailing block: `callback` after a call's block is not a name
+#    to rename; the error says a call takes one and how to pass the other
+cat > "$tmp/two_blocks.ae" <<'AE'
+run(view: fn, update: fn) {
+    call(view)
+    call(update)
+}
+main() {
+    run() callback {
+        println("view")
+    } callback {
+        println("update")
+    }
+}
+AE
+expect_error "$tmp/two_blocks.ae" "a call takes one trailing block" "a second trailing callback is not explained"
+expect_error "$tmp/two_blocks.ae" "pass the other closure as an argument" "a second trailing callback does not say how to pass two closures"
+expect_error "$tmp/two_blocks.ae" "two_blocks.ae:8:7" "the second-callback error does not point at the second callback"
+out="$(AETHER_HOME="$ROOT" "$AETHERC" "$tmp/two_blocks.ae" "$tmp/out.c" 2>&1)"
+if printf '%s' "$out" | grep -q "reserved keyword"; then
+    echo "  [FAIL] reserved_name_diagnostics: a second trailing callback still says to rename a keyword"
+    fail=1
+fi
+
 if [ "$fail" = 0 ]; then
-    echo "  [PASS] reserved_name_diagnostics: builtin redefinition, keyword target, ; after a block, closure into fn pointer, module attribution"
+    echo "  [PASS] reserved_name_diagnostics: builtin redefinition, keyword target, ; after a block, closure into fn pointer, module attribution, second trailing block"
 fi
 exit $fail

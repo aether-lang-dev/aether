@@ -138,6 +138,10 @@ char* os_now_utc_iso8601_raw(void);
 void os_now_local_fill_raw(void* out);
 char* os_now_local_iso8601_raw(void);
 
+// The local zone's offset from UTC in seconds east of it, at the instant
+// `epoch` (Unix seconds), DST included; 0 when the OS cannot say.
+int os_local_offset_raw(int64_t epoch);
+
 // Platform name as a flat lowercase string. Matches Go's runtime.GOOS
 // and Rust's std::env::consts::OS exactly:
 //   "linux", "darwin", "windows", "freebsd", "openbsd", "netbsd",

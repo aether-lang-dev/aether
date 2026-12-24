@@ -59,6 +59,16 @@ main() {
     fails = fails + check("missing path: KIND_NOT_FOUND", if gkind == fs.KIND_NOT_FOUND { 1 } else { 0 })
     fails = fails + check("missing path: zeroed Stat, a message",
         if gone.kind == 0 && gone.size == 0 && gerr != "" { 1 } else { 0 })
+    // The message says why, not only that stat failed.
+    fails = fails + check("missing path: the reason is in the message (${gerr})",
+        if string.starts_with(gerr, "stat failed: ") && string.length(gerr) > 13 { 1 } else { 0 })
+    _, ukind, uerr = fs.stat("${target}/under", 1)
+    fails = fails + check("under a file: an error with its reason (${uerr})",
+        if ukind != fs.KIND_OK && string.starts_with(uerr, "stat failed: ") && string.length(uerr) > 13 { 1 } else { 0 })
+    if !windows {
+        fails = fails + check("under a file reads otherwise than missing",
+            if uerr != gerr { 1 } else { 0 })
+    }
 
     // lstat (follow 0) describes a link itself. Skip where links need a
     // privilege this process lacks (Windows without developer mode).
