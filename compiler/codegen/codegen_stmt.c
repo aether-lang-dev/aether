@@ -12619,10 +12619,36 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                              * slice then views. */
                             if (is_array_init && init_lit->child_count > 0) {
                                 slice_lit_len = init_lit->child_count;
-                                fprintf(gen->output, "%s _ae_slit_%s[%d] = ",
-                                        elem_type, stmt->value, slice_lit_len);
-                                generate_expression(gen, init_lit);
-                                fprintf(gen->output, ";\n");
+                                /* The hidden array owns what it holds when
+                                 * its elements own anything (a string, an
+                                 * optional of one, a closure): it starts
+                                 * empty, takes each element as a fixed
+                                 * array does (emit_array_fill), and drops
+                                 * them at scope exit. A store through the
+                                 * slice releases the element it replaces,
+                                 * so the elements must be the array's own;
+                                 * `["a ${i}"]` leaked its string. */
+                                Type* hid = create_array_type(
+                                    clone_type(stmt->node_type->element_type), slice_lit_len);
+                                int hid_owns = own_type_owns(gen, hid) &&
+                                               !is_promoted_capture(gen, stmt->value) &&
+                                               !is_module_global_var(gen, stmt->value) &&
+                                               !is_actor_state_var(gen, stmt->value);
+                                const char* hid_name = cg_internf("_ae_slit_%s", stmt->value);
+                                if (hid_owns) {
+                                    fprintf(gen->output, "%s %s[%d] = {0};\n", elem_type,
+                                            hid_name, slice_lit_len);
+                                    print_indent(gen);
+                                    emit_array_fill(gen, hid_name, init_lit, hid);
+                                    fprintf(gen->output, ";\n");
+                                    push_own_drop(gen, hid_name, hid, stmt->line, stmt->column);
+                                } else {
+                                    fprintf(gen->output, "%s %s[%d] = ", elem_type, hid_name,
+                                            slice_lit_len);
+                                    generate_expression(gen, init_lit);
+                                    fprintf(gen->output, ";\n");
+                                }
+                                free_type(hid);
                                 print_indent(gen);
                             } else if (is_array_init) {
                                 slice_lit_len = 0;
