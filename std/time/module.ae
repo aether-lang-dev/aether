@@ -15,7 +15,7 @@ import std.os
 
 exports(
     DateTime,
-    now, now_ms,
+    now, now_ms, local_offset,
     from_civil,
     from_unix, to_unix,
     weekday, day_of_year, is_leap_year, days_in_month,
@@ -36,6 +36,18 @@ now() -> DateTime {
 now_ms() -> long {
     return os.now_unix_ms()
 }
+
+// The local time zone's offset from UTC in seconds east of it, at the
+// instant `epoch` (DST included), from the OS's zone data. The calendar is
+// UTC, so local time is the calendar at the instant moved by the offset:
+//
+//   t = time.now()
+//   off = time.local_offset(t.epoch)
+//   here = time.from_unix(t.epoch + off)          // today's date here: here.day
+//   time.strftime_at(t, off, "%Y-%m-%d %H:%M %z")   // 2026-12-23 12:00 -0500
+//
+// 0 when the OS cannot say (see std.os's local_offset).
+local_offset(epoch: long) -> int { return os.local_offset(epoch) }
 
 // ---- the calendar, as std.time.calendar has it -----------------------------
 

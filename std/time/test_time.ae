@@ -8,6 +8,7 @@
 
 import std.time
 import std.string
+import std.os
 
 extern exit(code: int)
 
@@ -175,6 +176,26 @@ main() {
     fails = fails + ck(x4 != "", "offset parse rejects a short offset")
     _, _o5, x5 = time.parse_iso8601_offset("Jan 2, 2024")
     fails = fails + ck(x5 != "", "offset parse rejects a non-ISO date")
+
+    // ---- local_offset: the zone's offset at an instant, from TZ ----
+    // POSIX TZ strings, which every platform's C library reads (no zone
+    // files needed). EST5EDT keeps US daylight saving time.
+    old_tz = os.getenv("TZ")
+    winter = time.from_civil(2026, 1, 15, 12, 0, 0).epoch
+    summer = time.from_civil(2026, 7, 15, 12, 0, 0).epoch
+    os.setenv("TZ", "UTC0")
+    fails = fails + ck(time.local_offset(winter) == 0, "local_offset UTC is 0")
+    os.setenv("TZ", "EST5EDT")
+    fails = fails + ck(time.local_offset(winter) == -18000, "local_offset New York winter is -5h, got ${time.local_offset(winter)}")
+    fails = fails + ck(time.local_offset(summer) == -14400, "local_offset New York summer is -4h, got ${time.local_offset(summer)}")
+    // the local date at an instant: 03:00 UTC is still the day before in New York
+    late = time.from_civil(2026, 1, 16, 3, 0, 0).epoch
+    here = time.from_unix(late + time.local_offset(late))
+    fails = fails + ck(here.day == 15 && here.hour == 22, "local date in New York at 03:00 UTC")
+    fails = fails + ck(time.strftime_at(time.from_unix(late), time.local_offset(late), "%Y-%m-%d %H:%M %z") == "2026-01-15 22:00 -0500", "strftime_at with local_offset")
+    os.setenv("TZ", "IST-5:30")
+    fails = fails + ck(time.local_offset(winter) == 19800, "local_offset India is +5:30, got ${time.local_offset(winter)}")
+    if old_tz == null { os.unsetenv("TZ") } else { os.setenv("TZ", old_tz) }
 
     if fails != 0 {
         println("time: ${fails} failure(s)")
