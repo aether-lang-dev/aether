@@ -8,7 +8,8 @@
 #      and 324, where both came out as 324.
 #   2. clamped_argument.c, the reduction, answers right at -O2 and -Os with the
 #      flags `ae cflags` gives.
-#   3. `ae cflags` carries the flag for a GCC, whatever this GCC's version.
+#   3. `ae cflags` carries the flag for a GCC, whatever this GCC's version, and
+#      not for a Clang.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
@@ -35,6 +36,13 @@ flags=$("$ae" cflags --cflags --cc "$cc" 2>/dev/null)
 case " $flags " in
     *" -fno-ipa-bit-cp "*) ;;
     *) echo "  [FAIL] $name: ae cflags does not print -fno-ipa-bit-cp"; exit 1 ;;
+esac
+# Clang does not know the flag: the same GCC made to look like Clang gets none.
+flags_clang=$("$ae" cflags --cflags --cc "$cc -D__clang__=1" 2>/dev/null)
+case " $flags_clang " in
+    *"ipa-bit-cp"*) echo "  [FAIL] $name: ae cflags gives a compiler that is not GCC -fno-ipa-bit-cp"; exit 1 ;;
+    *" -I"*) ;;
+    *) echo "  [FAIL] $name: ae cflags --cc for a Clang printed no flags"; exit 1 ;;
 esac
 for opt in -O2 -Os; do
     # shellcheck disable=SC2086 # the flags are words
