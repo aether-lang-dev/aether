@@ -110,7 +110,6 @@ fi
 if [ -z "${FUZZ_STD_CFLAGS:-}" ]; then
     FUZZ_STD_CFLAGS="$(make -s --no-print-directory print-fuzz-std-cflags)"
 fi
-AE_CFLAGS="$("$AE" cflags)"
 
 OUT="${FUZZ_OUT:-$ROOT/build/fuzz/$TARGET}"
 mkdir -p "$OUT"
@@ -128,6 +127,7 @@ ae_object() {
 
 if [ "${FUZZ_REPLAY:-0}" = "1" ]; then
     CC="${CC:-cc}"
+    AE_CFLAGS="$("$AE" cflags --cc "$CC")"
     [ -z "$AE_SRC" ] || ae_object "$CC -g -O1"
     echo "==> Building $OUT/replay_$TARGET$EXE with $CC (replay only, no libFuzzer)..."
     # shellcheck disable=SC2086
@@ -161,6 +161,9 @@ if [ "$check_supported" -eq 0 ]; then
     echo "Install libclang-rt-<version>-dev (e.g. libclang-rt-18-dev on Ubuntu) or use a clang build with compiler-rt built-in." >&2
     exit 1
 fi
+
+# Clang's flags, whatever compiler ae drives: it refuses some of GCC's.
+AE_CFLAGS="$("$AE" cflags --cc "$CLANG")"
 
 # UBSan halts rather than printing and carrying on, so undefined behaviour
 # fails the run.

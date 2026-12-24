@@ -69,6 +69,31 @@ static int parse_literal(ASTNode* e, ConstVal* out) {
     return 1;
 }
 
+static const ASTNode* g_eval_scope = NULL;
+
+const ASTNode* contract_eval_set_scope(const ASTNode* top) {
+    const ASTNode* was = g_eval_scope;
+    g_eval_scope = top;
+    return was;
+}
+
+ContractEnv contract_clause_env(const ASTNode* clause, const ASTNode* fn, ASTNode* program) {
+    ContractEnv env;
+    memset(&env, 0, sizeof env);
+    env.program = program;
+    env.scope = fn;
+    if (clause && clause->type == AST_ENSURES_CLAUSE) env.names[env.count++] = "result";
+    return env;
+}
+
+/* Whether the function `env` evaluates in binds `name` (#4195). Asked only
+ * of a name that is also a constant's, so the walk is rare. */
+static int scope_hides(const ContractEnv* env, const char* name) {
+    if (env->top_level) return 0;
+    const ASTNode* scope = env->scope ? env->scope : g_eval_scope;
+    return scope && scope->type != AST_CONST_DECLARATION && ast_binds_name(scope, name);
+}
+
 static int eval_value(ASTNode* e, ContractEnv* env, ConstVal* out, int depth);
 static int resolve_enum_member(const char* name, ASTNode* program, int from,
                                ContractEnv* paramless, ConstVal* out, int depth);
@@ -77,7 +102,8 @@ static int resolve_enum_member(const char* name, ASTNode* program, int from,
  *   1. a bound parameter (call-site folding) — the argument expression is
  *      evaluated WITHOUT the parameter bindings, since it lives in the
  *      caller's scope where the callee's parameter names mean nothing;
- *   2. a top-level `const` declaration's initializer;
+ *   2. a top-level `const` declaration's initializer, unless the function
+ *      binds the name itself (scope_hides);
  *   3. an enum member — by typecheck time resolve_enum_types has rewritten
  *      `E.M` to the bare identifier `E_M`, so we reconstruct each member's
  *      qualified name (explicit value, else previous + 1, first 0) and match.
@@ -89,7 +115,9 @@ static int resolve_identifier(const char* name, ContractEnv* env,
     if (env) {
         for (int i = 0; i < env->count; i++) {
             if (env->names[i] && strcmp(env->names[i], name) == 0) {
-                ContractEnv caller_scope = {{0}, {0}, 0, env->program};
+                ContractEnv caller_scope;
+                memset(&caller_scope, 0, sizeof caller_scope);
+                caller_scope.program = env->program;
                 return env->args[i] &&
                        eval_value(env->args[i], &caller_scope, out, depth + 1);
             }
@@ -98,7 +126,10 @@ static int resolve_identifier(const char* name, ContractEnv* env,
 
     ASTNode* program = env ? env->program : NULL;
     if (!program) return 0;
-    ContractEnv paramless = {{0}, {0}, 0, program};
+    ContractEnv paramless;
+    memset(&paramless, 0, sizeof paramless);
+    paramless.program = program;
+    paramless.top_level = 1;
 
     /* #3835: while the program is checked, its name index answers both
      * walks below with the declaration they would stop at. */
@@ -106,6 +137,7 @@ static int resolve_identifier(const char* name, ContractEnv* env,
     if (tc_program_names_valued(program, name, &valued)) {
         if (valued) {
             if (valued->annotation && strcmp(valued->annotation, "global_var") == 0) return 0;
+            if (scope_hides(env, name)) return 0;
             return eval_value(valued->children[0], &paramless, out, depth + 1);
         }
         int at;
@@ -123,6 +155,7 @@ static int resolve_identifier(const char* name, ContractEnv* env,
              * call, and made the code after `if !flag { return }` look
              * unreachable. A variable is never a compile-time value. */
             if (c->annotation && strcmp(c->annotation, "global_var") == 0) return 0;
+            if (scope_hides(env, name)) return 0;
             return eval_value(c->children[0], &paramless, out, depth + 1);
         }
     }
@@ -351,7 +384,10 @@ void contract_sprint_expr(ContractStr* s, ASTNode* e) {
     switch (e->type) {
         case AST_IDENTIFIER:
         case AST_LITERAL:
-            if (e->value) cstr_puts(s, e->value);
+            /* A constant codegen or the module merge renamed is shown as it
+             * was written (#4194). */
+            if (e->type == AST_IDENTIFIER && e->source_name) cstr_puts(s, e->source_name);
+            else if (e->value) cstr_puts(s, e->value);
             else cstr_puts(s, "?");
             return;
         case AST_NULL_LITERAL:
@@ -385,7 +421,8 @@ void contract_sprint_expr(ContractStr* s, ASTNode* e) {
             }
             break;
         case AST_FUNCTION_CALL:
-            if (e->value) cstr_puts(s, e->value);
+            if (e->source_name) cstr_puts(s, e->source_name);
+            else if (e->value) cstr_puts(s, e->value);
             cstr_putc(s, '(');
             for (int i = 0; i < e->child_count; i++) {
                 if (i) cstr_puts(s, ", ");

@@ -447,6 +447,58 @@ static int in_binimport_stub_dir(const char* file) {
     return 0;
 }
 
+/* Whether the program declares a type called `name`: a struct of its own, of
+ * a module it imports or of a stub, a header's (`@c_import`) included. */
+static int program_declares_type(const ASTNode* program, const char* name) {
+    for (int i = 0; i < program->child_count; i++) {
+        const ASTNode* c = program->children[i];
+        if (c && c->type == AST_EXPORT_STATEMENT && c->child_count > 0) c = c->children[0];
+        if (c && c->value && c->type != AST_FUNCTION_DEFINITION &&
+            c->type != AST_EXTERN_FUNCTION && strcmp(c->value, name) == 0) return 1;
+    }
+    return 0;
+}
+
+static void plain_unknown_struct_ptrs(const ASTNode* program, Type* t) {
+    if (!t) return;
+    if (t->kind == TYPE_PTR && t->element_type && t->element_type->kind == TYPE_STRUCT &&
+        t->element_type->struct_name &&
+        !program_declares_type(program, t->element_type->struct_name)) {
+        free_type(t->element_type);
+        t->element_type = NULL;
+    }
+    plain_unknown_struct_ptrs(program, t->element_type);
+    plain_unknown_struct_ptrs(program, t->return_type);
+    for (int i = 0; i < t->tuple_count; i++) plain_unknown_struct_ptrs(program, t->tuple_types[i]);
+    for (int i = 0; i < t->param_count; i++) plain_unknown_struct_ptrs(program, t->param_types[i]);
+}
+
+static void plain_unknown_struct_ptrs_in(const ASTNode* program, ASTNode* n) {
+    if (!n) return;
+    plain_unknown_struct_ptrs(program, n->node_type);
+    for (int i = 0; i < n->child_count; i++) plain_unknown_struct_ptrs_in(program, n->children[i]);
+}
+
+/* #4196: a library's catalog leaves out a struct a C header defines, having no
+ * layout to carry, and a signature still names it, `*VkMemoryRequirements`.
+ * An importer that has the header's module keeps the typed pointer. In one
+ * that has not, nothing declares the name, and the C named a type with no
+ * definition though the program never called the function: there it is `ptr`,
+ * which is what the catalog's own signature says it is. Both copies of a
+ * declaration are settled: the one merged into the program and the module's
+ * own, whose externs codegen declares. */
+static void settle_stub_pointer_types(ASTNode* program) {
+    if (binimport_stub_dir_count == 0) return;
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* c = program->children[i];
+        if (c && in_binimport_stub_dir(c->source_file)) plain_unknown_struct_ptrs_in(program, c);
+    }
+    for (int i = 0; global_module_registry && i < global_module_registry->module_count; i++) {
+        AetherModule* m = global_module_registry->modules[i];
+        if (m && in_binimport_stub_dir(m->file_path)) plain_unknown_struct_ptrs_in(program, m->ast);
+    }
+}
+
 // The first `extern` declared at the top level of `node`'s children that is
 // not from a toolchain module, or NULL.
 static const ASTNode* first_extern_in(const ASTNode* node) {
@@ -1873,6 +1925,7 @@ int compile_source(const char* input_path, const char* output_path) {
     /* #2976: --emit=short-names lists the calls that name their module
      * twice, and --check warns on them (W1006). */
     if (emit_short_names_mode || check_only_mode) typecheck_report_short_names(input_path);
+    settle_stub_pointer_types(program);
     if (!typecheck_program(program)) {
         report_compilation_failure(input_path);
         // Cleanup

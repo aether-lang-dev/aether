@@ -1100,6 +1100,7 @@ int check_actor_protocols(ASTNode* program) {
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* d = unwrap_export(program->children[i]);
         if (!d) continue;
+        const ASTNode* saved = contract_eval_set_scope(d);
         switch (d->type) {
             case AST_FUNCTION_DEFINITION:
             case AST_BUILDER_FUNCTION:
@@ -1124,6 +1125,7 @@ int check_actor_protocols(ASTNode* program) {
             default:
                 break;
         }
+        contract_eval_set_scope(saved);
     }
     return c.errors;
 }

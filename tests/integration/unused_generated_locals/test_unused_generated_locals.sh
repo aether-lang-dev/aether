@@ -41,14 +41,14 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 fail=0
 
-cflags=$("$AE" cflags --cflags)
-
 if ! "$AETHERC" "$SCRIPT_DIR/locals.ae" "$TMP/locals.c" >"$TMP/locals.log" 2>&1; then
     echo "  [FAIL] $NAME: aetherc rejected locals.ae"
     head -20 "$TMP/locals.log" | sed 's/^/          /'
     exit 1
 fi
 for cc in $CCS; do
+    # Asked of this compiler: GCC takes flags Clang refuses.
+    cflags=$("$AE" cflags --cflags --cc "$cc")
     # shellcheck disable=SC2086
     if ! "$cc" -c -Wall -Werror -Wno-unused-function -Wno-unused-label $cflags \
             "$TMP/locals.c" -o "$TMP/locals.$cc.o" >"$TMP/locals.$cc.log" 2>&1; then

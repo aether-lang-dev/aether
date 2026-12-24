@@ -43,8 +43,6 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 fail=0
 
-cflags=$("$AE" cflags --cflags)
-
 for prog in none_used some_used reached; do
     if ! "$AETHERC" "$SCRIPT_DIR/$prog.ae" "$TMP/$prog.c" >"$TMP/$prog.log" 2>&1; then
         echo "  [FAIL] $NAME: aetherc rejected $prog.ae"
@@ -52,6 +50,8 @@ for prog in none_used some_used reached; do
         exit 1
     fi
     for cc in $CCS; do
+        # Asked of this compiler: GCC takes flags Clang refuses.
+        cflags=$("$AE" cflags --cflags --cc "$cc")
         if [ "$prog" = reached ]; then
             # fs.remove_tree's own C has unused locals of another kind
             # (`_s, _m` of a tuple it destructures), so this one is held to

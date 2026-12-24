@@ -40,8 +40,6 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 fail=0
 
-cflags=$("$AE" cflags --cflags)
-
 for prog in locals remove_tree; do
     if ! "$AETHERC" "$SCRIPT_DIR/$prog.ae" "$TMP/$prog.c" >"$TMP/$prog.log" 2>&1; then
         echo "  [FAIL] $NAME: aetherc rejected $prog.ae"
@@ -49,6 +47,8 @@ for prog in locals remove_tree; do
         exit 1
     fi
     for cc in $CCS; do
+        # Asked of this compiler: GCC takes flags Clang refuses.
+        cflags=$("$AE" cflags --cflags --cc "$cc")
         # shellcheck disable=SC2086
         if ! "$cc" -c -Wall -Werror $cflags "$TMP/$prog.c" -o "$TMP/$prog.$cc.o" \
                 >"$TMP/$prog.$cc.log" 2>&1; then

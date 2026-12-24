@@ -5187,8 +5187,17 @@ static const char* bracket_depth_flags(const char* cc) {
  * along a path whatever the limit says, but it chains none (only the
  * dominator oracle does), and GCC folds a single relation only with NaN
  * ruled out: the reduction and a variant whose comparisons meet only along a
- * threaded path answer right at -O3 with the limit (gcc_relation_limit). */
-#define AETHER_GCC_RELATION_CFLAGS " --param relation-block-limit=0"
+ * threaded path answer right at -O3 with the limit (gcc_relation_limit).
+ *
+ * #4111: and no interprocedural bit propagation. GCC 15 and 16 at -O2 and
+ * -Os merge the known bits of an argument wrongly when it reached the call
+ * through a clamp (`if s < 1 { s = 1 }`): with one caller passing 2 and
+ * another 1, the function was given 1 by both, or 0 for a value that varies.
+ * The C is fully defined (tests/integration/gcc_ipa_bit_cp has it in ten
+ * lines), so nothing the compiler emits can avoid it. The propagation of
+ * whole constants and of ranges, which do the work, stay on. Not gated on a
+ * version: the first bad release is not known, nor a fixed one. */
+#define AETHER_GCC_RELATION_CFLAGS " --param relation-block-limit=0 -fno-ipa-bit-cp"
 static const char* const k_gcc_flags_none = "";
 static const char* const k_gcc_flags_inline = AETHER_GCC_INLINE_CFLAGS;
 static const char* const k_gcc_flags_relation = AETHER_GCC_RELATION_CFLAGS;
@@ -5766,11 +5775,12 @@ static bool ensure_gcc_windows(void) { return find_gcc_windows(true); }
  * module imported at @target("avx2") (#2607) is AVX code in a build with no
  * -m flag at all, and on data that is aligned an unaligned move costs what
  * the aligned one does, so a build with no AVX loses nothing. The assembler
- * is asked once per process whether it takes the option. When it does not,
- * a build whose cflags enable AVX is warned: the compiler is asked whether
+ * of `cc` is asked once per process whether it takes the option (Clang's own
+ * does not, and Clang realigns the stack). When it does not, a build whose
+ * cflags enable AVX with a GCC is warned: the compiler is asked whether
  * __AVX__ is defined under them (which settles -march=native, -mfma, a later
  * -mno-avx and the like), only when they carry a -m option at all. */
-static const char* win_avx_stack_flags(const char* user_cflags) {
+static const char* win_avx_stack_flags(const char* cc, const char* user_cflags) {
     static int done = 0;
     static const char* flags = "";
     if (done) return flags;
@@ -5783,9 +5793,9 @@ static const char* win_avx_stack_flags(const char* user_cflags) {
      * is everything when no assembler sits beside the compiler. */
     char as_id[1400];
     char memo_what[1500] = "";
-    if (cache_file_beside_program(s_gcc_cmd, "as.exe", as_id, sizeof(as_id)))
+    if (cache_file_beside_program(cc, "as.exe", as_id, sizeof(as_id)))
         snprintf(memo_what, sizeof(memo_what), "-Wa,-muse-unaligned-vector-move %s", as_id);
-    if (memo_what[0] && cache_probe_memo_get(s_gcc_cmd, memo_what) == 1) {
+    if (memo_what[0] && cache_probe_memo_get(cc, memo_what) == 1) {
         flags = " -Wa,-muse-unaligned-vector-move";
         return flags;
     }
@@ -5800,32 +5810,33 @@ static const char* win_avx_stack_flags(const char* user_cflags) {
     fclose(f);
     snprintf(cmd, sizeof(cmd),
              "%s -Wa,-muse-unaligned-vector-move -c \"%s\" -o \"%s\"",
-             s_gcc_cmd, probe_c, probe_o);
+             cc, probe_c, probe_o);
     if (run_cmd_quiet(cmd) == 0) {
         flags = " -Wa,-muse-unaligned-vector-move";
-        if (memo_what[0]) cache_probe_memo_put(s_gcc_cmd, memo_what, 1);
+        if (memo_what[0]) cache_probe_memo_put(cc, memo_what, 1);
     } else {
         int selects_isa = 0;
         for (const char* p = user_cflags; p && *p && !selects_isa; p++) {
             if ((p == user_cflags || p[-1] == ' ' || p[-1] == '\t') &&
                 p[0] == '-' && p[1] == 'm') selects_isa = 1;
         }
-        int avx = 0;
+        int avx = 0, is_clang = 0;
         /* The cflags are the user's, of any length (#2534). */
         char* define_cmd = selects_isa
             ? ae_strdup_printf("%s %s -dM -E \"%s\" -o \"%s\"",
-                               s_gcc_cmd, user_cflags, probe_c, probe_out)
+                               cc, user_cflags, probe_c, probe_out)
             : NULL;
         if (define_cmd && run_cmd_quiet(define_cmd) == 0) {
             FILE* m = fopen(probe_out, "r");
             char line[512];
-            while (m && !avx && fgets(line, sizeof(line), m)) {
-                avx = strncmp(line, "#define __AVX__ ", 16) == 0;
+            while (m && fgets(line, sizeof(line), m)) {
+                if (strncmp(line, "#define __AVX__ ", 16) == 0) avx = 1;
+                if (strncmp(line, "#define __clang__ ", 18) == 0) is_clang = 1;
             }
             if (m) fclose(m);
         }
         free(define_cmd);
-        if (avx) {
+        if (avx && !is_clang) {
             fprintf(stderr,
                     "warning: AVX is enabled, but this assembler does not take "
                     "-muse-unaligned-vector-move (binutils 2.38 or later).\n"
@@ -7893,7 +7904,7 @@ static char* generated_c_compile_flags(const char* cc, bool optimize, const char
                           : (optimize ? "-O2 -pipe -Wformat" AETHER_WRAP_CFLAGS
                                       : "-O0 -g -pipe -Wformat" AETHER_WRAP_CFLAGS);
 #ifdef _WIN32
-    const char* avx = win_avx_stack_flags(user_cflags);
+    const char* avx = win_avx_stack_flags(s_gcc_cmd, user_cflags);
 #else
     const char* avx = "";
 #endif
@@ -16993,16 +17004,9 @@ static int cmd_cflags(int argc, char** argv) {
             fputc(' ', stdout);
             fputs(tc_include_flags(), stdout);
         }
-#if defined(_WIN32)
-        /* #3023: the assembler flag every `ae` build on Windows passes
-         * (win_avx_stack_flags), for a build that compiles aetherc output
-         * itself: a @target("avx2") region is AVX code whatever its flags.
-         * Asked of a gcc already installed; a flags query never downloads
-         * one. */
-        if (find_gcc_windows(false)) fputs(win_avx_stack_flags(get_cflags()), stdout);
-#endif
         /* The compiler the flags below are for: --cc's, else the one `ae`
-         * would drive. */
+         * would drive. On Windows a gcc already installed: a flags query
+         * never downloads one. */
         if (!cc) {
 #if defined(_WIN32)
             cc = find_gcc_windows(false) ? s_gcc_cmd : NULL;
@@ -17010,6 +17014,12 @@ static int cmd_cflags(int argc, char** argv) {
             cc = posix_driven_cc();
 #endif
         }
+#if defined(_WIN32)
+        /* #3023: the assembler flag every `ae` build on Windows passes
+         * (win_avx_stack_flags), for a build that compiles aetherc output
+         * itself: a @target("avx2") region is AVX code whatever its flags. */
+        if (cc) fputs(win_avx_stack_flags(cc, get_cflags()), stdout);
+#endif
         /* #3574: the bracket depth every `ae` build gives a Clang
          * (bracket_depth_flags), for a build that compiles aetherc output
          * itself: Clang refuses the C of blocks nested past 256 brackets

@@ -34,10 +34,10 @@ grep -F 'kernel.ae:3  kept=3 elided=0 unchecked=0' check.err
 grep -F 'slice write  general body keeps a check' check.err
 grep -F 'slice range  range not proven' check.err
 grep -F 'slice read  unbounded view, sentinel test emitted' check.err
-grep -F 'kernel.ae:6  kept=1 elided=0 unchecked=0' check.err
+grep -F 'kernel.ae:6  kept=0 elided=1 unchecked=0' check.err
 grep -F 'kernel.ae:7  kept=2 elided=1 unchecked=0' check.err
 grep -F 'string read' check.err
-grep -F 'bce: kept=8 elided=1 unchecked=1' check.err
+grep -F 'bce: kept=7 elided=2 unchecked=1' check.err
 
 "$compiler" kernel.ae plain.c
 "$compiler" --bce-lines kernel.ae reported.c 2> report.err
@@ -46,7 +46,7 @@ same_bytes check.err report.err
 # Warm the binary cache before requesting the report.
 "$ae" build kernel.ae -o kernel
 "$ae" build --bce-lines kernel.ae -o kernel 2> build.err
-grep -F 'bce: kept=8 elided=1 unchecked=1' build.err
+grep -F 'bce: kept=7 elided=2 unchecked=1' build.err
 test "$(./kernel)" = 14
 
 mkdir -p lib/access

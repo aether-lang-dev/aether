@@ -9726,16 +9726,16 @@ static int emit_slice_own_intrinsic(CodeGenerator* gen, ASTNode* expr) {
             fprintf(o, "aether_slice_retain(*%s)", p);
             seq_next(gen, &s);
         }
-        fprintf(o, "*%s = aether_slice_grow1(*%s, sizeof(%s), %s, %d, ", p, p, ect,
+        const char* e = seq_let(gen, &s, cg_internf("%s*", ect), "_ae_pue");
+        fprintf(o, "(%s*)aether_slice_push_at(%s, sizeof(%s), %s, %d, ", ect, p, ect,
                 own_slice_ops(gen, st), copy);
         emit_slice_diag_file(gen, expr);
         fprintf(o, ", %d)", expr->line);
         seq_next(gen, &s);
-        fprintf(o, "((%s*)%s->ptr)[%s->len - 1] = %s", ect, p, p, v);
+        fprintf(o, "*%s = %s", e, v);
         /* #3568: a store into the slice's element publishes what it stores
          * (shared_place in slice_own.c, store_publishes for a string). */
-        const char* pub = own_publish_call(gen, et, cg_internf("((%s*)%s->ptr)[%s->len - 1]",
-                                                               ect, p, p));
+        const char* pub = own_publish_call(gen, et, cg_internf("(*%s)", e));
         if (pub) {
             seq_next(gen, &s);
             fprintf(o, "%s", pub);

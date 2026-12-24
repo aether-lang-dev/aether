@@ -6560,7 +6560,7 @@ static int td_continue_target(CodeGenerator* gen, ASTNode* stmt) {
 static void hoist_begin(CodeGenerator* gen);
 static void hoist_end(CodeGenerator* gen);
 
-static void emit_contract_check(CodeGenerator* gen,
+static void emit_contract_check(CodeGenerator* gen, ASTNode* func,
                                 ASTNode* clause,
                                 const char* role,
                                 const char* fn_name) {
@@ -6576,7 +6576,7 @@ static void emit_contract_check(CodeGenerator* gen,
      * the typechecker before codegen ran; if one ever reaches here anyway
      * (UNKNOWN to the typechecker but false at run time), the runtime check
      * below still fires, so the belt keeps its braces. */
-    ContractEnv cenv = {{0}, {0}, 0, gen->program};
+    ContractEnv cenv = contract_clause_env(clause, func, gen->program);
     if (contract_eval_predicate(predicate, &cenv) == CONTRACT_TRUE) {
         /* Trivially-true predicate. Drop the runtime check — the
          * generated C should be byte-for-byte identical to a
@@ -6633,11 +6633,12 @@ static void emit_contract_check(CodeGenerator* gen,
 
 void emit_contract_preconditions(CodeGenerator* gen, ASTNode* func) {
     if (!gen || !func || gen->no_contracts) return;
-    const char* fn_name = func->value ? func->value : "<fn>";
+    char shown[256];
+    const char* fn_name = func->value ? ast_source_name(func, shown, sizeof(shown)) : "<fn>";
     for (int i = 0; i < func->child_count; i++) {
         ASTNode* c = func->children[i];
         if (c && c->type == AST_REQUIRES_CLAUSE) {
-            emit_contract_check(gen, c, "precondition", fn_name);
+            emit_contract_check(gen, func, c, "precondition", fn_name);
         }
     }
 }
@@ -6647,12 +6648,13 @@ void emit_contract_preconditions(CodeGenerator* gen, ASTNode* func) {
 // in scope as a C local. Returns 1 if any check was emitted.
 int emit_contract_postconditions(CodeGenerator* gen, ASTNode* func) {
     if (!gen || !func || gen->no_contracts) return 0;
-    const char* fn_name = func->value ? func->value : "<fn>";
+    char shown[256];
+    const char* fn_name = func->value ? ast_source_name(func, shown, sizeof(shown)) : "<fn>";
     int emitted = 0;
     for (int i = 0; i < func->child_count; i++) {
         ASTNode* c = func->children[i];
         if (c && c->type == AST_ENSURES_CLAUSE) {
-            emit_contract_check(gen, c, "postcondition", fn_name);
+            emit_contract_check(gen, func, c, "postcondition", fn_name);
             emitted = 1;
         }
     }
@@ -10191,8 +10193,7 @@ static int range_length(CodeGenerator* gen, ASTNode* limit, IndexRange* r) {
     if (!limit || limit->type != AST_MEMBER_ACCESS || !limit->value ||
         strcmp(limit->value, "len") || limit->child_count != 1) return 0;
     ASTNode* base = limit->children[0];
-    if (base && base->type == AST_MEMBER_ACCESS &&
-        !annotation_has_marker(limit->annotation, "len64") && range_slice_path(gen, base)) {
+    if (base && base->type == AST_MEMBER_ACCESS && range_slice_path(gen, base)) {
         r->slice_path = base;
         return 1;
     }
@@ -10201,10 +10202,11 @@ static int range_length(CodeGenerator* gen, ASTNode* limit, IndexRange* r) {
         r->upper = base->node_type->array_size;
         return 1;
     }
-    /* A synthesized for-in length can exceed INT_MAX on a slice. Only
-     * use its wide counter for fixed arrays with a known int extent. */
-    if (annotation_has_marker(limit->annotation, "len64") ||
-        !type_is_slice(range_type(gen->current_function, base)) ||
+    /* A for-in's own length (`len64`) can exceed INT_MAX on a slice. Its
+     * index is as wide, and no name in the program reaches it: it indexes
+     * the loop's element read and nothing else, so no sum or product of it
+     * is ever reasoned about. */
+    if (!type_is_slice(range_type(gen->current_function, base)) ||
         is_module_global_var(gen, base->value)) return 0;
     r->slice = base->value;
     return 1;
@@ -10416,15 +10418,15 @@ static int range_limit(CodeGenerator* gen, ASTNode* limit, IndexRange* r) {
     return 1;
 }
 
-/* Each index a guard bounds on both sides: `i >= L` and `i < U` among the
- * conjuncts of `a && b && ...`, in either order and beside other tests.
- * Inside the block every conjunct holds, so the other tests change
- * nothing. An inverted guard is the rejecting `i < L || i >= U || ...`
- * before a return, after which every disjunct is false. */
-static int range_guard(CodeGenerator* gen, ASTNode* cond, int inverted, IndexRange* rs, int max) {
-    ASTNode* terms[RANGE_GUARD_MAX * 4];
-    int n = 0, count = 0;
-    range_terms(cond, inverted ? "||" : "&&", terms, &n, RANGE_GUARD_MAX * 4);
+#define RANGE_TERMS_MAX (RANGE_GUARD_MAX * 4)
+
+/* Each index the `n` tests in `terms` bound on both sides: `i >= L` and
+ * `i < U`, in either order and beside other tests. Every one of them holds
+ * where the facts are used, so the other tests change nothing. `inverted`
+ * tests are those of a rejecting guard, each false after it. */
+static int range_guard_terms(CodeGenerator* gen, ASTNode** terms, int n, int inverted,
+                             IndexRange* rs, int max) {
+    int count = 0;
     for (int h = 0; h < n && count < max; h++) {
         ASTNode* hi = terms[h];
         IndexRange r = {0};
@@ -10432,14 +10434,21 @@ static int range_guard(CodeGenerator* gen, ASTNode* cond, int inverted, IndexRan
         r.width = 1;
         if (!range_literal(gen, hi->children[1], &r.upper) &&
             !range_limit(gen, hi->children[1], &r)) continue;
-        for (int l = 0; l < n; l++) {
+        int low = 0;
+        for (int l = 0; l < n && !low; l++) {
             ASTNode* lo = terms[l];
-            if (range_op(lo, inverted ? "<" : ">=") && range_name(lo->children[0], r.index) &&
-                range_literal(gen, lo->children[1], &r.lower)) {
-                rs[count++] = r;
-                break;
-            }
+            low = range_op(lo, inverted ? "<" : ">=") && range_name(lo->children[0], r.index) &&
+                  range_literal(gen, lo->children[1], &r.lower);
         }
+        /* #4190: no lower side here, but a fact in force on the index has
+         * one (`if i >= 0 { if i < xs.len { ... } }`). A fact is in force
+         * only where nothing changes its index. */
+        for (const IndexRange* o = gen->index_range; o && !low; o = o->parent) {
+            if (strcmp(o->index, r.index)) continue;
+            r.lower = o->lower;
+            low = 1;
+        }
+        if (low) rs[count++] = r;
     }
     /* `i >= L` with no upper side: a lower bound alone, which proves
      * `i % N` in 0..N-1 (range_min). Never an upper bound. */
@@ -10472,6 +10481,16 @@ static int range_guard(CodeGenerator* gen, ASTNode* cond, int inverted, IndexRan
         rs[count++] = r;
     }
     return count;
+}
+
+/* The facts of one guard: the conjuncts of `a && b && ...`, which hold
+ * inside its block, or (inverted) the disjuncts of `i < L || i >= U || ...`
+ * before a return, each false after it. */
+static int range_guard(CodeGenerator* gen, ASTNode* cond, int inverted, IndexRange* rs, int max) {
+    ASTNode* terms[RANGE_TERMS_MAX];
+    int n = 0;
+    range_terms(cond, inverted ? "||" : "&&", terms, &n, RANGE_TERMS_MAX);
+    return range_guard_terms(gen, terms, n, inverted, rs, max);
 }
 
 static int range_step(CodeGenerator* gen, ASTNode* step, const char* name) {
@@ -10597,23 +10616,35 @@ static int return_range(CodeGenerator* gen, ASTNode* stmt, IndexRange* rs, int m
     return range_link(gen, stmt, rs, range_guard(gen, guard->children[0], 1, rs, max));
 }
 
-/* After a rejecting guard at body[at] (`if c { return ... }`, no else),
- * each disjunct of `c` is false for the statements that follow it. Keep
- * the facts no later statement disturbs, linked under those in force, and
- * make them current. The count kept, at most `max`. */
+/* `if c { return ... }` with no else. */
+static int is_rejecting_guard(ASTNode* s) {
+    if (!s || s->type != AST_IF_STATEMENT || s->child_count != 2) return 0;
+    ASTNode* then = s->children[1];
+    return then && then->type == AST_BLOCK && then->child_count == 1 && then->children[0] &&
+           then->children[0]->type == AST_RETURN_STATEMENT;
+}
+
+/* After a rejecting guard at body[at], each disjunct of its condition is
+ * false for the statements that follow it, and so is each one of the
+ * rejecting guards directly before it (#4190: `if i < 0 { return }` and
+ * then `if i >= xs.len { return }`). Keep the facts no later statement
+ * disturbs, nor one of those guards, linked under those in force, and make
+ * them current. The count kept, at most `max`. */
 static int rejecting_guard_range(CodeGenerator* gen, ASTNode* body, int at, IndexRange* rs, int max) {
-    ASTNode* guard = body->children[at];
-    if (max <= 0 || !guard || guard->type != AST_IF_STATEMENT || guard->child_count != 2) return 0;
-    ASTNode* then = guard->children[1];
-    if (!then || then->type != AST_BLOCK || then->child_count != 1 || !then->children[0] ||
-        then->children[0]->type != AST_RETURN_STATEMENT) return 0;
-    int n = range_guard(gen, guard->children[0], 1, rs, max < RANGE_GUARD_MAX ? max : RANGE_GUARD_MAX);
+    if (max <= 0 || !is_rejecting_guard(body->children[at])) return 0;
+    int first = at;
+    while (first > 0 && is_rejecting_guard(body->children[first - 1])) first--;
+    ASTNode* terms[RANGE_TERMS_MAX];
+    int nterms = 0;
+    for (int g = at; g >= first; g--)
+        range_terms(body->children[g]->children[0], "||", terms, &nterms, RANGE_TERMS_MAX);
+    int n = range_guard_terms(gen, terms, nterms, 1, rs, max < RANGE_GUARD_MAX ? max : RANGE_GUARD_MAX);
     int kept = 0;
     for (int k = 0; k < n; k++) {
         IndexRange r = rs[k];
         if (!r.width) r.width = 1;
         int stable = 1;
-        for (int j = at + 1; j < body->child_count && stable; j++)
+        for (int j = first < at ? first : at + 1; j < body->child_count && stable; j++)
             stable = range_stable(body->children[j], &r);
         if (!stable) continue;
         r.parent = kept ? &rs[kept - 1] : gen->index_range;
@@ -10626,7 +10657,9 @@ static int rejecting_guard_range(CodeGenerator* gen, ASTNode* body, int at, Inde
 /* The statements of `fn`'s body, with the index facts its `requires`
  * clauses enforce at entry in force for each one nothing in the body
  * disturbs. Only an enforced clause counts: none under --no-contracts,
- * and not one that folds at compile time (whose check is elided). */
+ * and not one that folds at compile time (whose check is elided). They all
+ * hold together, so a lower and an upper side may come from two clauses
+ * (#4190). */
 void codegen_function_body(CodeGenerator* gen, ASTNode* fn, ASTNode* body) {
     const IndexRange* saved = gen->index_range;
     IndexRange rs[RANGE_GUARD_MAX];
@@ -10635,13 +10668,16 @@ void codegen_function_body(CodeGenerator* gen, ASTNode* fn, ASTNode* body) {
     gen->index_range = NULL;
     if (!gen->no_contracts && fn && fn->type == AST_FUNCTION_DEFINITION &&
         !gen->current_actor && body->type == AST_BLOCK && !range_aliased(fn)) {
-        ContractEnv env = {{0}, {0}, 0, gen->program};
-        for (int i = 0; i + 1 < fn->child_count && n < RANGE_GUARD_MAX; i++) {
+        ASTNode* terms[RANGE_TERMS_MAX];
+        int nterms = 0;
+        for (int i = 0; i + 1 < fn->child_count; i++) {
             ASTNode* c = fn->children[i];
-            if (!c || c->type != AST_REQUIRES_CLAUSE || c->child_count != 1 ||
-                contract_eval_predicate(c->children[0], &env) != CONTRACT_UNKNOWN) continue;
-            n += range_guard(gen, c->children[0], 0, rs + n, RANGE_GUARD_MAX - n);
+            if (!c || c->type != AST_REQUIRES_CLAUSE || c->child_count != 1) continue;
+            ContractEnv env = contract_clause_env(c, fn, gen->program);
+            if (contract_eval_predicate(c->children[0], &env) == CONTRACT_UNKNOWN)
+                range_terms(c->children[0], "&&", terms, &nterms, RANGE_TERMS_MAX);
         }
+        n = range_guard_terms(gen, terms, nterms, 0, rs, RANGE_GUARD_MAX);
         n = range_link(gen, body, rs, n);
         if (n) gen->index_range = &rs[n - 1];
     }

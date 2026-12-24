@@ -1,0 +1,45 @@
+import std.math
+
+exports(rounded_box)
+
+extern calloc(n: size_t, s: size_t) -> ptr
+extern free(p: ptr)
+
+const HALF_PI = 1.5707963267948966
+
+rounded_steps(half: float, radius: float, segments: int, out: float[]) -> int {
+    inner = half - radius
+    count = 0
+    k = segments
+    while k >= 0 {
+        out[count] = 0.0 - (inner + radius * math.tan(HALF_PI * 0.5 * (k * 1.0) / (segments * 1.0)))
+        if k == segments { out[count] = 0.0 - half }
+        count = count + 1
+        k = k - 1
+    }
+    k = 0
+    if inner <= 0.000001 { k = 1 }
+    while k <= segments {
+        out[count] = inner + radius * math.tan(HALF_PI * 0.5 * (k * 1.0) / (segments * 1.0))
+        if k == segments { out[count] = half }
+        count = count + 1
+        k = k + 1
+    }
+    return count
+}
+
+rounded_box(width: float, height: float, radius: float, segments: int) -> int {
+    steps = segments
+    if steps < 1 { steps = 1 }
+    across = calloc(steps * 2 + 2, 8) as float[]
+    down = calloc(steps * 2 + 2, 8) as float[]
+    total = 0
+    for face in 0..6 {
+        nu = rounded_steps(width * 0.5, radius, steps, across)
+        nv = rounded_steps(height * 0.5, radius, steps, down)
+        total = total + (nu - 1) * (nv - 1) * 6
+    }
+    free(across as ptr)
+    free(down as ptr)
+    return total
+}

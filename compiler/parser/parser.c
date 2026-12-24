@@ -4041,11 +4041,20 @@ static ASTNode* parse_statement_inner(Parser* parser) {
             // reaches parse_variable_declaration through the keyword case;
             // without this branch `uint32[4] xs` parsed as an index into an
             // undefined variable `uint32`.
+            // A slice of slices has several pairs, `uint8[][] rows = []`
+            // (#4193), all of them part of the type.
             if (next && next->type == TOKEN_LEFT_BRACKET) {
-                int rbo = closing_bracket_offset(parser, 1);
-                Token* rb = rbo > 0 ? peek_ahead(parser, rbo) : NULL;
-                Token* nm = rbo > 0 ? peek_ahead(parser, rbo + 1) : NULL;
-                if (rb && nm && nm->type == TOKEN_IDENTIFIER && nm->line == rb->line) {
+                int off = 1;
+                Token* rb = NULL;
+                while (peek_ahead(parser, off) &&
+                       peek_ahead(parser, off)->type == TOKEN_LEFT_BRACKET) {
+                    int rbo = closing_bracket_offset(parser, off);
+                    if (rbo <= 0) { rb = NULL; break; }
+                    rb = peek_ahead(parser, rbo);
+                    off = rbo + 1;
+                }
+                Token* nm = rb ? peek_ahead(parser, off) : NULL;
+                if (nm && nm->type == TOKEN_IDENTIFIER && nm->line == rb->line) {
                     return parse_variable_declaration(parser);
                 }
             }
@@ -4596,6 +4605,8 @@ ASTNode* parse_for_loop(Parser* parser) {
 
             ASTNode* elem = create_ast_node(AST_VARIABLE_DECLARATION, var_name->value, ln, col);
             elem->node_type = create_type(TYPE_UNKNOWN);
+            /* The ownership pass may let it borrow the element (#4188). */
+            elem->annotation = annotation_add_marker(elem->annotation, "for_in_elem");
             ASTNode* at = create_ast_node(AST_ARRAY_ACCESS, NULL, ln, col);
             add_child(at, FI_XS());
             add_child(at, create_ast_node(AST_IDENTIFIER, idx_name, ln, col));

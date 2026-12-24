@@ -56,7 +56,24 @@ typedef struct {
     ASTNode*    args[CONTRACT_ENV_MAX_PARAMS];
     int         count;
     ASTNode*    program;
+    const ASTNode* scope;     /* the function the predicate belongs to; NULL
+                               * for the declaration being checked
+                               * (contract_eval_set_scope) */
+    int         top_level;    /* 1 for a constant's own initializer, which
+                               * no function's names reach */
 } ContractEnv;
+
+/* #4195: a name that a function binds (a parameter, a local) is not the
+ * program's constant of that name, wherever in the function it stands
+ * (ast_binds_name, the rule codegen's constant renaming follows). The passes
+ * that decide conditions set the top-level declaration they are in; a
+ * predicate of another function carries its own in ContractEnv.scope.
+ * Returns the scope it replaces. */
+const ASTNode* contract_eval_set_scope(const ASTNode* top);
+
+/* An environment for `clause` of `fn` with no argument bound: the names of
+ * `fn` are unknown, and so is `result` in an `ensures`. */
+ContractEnv contract_clause_env(const ASTNode* clause, const ASTNode* fn, ASTNode* program);
 
 /* Tri-state evaluation of a contract predicate.
  *

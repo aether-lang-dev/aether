@@ -58,7 +58,7 @@ if [ -n "$bare" ]; then
 fi
 
 # The compile flags `ae cflags` gives, without its link flags.
-cflags=$("$AE" cflags | tr ' ' '\n' | grep -v '^-[lL]' | tr '\n' ' ')
+cflags=$("$AE" cflags --cc "$CC" | tr ' ' '\n' | grep -v '^-[lL]' | tr '\n' ' ')
 # shellcheck disable=SC2086
 if ! "$CC" -c -Wall -Wextra -Wno-unused -Werror $cflags "$TMP/int_min.c" -o "$TMP/int_min.o" >"$TMP/cc.log" 2>&1; then
     echo "  [FAIL] int_min_literal: $CC -Wall -Wextra -Werror on the generated C:"

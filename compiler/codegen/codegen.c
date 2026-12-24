@@ -8109,9 +8109,14 @@ static char* call_const_spelling(const char* call, char* buf, size_t bufsz) {
  * function, its closures or its actor) is left as written, as it always
  * was: C resolves it to that binding, so no reference is ever pointed at
  * the constant that did not mean it. */
-static void rename_const_refs_in(ASTNode* node, const EntryConsts* ec, const int* bound,
+static void rename_const_refs_in(ASTNode* node, const EntryConsts* ec, int* bound,
                                  int stamp) {
     if (!node) return;
+    /* #4195: in an `ensures`, `result` is the value returned, never a
+     * constant of that name. */
+    int hidden = node->type == AST_ENSURES_CLAUSE ? entry_const_at(ec, "result") : -1;
+    int was = hidden >= 0 ? bound[hidden] : 0;
+    if (hidden >= 0) bound[hidden] = stamp;
     switch (node->type) {
         /* Identifiers here are names, not values: an export or import
          * list, a `hide`/`seal` list, a sum type's variants, the type or
@@ -8129,7 +8134,10 @@ static void rename_const_refs_in(ASTNode* node, const EntryConsts* ec, const int
     }
     if (node->type == AST_IDENTIFIER && node->value) {
         int i = entry_const_at(ec, node->value);
-        if (i >= 0 && bound[i] != stamp) prefix_value(node);
+        if (i >= 0 && bound[i] != stamp) {
+            if (!node->source_name) node->source_name = strdup(node->value);
+            prefix_value(node);
+        }
     }
     /* #2648: `CB(i)` through a typed fn-pointer constant names it as the
      * call's own name, with no identifier for it; a module's, `cbmod.CB(21)`,
@@ -8141,6 +8149,7 @@ static void rename_const_refs_in(ASTNode* node, const EntryConsts* ec, const int
         if (spelled != buf) free(spelled);
         if (i >= 0 && ec->callable[i] && bound[i] != stamp) {
             char* renamed = prefixed_name(AE_CONST_PREFIX, ec->names[i]);
+            if (!node->source_name) node->source_name = strdup(node->value);
             free(node->value);
             node->value = renamed;
         }
@@ -8148,6 +8157,7 @@ static void rename_const_refs_in(ASTNode* node, const EntryConsts* ec, const int
     for (int i = 0; i < node->child_count; i++) {
         rename_const_refs_in(node->children[i], ec, bound, stamp);
     }
+    if (hidden >= 0) bound[hidden] = was;
 }
 
 /* #2292: the entry program's top-level constants are file-scope statics in

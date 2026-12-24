@@ -1,0 +1,7 @@
+import segm
+
+main() {
+    high = segm.rounded_box(0.50, 0.25, 0.018, 2)
+    low = segm.rounded_box(0.50, 0.25, 0.018, 1)
+    println("high ${high} low ${low}")
+}

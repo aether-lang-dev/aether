@@ -18,13 +18,14 @@ CCS=""
 for cc in gcc clang; do command -v "$cc" >/dev/null 2>&1 && CCS="$CCS $cc"; done
 [ -n "$CCS" ] || { echo "  [SKIP] $NAME: neither gcc nor clang is installed"; exit 0; }
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-cflags=$(AETHER_HOME="$ROOT" "$AE" cflags --cflags)
 fail=0
 for prog in test_fn_typed_ptr_param_into_ptr_slot test_fn_typed_ptr_result_into_ptr_slot; do
     if ! "$AETHERC" "$ROOT/tests/regression/$prog.ae" "$TMP/$prog.c" >"$TMP/$prog.log" 2>&1; then
         echo "  [FAIL] $NAME: aetherc refused $prog.ae"; head -10 "$TMP/$prog.log" | sed 's/^/    /'; fail=1; continue
     fi
     for cc in $CCS; do
+        # Asked of this compiler: GCC takes flags Clang refuses.
+        cflags=$(AETHER_HOME="$ROOT" "$AE" cflags --cflags --cc "$cc")
         # shellcheck disable=SC2086
         if ! "$cc" -c -Wall -Werror $cflags "$TMP/$prog.c" -o "$TMP/$prog.$cc.o" >"$TMP/$prog.$cc.log" 2>&1; then
             echo "  [FAIL] $NAME: $prog.ae's C does not compile with $cc -Wall -Werror"

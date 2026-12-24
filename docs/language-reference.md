@@ -5750,6 +5750,11 @@ A slice field counts as well: in `at(b: Buf, i: int)`, a guard or loop on
 `b.data[i] = v`, is fine) and uses `b.data` only for indexing and `.len`.
 Passing `b.data` to a call keeps the check.
 
+The two sides of a bound may come from different tests, as long as nothing
+changes the index between them: two `requires` clauses, two rejecting `if`s
+in a row, an `if` inside an `if`, or a clause and an `if`. A `for x in xs`
+loop never needs a check.
+
 A minimum length proves constant indexes: after `requires out.len >= 3`, or
 a rejecting `if out.len < 3 { return }`, `out[0]` through `out[2]` need no
 check. A mask with a nonnegative constant, `x & 15`, is always in `0..15`,
@@ -5989,6 +5994,25 @@ drop_items(b: Box) {
     // warning[W1007]: this `free` gives back nothing: the slice is a field
     // of a struct parameter, which its caller owns and releases (parameters
     // borrow)
+}
+```
+
+### A Return That Breaks Its `ensures` [W1008]
+
+A `return` of a constant that an `ensures` of its function always refuses is
+reported where it is written: a call that reaches it panics. One that follows
+a statement that never completes, such as `panic(...)`, is not reported.
+
+```aether,fragment
+index_of(xs: int[], x: int) -> int
+    ensures result >= 0
+{
+    for i in 0..xs.len {
+        if xs[i] == x { return i }
+    }
+    return -1
+    // warning[W1008]: this return always breaks `ensures result >= 0` of
+    // 'index_of'
 }
 ```
 

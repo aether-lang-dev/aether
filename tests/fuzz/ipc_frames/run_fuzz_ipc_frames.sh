@@ -71,7 +71,7 @@ echo "==> Building $OUT/fuzz_ipc_frames..."
 AE_CC="$CLANG -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=undefined -g -O1" \
     "$AE" build "$SCRIPT_DIR/fuzz_ipc_frames.ae" --with=extern,os --emit=obj -o "$OUT/fuzz_ipc_frames_ae.o"
 
-AE_CFLAGS="$("$AE" cflags)"
+AE_CFLAGS="$("$AE" cflags --cc "$CLANG")"
 
 # shellcheck disable=SC2086
 "$CLANG" -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined -g -O1 -pthread \

@@ -978,9 +978,11 @@ endif
 # program (tools/ae.c, gcc_inline_budget_flags); the runtime and std C built
 # here take it too. Only where $(CC) is GCC and takes it: Clang folds no
 # such chain, and an older GCC predates the optimiser and the parameter.
+# `-fno-ipa-bit-cp` with it (#4111): GCC 15 and 16 at -O2 pass a function one
+# caller's constant in place of another's argument that went through a clamp.
 GCC_RELATION_LIMIT := $(shell if $(CC) -dM -E -x c /dev/null 2>/dev/null | grep -q __clang__; then :; \
-    elif echo 'int ae_relation_probe;' | $(CC) --param relation-block-limit=0 -Werror -x c -fsyntax-only - \
-    >/dev/null 2>&1; then echo '--param relation-block-limit=0'; fi)
+    elif echo 'int ae_relation_probe;' | $(CC) --param relation-block-limit=0 -fno-ipa-bit-cp -Werror -x c -fsyntax-only - \
+    >/dev/null 2>&1; then echo '--param relation-block-limit=0 -fno-ipa-bit-cp'; fi)
 CFLAGS += $(GCC_RELATION_LIMIT)
 
 # #4092: each float operation is rounded on its own, in the runtime and std

@@ -142,6 +142,16 @@ if [ "$WIN" = 1 ] && [ "$in_cflags" = 0 ]; then
     echo "         got: $cflags_out" | cut -c1-200
     exit 1
 fi
+# A compiler whose assembler refuses the option is not given it, whatever the
+# gcc on PATH takes: `ae cflags --cc` asks the compiler it names.
+if [ "$WIN" = 1 ]; then
+    refuses="$("$AE" cflags --cflags --cc "gcc -Wa,--no-such-option" 2>/dev/null)"
+    case "$refuses" in
+        *"$FLAG"*) echo "  [FAIL] win_avx_unaligned_vector_move: ae cflags --cc gives $FLAG to a compiler that refuses it"; exit 1 ;;
+        *" -I"*) ;;
+        *) echo "  [FAIL] win_avx_unaligned_vector_move: ae cflags --cc printed no flags"; exit 1 ;;
+    esac
+fi
 if [ "$WIN" = 0 ] && [ "$in_cflags" = 1 ]; then
     echo "  [FAIL] win_avx_unaligned_vector_move: ae cflags --cflags carries $FLAG outside Windows"
     exit 1

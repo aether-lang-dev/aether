@@ -539,6 +539,22 @@ answer right at `-O3` (tests/integration/gcc_relation_limit). Clang folds no
 such chain, and a GCC without the parameter (before 12) predates the
 optimiser that does.
 
+## Clamped arguments and GCC's bit propagation
+
+GCC 15 and 16 at `-O2` and `-Os` can give a function the wrong argument
+(#4111). When a value goes through a clamp (`if s < 1 { s = 1 }`) and is then
+passed on, and the callers of the clamping function pass different constants,
+GCC merges the bits it knows of the argument wrongly and replaces it with one
+caller's constant. A mesh asked for with 2 segments and one asked for with 1
+both came out with 1.
+
+`-fno-ipa-bit-cp` turns that one propagation off. `ae`, `ae cflags` and the
+Makefile give it wherever they give `--param relation-block-limit=0`. If you
+compile generated C with GCC yourself and do not use `ae cflags`, add it.
+Clang refuses the flag (`unknown argument: '-fno-ipa-bit-cp'`), where it let
+the `--param` pass, so a build that compiles with Clang on a machine where `ae`
+drives GCC has to ask for Clang's flags: `ae cflags --cc clang`.
+
 ## Binary Hardening
 
 `ae build` asks the C toolchain for the mitigations whose cost is a rounding

@@ -61,8 +61,9 @@ if ! (cd "$SCRIPT_DIR" && "$AETHERC" --emit=csrc --lib-package=kit entry.ae "$TM
     exit 1
 fi
 
-cflags=$(AETHER_HOME="$ROOT" "$AE" cflags --cflags)
 for cc in $CCS; do
+    # Asked of this compiler: GCC takes flags Clang refuses.
+    cflags=$(AETHER_HOME="$ROOT" "$AE" cflags --cflags --cc "$cc")
     # shellcheck disable=SC2086
     if ! "$cc" -c -Wall -Werror $cflags "$TMP/kit.c" -o "$TMP/kit.$cc.o" >"$TMP/$cc.log" 2>&1; then
         echo "  [FAIL] $NAME: the package library's C does not compile with $cc -Wall -Werror"
