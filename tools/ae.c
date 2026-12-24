@@ -565,9 +565,12 @@ static const char* const k_ae_import_duties[] = {
     "quote_trees",      /* 1.16: the stub carries each @quotable export's
                          * tree (`const __aeq_<fn>`), which the compiler
                          * takes as the function's quote helper (#4138) */
+    "package_names",    /* 1.17: a struct's field names its distinct type,
+                         * which the stub declares, and a call default a
+                         * function of another module of the package */
 };
 
-#define AE_CATALOG_MINOR_KNOWN 16
+#define AE_CATALOG_MINOR_KNOWN 17
 
 #if !defined(_WIN32) && !defined(__APPLE__)
 /* An unsigned field of n bytes of an ELF file, in its byte order. */
@@ -9264,7 +9267,8 @@ typedef const _AeLibInfoMeta* (*ae_meta_fn_t)(void);
  * module's path (ae3d_core__Model) and records the module and source name
  * of each. The stub of one module declares that module's structs under
  * their source names, and spells another module's as `<alias>.<Name>`
- * through an import of that module's stub (ae_binimport_qualify). Filled
+ * through an import of that module's stub (ae_binimport_qualify), and a
+ * function a call default names in the same way (1.17). Filled
  * by ae_generate_binimport_stub for the module it writes. */
 typedef struct { char* cname; char* module; char* name; } AeQualStruct;
 static AeQualStruct* s_qs = NULL;
@@ -9565,6 +9569,20 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
         s_qs_count++;
     }
 
+    /* 1.17: a call default may name a function of another module of the
+     * package, by its symbol without `aether_`. */
+    for (int i = 0; module && minor >= 17 && m->function_modules && i < m->function_count && m->functions; i++) {
+        const _AeLibInfoFn* f = &m->functions[i];
+        const char* fm = m->function_modules[i];
+        if (!f->aether_name || !f->c_symbol || !fm || !fm[0] || strcmp(fm, module) == 0 ||
+            strncmp(f->c_symbol, "aether_", 7) != 0) continue;
+        s_qs = realloc(s_qs, (size_t)(s_qs_count + 1) * sizeof(AeQualStruct));
+        s_qs[s_qs_count].cname = strdup(f->c_symbol + 7);
+        s_qs[s_qs_count].module = strdup(fm);
+        s_qs[s_qs_count].name = strdup(f->aether_name);
+        s_qs_count++;
+    }
+
     /* #2297: a library linked against the shared runtime (schema >= 1.5)
      * makes the program link it too: they must run on one runtime. */
     if (minor >= 5 && m->runtime && strcmp(m->runtime, "shared") == 0) {
@@ -9646,6 +9664,14 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
                     if (!(m->function_modules && m->function_modules[k] &&
                           strcmp(m->function_modules[k], module) == 0)) continue;
                     wanted = ae_sig_names_word(m->source_signatures[k], dn);
+                }
+                /* 1.17: or a field of one of its structs does. */
+                for (int k = 0; !wanted && minor >= 17 && k < m->struct_count && m->structs; k++) {
+                    const _AeLibInfoStruct* st = &m->structs[k];
+                    if (qualified && m->struct_modules[k] && m->struct_modules[k][0] &&
+                        strcmp(m->struct_modules[k], module) != 0) continue;
+                    for (int q = 0; !wanted && q < st->field_count && st->fields; q++)
+                        wanted = ae_sig_names_word(st->fields[q].type, dn);
                 }
             }
             if (!wanted) continue;

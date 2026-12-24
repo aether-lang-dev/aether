@@ -4352,7 +4352,10 @@ static const char* cg_type_source(const Type* t) {
  * emit_lib_metadata before the signatures are written. */
 static const char** s_lib_distinct_names = NULL;
 static int s_lib_distinct_count = 0;
-static int s_lib_distinct_named = 0;   /* a source signature named one */
+static int s_lib_distinct_named = 0;   /* a source signature or a struct field named one */
+/* Schema 1.17: a call default names a function of another module of the
+ * package, by the catalog's name for it (pk_math__vec3_one). */
+static int s_lib_default_across = 0;
 
 static const char* lib_distinct_name_of(const Type* t, void* ctx) {
     (void)ctx;
@@ -4878,7 +4881,9 @@ static int lib_default_number(const ASTNode* n, int* is_float, long long* iv, do
 /* #4103: a call default (`arg: Point = point(3.0)`) as Aether source, for
  * the importer's stub to write as the parameter's default: a call to an
  * export of `fn`'s own module, which the stub declares under the name the
- * catalog gives it, with arguments that are literals (a number, a negative
+ * catalog gives it, or of another module of the package, written by the
+ * name of its symbol (`pk_math__vec3_one()`), which the importer spells
+ * through an import of that module's stub as it does a struct's, with arguments that are literals (a number, a negative
  * one, a bool, a string, `null`) or such calls themselves. NULL for
  * anything else, which leaves the parameter without a default, as before. */
 static int lib_default_call_put(CodeGenerator* gen, ASTNode* fn, ASTNode* e, CgText* b, int depth) {
@@ -4936,14 +4941,20 @@ static int lib_default_call_put(CodeGenerator* gen, ASTNode* fn, ASTNode* e, CgT
         return 0;
     }
     if (e->type != AST_FUNCTION_CALL || !e->value || !gen->program) return 0;
-    ASTNode* def = find_function_definition_by_name(gen->program, e->value);
+    ASTNode* def = find_function_definition_by_name(gen->program, codegen_normalise_callee(e->value));
     if (!def || def->type != AST_FUNCTION_DEFINITION) return 0;
     const char* alias = NULL, *name = NULL, *module = "";
     const char* falias = NULL, *fname = NULL, *fmodule = "";
     if (!lib_fn_identity(def, &alias, &name, &module) ||
-        !lib_fn_identity(fn, &falias, &fname, &fmodule) || strcmp(module, fmodule) != 0)
+        !lib_fn_identity(fn, &falias, &fname, &fmodule))
         return 0;
-    cg_text_put(b, name);
+    if (strcmp(module, fmodule) == 0) {
+        cg_text_put(b, name);
+    } else {
+        if (!module[0] || !fmodule[0]) return 0;
+        cg_text_put(b, alias + strlen("aether_"));
+        s_lib_default_across = 1;
+    }
     cg_text_put(b, "(");
     for (int i = 0; i < e->child_count; i++) {
         if (i > 0) cg_text_put(b, ", ");
@@ -5297,6 +5308,14 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
     s_lib_distinct_names = dt_names;
     s_lib_distinct_count = dt_count;
     s_lib_distinct_named = 0;
+    s_lib_default_across = 0;
+    /* A struct's field keeps the name of a distinct type the library
+     * exports, so the importer holds a `vec4` in it and reads one back. */
+    for (int i = 0; i < struct_count; i++)
+        for (int k = 0; k < structs[i]->child_count; k++)
+            if (structs[i]->children[k] && structs[i]->children[k]->type == AST_STRUCT_FIELD)
+                (void)cg_type_source_sig(structs[i]->children[k]->node_type);
+    int fields_distinct = s_lib_distinct_named;
     /* #4097 (schema 1.15): the modules outside the package whose state (a
      * module `var`) the library compiled in. A program that compiles one
      * of them too has a second copy of that state, which its importer
@@ -5701,7 +5720,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         for (int f = 0; f < sd->child_count; f++) {
             ASTNode* fld = sd->children[f];
             if (!fld || fld->type != AST_STRUCT_FIELD) continue;
-            const char* tbuf = cg_type_source(fld->node_type);
+            const char* tbuf = cg_type_source_sig(fld->node_type);
             if (!tbuf) tbuf = "";
             fprintf(gen->output, "    { ");
             emit_lib_metadata_c_string_literal(gen->output, fld->value);
@@ -6002,19 +6021,25 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
      * #4138). A duty: an importer that does not carry it into the stub
      * would build a different tree for a quoted call to the function,
      * silently, so a library with one requires `quote_trees`. */
-    const char* schema = qtree_count > 0 ? "1.16"
+    /* "1.17": a struct's field spelled by its distinct type, and a call
+     * default that names a function of another module of the package. A
+     * duty: an older importer declares neither where its stub needs it. */
+    int package_names = fields_distinct || s_lib_default_across;
+    const char* schema = package_names ? "1.17"
+                         : qtree_count > 0 ? "1.16"
                          : em_count > 0 ? "1.15"
                          : (dt_count > 0 || distinct_named) ? "1.14"
                          : factories_any ? "1.13" : struct_modules ? "1.12" : "1.11";
     char requires[208];
-    snprintf(requires, sizeof(requires), "outcome_check%s%s%s%s%s%s%s",
+    snprintf(requires, sizeof(requires), "outcome_check%s%s%s%s%s%s%s%s",
              strings_returned ? ",string_release" : "",
              gen->lib_shared_runtime ? ",shared_runtime,runtime_abi" : "",
              lib_runs_actors ? ",actors" : "",
              struct_modules ? ",module_structs" : "",
              factories_any ? ",builder_factory" : "",
              distinct_named ? ",distinct_types" : "",
-             qtree_count > 0 ? ",quote_trees" : "");
+             qtree_count > 0 ? ",quote_trees" : "",
+             package_names ? ",package_names" : "");
     fprintf(gen->output, "    \"%s\", \"", schema);
     fprintf(gen->output, "%s", AETHER_VERSION);   /* the aetherc that wrote it */
     fprintf(gen->output, "\", ");
@@ -6262,7 +6287,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
                 for (int f = 0; f < sd->child_count; f++) {
                     ASTNode* fld = sd->children[f];
                     if (!fld || fld->type != AST_STRUCT_FIELD) continue;
-                    const char* tbuf = cg_type_source(fld->node_type);
+                    const char* tbuf = cg_type_source_sig(fld->node_type);
                     if (!tbuf) tbuf = "";
                     if (nf++) fputs(", ", j);
                     fputs("{ \"name\": ", j);  emit_json_string(j, fld->value);
