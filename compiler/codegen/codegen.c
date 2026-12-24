@@ -7763,7 +7763,24 @@ static void rename_locals_shadowing_functions_in(ASTNode* scope, const ShadowFns
  * Such a local is given the C name `ae_local_<name>` from its first binding
  * to the end of the body, as a local shadowing a function is (above); a
  * reference before the binding is the type's, and keeps its spelling. A
- * module variable and an actor's state are no locals and keep theirs. */
+ * module variable and an actor's state are no locals and keep theirs.
+ *
+ * A local or parameter named like the C name of an extern, or of an imported
+ * module's function, hides that function the same way (#4200): the body still
+ * reaches it by another name, `math.floor` for `floor`, `geo.top` for
+ * `geo_top`, an `@extern("cbrt") root3` for `cbrt`, and C called the
+ * variable ("called object 'floor' is not a function"). So does one named
+ * like a module's constant or var, or an enum's member: `geo.LIMIT` read the
+ * parameter `geo_LIMIT`. A reference the checker lowered from such a
+ * qualified name is marked `member_of:` and is never the local's. */
+static int is_lowered_member(const ASTNode* n) {
+    static const char marker[] = "member_of:";
+    const char* a = n->type == AST_IDENTIFIER ? n->annotation : NULL;
+    for (const char* p = a; p && (p = strstr(p, marker)) != NULL; p++)
+        if (p == a || p[-1] == ';') return 1;
+    return 0;
+}
+
 static int binds_type_shadow(const ASTNode* n) {
     return n->type == AST_VARIABLE_DECLARATION || n->type == AST_PATTERN_VARIABLE;
 }
@@ -7773,20 +7790,26 @@ static void rename_locals_shadowing_types_in(ASTNode* node, const NameSet* types
     if (!node) return;
     for (int i = 0; i < node->child_count; i++)
         rename_locals_shadowing_types_in(node->children[i], types, fixed, found);
-    if (binds_type_shadow(node) && node->value &&
-        nameset_has(types, node->value) && !nameset_has(fixed, node->value))
+    /* A parameter is one whatever module variable has its name. */
+    if (binds_type_shadow(node) && node->value && nameset_has(types, node->value) &&
+        (node->type == AST_PATTERN_VARIABLE || !nameset_has(fixed, node->value)))
         nameset_add(found, node->value);
 }
 
 /* Rename `from` to `to` in every value node from the first binding of
  * `from` on (a parameter, a local, a pattern variable). Not in a call: a
- * call of the type's name is the type's (an actor's constructor). */
+ * call of the type's name is the type's (an actor's constructor), and one of
+ * an extern's name the extern's, unless the checker found it goes through
+ * the local, a C function pointer. */
 static void rename_type_local_after_binding(ASTNode* node, const char* from, const char* to,
                                             int* active) {
     if (!node) return;
     for (int i = 0; i < node->child_count; i++)
         rename_type_local_after_binding(node->children[i], from, to, active);
-    if (!node->value || strcmp(node->value, from) != 0 || !is_value_name_node(node)) return;
+    if (!node->value || strcmp(node->value, from) != 0 || is_lowered_member(node)) return;
+    int through_local = node->type == AST_FUNCTION_CALL && node->annotation &&
+                        strcmp(node->annotation, "fnptr_local_call") == 0;
+    if (!is_value_name_node(node) && !through_local) return;
     if (!*active) {
         if (!binds_type_shadow(node)) return;
         *active = 1;
@@ -7809,6 +7832,11 @@ static void rename_locals_shadowing_types_scope(ASTNode* scope, const NameSet* t
     nameset_free(&found);
 }
 
+static void add_extern_c_name(NameSet* names, const ASTNode* ext) {
+    const char* sym = extern_c_symbol(ext);
+    nameset_add(names, sym ? sym : ext->value);
+}
+
 static void rename_locals_shadowing_types(ASTNode* program) {
     if (!program) return;
     NameSet types = {0};
@@ -7817,14 +7845,36 @@ static void rename_locals_shadowing_types(ASTNode* program) {
         ASTNode* c = program->children[i];
         if (!c || !c->value) continue;
         switch (c->type) {
+            case AST_ENUM_DEFINITION:
+                for (int j = 0; j < c->child_count; j++) {
+                    if (!c->children[j] || !c->children[j]->value) continue;
+                    nameset_add(&types, cg_internf("%s_%s", c->value, c->children[j]->value));
+                }
+                nameset_add(&types, c->value);
+                break;
             case AST_STRUCT_DEFINITION: case AST_MESSAGE_DEFINITION:
-            case AST_ACTOR_DEFINITION: case AST_ENUM_DEFINITION:
+            case AST_ACTOR_DEFINITION:
             case AST_SUM_TYPE_DEF: case AST_BITSTRUCT_DEFINITION:
                 nameset_add(&types, c->value);
                 break;
             case AST_VARIABLE_DECLARATION: case AST_CONST_DECLARATION:
                 nameset_add(&globals, c->value);
+                if (c->origin_module) nameset_add(&types, c->value);
                 break;
+            case AST_EXTERN_FUNCTION:
+                add_extern_c_name(&types, c);
+                break;
+            case AST_FUNCTION_DEFINITION: case AST_BUILDER_FUNCTION:
+                if (c->is_imported) nameset_add(&types, c->value);
+                break;
+            case AST_IMPORT_STATEMENT: {
+                AetherModule* mod = module_find(c->value);
+                for (int j = 0; mod && mod->ast && j < mod->ast->child_count; j++) {
+                    const ASTNode* d = mod->ast->children[j];
+                    if (d && d->type == AST_EXTERN_FUNCTION) add_extern_c_name(&types, d);
+                }
+                break;
+            }
             default:
                 break;
         }
@@ -8108,7 +8158,8 @@ static char* call_const_spelling(const char* call, char* buf, size_t bufsz) {
  * does bind (a parameter or local named like the constant, anywhere in the
  * function, its closures or its actor) is left as written, as it always
  * was: C resolves it to that binding, so no reference is ever pointed at
- * the constant that did not mean it. */
+ * the constant that did not mean it. One lowered from `geo.LIMIT` names the
+ * constant whatever is bound (#4200). */
 static void rename_const_refs_in(ASTNode* node, const EntryConsts* ec, int* bound,
                                  int stamp) {
     if (!node) return;
@@ -8134,7 +8185,7 @@ static void rename_const_refs_in(ASTNode* node, const EntryConsts* ec, int* boun
     }
     if (node->type == AST_IDENTIFIER && node->value) {
         int i = entry_const_at(ec, node->value);
-        if (i >= 0 && bound[i] != stamp) {
+        if (i >= 0 && (bound[i] != stamp || is_lowered_member(node))) {
             if (!node->source_name) node->source_name = strdup(node->value);
             prefix_value(node);
         }
@@ -11142,7 +11193,7 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     /* #2683: after the function renames, so a call's name is the one its
      * C spelling is made from. */
     rename_locals_shadowing_functions(program);
-    /* And a local named like a type the C declares by that name. */
+    /* And a local named like a type or function the C declares by that name. */
     rename_locals_shadowing_types(program);
     /* #2746, #2994: before any pass keys an exit free or a store off a
      * local's name. */

@@ -6148,8 +6148,11 @@ const char* call_c_name(CodeGenerator* gen, const char* func_name) {
     const char* qdot = strchr(func_name, '.');
     /* `<module>_<name>` may be an Aether wrapper rather than an
        extern; redirecting past it would call the raw extern and
-       skip the wrapper's ownership handling. */
-    int qknown = is_extern_func(gen, out);
+       skip the wrapper's ownership handling. An `@extern("sym")` found
+       under its own name is known too: `out` is its C symbol, which is no
+       Aether name, and `math.floor` in a program with an `extern floor` of
+       its own called that one (#4200). */
+    int qknown = is_extern_func(gen, func_name) || is_extern_func(gen, out);
     if (!qknown && gen->program &&
         find_function_definition_by_name(gen->program, out)) {
         qknown = 1;
