@@ -4933,17 +4933,17 @@ ASTNode* parse_case_statement(Parser* parser) {
 ASTNode* parse_match_statement(Parser* parser) {
     advance_token(parser); // consume 'match'
 
-    // Parse the expression to match on (parens optional). When there are
-    // no parens, the `{` that follows introduces the match arms — the same
-    // trailing-block ambiguity if/while have. Guarding the condition flag
-    // keeps `match f(x) { ... }` from eating the arms as a closure on f.
-    int has_paren = match_token(parser, TOKEN_LEFT_PAREN);
+    // Parse the expression to match on. The `{` that follows introduces the
+    // match arms — the same trailing-block ambiguity if/while have. Guarding
+    // the condition flag keeps `match f(x) { ... }` from eating the arms as a
+    // closure on f. Parentheses are part of the expression, not of `match`:
+    // taking them as the statement's own stopped `match (a % 8) / 3 {` at
+    // the `)`, before the operator that follows.
     int saved_in_condition = parser->in_condition;
-    if (!has_paren) parser->in_condition = 1;
+    parser->in_condition = 1;
     ASTNode* expression = parse_expression(parser);
     parser->in_condition = saved_in_condition;
     if (!expression) return NULL;
-    if (has_paren && !expect_token(parser, TOKEN_RIGHT_PAREN)) return NULL;
 
     if (!expect_token(parser, TOKEN_LEFT_BRACE)) return NULL;
     

@@ -1,0 +1,49 @@
+// `match` takes an expression, parentheses and all: `match (a % 8) / 3 {`
+// stopped at the `)`, because `match` took the parentheses as its own and
+// then wanted the `{`, so the operator after them was a parse error.
+
+extern exit(code: int)
+
+pick(n: int) -> int { return n }
+
+main() {
+    fails = 0
+    a = 13
+    got = 0
+    match (a % 8) / 3 {
+        1 -> { got = 1 }
+        _ -> { got = 2 }
+    }
+    if got != 1 { println("FAIL (a % 8) / 3"); fails = fails + 1 }
+
+    match (pick(a) + 1) * 2 {
+        28 -> { got = 3 }
+        _ -> { got = 4 }
+    }
+    if got != 3 { println("FAIL (pick(a) + 1) * 2"); fails = fails + 1 }
+
+    // The forms that worked before still do.
+    match (a) {
+        13 -> { got = 5 }
+        _ -> { got = 6 }
+    }
+    if got != 5 { println("FAIL (a)"); fails = fails + 1 }
+    match a % 8 {
+        5 -> { got = 7 }
+        _ -> { got = 8 }
+    }
+    if got != 7 { println("FAIL a % 8"); fails = fails + 1 }
+    s = "x"
+    match (s) {
+        "x" -> { got = 9 }
+        _ -> { got = 10 }
+    }
+    if got != 9 { println("FAIL (s)"); fails = fails + 1 }
+
+    // As an expression too.
+    b = match (a % 8) / 3 { 1 -> 10 _ -> 20 }
+    if b != 10 { println("FAIL match expression"); fails = fails + 1 }
+
+    if fails > 0 { exit(1) }
+    println("match paren expression: ok")
+}
