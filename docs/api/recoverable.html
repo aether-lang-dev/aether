@@ -22,8 +22,12 @@
     <li><a href="#CURRENT">CURRENT</a></li>
     <li><a href="#PREVIOUS">PREVIOUS</a></li>
     <li><a href="#LIMIT">LIMIT</a></li>
+    <li><a href="#Options">Options</a></li>
+    <li><a href="#options">options</a></li>
     <li><a href="#read">read</a></li>
     <li><a href="#write">write</a></li>
+    <li><a href="#read_with">read_with</a></li>
+    <li><a href="#write_with">write_with</a></li>
     <li><a href="#previous_path">previous_path</a></li>
   </ul>
   <hr>
@@ -163,7 +167,16 @@
     <div class="function" id="LIMIT" data-name="LIMIT">
       <h3 class="function-name">LIMIT <span class="kind">const</span></h3>
       <pre class="usage"><code>LIMIT = 1048576</code></pre>
-      <p class="doc">The most bytes a copy may have: 1 MiB.</p>
+      <p class="doc">The most bytes a copy may have unless the caller says otherwise: 1 MiB.</p>
+    </div>
+    <div class="function" id="Options" data-name="Options">
+      <h3 class="function-name">Options <span class="kind">struct</span></h3>
+      <pre class="usage"><code>struct Options</code></pre>
+      <p class="doc">What read_with and write_with may be told; options() gives the defaults, which are what read and write use. `limit`: the most bytes `path`, `path.prev` and the text written may have. `set_aside_damaged`: when write finds no good copy, move a damaged `path` aside, to `path.damaged` (or `path.damaged-2`, -3 and on, never over an earlier one), and write the new file, rather than refuse. Only a copy the check calls DAMAGED, or that is not UTF-8, is moved: a file that cannot be read, is past the limit, or is from a newer version is still an error, with nothing touched.</p>
+    </div>
+    <div class="function" id="options" data-name="options">
+      <h3 class="function-name">options <span class="kind">fn</span></h3>
+      <pre class="usage"><code>options() <span class="arrow">-&gt;</span> Options</code></pre>
     </div>
     <div class="function" id="read" data-name="read">
       <h3 class="function-name">read <span class="kind">fn</span></h3>
@@ -176,6 +189,18 @@
       <pre class="usage"><code>write(path, text, check) <span class="arrow">-&gt;</span> string</code></pre>
       <p class="signature"><span class="sig-params">path: string, text: string, check: fn</span></p>
       <p class="doc">write(path, text, check) — `text` as the new `path`, the copy it replaces kept as `path.prev`. &quot;&quot; or an error. `text` must pass the check itself, and is refused past LIMIT. Where read would be an error so is write, and it writes nothing: a damaged pair or a newer file is not written over. Where `path` is damaged and the copy before it is good, that copy stays and only `path` is written.</p>
+    </div>
+    <div class="function" id="read_with" data-name="read_with">
+      <h3 class="function-name">read_with <span class="kind">fn</span></h3>
+      <pre class="usage"><code>read_with(path, check, o) <span class="arrow">-&gt;</span> (string, int, string)</code></pre>
+      <p class="signature"><span class="sig-params">path: string, check: fn, o: Options</span></p>
+      <p class="doc">read_with(path, check, o) — read with `o.limit` in place of LIMIT. `o.set_aside_damaged` is write's; a read changes nothing on disk.</p>
+    </div>
+    <div class="function" id="write_with" data-name="write_with">
+      <h3 class="function-name">write_with <span class="kind">fn</span></h3>
+      <pre class="usage"><code>write_with(path, text, check, o) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">path: string, text: string, check: fn, o: Options</span></p>
+      <p class="doc">write_with(path, text, check, o) — write with `o.limit` in place of LIMIT, and, with `o.set_aside_damaged`, a damaged pair no longer refused: a damaged `path` is moved to the first free `path.damaged[-n]` and the new file written (a damaged `path.prev` stays, and the next write replaces it).</p>
     </div>
     <div class="function" id="previous_path" data-name="previous_path">
       <h3 class="function-name">previous_path <span class="kind">fn</span></h3>
