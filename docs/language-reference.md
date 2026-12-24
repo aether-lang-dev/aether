@@ -2554,6 +2554,22 @@ outcomes:
   If a provably-violating call is intentionally unreachable, route the value
   through a runtime variable; only constant arguments participate in folding.
 
+**Which contracts cost a check**: `ae check --contract-lines file.ae` lists
+each clause as `proven`, with no check in the program, or `checked`, with
+what the compiler could not decide it from (#4192):
+
+```text
+k.ae:7  checked  requires i >= 0 && i < xs.len in at  (depends on the parameter i)
+k.ae:10  proven   requires MAX > MIN in grow
+contracts: checked=1 proven=1
+```
+
+`ae build` and `aetherc` take the flag too. The report goes to stderr and
+changes nothing in the program. It lists the clauses that reach the generated
+C, imported functions' included. A clause that is checked at several returns
+has one row. For the same report on bounds checks, see
+[Bounds checks by source line](#bounds-checks-by-source-line).
+
 **Limitations / out-of-scope for v1**:
 
 - Postconditions are checked only at explicit `return <expr>` statements with a single value. Multi-value (tuple) returns and fall-off-the-end of void functions are not yet wrapped, calling `aether_panic` from those paths is a follow-up.
