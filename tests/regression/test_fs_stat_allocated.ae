@@ -1,0 +1,55 @@
+// fs.Stat's `allocated`: the bytes a file takes on the disk, beside `size`,
+// its length. Stat had the length only, so a sparse file looked as big as
+// its length. On a Unix it is st_blocks * 512; on Windows
+// GetCompressedFileSizeW, for which an ordinary file's is its length.
+
+import std.fs
+import std.io
+import std.os
+import std.string
+
+extern exit(code: int)
+
+main() {
+    fails = 0
+    dir = "${os.temp_dir()}/aether_stat_alloc_${os.getpid()}"
+    _ = fs.remove_tree(dir)
+    fs.mkdir_p(dir)
+
+    plain = "${dir}/plain.txt"
+    text = "0123456789"
+    i = 0
+    while i < 9 {
+        text = "${text}${text}"
+        i = i + 1
+    }
+    // 10 * 2^9 = 5120 bytes
+    fs.write(plain, text)
+    st, kind, err = fs.stat(plain, 1)
+    if kind != fs.KIND_OK { println("FAIL stat: ${err}"); exit(1) }
+    if st.size != 5120 { println("FAIL size ${st.size}"); fails = fails + 1 }
+    if os.platform() == "windows" {
+        if st.allocated != 5120 { println("FAIL an ordinary file's allocated is its length: ${st.allocated}"); fails = fails + 1 }
+        dst, _, _ = fs.stat(dir, 1)
+        if dst.allocated != 0 { println("FAIL a folder has none: ${dst.allocated}"); fails = fails + 1 }
+    } else {
+        if st.allocated < 0 { println("FAIL allocated ${st.allocated}"); fails = fails + 1 }
+        // A sparse file: one byte 64 MB in. Its length is 64 MB + 1; what it
+        // takes is a block or a few.
+        sparse = "${dir}/sparse.bin"
+        fd, _k, ferr = fs.create_exclusive(sparse, 0o600)
+        if fd < 0 { println("FAIL create: ${ferr}"); exit(1) }
+        _w, _k2, werr = fs.fd_pwrite_all(fd, string.bytes("z"), 67108864)
+        io.fd_close(fd)
+        if werr != "" { println("FAIL pwrite: ${werr}"); exit(1) }
+        sp, _, _ = fs.stat(sparse, 1)
+        if sp.size != 67108865 { println("FAIL sparse size ${sp.size}"); fails = fails + 1 }
+        if sp.allocated <= 0 || sp.allocated >= 1048576 {
+            println("FAIL a sparse file's allocated is a block or so, not its length: ${sp.allocated}")
+            fails = fails + 1
+        }
+    }
+    _ = fs.remove_tree(dir)
+    if fails > 0 { exit(1) }
+    println("stat allocated: ok")
+}

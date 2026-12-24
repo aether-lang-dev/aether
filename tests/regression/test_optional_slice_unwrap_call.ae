@@ -1,0 +1,76 @@
+// `f()!` straight on a call returning `string[]?`: the slice read out of the
+// call's optional was moved into the loop or local without a reference of its
+// own, then the optional was dropped at the end of the statement, freeing the
+// buffer and its strings while they were still being read. Naming the
+// optional first (`r = f()` then `r!`) was always safe.
+import std.string
+
+names(tag: string) -> string[]? {
+    let nothing: string[]? = none
+    if tag == "" { return nothing }
+    out = make([]string, 0)
+    for i in 0..300 { out.push("entry-${i}-${tag}") }
+    return out
+}
+
+nums(n: int) -> int[]? {
+    out = make([]int, 0)
+    for i in 0..n { out.push(i * 7) }
+    return out
+}
+
+count(xs: string[]) -> int {
+    return xs.len
+}
+
+pick(tag: string) -> string[] {
+    return names(tag)!
+}
+
+// Something on the heap between reading and using, so a freed buffer is
+// handed out again and its contents change.
+churn(round: int) -> int {
+    junk = make([]string, 0)
+    for i in 0..300 { junk.push("junk-junk-junk-${i}-${round}") }
+    return junk.len
+}
+
+main() {
+    bad = 0
+    for round in 0..20 {
+        tag = "d${round}"
+        i = 0
+        for n in names(tag)! {
+            if i == 0 { churn(round) }
+            if n != "entry-${i}-${tag}" { bad = bad + 1 }
+            i = i + 1
+        }
+        if i != 300 { bad = bad + 1 }
+
+        xs = names("e${round}")!
+        churn(round)
+        if xs.len != 300 || xs[299] != "entry-299-e${round}" { bad = bad + 1 }
+
+        if count(names("f${round}")!) != 300 { bad = bad + 1 }
+        if names("g${round}")!.len != 300 { bad = bad + 1 }
+        if names("h${round}")![5] != "entry-5-h${round}" { bad = bad + 1 }
+
+        ys = pick("p${round}")
+        churn(round)
+        if ys.len != 300 || ys[0] != "entry-0-p${round}" { bad = bad + 1 }
+
+        zs = nums(round + 2)!
+        churn(round)
+        if zs.len != round + 2 || zs[round + 1] != (round + 1) * 7 { bad = bad + 1 }
+
+        v = names("v${round}")!
+        v.push("extra")
+        churn(round)
+        if v.len != 301 || v[300] != "extra" || v[1] != "entry-1-v${round}" { bad = bad + 1 }
+    }
+    if bad != 0 {
+        println("FAIL: ${bad} wrong reads")
+        exit(1)
+    }
+    println("PASS")
+}

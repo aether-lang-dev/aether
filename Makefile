@@ -1952,6 +1952,8 @@ test-release-archive: compiler ae stdlib check-archive-exports
 	test -f "$$verdir/bin/ae$(EXE_EXT)"      || (echo "  FAIL: bin/ae missing"; exit 1) && \
 	test -f "$$verdir/lib/libaether.a"       || (echo "  FAIL: lib/libaether.a missing"; exit 1) && \
 	test -f "$$verdir/lib/libaether.crt"     || (echo "  FAIL: lib/libaether.crt missing, the archive's C runtime (#3813)"; exit 1) && \
+	{ test ! -f "$(BUILD_DIR)/aether_manifest.o" || test -f "$$verdir/lib/aether_manifest.o" || \
+	  { echo "  FAIL: lib/aether_manifest.o missing: programs built with the release would run in the legacy code page (#2077)"; exit 1; }; } && \
 	for h in include/*.h; do \
 	  test -f "$$verdir/include/aether/$$(basename "$$h")" || { echo "  FAIL: include/aether/$$(basename "$$h") missing (#1420)"; exit 1; }; \
 	done && \

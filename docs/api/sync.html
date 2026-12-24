@@ -22,6 +22,10 @@
     <li><a href="#atomic_sub">atomic_sub</a></li>
     <li><a href="#atomic_cas">atomic_cas</a></li>
     <li><a href="#atomic_free">atomic_free</a></li>
+    <li><a href="#mutex_new">mutex_new</a></li>
+    <li><a href="#mutex_lock">mutex_lock</a></li>
+    <li><a href="#mutex_unlock">mutex_unlock</a></li>
+    <li><a href="#mutex_free">mutex_free</a></li>
   </ul>
   <hr>
   <h2>Modules</h2>
@@ -127,7 +131,7 @@
 <main class="content">
   <div class="module-header">
     <h1>sync</h1>
-    <p class="module-desc">std.sync — a single atomic 64-bit integer cell.</p>
+    <p class="module-desc">std.sync — a single atomic 64-bit integer cell, and a mutex.</p>
     <p class="import-line"><code>import std.sync</code></p>
   </div>
   <div class="functions" id="functions">
@@ -172,6 +176,29 @@
       <pre class="usage"><code>atomic_free(cell)</code></pre>
       <p class="signature"><span class="sig-params">cell: ptr</span></p>
       <p class="doc">Free the cell.</p>
+    </div>
+    <div class="function" id="mutex_new" data-name="mutex_new">
+      <h3 class="function-name">mutex_new <span class="kind">fn</span></h3>
+      <pre class="usage"><code>mutex_new() <span class="arrow">-&gt;</span> ptr</code></pre>
+      <p class="doc">An unlocked mutex, or null when out of memory: check it.</p>
+    </div>
+    <div class="function" id="mutex_lock" data-name="mutex_lock">
+      <h3 class="function-name">mutex_lock <span class="kind">fn</span></h3>
+      <pre class="usage"><code>mutex_lock(mutex)</code></pre>
+      <p class="signature"><span class="sig-params">mutex: ptr</span></p>
+      <p class="doc">Wait until no other thread holds it, and hold it. Not twice from one thread.</p>
+    </div>
+    <div class="function" id="mutex_unlock" data-name="mutex_unlock">
+      <h3 class="function-name">mutex_unlock <span class="kind">fn</span></h3>
+      <pre class="usage"><code>mutex_unlock(mutex)</code></pre>
+      <p class="signature"><span class="sig-params">mutex: ptr</span></p>
+      <p class="doc">Let go of it, from the thread that locked it.</p>
+    </div>
+    <div class="function" id="mutex_free" data-name="mutex_free">
+      <h3 class="function-name">mutex_free <span class="kind">fn</span></h3>
+      <pre class="usage"><code>mutex_free(mutex)</code></pre>
+      <p class="signature"><span class="sig-params">mutex: ptr</span></p>
+      <p class="doc">Free it, unlocked.</p>
     </div>
   </div>
 </main>

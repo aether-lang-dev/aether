@@ -57,6 +57,15 @@
     <li><a href="#stream_queued">stream_queued</a></li>
     <li><a href="#stream_capacity">stream_capacity</a></li>
     <li><a href="#stream_underruns">stream_underruns</a></li>
+    <li><a href="#stream_heard_at">stream_heard_at</a></li>
+    <li><a href="#capture_devices">capture_devices</a></li>
+    <li><a href="#capture_open">capture_open</a></li>
+    <li><a href="#capture_close">capture_close</a></li>
+    <li><a href="#capture_channels">capture_channels</a></li>
+    <li><a href="#capture_available">capture_available</a></li>
+    <li><a href="#capture_read">capture_read</a></li>
+    <li><a href="#capture_taken_at">capture_taken_at</a></li>
+    <li><a href="#capture_overruns">capture_overruns</a></li>
     <li><a href="#generator_open">generator_open</a></li>
     <li><a href="#is_generator">is_generator</a></li>
     <li><a href="#render">render</a></li>
@@ -69,6 +78,8 @@
     <li><a href="#RESAMPLER_SINC">RESAMPLER_SINC</a></li>
     <li><a href="#set_resampler">set_resampler</a></li>
     <li><a href="#resampler">resampler</a></li>
+    <li><a href="#set_period">set_period</a></li>
+    <li><a href="#period">period</a></li>
     <li><a href="#FILTER_OFF">FILTER_OFF</a></li>
     <li><a href="#FILTER_LOW_PASS">FILTER_LOW_PASS</a></li>
     <li><a href="#FILTER_HIGH_SHELF">FILTER_HIGH_SHELF</a></li>
@@ -421,6 +432,56 @@
       <p class="signature"><span class="sig-params">src: ptr</span></p>
       <p class="doc">Frames of silence the mixer substituted because the ring was empty. A producer keeping up holds this at 0; a headless test can assert it.</p>
     </div>
+    <div class="function" id="stream_heard_at" data-name="stream_heard_at">
+      <h3 class="function-name">stream_heard_at <span class="kind">fn</span></h3>
+      <pre class="usage"><code>stream_heard_at(src, ns) <span class="arrow">-&gt;</span> long</code></pre>
+      <p class="signature"><span class="sig-params">src: ptr, ns: long</span></p>
+      <p class="doc">The stream's frame leaving the speakers at `ns` (os.now_monotonic_ns): frames pushed, counted from the first, that is. It is reckoned from when the device last came for some, so it moves as evenly as the clock.</p>
+    </div>
+    <div class="function" id="capture_devices" data-name="capture_devices">
+      <h3 class="function-name">capture_devices <span class="kind">fn</span></h3>
+      <pre class="usage"><code>capture_devices() <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="doc">The inputs there are, &quot;id\tname&quot; to a line, the system's own choice first; &quot;&quot; when there are none.</p>
+    </div>
+    <div class="function" id="capture_open" data-name="capture_open">
+      <h3 class="function-name">capture_open <span class="kind">fn</span></h3>
+      <pre class="usage"><code>capture_open(id, sample_rate, capacity_frames) <span class="arrow">-&gt;</span> ptr!</code></pre>
+      <p class="signature"><span class="sig-params">id: string, sample_rate: int, capacity_frames: int</span></p>
+      <p class="doc">Open an input: an `id` from capture_devices, or &quot;&quot; for the system's choice, at `sample_rate` whatever its own, with a ring of `capacity_frames`.</p>
+    </div>
+    <div class="function" id="capture_close" data-name="capture_close">
+      <h3 class="function-name">capture_close <span class="kind">fn</span></h3>
+      <pre class="usage"><code>capture_close(c)</code></pre>
+      <p class="signature"><span class="sig-params">c: ptr</span></p>
+    </div>
+    <div class="function" id="capture_channels" data-name="capture_channels">
+      <h3 class="function-name">capture_channels <span class="kind">fn</span></h3>
+      <pre class="usage"><code>capture_channels(c) <span class="arrow">-&gt;</span> int</code></pre>
+      <p class="signature"><span class="sig-params">c: ptr</span></p>
+    </div>
+    <div class="function" id="capture_available" data-name="capture_available">
+      <h3 class="function-name">capture_available <span class="kind">fn</span></h3>
+      <pre class="usage"><code>capture_available(c) <span class="arrow">-&gt;</span> int</code></pre>
+      <p class="signature"><span class="sig-params">c: ptr</span></p>
+    </div>
+    <div class="function" id="capture_read" data-name="capture_read">
+      <h3 class="function-name">capture_read <span class="kind">fn</span></h3>
+      <pre class="usage"><code>capture_read(c, out, frames) <span class="arrow">-&gt;</span> int</code></pre>
+      <p class="signature"><span class="sig-params">c: ptr, out: ptr, frames: int</span></p>
+      <p class="doc">Up to `frames` frames, interleaved, into `out`, a float[] with room for `frames` times the channels. Returns the frames there were.</p>
+    </div>
+    <div class="function" id="capture_taken_at" data-name="capture_taken_at">
+      <h3 class="function-name">capture_taken_at <span class="kind">fn</span></h3>
+      <pre class="usage"><code>capture_taken_at(c, ns) <span class="arrow">-&gt;</span> long</code></pre>
+      <p class="signature"><span class="sig-params">c: ptr, ns: long</span></p>
+      <p class="doc">How many frames the microphone had heard at `ns`, counted from the opening. The first frame read is number 0, and so on: with stream_heard_at this says what was playing as each was heard.</p>
+    </div>
+    <div class="function" id="capture_overruns" data-name="capture_overruns">
+      <h3 class="function-name">capture_overruns <span class="kind">fn</span></h3>
+      <pre class="usage"><code>capture_overruns(c) <span class="arrow">-&gt;</span> long</code></pre>
+      <p class="signature"><span class="sig-params">c: ptr</span></p>
+      <p class="doc">Frames lost because the ring was full.</p>
+    </div>
     <div class="function" id="generator_open" data-name="generator_open">
       <h3 class="function-name">generator_open <span class="kind">fn</span></h3>
       <pre class="usage"><code>generator_open(sample_rate, channels, fill, `state`) <span class="arrow">-&gt;</span> ptr!</code></pre>
@@ -486,6 +547,17 @@
       <h3 class="function-name">resampler <span class="kind">fn</span></h3>
       <pre class="usage"><code>resampler() <span class="arrow">-&gt;</span> int</code></pre>
       <p class="doc">The resampler `set_resampler` chose: RESAMPLER_LINEAR until it is called.</p>
+    </div>
+    <div class="function" id="set_period" data-name="set_period">
+      <h3 class="function-name">set_period <span class="kind">fn</span></h3>
+      <pre class="usage"><code>set_period(ms) <span class="arrow">-&gt;</span> bool</code></pre>
+      <p class="signature"><span class="sig-params">ms: int</span></p>
+      <p class="doc">How many milliseconds the device asks for at a time, 1 to 200, for the engine the next `open` makes and the inputs opened after it; 0 for the default, 10. A device holds a few such periods, so a short one is sooner heard and sooner dry; it may round what it is given. False, with `last_error`, once open.</p>
+    </div>
+    <div class="function" id="period" data-name="period">
+      <h3 class="function-name">period <span class="kind">fn</span></h3>
+      <pre class="usage"><code>period() <span class="arrow">-&gt;</span> int</code></pre>
+      <p class="doc">What `set_period` chose: 0 until it is called.</p>
     </div>
     <div class="function" id="FILTER_OFF" data-name="FILTER_OFF">
       <h3 class="function-name">FILTER_OFF <span class="kind">const</span></h3>

@@ -1,0 +1,61 @@
+// worker.shares(n, part): one loop split across the pool and joined, with
+// or without a main-thread poster. wait() refuses to join once a UI has
+// installed its poster, so a program sharing a loop among threads had to
+// count its own shares.
+
+import std.intarr
+import std.worker
+
+extern exit(code: int)
+
+fn fill(slots: ptr, n: int) -> int {
+    return worker.shares(n, | i: int | {
+            intarr.set(slots, i, i * i)
+        })
+}
+
+fn total(slots: ptr, n: int) -> int {
+    t = 0
+    i = 0
+    while i < n {
+        v, _ = intarr.get(slots, i)
+        t = t + v
+        i = i + 1
+    }
+    return t
+}
+
+main() {
+    fails = 0
+    n = 200
+    slots, _ = intarr.new(n)
+    defer intarr.intarr_free(slots)
+    // sum of i*i for i in 0..199
+    want = 2646700
+
+    got = fill(slots, n)
+    if got != n { println("FAIL shares returned ${got}"); fails = fails + 1 }
+    if total(slots, n) != want { println("FAIL every share ran once: ${total(slots, n)}"); fails = fails + 1 }
+
+    // With a poster installed, wait() cannot join; shares still does.
+    worker.set_main_poster(| job: ptr | {
+            worker.deliver(job)
+        })
+    _, werr = worker.wait()
+    if werr == "" { println("FAIL wait() joined with a poster installed"); fails = fails + 1 }
+    i = 0
+    while i < n {
+        intarr.set(slots, i, 0)
+        i = i + 1
+    }
+    got = fill(slots, n)
+    if got != n || total(slots, n) != want { println("FAIL shares with a poster installed"); fails = fails + 1 }
+
+    if worker.shares(0, | i: int | { println("never") }) != 0 { println("FAIL n = 0"); fails = fails + 1 }
+    if worker.shares(-1, | i: int | { println("never") }) != -1 { println("FAIL n < 0"); fails = fails + 1 }
+    one = fill(slots, 1)
+    if one != 1 { println("FAIL n = 1"); fails = fails + 1 }
+
+    if fails > 0 { exit(1) }
+    println("worker.shares: ok")
+}

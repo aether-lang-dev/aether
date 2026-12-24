@@ -143,6 +143,7 @@ const char* lane_element_c_type(TypeKind kind);
 int is_scalar_splat_kind(TypeKind kind);
 int is_c_reserved_word(const char* name);
 const char* safe_c_name(const char* name);
+const char* mangled_value_name(ASTNode* program, const char* name);
 // #976: mangle a VALUE/variable identifier that is a C reserved keyword
 // (`short`, `int`, `char`, …) so it emits as a valid C identifier. Unlike
 // safe_c_name (which also renames libc symbols for functions), this touches

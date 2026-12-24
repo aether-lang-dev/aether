@@ -1,0 +1,22 @@
+// A name a C compiler predefines as a macro in its GNU modes is an ordinary
+// Aether name. `linux` and `unix` are 1 under gcc on Linux, and the name went
+// into the C as it was: `int linux = 1` became `int 1 = 1`, and the program
+// did not build. As a local, a parameter, a struct field and a function.
+
+extern exit(code: int)
+
+struct Host { linux: int unix: int }
+
+fn bump(i386: int) -> int { return i386 + 1 }
+
+main() {
+    linux = 3
+    unix = linux + 1
+    h = Host { linux: linux, unix: unix }
+    total = h.linux + h.unix + bump(10)
+    if total != 18 {
+        println("FAIL got ${total}")
+        exit(1)
+    }
+    println("predefined macro names: ok")
+}

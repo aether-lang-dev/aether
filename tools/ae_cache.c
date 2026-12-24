@@ -2054,6 +2054,17 @@ unsigned long long compute_cache_key(const char* ae_file,
             if (!rec) key.oom = 1;
             free(rec);
             if (rec_hash) key_append(&key, ":crt=%016llx", rec_hash);
+            /* Windows: the application manifest's object, which `ae build`
+             * links into every program from here when it is present (the
+             * UTF-8 code page, #2077). Adding it changed every program and
+             * the key did not see it, so programs built without it were
+             * served on: a toolchain given the object kept running ones that
+             * could not open `café.txt` until the cache was emptied. */
+            char* mf = str_join4(tc.lib, dl, dl ? "/" : "", "aether_manifest.o", "");
+            unsigned long long mf_hash = mf ? file_hash(mf) : 0;
+            if (!mf) key.oom = 1;
+            free(mf);
+            if (mf_hash) key_append(&key, ":manifest=%016llx", mf_hash);
         }
         unsigned long long contrib_hash = hash_contrib_archives(tc.lib);
         if (contrib_hash)

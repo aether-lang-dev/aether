@@ -1,0 +1,45 @@
+// fs.statvfs on every platform: a folder, a file in it, and on Windows the
+// drive's root. Windows had no statvfs, so fs.statvfs("C:/") failed with
+// "cannot statvfs path"; GetDiskFreeSpaceExW has all three numbers.
+
+import std.fs
+import std.os
+import std.string
+
+extern exit(code: int)
+
+fn sane(label: string, path: string) -> int {
+    long total = 0
+    long free = 0
+    long avail = 0
+    total, free, avail, err = fs.statvfs(path)
+    if err != "" || total <= 0 || free < 0 || avail < 0 || free > total || avail > total {
+        println("FAIL ${label} (${path}): total ${total} free ${free} avail ${avail} '${err}'")
+        return 1
+    }
+    return 0
+}
+
+main() {
+    fails = 0
+    dir = os.temp_dir()
+    fails = fails + sane("a folder", dir)
+    file = "${dir}/aether_statvfs_${os.getpid()}.txt"
+    fs.write(file, "x")
+    fails = fails + sane("a file", file)
+    fs.unlink(file)
+    if os.platform() == "windows" {
+        // The drive the temp folder is on, as "C:/".
+        root = "${string.substring(dir, 0, 2)}/"
+        fails = fails + sane("a drive's root", root)
+    } else {
+        fails = fails + sane("the root", "/")
+    }
+    _, _, _, missing = fs.statvfs("${dir}/no/such/folder/here")
+    if missing == "" {
+        println("FAIL a missing path gave no error")
+        fails = fails + 1
+    }
+    if fails > 0 { exit(1) }
+    println("fs.statvfs everywhere: ok")
+}

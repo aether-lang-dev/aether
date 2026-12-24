@@ -1,7 +1,8 @@
 # std.sync
 
 An atomic 64-bit integer cell: the small piece of shared mutable state you
-can touch from several threads without a lock.
+can touch from several threads without a lock. And a mutex, for the one seam
+an atomic cell cannot serve.
 
 `.ae` already had an atomic *pointer* swap (`std.snapshot`) but no atomic
 *integer*, so you could publish a new value but not build the reference count
@@ -59,6 +60,26 @@ protecting the value it counts, a flag publishing a freshly-built buffer) a
 thread that acquires the counter sees everything the releasing thread wrote
 before it. Same publish/subscribe discipline `std.snapshot` uses for its
 pointer.
+
+## The mutex
+
+State two threads take turns with, where one of them is not an actor and so
+cannot wait for a message: an audio thread sharing a player with a window's
+thread, say. Actors stay the way to coordinate mutable state; this is for that
+seam only.
+
+```aether,fragment
+m = sync.mutex_new()        // null when out of memory
+sync.mutex_lock(m)
+// ... touch what the two threads share ...
+sync.mutex_unlock(m)
+sync.mutex_free(m)
+```
+
+A value's reference counts are not atomic until it is shared, so hand over
+under the lock only what came through a closure's capture or a slice's
+element, and let go of what you took from inside before you unlock.
+`std/sync/test_mutex.ae` holds two threads to it.
 
 ## When to reach for it
 

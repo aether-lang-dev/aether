@@ -2892,6 +2892,14 @@ int is_c_keyword(const char* name) {
         // <stdbool.h> / C23 spellings that behave as keywords/macros
         "bool", "true", "false", "nullptr", "typeof", "typeof_unqual",
         "alignas", "alignof", "static_assert", "thread_local", "constexpr",
+        // Macros a C compiler defines unasked in its GNU modes (gcc -dM -E):
+        // `linux` and `unix` are 1 on Linux and the BSDs, `i386` on 32-bit
+        // x86, so a variable called `linux` came out as `int 1 = ...`
+        // ("expected identifier before numeric constant"). Only names a
+        // target Aether builds for defines: a renamed local captured by a
+        // quote is not yet found by its cell (the capture list keeps the
+        // name as written), so renaming a name that worked would break it.
+        "linux", "unix", "i386",
         NULL
     };
     for (int i = 0; kw[i]; i++) {
@@ -7447,6 +7455,17 @@ static char* prefixed_name(const char* prefix, const char* name) {
     memcpy(s, prefix, pl);
     memcpy(s + pl, name, nl + 1);
     return s;
+}
+
+/* The C name mangle_value_idents_in gives a value spelled `name`. For a
+ * name kept outside the tree it renames, such as a quote's capture list,
+ * which was built before the rename and still holds the spelling written. */
+const char* mangled_value_name(ASTNode* program, const char* name) {
+    if (!name) return name;
+    if ((is_c_keyword(name) || is_winapi_reserved_name(name) || is_c_header_macro_name(name)) &&
+        !declares_c_import_const(program, name))
+        return cg_internf("ae_%s", name);
+    return name;
 }
 
 static void mangle_value_idents_in(ASTNode* node, ASTNode* program) {

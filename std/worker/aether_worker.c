@@ -516,6 +516,93 @@ int aether_worker_submit(AetherWorkerClosure work) {
 #endif
 }
 
+/* ---- shares: one loop split across the pool, joined -------------------- */
+
+/* aether_worker_shares(n, part) runs part(i) for every i in 0..n-1 and returns
+ * once all n have finished. It delivers nothing, so it joins with a main-thread
+ * poster installed as well, where wait() cannot. The calling thread takes
+ * shares too, and helpers on the pool take the rest by an atomic counter, so a
+ * call from inside a pool job does not deadlock waiting for itself: with every
+ * helper queued behind it, the caller runs every share. A helper that starts
+ * after the last share was taken finds nothing and leaves. The group is
+ * reference counted, so a late helper never touches freed memory; `part` is
+ * only called before the caller returns. */
+typedef struct {
+    AetherWorkerClosure part;
+    int                 n;
+    atomic_int          next;
+    atomic_int          done;
+    atomic_int          refs;
+#if AETHER_WORKER_HAS_THREADS
+    pthread_mutex_t     m;
+    pthread_cond_t      cv;
+#endif
+} ShareGroup;
+
+static void share_release(ShareGroup* g) {
+    if (atomic_fetch_sub(&g->refs, 1) != 1) return;
+#if AETHER_WORKER_HAS_THREADS
+    pthread_cond_destroy(&g->cv);
+    pthread_mutex_destroy(&g->m);
+#endif
+    free(g);
+}
+
+static void share_loop(ShareGroup* g) {
+    for (;;) {
+        int i = atomic_fetch_add(&g->next, 1);
+        if (i >= g->n) return;
+        ((void (*)(void*, int))g->part.fn)(g->part.env, i);
+        if (atomic_fetch_add(&g->done, 1) + 1 == g->n) {
+#if AETHER_WORKER_HAS_THREADS
+            pthread_mutex_lock(&g->m);
+            pthread_cond_broadcast(&g->cv);
+            pthread_mutex_unlock(&g->m);
+#endif
+        }
+    }
+}
+
+#if AETHER_WORKER_HAS_THREADS
+static void share_helper(void* env) {
+    ShareGroup* g = (ShareGroup*)env;
+    share_loop(g);
+    share_release(g);
+}
+#endif
+
+int aether_worker_shares(int n, AetherWorkerClosure part) {
+    if (n < 0 || !part.fn) return -1;
+    if (n == 0) return 0;
+    ensure_init();
+    ShareGroup* g = (ShareGroup*)calloc(1, sizeof(ShareGroup));
+    if (!g) return -1;
+    g->part = part;
+    g->n = n;
+    atomic_store(&g->refs, 1);
+#if AETHER_WORKER_HAS_THREADS
+    pthread_mutex_init(&g->m, NULL);
+    pthread_cond_init(&g->cv, NULL);
+    pthread_mutex_lock(&g_lock);
+    int width = g_pool_started ? g_pool_n : (g_pool_want > 0 ? g_pool_want : default_pool_size());
+    pthread_mutex_unlock(&g_lock);
+    int helpers = n - 1 < width ? n - 1 : width;
+    for (int h = 0; h < helpers; h++) {
+        atomic_fetch_add(&g->refs, 1);
+        AetherWorkerClosure c = { (void (*)(void))share_helper, g };
+        if (!aether_worker_submit(c)) { atomic_fetch_sub(&g->refs, 1); break; }
+    }
+#endif
+    share_loop(g);
+#if AETHER_WORKER_HAS_THREADS
+    pthread_mutex_lock(&g->m);
+    while (atomic_load(&g->done) < n) pthread_cond_wait(&g->cv, &g->m);
+    pthread_mutex_unlock(&g->m);
+#endif
+    share_release(g);
+    return n;
+}
+
 /* ---- poster / delivery / drain ----------------------------------------- */
 
 void aether_worker_set_main_poster(AetherWorkerClosure poster) {

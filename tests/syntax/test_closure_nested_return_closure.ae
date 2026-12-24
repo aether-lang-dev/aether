@@ -18,9 +18,9 @@ main() {
     w = build_pair()
     // Call many times — if inner.env was freed, the allocator would
     // likely reuse the memory by now.
-    s1 = call(w); if str_eq(s1, "world") == 0 { println("FAIL: 1"); exit(1) }
-    s2 = call(w); if str_eq(s2, "world") == 0 { println("FAIL: 2"); exit(1) }
-    s3 = call(w); if str_eq(s3, "world") == 0 { println("FAIL: 3"); exit(1) }
-    s4 = call(w); if str_eq(s4, "world") == 0 { println("FAIL: 4"); exit(1) }
+    let s1: string = call(w); if str_eq(s1, "world") == 0 { println("FAIL: 1"); exit(1) }
+    let s2: string = call(w); if str_eq(s2, "world") == 0 { println("FAIL: 2"); exit(1) }
+    let s3: string = call(w); if str_eq(s3, "world") == 0 { println("FAIL: 3"); exit(1) }
+    let s4: string = call(w); if str_eq(s4, "world") == 0 { println("FAIL: 4"); exit(1) }
     println("ok")
 }

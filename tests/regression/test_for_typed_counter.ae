@@ -1,0 +1,31 @@
+// A C-style `for` takes a counter of any number type: `for (long i = 0; ...)`
+// was a parse error (only int, string, float, bool and byte started a typed
+// counter), and a type spelled as a name, `uint32`, read as an expression.
+
+extern exit(code: int)
+
+main() {
+    fails = 0
+    long t = 0
+    for (long i = 0; i < 3; i++) { t = t + i }
+    if t != 3 { println("FAIL long counter: ${t}"); fails = fails + 1 }
+
+    // Past 2^31: a long counter is 64-bit.
+    long big = 0
+    for (long i = 3000000000; i < 3000000002; i++) { big = i }
+    if big != 3000000001 { println("FAIL long past 2^31: ${big}"); fails = fails + 1 }
+
+    t = 0
+    for (uint64 k = 0; k < 4; k++) { t = t + 1 }
+    for (uint32 m = 0; m < 2; m++) { t = t + 10 }
+    if t != 24 { println("FAIL uint64/uint32 counters: ${t}"); fails = fails + 1 }
+
+    // The forms that already worked.
+    t = 0
+    for (int j = 0; j < 3; j++) { t = t + j }
+    for (i = 0; i < 2; i++) { t = t + 100 }
+    if t != 203 { println("FAIL int and bare counters: ${t}"); fails = fails + 1 }
+
+    if fails > 0 { exit(1) }
+    println("typed for counters: ok")
+}

@@ -71,6 +71,12 @@ chmod 755 "$out/bin/"*
 [ -f "$bin/libaether_sandbox.so" ] && cp "$bin/libaether_sandbox.so" "$out/lib/"
 # Windows: the --emit=obj entry point, beside the archive (aether_lib_main.c).
 [ -f "$bin/libaether_main.a" ] && cp "$bin/libaether_main.a" "$out/lib/"
+# Windows: the application manifest's resource object, which `ae build` links
+# into every program from beside the archive (#2077) so the program reads its
+# UTF-8 strings as UTF-8. install.sh copied it and this did not, so programs
+# built with a release ran in the legacy code page: `café.txt` could not be
+# opened, and one made came out with another name.
+[ -f "$bin/aether_manifest.o" ] && cp "$bin/aether_manifest.o" "$out/lib/"
 # The shared runtime (#2297): lib/shared/, beside the archive.
 if [ -d "$bin/shared" ]; then
     mkdir -p "$out/lib/shared"

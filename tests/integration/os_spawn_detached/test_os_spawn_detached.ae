@@ -99,6 +99,40 @@ main() {
     fails = fails + check("a missing cwd fails: ${cerr}",
         cpid == -1 && string.contains(cerr, "working directory") == 1)
 
+    // Windows: a console program it starts gets a console. With none,
+    // PowerShell ended at once and did nothing, reporting nothing. Skipped
+    // where there is no working PowerShell (Wine has a stand-in that runs
+    // nothing): it must answer an ordinary run, with pipes, first.
+    ps = "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+    has_ps = false
+    if os.platform() == "windows" && fs.exists(ps) == 1 {
+        qav = list.new()
+        _ = list.add(qav, "-NoProfile")
+        _ = list.add(qav, "-NonInteractive")
+        _ = list.add(qav, "-Command")
+        _ = list.add(qav, "Write-Output probe")
+        said, _code, _serr = os.run_capture(ps, qav, null)
+        list.free(qav)
+        has_ps = string.contains(said, "probe") == 1
+    }
+    if has_ps {
+        out = fs.path_join(dir, "from_powershell.txt")
+        pav = list.new()
+        _ = list.add(pav, "-NoProfile")
+        _ = list.add(pav, "-NonInteractive")
+        _ = list.add(pav, "-Command")
+        _ = list.add(pav, "Set-Content -LiteralPath '${out}' -Value ran")
+        ppid, perr = os.spawn_detached(ps, pav, null)
+        list.free(pav)
+        fails = fails + check("PowerShell starts: ${perr}", perr == "" && ppid > 0)
+        pwaited = 0
+        while !fs.exists(out) && pwaited < 600 {
+            sleep(50)
+            pwaited = pwaited + 1
+        }
+        fails = fails + check("and runs: it wrote its file", fs.exists(out))
+    }
+
     fs.remove_tree(dir)
     if fails > 0 {
         exit(1)

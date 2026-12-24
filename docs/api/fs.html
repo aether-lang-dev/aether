@@ -508,7 +508,7 @@
       <h3 class="function-name">try_statvfs <span class="kind">extern</span></h3>
       <pre class="usage"><code>try_statvfs(path) <span class="arrow">-&gt;</span> int</code></pre>
       <p class="signature"><span class="sig-params">path: string</span></p>
-      <p class="doc">Split-accessor statvfs (#1117): fs_try_statvfs first, then read the three byte-count getters. All `long` (exact bytes, 64-bit). Thread-local like the stat pair. fs_try_statvfs returns 0 on failure (incl. Windows).</p>
+      <p class="doc">Split-accessor statvfs (#1117): fs_try_statvfs first, then read the three byte-count getters. All `long` (exact bytes, 64-bit). Thread-local like the stat pair. fs_try_statvfs returns 0 on failure.</p>
     </div>
     <div class="function" id="get_statvfs_total" data-name="get_statvfs_total">
       <h3 class="function-name">get_statvfs_total <span class="kind">extern</span></h3>
@@ -526,7 +526,7 @@
       <h3 class="function-name">statvfs <span class="kind">fn</span></h3>
       <pre class="usage"><code>statvfs(path) <span class="arrow">-&gt;</span> (_0, _1, _2, string)</code></pre>
       <p class="signature"><span class="sig-params">path: string</span></p>
-      <p class="doc">Exact filesystem byte counts for the filesystem containing `path` (#1117). Returns (total, free, avail, &quot;&quot;) on success, (0, 0, 0, error) on failure. `avail` (POSIX f_bavail) is the space usable by an unprivileged process — the one you want for &quot;how much can I actually write here&quot; (e.g. auto-filling a write range: `end = avail / file_size`). POSIX statvfs(2); portable across Linux/macOS/BSD. Not available on Windows (returns the error branch there). Same `long`-inference discipline as file_stat (#1021): bind the getters to locals so they keep their `long` type, and return the success arm first so the first `return` pins the tuple slots to long. The getters all read 0 after a failed fs_try_statvfs, so binding them before the ok-check is safe.</p>
+      <p class="doc">Exact filesystem byte counts for the filesystem containing `path` (#1117). Returns (total, free, avail, &quot;&quot;) on success, (0, 0, 0, error) on failure. `avail` (POSIX f_bavail) is the space usable by an unprivileged process — the one you want for &quot;how much can I actually write here&quot; (e.g. auto-filling a write range: `end = avail / file_size`). POSIX statvfs(2) on Linux, macOS and the BSDs; GetDiskFreeSpaceExW on Windows, for the volume `path` is on. Same `long`-inference discipline as file_stat (#1021): bind the getters to locals so they keep their `long` type, and return the success arm first so the first `return` pins the tuple slots to long. The getters all read 0 after a failed fs_try_statvfs, so binding them before the ok-check is safe.</p>
     </div>
     <div class="function" id="try_mounts" data-name="try_mounts">
       <h3 class="function-name">try_mounts <span class="kind">extern</span></h3>
@@ -778,7 +778,7 @@
     <div class="function" id="Stat" data-name="Stat">
       <h3 class="function-name">Stat <span class="kind">struct</span></h3>
       <pre class="usage"><code>struct Stat</code></pre>
-      <p class="doc">What `stat` reads. `kind` is a STAT_KIND_* value; `mode` the permission bits (07777, setuid/setgid/sticky included); `mtime_ns` the modification time in nanoseconds since the Unix epoch, so two writes in the same second differ. `ino` and `dev` together name the file: a rename keeps them, a replacement gets a new inode. On Windows `ino` is the file index, `dev` the volume serial number, and `mode` is 0666 (0444 read-only), with 0111 added for a directory, the CRT's model.</p>
+      <p class="doc">What `stat` reads. `kind` is a STAT_KIND_* value; `mode` the permission bits (07777, setuid/setgid/sticky included); `mtime_ns` the modification time in nanoseconds since the Unix epoch, so two writes in the same second differ. `ino` and `dev` together name the file: a rename keeps them, a replacement gets a new inode. On Windows `ino` is the file index, `dev` the volume serial number, and `mode` is 0666 (0444 read-only), with 0111 added for a directory, the CRT's model. `size` is the length; `allocated` the bytes it takes on the disk (st_blocks * 512; GetCompressedFileSizeW on Windows), below `size` for a sparse or compressed file and above it for a small one that fills a whole block.</p>
     </div>
     <div class="function" id="stat" data-name="stat">
       <h3 class="function-name">stat <span class="kind">fn</span></h3>

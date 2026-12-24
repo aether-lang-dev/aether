@@ -38,6 +38,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "../../runtime/utils/aether_thread.h"   /* pthread, and AETHER_HAS_THREADS */
+#if AETHER_HAS_THREADS && !defined(_WIN32)
+#include <unistd.h>                           /* _POSIX_THREAD_PRIO_INHERIT */
+#endif
+
 /* The cell. A single atomic i64; nothing else is shared state. */
 typedef struct aether_sync_atomic {
     _Atomic(int64_t) value;
@@ -53,7 +58,7 @@ typedef struct aether_sync_atomic {
 static void aether_sync_null_fatal(const char* op) {
     /* silent-ok: last line before abort */
     fprintf(stderr,
-            "fatal: std.sync.%s called on a NULL cell -- atomic_new() returned "
+            "fatal: std.sync.%s called on a NULL cell or mutex -- its new() returned "
             "NULL (memory cap exceeded / OOM) and the result was not checked "
             "before use.\n",
             op);
@@ -144,4 +149,58 @@ void aether_sync_atomic_free(void* cell) {
         return; /* NULL-safe, mirrors libc free */
     }
     aether_caps_free(c, sizeof *c);
+}
+
+/* ---- mutex ------------------------------------------------------------- */
+
+typedef struct aether_sync_mutex {
+#if AETHER_HAS_THREADS
+    pthread_mutex_t m;
+#else
+    int unused;
+#endif
+} aether_sync_mutex;
+
+void* aether_sync_mutex_new(void) {
+    aether_sync_mutex* x = (aether_sync_mutex*)aether_caps_malloc(sizeof *x);
+    if (!x) return NULL;
+#if AETHER_HAS_THREADS
+    int bad;
+#  if defined(_POSIX_THREAD_PRIO_INHERIT) && _POSIX_THREAD_PRIO_INHERIT > 0
+    pthread_mutexattr_t a;
+    pthread_mutexattr_init(&a);
+    pthread_mutexattr_setprotocol(&a, PTHREAD_PRIO_INHERIT);   /* refused: a plain one */
+    bad = pthread_mutex_init(&x->m, &a);
+    pthread_mutexattr_destroy(&a);
+#  else
+    bad = pthread_mutex_init(&x->m, NULL);
+#  endif
+    if (bad) {
+        aether_caps_free(x, sizeof *x);
+        return NULL;
+    }
+#endif
+    return x;
+}
+
+void aether_sync_mutex_lock(void* mutex) {
+    if (!mutex) aether_sync_null_fatal("mutex_lock");
+#if AETHER_HAS_THREADS
+    pthread_mutex_lock(&((aether_sync_mutex*)mutex)->m);
+#endif
+}
+
+void aether_sync_mutex_unlock(void* mutex) {
+    if (!mutex) aether_sync_null_fatal("mutex_unlock");
+#if AETHER_HAS_THREADS
+    pthread_mutex_unlock(&((aether_sync_mutex*)mutex)->m);
+#endif
+}
+
+void aether_sync_mutex_free(void* mutex) {
+    if (!mutex) return;
+#if AETHER_HAS_THREADS
+    pthread_mutex_destroy(&((aether_sync_mutex*)mutex)->m);
+#endif
+    aether_caps_free(mutex, sizeof(aether_sync_mutex));
 }

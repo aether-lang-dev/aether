@@ -312,6 +312,29 @@ three):
 magnitudes at four frequencies, the exact and fractional delays, the
 glides, the tail and off being exact.
 
+## Recording, and lining it up with what played
+
+`capture_open(id, rate, frames)` opens an input beside the engine: its
+thread puts what the microphone hears on a ring of `frames`, and
+`capture_read(c, out, n)` takes up to `n` frames off it, interleaved, into a
+`float[]`. A program too slow for the ring loses what there was no room for,
+never blocks the device, and is told by `capture_overruns(c)`.
+`capture_devices()` lists the inputs, `"id\tname"` to a line, the system's
+choice first; `""` opens that one.
+
+To know what was playing as each recorded frame was heard, ask both clocks
+at the same instant: `capture_taken_at(c, ns)` is the frame the microphone
+had heard at `ns` (by `os.now_monotonic_ns`), and `stream_heard_at(s, ns)`
+the stream's frame leaving the speakers then.
+
+`set_period(ms)` says how many milliseconds the device asks for at a time
+(1 to 200, default 10), before `open`: a short period is heard sooner and
+runs dry sooner. `period()` reads it back.
+
+`std/audio/test_audio_capture.ae` and `test_audio_period.ae` cover these; the
+loopback part (playing and recording the same thing) runs with
+`AETHER_TEST_LOOPBACK=1` on a machine whose default input hears its output.
+
 ## Exports
 
 `open`, `open_headless`, `close`, `is_null_backend`, `is_headless`,
@@ -324,4 +347,6 @@ glides, the tail and off being exact.
 `generator_open`, `is_generator`, `render`, `rendered_peak`,
 `rendered_sample`, `set_limiter`, `limiter_off`, `limiter_latency_frames`,
 `set_resampler`, `resampler`, `filter`, `tap`, `tap_filter`, `is_sounding`,
-`last_error`, and the `FORMAT_*`, `RESAMPLER_*` and `FILTER_*` constants.
+`stream_heard_at`, `capture_devices`, `capture_open`, `capture_close`,
+`capture_channels`, `capture_available`, `capture_read`, `capture_taken_at`,
+`capture_overruns`, `set_period`, `period`, `last_error`, and the `FORMAT_*`, `RESAMPLER_*` and `FILTER_*` constants.

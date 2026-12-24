@@ -1,0 +1,35 @@
+// A slice literal bound to a local owns its strings. `let a: string[] =
+// ["a ${i}", s, "b"]` leaked the fresh string (LSan: the interpolation's
+// allocation, once per call): the literal's hidden array took no reference
+// to its elements and released none, while a store through the slice
+// released the element it replaced. Its elements are now taken as a
+// fixed-size array's are and released when the scope ends; a borrowed local
+// among them (`s`) is still its owner's after.
+
+extern exit(code: int)
+
+one(i: int) -> int {
+    fails = 0
+    s = "kept ${i}"
+    let a: string[] = ["a ${i}", s, "b"]
+    if a[0] != "a ${i}" || a[1] != s { fails = fails + 1 }
+    a[0] = "replaced ${i}"
+    a[2] = s
+    if a[0] != "replaced ${i}" || a[2] != "kept ${i}" { fails = fails + 1 }
+    if s != "kept ${i}" { fails = fails + 1 }
+    return fails
+}
+
+main() {
+    fails = 0
+    i = 0
+    while i < 4 {
+        fails = fails + one(i)
+        i = i + 1
+    }
+    if fails > 0 {
+        println("${fails} failed")
+        exit(1)
+    }
+    println("slice literal owns its strings: ok")
+}
