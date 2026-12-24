@@ -57,19 +57,24 @@ expect_error "$tmp/ret.ae" "ret.ae:4:12" "the error does not point at the return
 expect_error "$tmp/ret.ae" "let r: ptr = call" "the error does not say what type to give"
 
 cat > "$tmp/arg.ae" <<'AE'
-import std.list
-show(l: ptr) {
-    println("${list.size(l)}")
+struct Box {
+    n: int
+}
+show(b: *Box) {
+    println("${b.n}")
 }
 run(f: fn) {
     r = call(f)
     show(r)
 }
 main() {
-    run(|| { return list.new() })
+    run(|| {
+        b = Box { n: 1 }
+        return &b
+    })
 }
 AE
-expect_error "$tmp/arg.ae" "'r' is an int, which show's parameter 'l' wants as ptr" "passing an untyped erased result to a ptr parameter is not refused"
+expect_error "$tmp/arg.ae" "'r' is an int, which show's parameter 'b' wants as" "passing an untyped erased result to a struct-pointer parameter is not refused"
 
 cat > "$tmp/fine.ae" <<'AE'
 import std.list
@@ -82,12 +87,18 @@ count(f: fn) -> int {
     n = call(f)
     return total(n)
 }
+store(f: fn) -> int {
+    l = list.new()
+    v = call(f)
+    list.add(l, v)
+    return list.size(l)
+}
 main() {
     l = apply(|| { return list.new() })
-    println("${list.size(l)} ${count(|| { return 41 })}")
+    println("${list.size(l)} ${count(|| { return 41 })} ${store(|| { return 7 })}")
 }
 AE
-expect_ok "$tmp/fine.ae" "a typed binding, or an int used as an int, is refused"
+expect_ok "$tmp/fine.ae" "a typed binding, an int used as an int, or an int into a ptr parameter, is refused"
 
 if [ "$fail" = 0 ]; then
     echo "  [PASS] erased_call_int_flow: returned and passed as a pointer refused; typed and int uses compile"

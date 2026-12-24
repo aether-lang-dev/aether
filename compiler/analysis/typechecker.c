@@ -12745,7 +12745,11 @@ static void erased_int_walk(ASTNode* program, ASTNode* fn, ASTNode* n, ErasedInt
             ASTNode* d = a && a->type == AST_IDENTIFIER ? erased_int_find(set, a->value) : NULL;
             if (!d) continue;
             ASTNode* p = call_decl_param(decl, n, i);
-            if (p && erased_int_wants_pointer(p->node_type)) {
+            /* A plain `ptr` parameter takes ints as a matter of course (a
+             * list of ints): only a type that is a pointer to something is
+             * refused here. */
+            if (p && erased_int_wants_pointer(p->node_type) &&
+                !(p->node_type->kind == TYPE_PTR && !p->node_type->element_type)) {
                 const char* where = "";
                 where = aether_internf("%s's parameter '%s'", n->value, p->value ? p->value : "?");
                 erased_int_report(a, d, p->node_type, where);

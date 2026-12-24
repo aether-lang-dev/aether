@@ -14,9 +14,9 @@ build_pair() {
 
 main() {
     w = build_pair()
-    s1 = call(w)
+    let s1: string = call(w)
     if str_eq(s1, "hello") == 0 { println("FAIL: first"); exit(1) }
-    s2 = call(w)
+    let s2: string = call(w)
     if str_eq(s2, "hello") == 0 { println("FAIL: second"); exit(1) }
     println("ok")
 }
