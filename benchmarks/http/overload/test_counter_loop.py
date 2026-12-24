@@ -45,31 +45,37 @@ class Loop(unittest.TestCase):
                 loop.check_writes({"syscw": calls, "wchar": size}, expected)
         loop.check_writes({"syscw": 2, "wchar": 4}, expected)
 
-    def test_read_before_reaping(self):
-        with patch.object(loop, "os") as system, patch.object(loop.sp, "Popen") as spawn, \
-             patch.object(loop, "Path") as path, patch.object(loop, "time") as clock:
-            system.WEXITED, system.WNOWAIT, system.WNOHANG = 1, 2, 4
-            system.P_PID = 5
-            system.waitid.side_effect = [None, object()]
-            proc = spawn.return_value.__enter__.return_value
-            proc.pid, proc.returncode = 123, 0
-            proc.communicate.return_value = (b"1\n2\n", b"")
-            def counters():
-                proc.communicate.assert_not_called()
-                self.assertEqual(system.waitid.call_count, 2)
-                system.waitid.assert_called_with(5, 123, 7)
-                return "rchar: 123\nwchar: 4\nsyscr: 7\nsyscw: 2\nwrite_bytes: 0\n"
-            path.return_value.read_text.side_effect = counters
-            clock.monotonic.side_effect = [0, 1, 2, 13]
+    def test_parent_io_delta(self):
+        # A hosted Linux runner denied access to the exited child's /proc
+        # entry. Only the parent's own I/O counters may be read here.
+        events = []
+        def counters(path):
+            if path.as_posix() != "/proc/self/io":
+                raise PermissionError(path)
+            events.append("read")
+            if len(events) == 1:
+                return "wchar: 1000\nsyscw: 90\n"
+            return "wchar: 1004\nsyscw: 92\n"
+        def run(*args, **kwargs):
+            self.assertEqual(kwargs, dict(capture_output=True, env={}, timeout=10, check=True))
+            events.append("reap")
+            return SimpleNamespace(stdout=b"1\n2\n", stderr=b"")
+        with patch.object(Path, "read_text", counters), patch.object(loop.sp, "run", side_effect=run):
             self.assertEqual(loop.read_writes(["probe"], {}, b"1\n2\n"), dict(syscw=2, wchar=4))
-            path.assert_called_once_with("/proc/123/io")
-            proc.kill.assert_not_called()
-            system.waitid.side_effect = [None]
-            with self.assertRaises(TimeoutError):
-                loop.read_writes(["probe"], {}, b"1\n2\n")
-            proc.kill.assert_called_once_with()
+            self.assertEqual(events, ["read", "reap", "read"])
             with self.assertRaisesRegex(ValueError, "oversized"):
                 loop.read_writes(["probe"], {}, b"0" * 513)
+            with self.assertRaisesRegex(ValueError, "wrong results"):
+                loop.read_writes(["probe"], {}, b"2\n1\n")
+
+    def test_output_timeout(self):
+        # subprocess.run kills and waits for a timed-out child. Never
+        # report a partial count as a successful preflight.
+        with patch.object(Path, "read_text", return_value="wchar: 0\nsyscw: 0\n") as read, \
+             patch.object(loop.sp, "run", side_effect=loop.sp.TimeoutExpired(["probe"], 10)), \
+             self.assertRaises(loop.sp.TimeoutExpired):
+            loop.read_writes(["probe"], {}, b"1\n")
+        read.assert_called_once()
 
     @unittest.skipUnless(loop.sys.platform == "linux", "needs Linux process I/O accounting")
     def test_linux_output(self):

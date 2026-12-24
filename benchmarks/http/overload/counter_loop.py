@@ -171,26 +171,22 @@ def command(binary,start,n,steps,core):
 
 
 def read_writes(cmd, env, target):
-    """Untimed Linux preflight. Leave the child waitable until /proc is read."""
-    # At most 64 decimal values and line endings. Even a pipe with a single
-    # page can hold the entire expected response before the parent drains it.
+    """Untimed Linux preflight for a single child of this serial driver."""
     require(len(target) <= 512, "oversized output check")
-    with sp.Popen(cmd, stdout=sp.PIPE, stderr=sp.PIPE, env=env) as proc:
-        try:
-            deadline = time.monotonic() + 10
-            flags = os.WEXITED | os.WNOWAIT | os.WNOHANG
-            while os.waitid(os.P_PID, proc.pid, flags) is None:
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("output check did not exit")
-                time.sleep(.01)
-            raw = Path(f"/proc/{proc.pid}/io").read_text()
-            stdout, stderr = proc.communicate(timeout=5)
-        except BaseException:
-            proc.kill()
-            raise
-        require(proc.returncode == 0 and stdout == target and not stderr, "wrong results")
-    values = dict(line.split(": ", 1) for line in raw.splitlines())
-    return {field: int(values[field]) for field in ("syscw", "wchar")}
+
+    def counters():
+        # Linux charges reaped children's I/O to the parent. Reading our
+        # own totals avoids relying on access to an exited child's /proc
+        # entry. Keep this interval free of logging and other child jobs.
+        raw = Path("/proc/self/io").read_text()
+        values = dict(line.split(": ", 1) for line in raw.splitlines())
+        return {field: int(values[field]) for field in ("syscw", "wchar")}
+
+    before = counters()
+    proc = sp.run(cmd, capture_output=True, env=env, timeout=10, check=True)
+    after = counters()
+    require(proc.stdout == target and not proc.stderr, "wrong results")
+    return {field: after[field] - before[field] for field in before}
 
 
 def check_writes(io, target):
