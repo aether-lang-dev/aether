@@ -2261,6 +2261,12 @@ static int is_all_digits(const char* s) {
     return 1;
 }
 
+/* The names a reader from another language tries for a length (#3924). */
+static int is_length_name(const char* name) {
+    return name && (strcmp(name, "len") == 0 || strcmp(name, "length") == 0 ||
+                    strcmp(name, "size") == 0 || strcmp(name, "count") == 0);
+}
+
 // Return a human-readable type name (static buffer — for error messages only)
 static const char* type_name_of_kind(TypeKind k) {
     switch (k) {
@@ -21805,11 +21811,26 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                 if (base_type && (base_type->kind == TYPE_INT || base_type->kind == TYPE_FLOAT ||
                                   base_type->kind == TYPE_BOOL || base_type->kind == TYPE_STRING)) {
                     const char* error_msg = "";
+                    const char* hint = "";
                     error_msg = aether_internf(
                              "Type '%s' has no field '%s'",
                              type_name(base_type), expr->value ? expr->value : "?");
+                    /* #3924: `.len` is what a Go or Python reader tries on a
+                     * string; say what to write. */
+                    if (base_type->kind == TYPE_STRING && !base_type->distinct_name &&
+                        is_length_name(expr->value)) {
+                        ASTNode* base = expr->child_count > 0 ? expr->children[0] : NULL;
+                        hint = aether_internf(
+                                 "a string's length is `string.length(%s)`, with "
+                                 "`import std.string`; `.len` is for arrays and slices",
+                                 base && base->type == AST_IDENTIFIER && base->value
+                                     ? base->value : "s");
+                    } else {
+                        hint = aether_internf("a value of type '%s' has no fields",
+                                              type_name(base_type));
+                    }
                     free_type(base_type);
-                    type_error(error_msg, expr->line, expr->column);
+                    type_error_hint(error_msg, hint, expr->line, expr->column);
                     return 0;
                 }
 

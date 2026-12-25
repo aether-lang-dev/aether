@@ -1,0 +1,6 @@
+// A string that has no name of its own to put in the call.
+name() -> string { return "hello" }
+
+main() {
+    println("${name().len}")
+}

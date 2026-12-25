@@ -1,0 +1,5 @@
+// The length of a string, as Go and Python spell it.
+main() {
+    s = "hello"
+    println("${s.len}")
+}
