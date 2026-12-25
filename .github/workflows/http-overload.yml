@@ -26,6 +26,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 6
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.25.5'
@@ -35,7 +37,7 @@ jobs:
           python3 -m venv .meter
           .meter/bin/pip install psutil==7.2.2
           mkdir observations
-      - name: Build the three servers
+      - name: Build the four servers from pinned sources
         run: |
           dir=benchmarks/http/overload
           go build -o counter-go "$dir/counter.go"
@@ -49,7 +51,49 @@ jobs:
               ./build/ae build "benchmarks/cross-language/aether/$pattern.ae" -o "$variant/$pattern"
             done
           }
+          base=0aed940b43d0484cb4907c24c3ff5c28803e9e06
+          driver=9c2f68f57972e8f7be350a829193c02cf7576240
+          compiler_only=044de7869b31ce53d4198d52e52d3ce3c80b4290
+          trial=94151ce47bf0bbcc60d3a508974f4cee01a019ed
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --exit-code "$trial" HEAD -- compiler tests benchmarks runtime std tools Makefile
+          git diff --exit-code "$driver" HEAD -- benchmarks runtime tools Makefile
+          git diff --exit-code "$base" HEAD -- runtime tools Makefile benchmarks/cross-language "$dir"/{counter.ae,counter.go,steady.py}
+          test "$(git rev-parse HEAD:$dir/run.py)" = 691f202ea9edea6873142d1d710a60f82f36de9d
+          test "$(git rev-parse HEAD:$dir/compare.py)" = c9d4922d50157fe53ff381cfbc8ab6ba6798495b
+          pool=std/net/aether_http_pool.c
+          test "$(git diff --name-only "$compiler_only" "$trial" -- compiler runtime std)" = "$pool"
+          bash tests/integration/http_pool_growth/test_http_pool_growth.sh
+          build_set trial
+          ./build/ae run tests/regression/test_serial_remainder.ae
+          ./build/aetherc "$dir/counter.ae" observations/trial.c
+          grep -F ' = _ae_serial_mod_i32(' observations/trial.c
+          grep -F '_ae_shift_add_i32(value, i, 5)' observations/trial.c
+
+          # The same compiler with only the worker accounting change removed.
+          git show "$compiler_only:$pool" > "$pool"
+          git diff --exit-code "$compiler_only" -- compiler std runtime tools Makefile
+          make -j"$(nproc)" compiler ae stdlib >observations/compiler-only.log
+          build_set optimized
+          if cmp -s counter-trial counter-optimized; then
+            echo "The worker change did not reach the HTTP binary" >&2
+            exit 1
+          fi
+          # Same pool as compiler-only, now restore the stock compiler.
+          for src in compiler/codegen/codegen{,_expr}.c; do
+            git show "$base:$src" > "$src"
+          done
+          git diff --exit-code "$base" -- compiler std runtime tools Makefile
+          make -j"$(nproc)" compiler ae stdlib >observations/compiler-stock.log
+          ./build/aetherc "$dir/counter.ae" observations/stock.c
+          if grep -F '_ae_serial_mod_i32(' observations/stock.c; then exit 1; fi
           build_set stock
+          mkdir observations/compiler-only observations/pool-only
+          sha256sum trial/* stock/* optimized/* >observations/actor-hashes.txt
+          {
+            echo "stock=$base compiler-only=$compiler_only combined=$trial driver=$driver"
+            sha256sum counter-optimized counter-trial counter-stock counter-go "$dir"/{run.py,counter.go,counter.ae}
+          } >observations/variants.txt
           flags='-DAETHER_IDLE_SPIN_PASSES=64 -DAETHER_IDLE_SPIN_NS=25000ULL'
           make -j"$(nproc)" compiler ae stdlib EXTRA_CFLAGS="$flags" >build-short.log
           build_set short
@@ -59,10 +103,11 @@ jobs:
             gcc --version
             go version
             lscpu
-            echo "candidate: $flags"
-            sha256sum counter-stock counter-short counter-go stock/* short/*
+            echo "candidate: combined HEAD vs stock $base, default scheduler for both"
+            echo "steady control only: $flags"
+            sha256sum counter-stock counter-trial counter-go stock/* short/*
           } >observations/environment.txt
-      - name: Compare both scheduler policies with Go
+      - name: Compare stock and trial compilers with Go
         env:
           WORKERS: ${{ inputs.workers || 'default' }}
         run: |
@@ -72,24 +117,53 @@ jobs:
           fi
           dir=benchmarks/http/overload
           python3 "$dir/test_compare.py"
-          compare_workload() {
-            local steps="$1" trace="$2" summary="$3" pairs="$4"
-            .meter/bin/python "$dir/run.py" counter-stock counter-go --candidate counter-short \
-              "${args[@]}" --steps "$steps" --out "observations/$trace.json.gz" | tee "observations/$summary.txt"
-            python3 "$dir/compare.py" "observations/$trace.json.gz" | tee "observations/$pairs.txt"
+          compare_set() {
+            local baseline="$1" candidate="$2" folder="$3"
+            echo "aether=$baseline candidate=$candidate go=counter-go"
+            for steps in 150000 0; do
+              trace=run summary=summary pairs=pairs
+              if [[ "$steps" == 0 ]]; then
+                trace=increment summary=increment pairs=increment-pairs
+              fi
+              .meter/bin/python "$dir/run.py" "$baseline" counter-go --candidate "$candidate" \
+                "${args[@]}" --steps "$steps" --out "$folder/$trace.json.gz" | tee "$folder/$summary.txt"
+              python3 "$dir/compare.py" "$folder/$trace.json.gz" | tee "$folder/$pairs.txt"
+            done
           }
-          compare_workload 150000 run summary pairs
-          compare_workload 0 increment increment increment-pairs
+          # Reverse set order on repeat. Every set still uses all six server orders.
+          if (( GITHUB_RUN_ATTEMPT % 2 == 1 )); then
+            compare_set counter-stock counter-trial observations
+            compare_set counter-stock counter-optimized observations/compiler-only
+            compare_set counter-optimized counter-trial observations/pool-only
+          else
+            compare_set counter-optimized counter-trial observations/pool-only
+            compare_set counter-stock counter-optimized observations/compiler-only
+            compare_set counter-stock counter-trial observations
+          fi
         shell: bash
       - name: Check continuous traffic
         shell: bash
         run: |
+          # Preserve the scheduler control. Check whether any actor executable changed.
           python3 benchmarks/http/overload/steady.py stock short --out observations/steady.json | tee observations/steady.txt
+          changed=0
+          for pattern in ping_pong counting thread_ring fork_join skynet; do
+            cmp "stock/$pattern" "optimized/$pattern"
+            if ! cmp -s "stock/$pattern" "trial/$pattern"; then
+              changed=$((changed+1))
+            fi
+          done
+          echo "Changed actor binaries: $changed"
+          if ((changed)); then
+            python3 benchmarks/http/overload/steady.py stock trial --out observations/combined-steady.json | tee observations/combined-steady.txt
+          fi
       - name: Inspect the same binaries after timing
         run: |
           .meter/bin/python benchmarks/http/overload/test_inspect_counter.py
           .meter/bin/python benchmarks/http/overload/inspect_counter.py \
-            counter-stock counter-go counter-short observations
+            counter-stock counter-go counter-trial observations
+          .meter/bin/python benchmarks/http/overload/inspect_counter.py counter-stock counter-go counter-optimized observations/compiler-only
+          .meter/bin/python benchmarks/http/overload/inspect_counter.py counter-optimized counter-go counter-trial observations/pool-only
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -98,3 +172,17 @@ jobs:
             observations/
             build-default.log
             build-short.log
+
+  linux-suite:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/apt-install
+        with:
+          packages: gcc make bc pkg-config libgtk-4-dev
+          scope: ci Linux / GCC
+      - name: Install WebSocket test dependency
+        run: pip install --retries 10 --timeout 120 --break-system-packages websockets 2>/dev/null || pip install --retries 10 --timeout 120 websockets
+      - name: Run the full GCC suite on the combined candidate
+        run: HARDEN=0 CC=gcc make ci
