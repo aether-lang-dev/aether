@@ -1,0 +1,5 @@
+// Not a length: a string has no fields at all.
+main() {
+    s = "hello"
+    println("${s.first}")
+}
