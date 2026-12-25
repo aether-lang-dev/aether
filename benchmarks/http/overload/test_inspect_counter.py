@@ -1,8 +1,12 @@
 """Deterministic checks of the Linux diagnostic, without requiring perf."""
 from pathlib import Path
+import gc
+import gzip
+import hashlib
 import json
 import tempfile
 import unittest
+import weakref
 from unittest.mock import Mock, patch
 
 import inspect_counter as ic
@@ -14,6 +18,56 @@ def task(mask, cpu, born=1):
 
 
 class Diagnostics(unittest.TestCase):
+    def test_collect_before_each_server(self):
+        # Leave unreachable cycles from earlier samples and check at launch.
+        # No real processes or wall-clock assertions.
+        class Cycle:
+            pass
+
+        class StopLaunch(Exception):
+            pass
+
+        def check_launch(*args, **kwargs):
+            self.assertIsNone(previous())
+            raise StopLaunch
+
+        with patch.object(ic.run.psutil, "Process"), \
+             patch.object(ic.run.subprocess, "Popen", side_effect=check_launch):
+            enabled = gc.isenabled()
+            gc.disable()
+            try:
+                for mode in ("hot", "spread"):
+                    for steps in (0, 150000):
+                        cycle = Cycle()
+                        cycle.loop = cycle
+                        gc.collect()  # Promote the live object before releasing it.
+                        previous = weakref.ref(cycle)
+                        del cycle
+                        self.assertIsNotNone(previous())
+                        with self.assertRaises(StopLaunch):
+                            ic.run.run(Path("dummy"), [0, 1], mode, 300, None, steps)
+            finally:
+                if enabled:
+                    gc.enable()
+
+    def test_profile_requires_same_client_collection_policy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            binary = folder / "program"
+            binary.write_bytes(b"fixture")
+            hashes = {"aether": hashlib.sha256(binary.read_bytes()).hexdigest()}
+            config = dict(binaries=hashes, clients=16, waves=300, cpus=[0, 1],
+                          client_cpus=[2, 3], initial_workers=None)
+            for policy in ("automatic", "before_server"):
+                for filename, steps in (("run", 150000), ("increment", 0)):
+                    with gzip.open(folder / (filename + ".json.gz"), "wt") as f:
+                        json.dump(dict(config, steps=steps, client_gc=policy), f)
+                if policy == "automatic":
+                    with self.assertRaisesRegex(ValueError, "collection"):
+                        ic.verify(folder, {"aether": binary})
+                else:
+                    self.assertEqual(ic.verify(folder, {"aether": binary})["client_gc"], policy)
+
     def test_stat_name_and_nested_masks(self):
         with tempfile.TemporaryDirectory() as tmp:
             stat = Path(tmp) / "stat"

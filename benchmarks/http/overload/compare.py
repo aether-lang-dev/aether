@@ -90,15 +90,18 @@ def read_session(path, seen, configurations):
     if set(data["cpus"]) & set(data["client_cpus"]):
         raise ValueError(f"{path}: load generator shares a logical CPU with the server")
     steps = data.get("steps", 150000)  # Original traces only ran /add.
-    if (steps not in (0, 150000) or data["clients"] != 16 or data["waves"] < 1
+    client_gc = data.get("client_gc", "automatic")
+    if (client_gc not in ("automatic", "before_server") or steps not in (0, 150000)
+            or data["clients"] != 16 or data["waves"] < 1
             or data.get("initial_workers") not in (None, 8, 16, 32)):
         raise ValueError(f"{path}: unsupported workload")
     configurations.add((data["clients"], data["waves"], data.get("initial_workers"),
                         steps, len(data["cpus"]), len(data["client_cpus"]),
-                        data.get("dispatch", "threaded"),
+                        data.get("dispatch", "threaded"), client_gc,
                         tuple(sorted(data["binaries"].items()))))
     if len(configurations) != 1:
-        raise ValueError(f"{path}: need matching binaries, workload, CPU counts and worker settings")
+        raise ValueError(f"{path}: need matching binaries, workload, CPU counts, "
+                         "worker settings and client collection policy")
     samples = {}
     orders = {}
     scale, offset = 1, 0

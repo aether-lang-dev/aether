@@ -1,6 +1,7 @@
 """Run matched HTTP bursts against two local binaries. Requires psutil."""
 import argparse
 import concurrent.futures
+import gc
 import gzip
 import hashlib
 import http.client
@@ -20,6 +21,7 @@ from pathlib import Path
 import psutil
 
 CLIENTS = 16
+CLIENT_GC = "before_server"
 CLOCK = time.perf_counter_ns
 
 
@@ -134,6 +136,10 @@ def measure(proc, port, mode, waves, steps):
 
 
 def run(binary, cores, mode, waves, workers, steps, observe=None):
+    # Earlier samples retain every response. Start each server with a fresh
+    # collection cycle so one position in the order does not pay for scanning
+    # the accumulated trace. Leave automatic collection enabled as usual.
+    gc.collect()
     parent = psutil.Process()
     saved = parent.cpu_affinity()
     env = dict(os.environ, GOMAXPROCS=str(len(cores)))
@@ -203,7 +209,8 @@ def main():
     psutil.Process().cpu_affinity(client)
     data = dict(os=platform.system(), release=platform.release(), python=platform.python_version(),
                 binaries=fingerprints, client_cpus=client, initial_workers=args.workers, steps=args.steps,
-                psutil=psutil.__version__, cpus=cores, clients=CLIENTS, waves=args.waves, runs=[])
+                psutil=psutil.__version__, cpus=cores, clients=CLIENTS, waves=args.waves,
+                client_gc=CLIENT_GC, runs=[])
     # Sample background usage outside the timed intervals.
     def background():
         usage = psutil.cpu_percent(interval=1, percpu=True)
