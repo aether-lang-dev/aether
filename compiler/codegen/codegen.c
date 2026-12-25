@@ -10884,6 +10884,23 @@ static void emit_message_definition(CodeGenerator* gen, ASTNode* child) {
  * Clang, cl.exe, emcc and the ESP32 toolchain. A constant divisor other than
  * 0 and -1, or a float constant, never reaches them. */
 static void emit_int_edge_helpers(CodeGenerator* gen) {
+    fprintf(gen->output,
+        "#if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__)\n"
+        "static inline AETHER_MAYBE_UNUSED int _ae_shift_add_i32(int x, int y, unsigned k) {\n"
+        "    return (int32_t)((uint32_t)((int64_t)y - x) + ((uint32_t)x << k));\n"
+        "}\n"
+        "#else\n"
+        "#define _ae_shift_add_i32(x,y,k) (((x) * (int)((1u << (k)) - 1u)) + (y))\n"
+        "#endif\n"
+        "static inline AETHER_MAYBE_UNUSED int _ae_serial_mod_i32(int x, int d, int64_t m, unsigned k) {\n"
+        "#if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__)\n"
+        "    int64_t q = ((int64_t)x * m) >> k;\n"
+        "    int64_t y = (int64_t)x - ((x >> 31) & d);\n"
+        "    return (int)(y - q * d);\n"
+        "#else\n"
+        "    (void)m; (void)k; return x %% d;\n"
+        "#endif\n"
+        "}\n");
     static const struct { const char* sfx; const char* t; const char* ut; int is_signed; } d[] = {
         { "i32", "int", "unsigned int", 1 },
         { "u32", "uint32_t", "uint32_t", 0 },

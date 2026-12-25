@@ -1,0 +1,79 @@
+// The recurrence can start negative and the multiply can wrap before %.
+// Exercise exact multiples, int boundaries and repeated updates.
+extern exit(code: int)
+
+roll(x: int, n: int) -> int {
+    for i in 0..n {
+        x = (x * 17 + i) % 1009
+    }
+    return x
+}
+
+// A divisor may have more than 71 characters. The significant digits
+// must all participate, even when the first 71 already spell a divisor.
+roll_hex(x: int) -> int {
+    for i in 0..1 {
+        x = (x + i) % 0x0000000000000000000000000000000000000000000000000000000000000000000077
+    }
+    return x
+}
+
+roll_oct(x: int) -> int {
+    for i in 0..1 {
+        x = (x + i) % 0o0000000000000000000000000000000000000000000000000000000000000000000077
+    }
+    return x
+}
+
+roll_bin(x: int) -> int {
+    for i in 0..1 {
+        x = (x + i) % 0b0000000000000000000000000000000000000000000000000000000000000000001111
+    }
+    return x
+}
+
+roll_padded(x: int) -> int {
+    for i in 0..1 {
+        x = (x + i) % 015
+    }
+    return x
+}
+
+// The shift and the subtraction must preserve the low 32 bits.
+// In particular y - x can overflow even if the final value fits.
+mix_large(x: int, y: int) -> int {
+    for j in 0..1 { x = x * 2147483647 + y }
+    return x
+}
+
+mix_small(x: int, y: int) -> int {
+    for j in 0..1 { x = x * 63 + y }
+    return x
+}
+
+mix_padded(x: int, y: int) -> int {
+    for j in 0..1 { x = x * 031 + y }
+    return x
+}
+
+main() {
+    low = -2147483647 - 1
+    if roll(low, 0) != low { exit(1) }
+    if roll(low, 1) != -696 { exit(2) }
+    if roll(-1009, 1) != 0 { exit(3) }
+    if roll(-1, 37) != -180 { exit(4) }
+    if roll(2147483647, 37) != 21 { exit(5) }
+    if roll(1, 37) != 430 { exit(6) }
+    if roll_hex(47) != 47 % 119 { exit(7) }
+    if roll_oct(47) != 47 % 63 { exit(8) }
+    if roll_bin(47) != 47 % 15 { exit(9) }
+    padded_divisor = 015
+    if roll_padded(47) != 47 % padded_divisor { exit(10) }
+    if mix_large(-1, 2147483647) != 0 { exit(11) }
+    if mix_large(low, 2147483647) != -1 { exit(12) }
+    if mix_small(low + 1, 2147483647) != 62 { exit(13) }
+    if mix_small(2147483647, low) != -63 { exit(14) }
+    padded_factor = 031
+    if mix_padded(7, 1) != 7 * padded_factor + 1 { exit(15) }
+    println("PASS")
+}

@@ -9021,12 +9021,9 @@ static int ie_const_value(CodeGenerator* gen, const ASTNode* e, long long* out, 
         return 1;
     }
     if (e->type == AST_LITERAL && e->value && ie_int_kind(e->node_type)) {
-        char digits[72];
-        size_t k = 0;
-        for (const char* p = e->value; *p && k + 1 < sizeof(digits); p++)
-            if (*p != '_') digits[k++] = *p;
-        digits[k] = '\0';
-        const char* s = digits;
+        /* The lexer removes digit separators. Never parse a bounded prefix:
+         * padding with zeros can push significant digits past any cutoff. */
+        const char* s = e->value;
         int neg = 0;
         if (*s == '-' || *s == '+') neg = *s++ == '-';
         int base = 10;
@@ -9056,6 +9053,99 @@ static long long ie_in_width(long long v, AeIntWidth w) {
         case AE_IW_U32: return (long long)(unsigned int)(unsigned long long)v;
         default: return v;
     }
+}
+
+/* Only consider a scalar that feeds its own next iteration through
+ * signed arithmetic. Independent remainders can vectorize as written. */
+static int serial_input(ASTNode* e, const char* name, int depth) {
+    if (!e || depth > 32 || !e->node_type || e->node_type->kind != TYPE_INT) return -1;
+    if (e->type == AST_LITERAL) return 0;
+    if (e->type == AST_IDENTIFIER && e->value) return !strcmp(e->value, name);
+    if (e->type != AST_BINARY_EXPRESSION || e->child_count != 2 || !e->value ||
+        (strcmp(e->value, "+") && strcmp(e->value, "-") && strcmp(e->value, "*"))) return -1;
+    int a = serial_input(e->children[0], name, depth + 1);
+    int b = serial_input(e->children[1], name, depth + 1);
+    return a < 0 || b < 0 ? -1 : a || b;
+}
+
+/* A shift and a difference can execute in parallel, unlike the usual
+ * shift, subtract, add sequence for x * (2^k - 1) + y. Widen only the
+ * subtraction so it cannot overflow, and do the shift and sum in u32.
+ * Restrict operands to int names. No calls, duplicated reads or conversions. */
+static int emit_shift_add(CodeGenerator* gen, ASTNode* e) {
+    if (!gen->loop_nest_depth || gen->in_const_init || e->child_count != 2 ||
+        !e->node_type || e->node_type->kind != TYPE_INT) return 0;
+    ASTNode* mul = e->children[0];
+    ASTNode* y = e->children[1];
+    if (!mul || mul->type != AST_BINARY_EXPRESSION || mul->child_count != 2 ||
+        !mul->value || strcmp(mul->value, "*") || !mul->node_type ||
+        mul->node_type->kind != TYPE_INT || !y || y->type != AST_IDENTIFIER ||
+        !y->node_type || y->node_type->kind != TYPE_INT) return 0;
+    ASTNode* x = mul->children[0];
+    ASTNode* m = mul->children[1];
+    long long factor;
+    if (!x || x->type != AST_IDENTIFIER || !x->node_type || x->node_type->kind != TYPE_INT ||
+        !m || m->type != AST_LITERAL || !m->node_type || m->node_type->kind != TYPE_INT ||
+        !m->value || (m->value[0] == '0' && isdigit((unsigned char)m->value[1])) ||
+        !ie_const_value(gen, m, &factor, 0) || factor < 15 || factor > INT32_MAX ||
+        (factor & (factor + 1))) return 0;
+    unsigned k = 0;
+    for (; factor; factor >>= 1) ++k;
+    fprintf(gen->output, "_ae_shift_add_i32(");
+    generate_read(gen, x);
+    fprintf(gen->output, ", ");
+    generate_read(gen, y);
+    fprintf(gen->output, ", %u)", k);
+    return 1;
+}
+
+static int emit_serial_remainder(CodeGenerator* gen, ASTNode* e) {
+    ASTNode* block = gen->range_block;
+    if (!gen->loop_nest_depth || !block || block->child_count != 1 ||
+        !e->node_type || e->node_type->kind != TYPE_INT) return 0;
+    ASTNode* s = block->children[0];
+    if (!s) return 0;
+    if (s->type == AST_EXPRESSION_STATEMENT && s->child_count == 1) s = s->children[0];
+    if (!s) return 0;
+    const char* name = NULL;
+    if (s->type == AST_VARIABLE_DECLARATION && s->child_count == 1 && s->children[0] == e)
+        name = s->value;
+    else if ((s->type == AST_ASSIGNMENT || (s->type == AST_BINARY_EXPRESSION &&
+              s->value && !strcmp(s->value, "="))) && s->child_count == 2 &&
+              s->children[1] == e && s->children[0]->type == AST_IDENTIFIER)
+        name = s->children[0]->value;
+    ASTNode* x = e->children[0];
+    ASTNode* divisor = e->children[1];
+    long long d;
+    if (!name || divisor->type != AST_LITERAL || !divisor->node_type ||
+        divisor->node_type->kind != TYPE_INT || !divisor->value) return 0;
+    /* The ordinary C path preserves a bare leading zero, which C reads
+     * as octal. Do not reinterpret that spelling as a decimal divisor. */
+    if (divisor->value[0] == '0' && isdigit((unsigned char)divisor->value[1])) return 0;
+    if (!ie_const_value(gen, divisor, &d, 0) ||
+        d < 3 || d > INT32_MAX || !(d & (d - 1)) ||
+        serial_input(x, name, 0) != 1) return 0;
+
+    /* x is evaluated once with its original wrapping arithmetic. Find the
+     * smallest shift for which rounding the reciprocal up changes x/d by
+     * less than 1/d, except at INT_MIN where the error can be -1/d.
+     * A negative input can land exactly on the next lower integer: floor
+     * still gives trunc(x/d) - 1. For a negative exact multiple, the
+     * nonzero error is essential. Correct the dividend in parallel with
+     * the product. The multiplier fits in 32 unsigned bits, so the signed
+     * 64-bit product also fits when x is INT_MIN. */
+    for (unsigned k = 31; k <= 62; k++) {
+        int64_t scale = INT64_C(1) << k;
+        int64_t m = scale / d + 1;
+        if (m > UINT32_MAX) return 0;
+        if (m * d - scale > (scale >> 31)) continue;
+        if (m <= INT32_MAX) return 0;  /* Native signed multiply suffices. */
+        fprintf(gen->output, "_ae_serial_mod_i32(");
+        generate_read(gen, x);
+        fprintf(gen->output, ", %lld, %lldLL, %u)", d, (long long)m, k);
+        return 1;
+    }
+    return 0;
 }
 
 static void ie_emit_operand(CodeGenerator* gen, ASTNode* n, const char* text) {
@@ -12134,6 +12224,12 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                     fprintf(gen->output, "_AE_FDIV0(");
                     generate_expression(gen, expr->children[0]);
                     fprintf(gen->output, ", %d)", neg ? -1 : 1);
+                } else if (!is_assignment && expr->value && !strcmp(expr->value, "+") &&
+                           emit_shift_add(gen, expr)) {
+                    /* A wrapping multiply-add with a shiftable constant. */
+                } else if (!is_assignment && expr->value && !strcmp(expr->value, "%") &&
+                           emit_serial_remainder(gen, expr)) {
+                    /* A loop-carried scalar remainder with a constant divisor. */
                 } else if (!is_assignment &&
                            emit_int_edge_op(gen, expr->value, expr->children[0], NULL,
                                             expr->children[0]->node_type, expr->children[1],
