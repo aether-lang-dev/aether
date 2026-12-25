@@ -29,7 +29,7 @@ if [ ! -x "$AE" ]; then
     exit 0
 fi
 
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d)" || exit 1
 trap 'rm -rf "$tmp" || true' EXIT
 
 cat > "$tmp/main.ae" <<'AE'
@@ -91,7 +91,32 @@ main() {
     println("zero ${z == null} ${zerr}")
 }
 AE
-got="$(AETHER_HOME="$ROOT" "$AE" run "$tmp/main.ae" 2>&1 | grep -v -E "^warning|^ *-->|^ *[0-9]* [|]|^ *[|]|^Type checking|^$")"
+# Only the probe's output belongs in the protocol check. In particular,
+# CRLF blank lines in compiler diagnostics must not become extra replies.
+capture_probe() {
+    "$1" >"$tmp/build.log" 2>&1 || { cat "$tmp/build.log" >&2; return 1; }
+    "$2" >"$tmp/run.log" 2>&1 || { cat "$tmp/run.log" >&2; return 1; }
+    sed "s/$(printf '\r')\$//" "$tmp/run.log"
+}
+
+# The old merged stream leaked two blank lines on Windows. Also check
+# that a failing command cannot pass by printing the expected result.
+build_noise() { printf ' \r\n\r\n' >&2; }
+echo_line() { printf 'local echo:hi\r\n'; }
+failed_line() { echo_line; return 1; }
+sample=$(capture_probe build_noise echo_line) || exit 1
+if [ "$sample" != "local echo:hi" ]; then
+    echo "  [FAIL] $NAME: build output leaked into probe output"
+    exit 1
+fi
+if capture_probe failed_line echo_line 2>/dev/null || capture_probe build_noise failed_line 2>/dev/null; then
+    echo "  [FAIL] $NAME: ignored a failed build or probe"
+    exit 1
+fi
+
+build_probe() { AETHER_HOME="$ROOT" "$AE" build "$tmp/main.ae" -o "$tmp/probe"; }
+run_probe() { "$tmp/probe"; }
+got=$(capture_probe build_probe run_probe) || exit 1
 printf '%s\n' "$got" | grep '^refused' | sed 's/^/    note: /'
 refused_want='refused true connection failed fast true bounded true'
 case "$(uname -s)" in
