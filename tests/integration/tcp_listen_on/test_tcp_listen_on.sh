@@ -13,14 +13,24 @@
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 AE="$ROOT/build/ae"
+. "$ROOT/tests/lib/same_bytes.sh" || exit 1
 
 if [ ! -x "$AE" ]; then
     echo "  [SKIP] tcp_listen_on: $AE not built"
     exit 0
 fi
 
-tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp" || true' EXIT
+prepare_tmp() {
+    tmp="$(mktemp -d)" || exit 1
+    trap 'rm -rf "$tmp" || true' EXIT
+}
+prepare_tmp
+
+# Do not use a path printed by a failed mktemp, even for cleanup.
+if (mktemp() { echo "$tmp/unclaimed"; return 1; }; prepare_tmp); then
+    echo "  [FAIL] tcp_listen_on: ignored temporary directory failure"
+    exit 1
+fi
 
 cat > "$tmp/main.ae" <<'AE'
 import std.tcp
@@ -70,16 +80,41 @@ main() {
     _ = tcp.server_close(srv)
 }
 AE
-want='bound true
+# The echo already ends in a newline. println adds the next one.
+cat > "$tmp/want" <<'EXPECTED'
+bound true
 idle 0
 echo:hi|nodelay=true
+
 bad true listen failed
-nullport -1 nullpoll -1'
-got="$(AETHER_HOME="$ROOT" "$AE" run "$tmp/main.ae" 2>&1 | grep -v -E "^warning|^ *-->|^ *[0-9]* [|]|^ *[|]|^Type checking|^$")"
-if [ "$got" != "$want" ]; then
-    echo "  [FAIL] tcp_listen_on: output differs"
-    printf '%s\n' "$got" | head -8 | sed 's/^/        /'
+nullport -1 nullpoll -1
+EXPECTED
+
+# Keep compiler diagnostics out of the protocol. Check both exits and
+# normalize only CRLF, preserving empty lines and unexpected stderr.
+check_probe() {
+    "$1" >"$tmp/build.log" 2>&1 || { cat "$tmp/build.log" >&2; return 1; }
+    "$2" >"$tmp/run.log" 2>&1 || { cat "$tmp/run.log" >&2; return 1; }
+    sed "s/$(printf '\r')\$//" "$tmp/run.log" >"$tmp/got" || return 1
+    same_bytes "$tmp/want" "$tmp/got" || { cat "$tmp/got" >&2; return 1; }
+}
+
+# Reproduce the two extra lines on Windows. The same noise from the
+# program must still fail, as must a nonzero exit with correct output.
+build_noise() { printf ' \r\n \r\n' >&2; }
+expected_output() { cat "$tmp/want"; }
+noisy_output() { build_noise; expected_output; }
+failed_output() { expected_output; return 1; }
+check_probe build_noise expected_output || exit 1
+if check_probe build_noise noisy_output >/dev/null 2>&1 ||
+   check_probe failed_output expected_output >/dev/null 2>&1 ||
+   check_probe build_noise failed_output >/dev/null 2>&1; then
+    echo "  [FAIL] tcp_listen_on: accepted extra output or a failed command"
     exit 1
 fi
+
+build_probe() { AETHER_HOME="$ROOT" "$AE" build "$tmp/main.ae" -o "$tmp/probe"; }
+run_probe() { "$tmp/probe"; }
+check_probe build_probe run_probe || { echo "  [FAIL] tcp_listen_on: build, run or output"; exit 1; }
 echo "  [PASS] tcp_listen_on: loopback-only listen, ephemeral port read back, pollable listener, TCP_NODELAY"
 exit 0
