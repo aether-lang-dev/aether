@@ -239,7 +239,103 @@ static void test_worksteal_atomic_assigned_core_read(void) {
     for (int i = 0; i < NUM_ACTORS; i++) free(actors[i]);
 }
 
+// Post the request between ready entries, with the requester already
+// stepping a channel delivery. Hold both cores until the main thread
+// has queued the extra messages. The next entry on core 0 never moves,
+// so it can record the first handoff before the receiver runs again.
+static atomic_int receiver_started, donor_started, inputs_ready, handoff, share_timeout;
+
+static void wait_until_changed(atomic_int* value, int initial) {
+    for (int i = 0; i < 3000 && atomic_load(value) == initial; i++)
+        sleep_ms(1);
+    if (atomic_load(value) == initial) atomic_store(&share_timeout, 1);
+}
+
+static void hold_receiver(void* actor) {
+    atomic_store(&receiver_started, 1);
+    wait_until_changed(&handoff, -1);
+    wsteal_step(actor);
+}
+
+static void post_request(void* actor) {
+    atomic_store(&donor_started, 1);
+    wait_until_changed(&inputs_ready, 0);
+    atomic_store(&schedulers[0].steal_ask, 2);
+    wsteal_step(actor);
+}
+
+static void observe_handoff(void* actor) {
+    atomic_store(&handoff, atomic_load(&schedulers[1].steal_attempts));
+    wsteal_step(actor);
+}
+
+static int share_with_incoming(int left, int here, int there) {
+    WStealActor* actors[9];
+    int peer = here + 1 + left;
+    int count = peer + 1 + there;
+    if (left < 2 || here < 0 || there < 0 || count > (int)(sizeof actors / sizeof actors[0])) return -1;
+    scheduler_init(2);
+    atomic_store(&receiver_started, 0);
+    atomic_store(&donor_started, 0);
+    atomic_store(&inputs_ready, 0);
+    atomic_store(&handoff, -1);
+    atomic_store(&share_timeout, 0);
+
+    // Empty registrations also create ready entries. Visit the donor's
+    // extra actors before its first message, leaving exactly 'left'.
+    for (int i = 0; i < count; i++) {
+        WStealActor* a = actors[i] = make_wsteal_actor(i + 1);
+        if (i == here) a->step = post_request;
+        if (i == here + 1) a->step = observe_handoff;
+        if (i == peer) a->step = hold_receiver;
+        scheduler_register_actor((ActorBase*)a, i < peer ? 0 : 1);
+        if (i >= here && i < peer)
+            mailbox_send(&a->mailbox, message_create_simple(a->id, 0, 1));
+    }
+    scheduler_send_remote((ActorBase*)actors[peer], message_create_simple(peer + 1, 0, 1), -1);
+    scheduler_start();
+    wait_until_changed(&receiver_started, 0);
+    wait_until_changed(&donor_started, 0);
+    for (int i = 0; i < count; i++) {
+        if (i < here || i > peer)
+            scheduler_send_remote((ActorBase*)actors[i], message_create_simple(i + 1, 0, 1), -1);
+    }
+    atomic_store(&inputs_ready, 1);
+    for (int i = 0; i < count; i++) wait_until_changed(&actors[i]->count, 0);
+    scheduler_shutdown();
+    scheduler_cleanup();
+    int valid = !atomic_load(&share_timeout);
+    for (int i = 0; i < count; i++) {
+        if (atomic_load(&actors[i]->count) != 1) valid = 0;
+        free(actors[i]);
+    }
+    return valid ? atomic_load(&handoff) : -1;
+}
+
+static void test_share_queue_balance(void) {
+    // With two entries left and one incoming on each side, moving one
+    // would only reverse the difference. One more here makes it useful.
+    ASSERT_TRUE(share_with_incoming(2, 1, 1) == 0);
+    ASSERT_TRUE(share_with_incoming(2, 2, 1) == 1);
+}
+
+static void test_share_recent_work(void) {
+    ASSERT_TRUE(share_with_incoming(2, 0, 0) == 0);
+    ASSERT_TRUE(share_with_incoming(4, 0, 0) == 1);
+}
+
+static void test_share_limit(void) {
+    ASSERT_TRUE(share_with_incoming(4, 3, 0) == 2);
+    ASSERT_TRUE(share_with_incoming(2, 0, 2) == 0);
+}
+
 void register_worksteal_race_tests(void) {
+    register_test_with_category("Work-steal uses incoming work on both cores",
+        test_share_queue_balance, TEST_CATEGORY_RUNTIME);
+    register_test_with_category("Work-steal accounts for recent receiver work",
+        test_share_recent_work, TEST_CATEGORY_RUNTIME);
+    register_test_with_category("Work-steal keeps the ready-list limit",
+        test_share_limit, TEST_CATEGORY_RUNTIME);
     register_test_with_category("Work-steal no message loss",
         test_worksteal_no_message_loss, TEST_CATEGORY_RUNTIME);
     register_test_with_category("Work-steal assigned_core update",

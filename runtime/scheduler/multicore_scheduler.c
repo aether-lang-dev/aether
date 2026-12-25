@@ -3334,7 +3334,18 @@ static int ready_share(Scheduler* sched) {
     int thief = atomic_exchange_explicit(&sched->steal_ask, 0, memory_order_relaxed) - 1;
     int left = sched->ready_work_count - sched->ready_at;
     if (thief < 0 || thief >= num_cores || thief == sched->core_id || left < 2) return 0;
-    int give = left / 2;
+    // The request can outlive the idle pass that posted it. Both cores
+    // can have more work waiting on their external channels by now.
+    // Count one recent step on the requester as well. These are hints:
+    // queue_size misses deliveries already in mailboxes and idle_cycles
+    // reflects the previous pass. Only reduce the usual half share.
+    Scheduler* peer = &schedulers[thief];
+    int incoming = queue_size(&peer->from_queues[MAX_CORES]);
+    int local = queue_size(&sched->from_queues[MAX_CORES]);
+    int recent = atomic_load_explicit(&peer->idle_cycles, memory_order_relaxed) == 0;
+    int excess = incoming - local + recent;
+    int give = (left - (excess > 0 ? excess : 0)) / 2;
+    if (give <= 0) return 0;
     if (give > AETHER_STEAL_MAX) give = AETHER_STEAL_MAX;
     AetherReady* work = sched->ready_work;
     int end = sched->ready_work_count;   // the entries kept from the tail go below it
