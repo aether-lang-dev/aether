@@ -3,6 +3,10 @@ name: HTTP overload comparison
 on:
   workflow_dispatch:
     inputs:
+      admission:
+        description: Trace client sends and HTTP receive stages on an instrumented main build
+        type: boolean
+        default: false
       workers:
         description: Initial Aether HTTP worker count
         type: choice
@@ -21,7 +25,53 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  trace:
+    if: github.event_name == 'workflow_dispatch' && inputs.admission
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Instrument copies of main sources for diagnostics only
+        shell: bash
+        run: |
+          base=ebd15d7167fe693abb81a20bf346d17f8f18059c
+          test "$(git rev-parse HEAD^)" = "$base"
+          dir=benchmarks/http/overload
+          git diff --exit-code "$base" HEAD -- compiler runtime std tools Makefile "$dir"/{run.py,compare.py,counter.ae,counter.go}
+          python3 -m venv .meter
+          .meter/bin/pip install psutil==7.2.2
+          mkdir observations
+          make -j"$(nproc)" compiler ae stdlib >build-default.log
+          ./build/aetherc "$dir/counter.ae" observations/stock.c
+          cp std/net/aether_http_pool.c observations/stock-pool.c
+          python3 "$dir/wake_build.py" observations
+          gcc -O2 -Istd/net -Iruntime/scheduler observations/http-read.c observations/stock-instrumented.c observations/stock-trace.c observations/scheduler.c \
+            $(./build/ae cflags) -o observations/stock
+          {
+            git rev-parse HEAD
+            echo "$base"
+            ./build/ae cflags
+            gcc --version
+            lscpu
+            sha256sum observations/stock "$dir"/{run.py,counter.ae}
+          } >observations/environment.txt
+      - name: Reconcile every burst, probe and final read
+        run: |
+          script=benchmarks/http/overload/wake_trace.py
+          .meter/bin/python "$script" smoke observations
+          .meter/bin/python "$script" trace observations
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: http-send-stages
+          path: |
+            observations/admission.json.gz
+            observations/environment.txt
+            observations/*.c
   compare:
+    if: github.event_name != 'workflow_dispatch' || !inputs.admission
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
