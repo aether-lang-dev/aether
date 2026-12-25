@@ -3334,6 +3334,15 @@ static int ready_share(Scheduler* sched) {
     int thief = atomic_exchange_explicit(&sched->steal_ask, 0, memory_order_relaxed) - 1;
     int left = sched->ready_work_count - sched->ready_at;
     if (thief < 0 || thief >= num_cores || thief == sched->core_id || left < 2) return 0;
+    // The requester may have found work since asking. A completed busy
+    // pass clears idle_cycles even when it ran actors straight from a
+    // channel. Avoid adding to its load if it already owns as many actors.
+    // Both counts are hints. A core still idle can ask again on its spin.
+    Scheduler* peer = &schedulers[thief];
+    if (atomic_load_explicit(&peer->idle_cycles, memory_order_relaxed) == 0 &&
+        atomic_load_explicit(&peer->actor_count, memory_order_relaxed) >=
+        atomic_load_explicit(&sched->actor_count, memory_order_relaxed))
+        return 0;
     int give = left / 2;
     if (give > AETHER_STEAL_MAX) give = AETHER_STEAL_MAX;
     AetherReady* work = sched->ready_work;
