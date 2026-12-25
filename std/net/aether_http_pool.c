@@ -74,6 +74,7 @@ struct HttpConnectionPool {
     pthread_cond_t  not_full;
     int shutdown;
     int worker_count;                 // threads actually started
+    int starting;                     // reserved capacity during pthread_create
     pthread_t workers[HTTP_POOL_MAX_WORKERS];
 };
 
@@ -209,27 +210,26 @@ HttpConnectionPool* http_pool_create(HttpServer* server) {
  * measurement had 64 workers slower than 32. */
 static void http_pool_grow(HttpConnectionPool* pool) {
     pthread_mutex_lock(&pool->lock);
-    if (pool->shutdown || pool->worker_count >= HTTP_POOL_MAX_WORKERS) {
+    if (pool->shutdown || pool->worker_count + pool->starting >= HTTP_POOL_MAX_WORKERS) {
         pthread_mutex_unlock(&pool->lock);
         return;
     }
-    int slot = pool->worker_count;
-    /* Claimed before the thread exists so two submitters cannot take the same
-     * slot; rolled back below if the thread does not start. */
-    pool->worker_count++;
+    /* Reserve capacity, not an index. The accept loop and the parking lot
+     * can grow the pool concurrently and finish in either order. */
+    pool->starting++;
     pthread_mutex_unlock(&pool->lock);
 
-    if (pthread_create(&pool->workers[slot], NULL, http_pool_worker, pool) != 0) {
-        pthread_mutex_lock(&pool->lock);
-        /* Only safe to give the slot back if nobody has claimed one after it;
-         * otherwise leave the count alone and let the gap stay unused rather
-         * than have http_pool_destroy join a pthread_t that was never
-         * initialised. */
-        if (pool->worker_count == slot + 1) pool->worker_count--;
-        pthread_mutex_unlock(&pool->lock);
-        return;
+    pthread_t worker;
+    int rc = pthread_create(&worker, NULL, http_pool_worker, pool);
+
+    pthread_mutex_lock(&pool->lock);
+    pool->starting--;
+    if (rc == 0) {
+        /* Only successful starts enter the contiguous list joined at shutdown. */
+        pool->workers[pool->worker_count++] = worker;
+        atomic_fetch_add(&http_pool_total_workers, 1);
     }
-    atomic_fetch_add(&http_pool_total_workers, 1);
+    pthread_mutex_unlock(&pool->lock);
 }
 
 static void http_pool_submit_item(HttpConnectionPool* pool, HttpPoolItem item) {
@@ -251,8 +251,9 @@ static void http_pool_submit_item(HttpConnectionPool* pool, HttpPoolItem item) {
      * bottleneck, not the machine. Decided under the lock, acted on outside
      * it: pthread_create takes long enough that holding the queue lock across
      * it would stall the submitters this is meant to unblock. */
-    int grow = (pool->worker_count < HTTP_POOL_MAX_WORKERS)
-            && (atomic_load(&http_pool_busy_workers) >= pool->worker_count)
+    int capacity = pool->worker_count + pool->starting;
+    int grow = (capacity < HTTP_POOL_MAX_WORKERS)
+            && (atomic_load(&http_pool_busy_workers) >= capacity)
             && (pool->count > 1);
     pthread_cond_signal(&pool->not_empty);
     pthread_mutex_unlock(&pool->lock);
