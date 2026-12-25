@@ -14,6 +14,39 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1032.0]
+
+### Fixed
+
+- **The HTTP counter benchmark collects Python garbage before each server
+  launch.** Scanning earlier responses during a measurement could slow the
+  same run positions on every repetition. The comparison tool keeps older
+  traces separate from runs made with the new collection policy.
+
+- **HTTP worker pools now recover capacity after overlapping thread starts.** If one start failed while another succeeded, shutdown could try to join a thread that never started and undercount workers in other pools.
+
+- **The TCP timeout test checks the probe output separately from the build.**
+  Compiler diagnostics could add blank lines to a passing Windows result.
+  A failed build or probe now fails the test even if its output looks correct.
+
+- **The macOS leak gate selects each shard once.**
+  Workers no longer rescan the entire suite for every test. The gate now
+  fails if a worker result is missing, the leak tool fails or its summary
+  is missing or ambiguous. The two shards keep the same coverage and
+  per-program timeouts.
+
+- **The TCP listener test checks the program's output separately from its build.**
+  Compiler diagnostics could add blank lines to a correct Windows result.
+  The test now checks both exit codes and rejects unexpected program output.
+
+### Performance
+
+- **On x86-64 with GCC, some integer loops have fewer dependent operations.**
+  The compiler can split a multiply and add into an independent shift and
+  subtraction, and shorten the calculation of a signed remainder when one
+  iteration uses the previous result. It reads all digits of long, zero-padded
+  integer constants when deciding whether to use these operations.
+
 ## [0.1031.0]
 
 ### Fixed
