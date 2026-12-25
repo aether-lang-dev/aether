@@ -1,0 +1,7 @@
+// The call is fine and returns one value: the destructure is the error.
+one() -> int { return 1 }
+
+main() {
+    a, b = one()
+    println("${a} ${b}")
+}
