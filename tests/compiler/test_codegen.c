@@ -120,6 +120,44 @@ static char* generate_typechecked(const char* source) {
     return buf;
 }
 
+/* The same divisor in independent iterations must remain available for
+ * the C compiler's vectorizer. Only a signed int feeding itself qualifies. */
+TEST(codegen_remainder_only_on_scalar_recurrence) {
+    char* buf = generate_typechecked(
+        "roll(x: int) -> int {\n"
+        "    for i in 0..64 { x = (x * 17 + i) % 1009 }\n"
+        "    return x\n"
+        "}\n"
+        "sum_parts(x: int) -> int {\n"
+        "    total = 0\n"
+        "    for i in 0..64 { total += (x + i) % 1009 }\n"
+        "    return total\n"
+        "}\n"
+        "main() { println(roll(1) + sum_parts(1)) }");
+    ASSERT_NOT_NULL(buf);
+    ASSERT_TRUE(strstr(buf, "x = _ae_serial_mod_i32(") != NULL);
+    ASSERT_TRUE(strstr(buf, "(x + i) % 1009") != NULL);
+    free(buf);
+}
+
+TEST(codegen_shift_add_only_on_matching_int_factor) {
+    char* buf = generate_typechecked(
+        "mix(x: int, y: int) -> int {\n"
+        "    for i in 0..4 {\n"
+        "        x = x * 127 + y\n"
+        "        y = y * 031 + x\n"
+        "        x = x * 33 + y\n"
+        "    }\n"
+        "    return x + y\n"
+        "}\n"
+        "main() { println(mix(1, 2)) }\n");
+    ASSERT_NOT_NULL(buf);
+    ASSERT_TRUE(strstr(buf, "x = _ae_shift_add_i32(x, y, 7)") != NULL);
+    ASSERT_TRUE(strstr(buf, "y = ((y * 031) + x)") != NULL);
+    ASSERT_TRUE(strstr(buf, "x = ((x * 33) + y)") != NULL);
+    free(buf);
+}
+
 TEST(codegen_fnptr_local_string_arg_passes_bytes) {
     char* buf = generate_typechecked(
         "extern strlen(s: string) -> int\n"

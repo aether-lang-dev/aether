@@ -26,8 +26,10 @@ def verify(folder, binaries):
             raise ValueError(f"{filename}: binary or workload mismatch")
         if data.get("dispatch", "threaded") != "threaded" or data["clients"] != 16:
             raise ValueError(f"{filename}: expected the 16-client threaded load")
+        if data.get("client_gc") != run.CLIENT_GC:
+            raise ValueError(f"{filename}: client collection policy mismatch")
         configs.append({k: data[k] for k in
-                        ("cpus", "client_cpus", "waves", "initial_workers", "binaries")})
+                        ("cpus", "client_cpus", "waves", "initial_workers", "binaries", "client_gc")})
     cfg = configs[0]
     if cfg != configs[1] or set(cfg["cpus"]) & set(cfg["client_cpus"]):
         raise ValueError("mismatched runs or overlapping CPU sets")

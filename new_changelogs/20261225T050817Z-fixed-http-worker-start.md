@@ -1,0 +1,1 @@
+- **HTTP worker pools now recover capacity after overlapping thread starts.** If one start failed while another succeeded, shutdown could try to join a thread that never started and undercount workers in other pools.

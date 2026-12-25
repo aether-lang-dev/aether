@@ -1845,6 +1845,38 @@ static int protect_pages(void* page, size_t len, int read_only) {
 #endif
 }
 
+// ASSERT_EQ may re-evaluate a failing expression for its diagnostic.
+// Restore each guarded page once and finish cleanup before reporting an error.
+static int restore_guarded_pages(void** pages, int count, size_t len,
+                                 int (*protect)(void*, size_t, int)) {
+    int result = 0;
+    while (count > 0) {
+        int rc = protect(pages[--count], len, 0);
+        if (rc != 0) result = rc;
+    }
+    return result;
+}
+
+static int fail_page_restore(void* page, size_t len, int read_only) {
+    ASSERT_EQ(sizeof(int), len);
+    ASSERT_EQ(0, read_only);
+    int* calls = page;
+    (*calls)++;
+    return -1;
+}
+
+static void test_guarded_page_restore_failure(void) {
+    int calls[2] = {0};
+    void* pages[] = {&calls[0], &calls[1]};
+    for (int count = 0; count <= 2; ++count) {
+        calls[0] = calls[1] = 0;
+        int rc = restore_guarded_pages(pages, count, sizeof(int), fail_page_restore);
+        ASSERT_EQ(count ? -1 : 0, rc);
+        ASSERT_EQ(count >= 1, calls[0]);
+        ASSERT_EQ(count >= 2, calls[1]);
+    }
+}
+
 static size_t system_page_size(void) {
 #ifdef _WIN32
     SYSTEM_INFO si;
@@ -1886,14 +1918,16 @@ void test_scheduler_stop_leaves_foreign_queue_alone(void) {
         int done = 0;
         while (done < 2 && protect_pages(pages[done], page, 1) == 0) done++;
         if (done < 2) {
-            while (done > 0) ASSERT_EQ(0, protect_pages(pages[--done], page, 0));
+            int rc = restore_guarded_pages(pages, done, page, protect_pages);
+            ASSERT_EQ(0, rc);
             guarded = 0;
             why = "the system refuses mprotect on this page";
         }
     }
     scheduler_stop();
     if (guarded) {
-        for (int i = 0; i < 2; i++) ASSERT_EQ(0, protect_pages(pages[i], page, 0));
+        int rc = restore_guarded_pages(pages, 2, page, protect_pages);
+        ASSERT_EQ(0, rc);
     } else {
         printf("    (%zu-byte page not guarded: %s)\n", page, why);
     }
@@ -3341,6 +3375,7 @@ void register_scheduler_tests(void) {
     register_test_with_category("Scheduler actor table grows under readers", test_scheduler_actor_table_growth, TEST_CATEGORY_RUNTIME);
     register_test_with_category("Scheduler frees released actors once no reader holds them", test_scheduler_release_churn, TEST_CATEGORY_RUNTIME);
     register_test_with_category("Scheduler teardown frees the live actors it spawned", test_scheduler_teardown_frees_live_actors, TEST_CATEGORY_RUNTIME);
+    register_test_with_category("Scheduler page restore failure visits each guard once", test_guarded_page_restore_failure, TEST_CATEGORY_RUNTIME);
     register_test_with_category("Scheduler stop never writes a foreign queue", test_scheduler_stop_leaves_foreign_queue_alone, TEST_CATEGORY_RUNTIME);
     register_test_with_category("Scheduler teardown destroys the core locks", test_scheduler_teardown_destroys_core_locks, TEST_CATEGORY_RUNTIME);
     register_test_with_category("Scheduler teardown with a live actor thread", test_scheduler_teardown_with_live_actor_thread, TEST_CATEGORY_RUNTIME);

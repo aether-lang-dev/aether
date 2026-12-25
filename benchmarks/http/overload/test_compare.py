@@ -71,7 +71,8 @@ class Report(unittest.TestCase):
         configurations = set()
         self.read(session(), configurations)
         for name, value in [("initial_workers", 16), ("steps", 150000),
-                            ("dispatch", "coordinated"), ("cpus", [0])]:
+                            ("dispatch", "coordinated"), ("client_gc", "before_server"),
+                            ("cpus", [0])]:
             with self.subTest(name=name):
                 data = session()
                 data[name] = value
@@ -80,7 +81,7 @@ class Report(unittest.TestCase):
 
     def test_invalid_settings(self):
         for name, value in [("cpus", [0, 0]), ("client_cpus", []),
-                            ("initial_workers", -1), ("steps", 1)]:
+                            ("initial_workers", -1), ("steps", 1), ("client_gc", "unknown")]:
             with self.subTest(name=name):
                 data = session()
                 data[name] = value

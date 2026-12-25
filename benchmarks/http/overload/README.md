@@ -26,6 +26,13 @@ CPUs before and after the run. These samples cannot detect interference
 during a round. Keep the per-round ranges and repeat on another host
 before drawing a general conclusion.
 
+The Python client keeps every response until it writes the trace. A full
+garbage collection can scan results from earlier rounds and pause the client
+at the same point in each run. The driver collects before launching each
+server, outside the timed interval. Automatic collection remains enabled.
+Compare traces with the same `client_gc` setting. A missing setting identifies
+an older trace, which you can still compare with other older traces.
+
 Run the same binaries with `--steps 0 --out increment.json.gz` to remove
 the integer loop. Each request still sends a message, increments a counter
 and confirms the sequence number. The `/increment` endpoint returns that
