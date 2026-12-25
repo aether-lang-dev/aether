@@ -434,7 +434,9 @@ jobs:
           - os: macos-15-intel
             target: macos-x86_64
             ext: ""
-            timeout: 45
+            # The 45-minute limit interrupted 0.1028.0 after tests and
+            # 0.1029.0 during install checks (runs 51665614244, 51677228894).
+            timeout: 60
           - os: macos-latest
             target: macos-arm64
             ext: ""

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Unit tests for check_shell_tmp.py (#2770)."""
 import os
+import subprocess
 import sys
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check_shell_tmp as c  # noqa: E402
@@ -10,6 +12,29 @@ import check_shell_tmp as c  # noqa: E402
 
 def flagged(text):
     return [n for n, _ in c.offenders_in(text)]
+
+
+class MakeScratchDirectories(unittest.TestCase):
+    def test_failed_mktemp_stops_before_any_writes(self):
+        # An empty directory name turned "$tmp/api" into "/api". Exercise
+        # just the assignment and its guard, never the command that writes.
+        makefile = Path(__file__).resolve().parents[2] / "Makefile"
+        lines = makefile.read_text(encoding="utf-8").splitlines()
+        targets = {"check-api-docs", "test-ae", "test-optional"}
+        tested = set()
+        target = None
+        for line in lines:
+            if line and not line[0].isspace():
+                target = line.partition(":")[0]
+            if target not in targets or "=$$(mktemp -d)" not in line:
+                continue
+            tested.add(target)
+            with self.subTest(target=target):
+                cmd = line.strip().lstrip("@").rstrip("\\").replace("$$", "$")
+                script = "mktemp() { return 1; }\n" + cmd + " exit 0"
+                result = subprocess.run(["sh", "-c", script])
+                self.assertEqual(result.returncode, 1)
+        self.assertEqual(tested, targets)
 
 
 class FixedTmpPaths(unittest.TestCase):

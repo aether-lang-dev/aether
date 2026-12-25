@@ -17,6 +17,16 @@ grep -q "success() && steps.latest.outputs.latest == 'true'" "$wf" ||
 [ "$(grep -c "needs.tag.result != 'cancelled' && needs.tag.outputs.tag != ''" "$wf")" = 5 ] ||
     fail 'a bump error after tagging would strand the pushed tag'
 
+# Intel reached the 45-minute limit in two consecutive releases. Allow
+# another 15 minutes for slow runners, including ABI checks and packaging.
+awk '
+    /^  [a-zA-Z0-9_-]+:/ { build = ($1 == "build:") }
+    build && $1 == "timeout-minutes:" && $3 == "matrix.timeout" { uses_matrix = 1 }
+    build && $1 == "target:" { intel = ($2 == "macos-x86_64") }
+    build && intel && $1 == "timeout:" { minutes = $2; intel = 0 }
+    END { exit !(uses_matrix && minutes ~ /^[0-9]+$/ && minutes + 0 >= 60) }
+' "$wf" || fail 'Intel macOS needs a full hour for the release build and tests'
+
 # The actual release job runs on Ubuntu and uses GNU sed.
 if ! sed --version 2>/dev/null | grep -q GNU || ! command -v git >/dev/null ||
    ! python3 --version >/dev/null 2>&1; then
