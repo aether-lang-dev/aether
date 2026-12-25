@@ -1,29 +1,5 @@
-name: Core benchmarks
-
-# benchmarks/core (#3518) measures what a runtime, std or compiler change
-# costs every program: sends, asks, scheduling beside idle actors, std.string,
-# std.map, std.json, allocation from many threads, `ae run` on a warm cache,
-# `ae build` of a program cold and into a cache that has built before,
-# and aetherc's compile phases. On a pull request that touches those, this
-# builds the pull request and its merge base on one runner and runs both
-# through benchmarks/core/run.ae, the two trees' runs interleaved, best of 5,
-# and writes the table to the job summary.
-#
-# Report only: a hosted runner shares its machine, and the same commit moves
-# by 10% or more between runs there, so a failing threshold would fail on
-# noise. Read the table, and measure a suspicious row on a quiet machine
-# with `make bench-core-compare BASE=<tree>` before acting on it.
-on:
-  pull_request:
-    paths:
-      - 'runtime/**'
-      - 'std/**'
-      - 'compiler/**'
-      - 'tools/**'
-      - 'benchmarks/core/**'
-      - 'benchmarks/ownership/**'
-      - '.github/workflows/bench-core.yml'
-  workflow_dispatch:
+name: Core benchmark reproducibility
+on: workflow_dispatch
 
 permissions:
   contents: read
@@ -41,20 +17,16 @@ jobs:
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
+        ref: e3eb236d3bb27ae0b350c769fc5beba8aac5133a
         fetch-depth: 0
 
-    - name: Install tools
+    - name: Verify the tested merge and both parents
       run: |
-        sudo rm -f /etc/apt/sources.list.d/google-chrome.list; grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f; sudo apt-get update
-        sudo apt-get install -y gcc make
-
-    - name: Check out the merge base
-      run: |
-        base_ref="${{ github.event.pull_request.base.sha }}"
-        if [ -z "$base_ref" ]; then base_ref=origin/main; fi
-        mb=$(git merge-base HEAD "$base_ref")
-        echo "merge base $mb"
-        git worktree add ../base "$mb"
+        test "$(git rev-parse HEAD)" = e3eb236d3bb27ae0b350c769fc5beba8aac5133a
+        test "$(git rev-parse HEAD^1)" = e54204e21d63bd94b3e426c3c7935ae593713c1a
+        test "$(git rev-parse HEAD^2)" = 94151ce47bf0bbcc60d3a508974f4cee01a019ed
+        git diff --exit-code HEAD^1 HEAD -- benchmarks/core benchmarks/ownership Makefile
+        git worktree add --detach ../base HEAD^1
 
     - name: Build the merge base
       run: make -C ../base -j"$(nproc)" compiler ae stdlib
@@ -75,6 +47,87 @@ jobs:
           echo '```'
         } >> "$GITHUB_STEP_SUMMARY"
 
+    - name: Compare the code and repeat the same binaries in alternating order
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir evidence
+        export AETHER_HOME=
+        {
+          git rev-parse HEAD HEAD^1 HEAD^2
+          gcc --version
+          ./build/ae version
+          lscpu
+          sha256sum benchmarks/core/{layout,fanin,run,compile_heavy}.ae build/bench-core/names_2000.ae
+        } >evidence/environment.txt
+        for side in base branch; do
+          tree=$PWD
+          if [[ "$side" == base ]]; then tree=$PWD/../base; fi
+          for program in fanin layout; do
+            exe=build/bench-core/${side}_${program}
+            out=$PWD/evidence/${side}_${program}
+            src=$PWD/benchmarks/core/$program.ae
+            (cd "$tree" && ./build/aetherc "$src" "$out.c")
+            objcopy --dump-section ".text=$out.text" "$exe" "$RUNNER_TEMP/${side}_${program}"
+            sha256sum "$exe" "$out.c" "$out.text" >>evidence/environment.txt
+          done
+        done
+        python3 - <<'PY'
+        import csv, json, math, resource, subprocess, time
+        from pathlib import Path
+        root = Path.cwd()
+        folder = root / 'build/bench-core'
+        trees = {'base': root.parent / 'base', 'branch': root}
+        def usage():
+            u = resource.getrusage(resource.RUSAGE_CHILDREN)
+            return [u.ru_utime, u.ru_stime, u.ru_nvcsw, u.ru_nivcsw, u.ru_minflt, u.ru_majflt]
+        def measure(program, side, run):
+            if program in ('layout', 'fanin'):
+                command, cwd = [folder / f'{side}_{program}'], root
+            else:
+                cwd = trees[side]
+                src = folder / 'names_2000.ae' if program == 'names2000' else root / 'benchmarks/core/compile_heavy.ae'
+                command = [cwd / 'build/aetherc', '--time-phases', src, folder / f'{side}_{program}.c']
+            start = usage()
+            t = time.monotonic_ns()
+            result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=90, check=True)
+            elapsed = time.monotonic_ns() - t
+            delta = [x-y for x,y in zip(usage(), start)]
+            return dict(program=program, side=side, run=run, elapsed_ns=elapsed, usage=delta,
+                        stdout=result.stdout, stderr=result.stderr)
+        def check(row):
+            program = row['program']
+            assert row['elapsed_ns'] > 0 and all(v >= 0 for v in row['usage'])
+            lines = (row['stdout']+'\n'+row['stderr']).splitlines()
+            if program in ('layout','fanin'):
+                seen = {}
+                for line in lines:
+                    if not line.strip(): continue
+                    tag, name, value, unit = line.split()
+                    assert tag == 'row' and name not in seen and math.isfinite(float(value)) and float(value)>0
+                    seen[name] = unit
+                assert seen == {k:v for k,v in units.items() if k.startswith(program+'_')}
+            else:
+                phases = [line.split() for line in lines if line.startswith('phase ')]
+                keys = {p[1] for p in phases}
+                assert len(keys)==len(phases) and {'analysis','codegen','lex','parse','merge','typecheck'} <= keys
+                assert all(math.isfinite(float(p[2])) and float(p[2])>=0 for p in phases)
+        with open('build/bench-core.tsv') as f:
+            data = list(csv.DictReader(f, delimiter='\t'))
+        units = {r['name']:r['unit'] for r in data}
+        assert len(data)==len(units)==86
+        assert all(math.isfinite(float(r[k])) and float(r[k])>0 for r in data for k in trees)
+        assert sum(k.startswith('layout_') for k in units)==16
+        assert sum(k.startswith('fanin_') for k in units)==2
+        with open('evidence/rounds.jsonl','w') as f:
+            for i in range(12):
+                for program in ('fanin','layout','compile','names2000'):
+                    for side in (list(trees) if i%2==0 else list(reversed(trees))):
+                        row = measure(program,side,i+1)
+                        print(json.dumps(row), file=f, flush=True)
+                        check(row)
+        PY
+
     - name: Upload the table
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -83,64 +136,5 @@ jobs:
         path: |
           bench-core.txt
           build/bench-core.tsv
-        retention-days: 14
-
-  # The same comparison on Windows (MSYS2 MINGW64), on request only
-  # (workflow_dispatch: `gh workflow run bench-core.yml --ref <branch>`).
-  # Starting a process there costs several times what it does on Linux, so a
-  # change to what `ae` does around each build shows most there (#3598); on
-  # every pull request it would be one more Windows job, which is what #3598
-  # set out to cut.
-  compare-windows:
-    name: Branch vs merge base (Windows, on request)
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: windows-latest
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: msys2 {0}
-
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        fetch-depth: 0
-
-    - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
-      with:
-        msystem: MINGW64
-        update: false
-        install: git mingw-w64-x86_64-gcc mingw-w64-x86_64-zlib mingw-w64-x86_64-openssl mingw-w64-x86_64-ca-certificates pkg-config make bc
-
-    - name: Check out the merge base
-      run: |
-        mb=$(git merge-base HEAD origin/main)
-        echo "merge base $mb"
-        git worktree add ../base "$mb"
-
-    - name: Build the merge base
-      run: make -C ../base -j"$(nproc)" compiler ae stdlib
-
-    - name: Build this branch
-      run: make -j"$(nproc)" compiler ae stdlib
-
-    - name: Run both
-      run: |
-        set -o pipefail
-        make bench-core-compare BASE=../base BENCH_RUNS=5 | tee bench-core.txt
-        {
-          echo '### Core benchmarks on Windows, best of 5, lower is better'
-          echo
-          echo '```'
-          sed -n '/^best of/,$p' bench-core.txt
-          echo '```'
-        } >> "$GITHUB_STEP_SUMMARY"
-
-    - name: Upload the table
-      if: always()
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: bench-core-windows
-        path: |
-          bench-core.txt
-          build/bench-core.tsv
+          evidence/
         retention-days: 14
