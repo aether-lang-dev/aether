@@ -359,10 +359,10 @@ jobs:
     - name: macOS leaks gate
       # Hard step cap as a backstop to the per-test timeouts inside
       # run_macos_leaks.sh: the gate can never hold a runner indefinitely.
-      # The gate covers the whole tests/regression suite (about 490
-      # programs, each ~10x slower under leaks + MallocStackLogging), so it
-      # checks them one per core; one at a time it had grown past this cap.
-      timeout-minutes: 25
+      # Job 160124484931 on a three-core runner reported its last
+      # verdict after 1,504 seconds including the build. Leave room
+      # for slow hosts. Each program still has its own deadlines.
+      timeout-minutes: 30
       # audio-cache-restore checks the object's content stamp before using
       # it, as `make ci` does, and compiles from source on any mismatch.
       run: |

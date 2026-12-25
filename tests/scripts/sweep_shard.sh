@@ -62,7 +62,7 @@ if [ -z "$weights" ] || [ ! -s "$weights" ]; then
     '
     exit 0
 fi
-tmp=$(mktemp -d)
+tmp=$(mktemp -d) || exit 2
 trap 'rm -rf "$tmp"' EXIT
 tab=$(printf '\t')
 awk -v OFS="$tab" 'NR == FNR { w[$2] = $1; next }
