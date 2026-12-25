@@ -14,6 +14,22 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1031.0]
+
+### Fixed
+
+- **Calling a std module without importing it names the import.**
+  `json.parse(...)` in a file without `import std.json` said "check function
+  name spelling", and then reported a second error, that the call "returns
+  'unknown', not a tuple". The help line now names `import std.json`, and a
+  destructure whose right side is already an error adds none of its own
+  (#3925).
+
+- **`s.len` on a string says what to write.** The error's help line was
+  "ensure types are compatible". It now names `string.length(s)` and its
+  import, for `.length`, `.size` and `.count` too, and any field read from
+  an `int`, a `float` or a `bool` is told that the type has none (#3924).
+
 ## [0.1030.0]
 
 ### Fixed
