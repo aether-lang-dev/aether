@@ -13,7 +13,7 @@ SHARD="$ROOT/tests/scripts/sweep_shard.sh"
 # AE_SWEEP_SHARD), and each case below sets the spec it means.
 unset AE_SWEEP_SHARD
 
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d)" || exit 1
 trap 'rm -rf "$TMP"' EXIT
 fail() { echo "  [FAIL] sweep_shard: $1"; exit 1; }
 

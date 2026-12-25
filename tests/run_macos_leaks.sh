@@ -47,15 +47,6 @@ if [ ! -x "$AE" ]; then
     exit 0
 fi
 
-# Full regression suite, discovered from disk (sorted for stable order).
-# AE_SWEEP_SHARD=k/n keeps shard k of n (tests/scripts/sweep_shard.sh): CI
-# runs the gate as two jobs, since on a 3-core runner the whole suite took
-# 19 minutes (#2772). A malformed spec stops the gate here, before the
-# filter inside the command substitution could hand it an empty list.
-sh "$ROOT/tests/scripts/sweep_shard.sh" < /dev/null || exit 2
-TESTS="$(for f in "$REG"/test_*.ae; do basename "$f" .ae; done | sort \
-    | sh "$ROOT/tests/scripts/sweep_shard.sh")"
-
 EXCLUDE_FILE="$ROOT/tests/leaks_exclude.txt"
 
 # True if $1 is listed in leaks_exclude.txt.
@@ -170,15 +161,26 @@ check_one() {
         return
     fi
     # `leaks` prints "Process N: K leaks for B total leaked bytes."
-    count="$(sed -nE 's/.*: ([0-9]+) leaks for [0-9]+ total.*/\1/p' "$lk_out" | head -1)"
-    count="${count:-0}"
-    if [ "$count" -eq 0 ]; then
+    # A failed tool, missing summary or second summary is not a clean run.
+    count="$(sed -nE 's/^Process [0-9]+: ([0-9]+) leaks? for [0-9]+ total leaked bytes?.*/\1/p' "$lk_out")"
+    case "$count" in
+        ''|*[!0-9]*)
+            echo "  [FAIL] $t: missing or ambiguous leaks summary (exit $lrc)"
+            tail -20 "$lk_out"
+            : >"$tmpdir/fail_$t"
+            return ;;
+    esac
+    if [ "$count" = 0 ] && [ "$lrc" -ne 0 ]; then
+        echo "  [FAIL] $t: leaks exited $lrc"
+        tail -20 "$lk_out"
+        : >"$tmpdir/fail_$t"
+    elif [ "$count" = 0 ]; then
         echo "  [PASS] $t: 0 leaks"
         : >"$tmpdir/pass_$t"
     else
         {
             echo "  [FAIL] $t: $count leaks"
-            grep -E "leaks for" "$lk_out" | head -1 | sed 's/^/      /'
+            grep -E "leaks? for" "$lk_out" | head -1 | sed 's/^/      /'
             # Each leak's allocation stack, as MallocStackLogging recorded
             # it, so the report names the code that allocated the block,
             # not only the allocator it went through.
@@ -226,25 +228,43 @@ echo "=================================================="
 echo "macOS leaks(1) gate — full regression suite"
 echo "=================================================="
 
-tmpdir="$(mktemp -d)"
+tmpdir="$(mktemp -d)" || exit 2
 trap 'rm -rf "$tmpdir"' EXIT
+
+# Select the shard once in the parent. Doing this before --one made
+# every worker rescan the suite and launch one basename per source.
+for f in "$REG"/test_*.ae; do
+    [ -f "$f" ] || exit 2
+    name=${f##*/}
+    printf '%s\n' "${name%.ae}" || exit 2
+done > "$tmpdir/all" || exit 2
+# Keep the tie order identical even when the two hosts collate digits
+# and underscores differently.
+LC_ALL=C sort "$tmpdir/all" > "$tmpdir/sorted" || exit 2
+sh "$ROOT/tests/scripts/sweep_shard.sh" < "$tmpdir/sorted" > "$tmpdir/list" || exit 2
+expected=$(wc -l < "$tmpdir/list") || exit 2
+[ "$expected" -gt 0 ] || { echo "[FAIL] empty leak shard"; exit 2; }
 
 # The programs are independent, so they are checked side by side, one per
 # core: the suite is several hundred programs and leaks(1) with
 # MallocStackLogging is ~10x the bare run, so one at a time outgrows the
 # step's time cap as the suite grows. LEAKS_JOBS overrides the count.
 jobs="${LEAKS_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 2)}"
-echo "$(printf '%s\n' $TESTS | wc -l | tr -d ' ') programs, $jobs at a time"
-printf '%s\n' $TESTS | xargs -P "$jobs" -I{} sh "$0" --one {} "$tmpdir"
+echo "$expected programs, $jobs at a time"
+xargs -P "$jobs" -I{} sh "$0" --one {} "$tmpdir" < "$tmpdir/list" || exit 2
 
 covered=$(ls "$tmpdir" | grep -c -E '^pass_|^fail_')
 excluded=$(ls "$tmpdir" | grep -c '^skip_')
 fails=$(ls "$tmpdir" | grep -c '^fail_')
 
 echo "--------------------------------------------------"
-echo "covered $covered programs, $excluded excluded, $fails leaking"
+echo "covered $covered programs, $excluded excluded, $fails failed"
+if [ "$((covered + excluded))" -ne "$expected" ]; then
+    echo "[FAIL] incomplete macOS leak sweep (expected $expected verdicts)"
+    exit 1
+fi
 if [ "$fails" -ne 0 ]; then
-    echo "FAIL: macOS leaks gate found leaks:"
+    echo "FAIL: macOS leaks gate failed:"
     ls "$tmpdir" | sed -n 's/^fail_/  /p'
     exit 1
 fi
