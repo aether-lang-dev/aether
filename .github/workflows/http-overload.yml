@@ -26,6 +26,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.25.5'
@@ -35,7 +37,7 @@ jobs:
           python3 -m venv .meter
           .meter/bin/pip install psutil==7.2.2
           mkdir observations
-      - name: Build the three servers
+      - name: Build the four servers from pinned sources
         run: |
           dir=benchmarks/http/overload
           go build -o counter-go "$dir/counter.go"
@@ -49,7 +51,42 @@ jobs:
               ./build/ae build "benchmarks/cross-language/aether/$pattern.ae" -o "$variant/$pattern"
             done
           }
+          base=5ee11d532edb74737715a67d8383071310abb9e9
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --exit-code "$base" HEAD -- benchmarks runtime std tools Makefile
+          build_set trial
+          ./build/ae run tests/regression/test_serial_remainder.ae
+          ./build/aetherc "$dir/counter.ae" observations/trial.c
+          grep -F ' = _ae_serial_mod_i32(' observations/trial.c
+          grep -F '_ae_shift_add_i32(value, i, 5)' observations/trial.c
+          prior=48c33f0c15f016733e02e6d874ff7d1aa1c556f5
+          git fetch --no-tags --depth=1 origin "$prior"
+          git diff --exit-code "$prior" HEAD -- benchmarks runtime std tools Makefile
+          mkdir observations/vs-prior
+          for src in compiler/codegen/codegen{,_expr}.c; do
+            git show "$prior:$src" > "$src"
+          done
+          git diff --exit-code "$prior" -- compiler
+          make -j"$(nproc)" compiler ae stdlib >observations/vs-prior/compiler.log
+          build_set prior
+          ./build/aetherc "$dir/counter.ae" observations/vs-prior/prior.c
+          grep -F ' = _ae_serial_mod_i32(' observations/vs-prior/prior.c
+          if grep -F '_ae_shift_add_i32(' observations/vs-prior/prior.c; then exit 1; fi
+          # Same checkout, toolchain and build flags. Restore only the two
+          # changed compiler files from the pinned parent in this runner.
+          for src in compiler/codegen/codegen{,_expr}.c; do
+            git show "$base:$src" > "$src"
+          done
+          git diff --exit-code "$base" -- compiler
+          make -j"$(nproc)" compiler ae stdlib >observations/compiler-stock.log
+          ./build/aetherc "$dir/counter.ae" observations/stock.c
+          if grep -F '_ae_serial_mod_i32(' observations/stock.c; then exit 1; fi
           build_set stock
+          sha256sum trial/* stock/* >observations/actor-hashes.txt
+          {
+            echo "Only in vs-prior, aether is $prior, candidate is $(git rev-parse HEAD)"
+            sha256sum counter-prior counter-trial counter-go prior/* "$dir"/{run.py,counter.go,counter.ae}
+          } >observations/vs-prior/environment.txt
           flags='-DAETHER_IDLE_SPIN_PASSES=64 -DAETHER_IDLE_SPIN_NS=25000ULL'
           make -j"$(nproc)" compiler ae stdlib EXTRA_CFLAGS="$flags" >build-short.log
           build_set short
@@ -59,10 +96,11 @@ jobs:
             gcc --version
             go version
             lscpu
-            echo "candidate: $flags"
-            sha256sum counter-stock counter-short counter-go stock/* short/*
+            echo "candidate: compiler HEAD vs stock $base, default scheduler for both"
+            echo "steady control only: $flags"
+            sha256sum counter-stock counter-trial counter-go stock/* short/*
           } >observations/environment.txt
-      - name: Compare both scheduler policies with Go
+      - name: Compare stock and trial compilers with Go
         env:
           WORKERS: ${{ inputs.workers || 'default' }}
         run: |
@@ -73,23 +111,33 @@ jobs:
           dir=benchmarks/http/overload
           python3 "$dir/test_compare.py"
           compare_workload() {
-            local steps="$1" trace="$2" summary="$3" pairs="$4"
-            .meter/bin/python "$dir/run.py" counter-stock counter-go --candidate counter-short \
-              "${args[@]}" --steps "$steps" --out "observations/$trace.json.gz" | tee "observations/$summary.txt"
-            python3 "$dir/compare.py" "observations/$trace.json.gz" | tee "observations/$pairs.txt"
+            local steps="$1" trace="$2" summary="$3" pairs="$4" baseline="$5" folder="$6"
+            echo "aether=$baseline candidate=counter-trial go=counter-go steps=$steps"
+            .meter/bin/python "$dir/run.py" "$baseline" counter-go --candidate counter-trial \
+              "${args[@]}" --steps "$steps" --out "$folder/$trace.json.gz" | tee "$folder/$summary.txt"
+            python3 "$dir/compare.py" "$folder/$trace.json.gz" | tee "$folder/$pairs.txt"
           }
-          compare_workload 150000 run summary pairs
-          compare_workload 0 increment increment increment-pairs
+          compare_workload 150000 run summary pairs counter-stock observations
+          compare_workload 150000 run summary pairs counter-prior observations/vs-prior
+          compare_workload 0 increment increment increment-pairs counter-prior observations/vs-prior
+          compare_workload 0 increment increment increment-pairs counter-stock observations
         shell: bash
       - name: Check continuous traffic
         shell: bash
         run: |
+          # Preserve the original scheduler control. Require byte-for-byte
+          # equality between the compiler builds for these actor programs.
           python3 benchmarks/http/overload/steady.py stock short --out observations/steady.json | tee observations/steady.txt
+          for pattern in ping_pong counting thread_ring fork_join skynet; do
+            cmp "stock/$pattern" "trial/$pattern"
+            cmp "stock/$pattern" "prior/$pattern"
+          done
       - name: Inspect the same binaries after timing
         run: |
           .meter/bin/python benchmarks/http/overload/test_inspect_counter.py
           .meter/bin/python benchmarks/http/overload/inspect_counter.py \
-            counter-stock counter-go counter-short observations
+            counter-stock counter-go counter-trial observations
+          .meter/bin/python benchmarks/http/overload/inspect_counter.py counter-prior counter-go counter-trial observations/vs-prior
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
