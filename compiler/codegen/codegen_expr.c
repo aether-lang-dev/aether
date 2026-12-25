@@ -9099,6 +9099,28 @@ static int emit_shift_add(CodeGenerator* gen, ASTNode* e) {
     return 1;
 }
 
+int serial_reciprocal(long long d, long long* multiplier, unsigned* shift) {
+    if (d < 3 || d > INT32_MAX || !(d & (d - 1))) return 0;
+    /* Find the smallest shift for which rounding up changes x/d by
+     * less than 1/d, except at INT_MIN where the error can be -1/d.
+     * A negative input can land exactly on the next lower integer: floor
+     * still gives trunc(x/d) - 1. For a negative exact multiple, the
+     * nonzero error is essential. Correct the dividend in parallel with
+     * the product. The multiplier fits in 32 unsigned bits, so the signed
+     * 64-bit product also fits when x is INT_MIN. */
+    for (unsigned k = 31; k <= 62; k++) {
+        int64_t scale = INT64_C(1) << k;
+        int64_t m = scale / d + 1;
+        if (m > UINT32_MAX) return 0;
+        if (m * d - scale > (scale >> 31)) continue;
+        if (m <= INT32_MAX) return 0;  /* Native signed multiply suffices. */
+        *multiplier = m;
+        *shift = k;
+        return 1;
+    }
+    return 0;
+}
+
 static int emit_serial_remainder(CodeGenerator* gen, ASTNode* e) {
     ASTNode* block = gen->range_block;
     if (!gen->loop_nest_depth || !block || block->child_count != 1 ||
@@ -9123,29 +9145,15 @@ static int emit_serial_remainder(CodeGenerator* gen, ASTNode* e) {
      * as octal. Do not reinterpret that spelling as a decimal divisor. */
     if (divisor->value[0] == '0' && isdigit((unsigned char)divisor->value[1])) return 0;
     if (!ie_const_value(gen, divisor, &d, 0) ||
-        d < 3 || d > INT32_MAX || !(d & (d - 1)) ||
         serial_input(x, name, 0) != 1) return 0;
 
-    /* x is evaluated once with its original wrapping arithmetic. Find the
-     * smallest shift for which rounding the reciprocal up changes x/d by
-     * less than 1/d, except at INT_MIN where the error can be -1/d.
-     * A negative input can land exactly on the next lower integer: floor
-     * still gives trunc(x/d) - 1. For a negative exact multiple, the
-     * nonzero error is essential. Correct the dividend in parallel with
-     * the product. The multiplier fits in 32 unsigned bits, so the signed
-     * 64-bit product also fits when x is INT_MIN. */
-    for (unsigned k = 31; k <= 62; k++) {
-        int64_t scale = INT64_C(1) << k;
-        int64_t m = scale / d + 1;
-        if (m > UINT32_MAX) return 0;
-        if (m * d - scale > (scale >> 31)) continue;
-        if (m <= INT32_MAX) return 0;  /* Native signed multiply suffices. */
-        fprintf(gen->output, "_ae_serial_mod_i32(");
-        generate_read(gen, x);
-        fprintf(gen->output, ", %lld, %lldLL, %u)", d, (long long)m, k);
-        return 1;
-    }
-    return 0;
+    long long m;
+    unsigned k;
+    if (!serial_reciprocal(d, &m, &k)) return 0;
+    fprintf(gen->output, "_ae_serial_mod_i32(");
+    generate_read(gen, x);
+    fprintf(gen->output, ", %lld, %lldLL, %u)", d, m, k);
+    return 1;
 }
 
 static void ie_emit_operand(CodeGenerator* gen, ASTNode* n, const char* text) {

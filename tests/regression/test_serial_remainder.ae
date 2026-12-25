@@ -56,6 +56,22 @@ mix_padded(x: int, y: int) -> int {
     return x
 }
 
+roll_fixed(x: int) -> int {
+    for j in 0..37 {
+        x = (x * 17 + j) % 1009
+    }
+    return x
+}
+
+// The numerator wraps even after the first iteration. Widening
+// through the remainder at j = 66412 changes the final result.
+roll_wrap(x: int) -> int {
+    for j in 0..66414 {
+        x = (x * 32775 + j) % 65521
+    }
+    return x
+}
+
 main() {
     low = -2147483647 - 1
     if roll(low, 0) != low { exit(1) }
@@ -75,5 +91,10 @@ main() {
     if mix_small(2147483647, low) != -63 { exit(14) }
     padded_factor = 031
     if mix_padded(7, 1) != 7 * padded_factor + 1 { exit(15) }
+    if roll_fixed(-1) != -180 { exit(16) }
+    if roll_fixed(2147483647) != 21 { exit(17) }
+    if roll_fixed(low) != roll(low, 37) { exit(18) }
+    if roll_fixed(-1009) != roll(-1009, 37) { exit(19) }
+    if roll_wrap(0) != -38802 { exit(20) }
     println("PASS")
 }

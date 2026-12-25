@@ -10642,6 +10642,77 @@ static int range_guard(CodeGenerator* gen, ASTNode* cond, int inverted, IndexRan
     return range_guard_terms(gen, terms, n, inverted, rs, max);
 }
 
+/* Only decimal int literals. In particular a leading zero may change
+ * the value when the spelling goes through C. */
+static int serial_literal(CodeGenerator* gen, ASTNode* n, int* value) {
+    return n && n->type == AST_LITERAL && n->node_type && n->node_type->kind == TYPE_INT &&
+           n->value && !(n->value[0] == '0' && n->value[1]) && strlen(n->value) <= 10 &&
+           range_literal(gen, n, value);
+}
+
+/* A fresh int index and one local update x = (x * a + i) % d.
+ * Leave polling, shared storage and all other bodies on the ordinary path. */
+static int emit_serial_loop(CodeGenerator* gen, ASTNode* loop) {
+    if (gen->emit_lib || gen->preempt_loops || loop->child_count != 4) return 0;
+    ASTNode* init = loop->children[0];
+    ASTNode* cond = loop->children[1];
+    ASTNode* step = loop->children[2];
+    ASTNode* body = loop->children[3];
+    const char* i = init->value;
+    int start, end, a, d;
+    if (!init->node_type || init->node_type->kind != TYPE_INT || init->child_count != 1 ||
+        !serial_literal(gen, init->children[0], &start) || start ||
+        !range_op(cond, "<") || !range_name(cond->children[0], i) ||
+        !serial_literal(gen, cond->children[1], &end) || end < 2 ||
+        !step || step->type != AST_UNARY_EXPRESSION || step->child_count != 1 ||
+        !step->value || strcmp(step->value, "++") || !range_name(step->children[0], i) ||
+        !body || body->type != AST_BLOCK || body->child_count != 1) return 0;
+    ASTNode* s = body->children[0];
+    if (!s || s->type != AST_VARIABLE_DECLARATION || !s->type_inferred ||
+        s->child_count != 1 || !s->value || !strcmp(s->value, i)) return 0;
+    const char* x = s->value;
+    Type* local = declared_var_type(gen, x);
+    if (!is_var_declared(gen, x) || (local && local->kind != TYPE_INT) ||
+        is_module_global_var(gen, x) || is_actor_state_var(gen, x) || is_promoted_capture(gen, x) ||
+        is_c_keyword(x) || is_c_keyword(i) || !strncmp(x, "_ae_", 4) || !strncmp(i, "_ae_", 4))
+        return 0;
+    ASTNode* rem = s->children[0];
+    if (!range_op(rem, "%") || !rem->node_type || rem->node_type->kind != TYPE_INT ||
+        !serial_literal(gen, rem->children[1], &d)) return 0;
+    ASTNode* sum = rem->children[0];
+    if (!range_op(sum, "+") || !range_name(sum->children[1], i)) return 0;
+    ASTNode* mul = sum->children[0];
+    if (!range_op(mul, "*") || !range_name(mul->children[0], x) ||
+        !mul->children[0]->node_type || mul->children[0]->node_type->kind != TYPE_INT ||
+        !serial_literal(gen, mul->children[1], &a) || !a) return 0;
+
+    /* Wrap the first dividend. Every subsequent remainder has magnitude
+     * at most d-1, so only widen if the next dividend always fits int.
+     * For n = current dividend, q = floor(n*m / 2^k), the next dividend
+     * is a*(n - sign_correction - q*d) + i. Distribute a to overlap
+     * the product with q. The int bounds also keep both products in i64. */
+    long long m, ad = (long long)a * d;
+    unsigned k;
+    if (!serial_reciprocal(d, &m, &k) || ad > INT32_MAX ||
+        ad - a + end - 1 > INT32_MAX) return 0;
+
+    print_line(gen, "#if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__)");
+    codegen_maybe_emit_line(gen, s);
+    print_line(gen, "long long _ae_n = (int)((unsigned)%s * %du);", x, a);
+    print_line(gen, "while (++%s < %d) {", i, end);
+    indent(gen);
+    print_line(gen, "long long _ae_q = (_ae_n * %lldLL) >> %u;", m, k);
+    print_line(gen, "_ae_n = _ae_n * %dLL + %s - ((_ae_n >> 31) & %lldLL) - _ae_q * %lldLL;",
+               a, i, ad, ad);
+    unindent(gen);
+    print_line(gen, "}");
+    print_line(gen, "%s = _ae_serial_mod_i32((int)_ae_n, %d, %lldLL, %u);", x, d, m, k);
+    print_line(gen, "#else");
+    gen->last_line_file = NULL;
+    codegen_maybe_emit_line(gen, loop);
+    return 1;
+}
+
 static int range_step(CodeGenerator* gen, ASTNode* step, const char* name) {
     if (!step || !step->value || !step->child_count) return 0;
     ASTNode* value = step->children[0];
@@ -13698,6 +13769,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     print_indent(gen);
                 }
             }
+            int serial_loop = stmt_init && emit_serial_loop(gen, stmt);
             if (own_block) print_indent(gen);
             fprintf(gen->output, "for (");
             if (!own_block && !assign_init && for_init) {
@@ -13796,6 +13868,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 print_line(gen, "scheduler_send_batch_flush();");
                 gen->in_main_loop = 0;
             }
+            if (serial_loop) print_line(gen, "#endif");
             if (own_block) {
                 /* #2737: the loop's reference to its cell; #2742: what the
                  * value the loop ends with owns. */
