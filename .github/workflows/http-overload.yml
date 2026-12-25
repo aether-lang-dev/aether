@@ -3,6 +3,10 @@ name: HTTP overload comparison
 on:
   workflow_dispatch:
     inputs:
+      moves:
+        description: Trace outstanding work-sharing requests on the merged runtime
+        type: boolean
+        default: false
       workers:
         description: Initial Aether HTTP worker count
         type: choice
@@ -21,7 +25,49 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  moves:
+    if: github.event_name == 'workflow_dispatch' && inputs.moves
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check the parent and build the instrumented copy
+        run: |
+          dir=benchmarks/http/overload
+          test "$(git rev-parse HEAD^)" = 7d6fb7a2465509c4b735e271a6fc7e3ce8c4be42
+          git diff --exit-code HEAD^ HEAD -- compiler runtime std tools Makefile "$dir"/{counter.ae,run.py,compare.py}
+          python3 -m venv .meter
+          .meter/bin/pip install psutil==7.2.2
+          mkdir observations
+          make -j"$(nproc)" compiler ae stdlib >build.log
+          ./build/aetherc "$dir/counter.ae" observations/counter.c
+          .meter/bin/python "$dir/move_trace.py" build observations
+          gcc -O2 -Iruntime/scheduler observations/counter-traced.c observations/scheduler.c $(./build/ae cflags) -o observations/traced
+          {
+            git rev-parse HEAD HEAD^
+            gcc --version
+            ./build/ae cflags
+            lscpu
+            sha256sum observations/{traced,counter.c,counter-traced.c,scheduler.c} "$dir"/{run.py,counter.ae,compare.py}
+          } > observations/environment.txt
+      - name: Check both counters and trace eight-key requests
+        run: |
+          .meter/bin/python benchmarks/http/overload/move_trace.py smoke observations
+          .meter/bin/python benchmarks/http/overload/move_trace.py trace observations
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: http-share-age
+          path: |
+            observations/*.jsonl.gz
+            observations/*.c
+            observations/environment.txt
+          if-no-files-found: error
   compare:
+    if: github.event_name != 'workflow_dispatch' || !inputs.moves
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
