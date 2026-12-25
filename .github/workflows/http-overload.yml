@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 5
+          fetch-depth: 6
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.25.5'
@@ -126,10 +126,24 @@ jobs:
               "${args[@]}" --steps "$steps" --out "$folder/$trace.json.gz" | tee "$folder/$summary.txt"
             python3 "$dir/compare.py" "$folder/$trace.json.gz" | tee "$folder/$pairs.txt"
           }
+          # Change only the initial Aether pool size. Alternate which set
+          # runs first on repeat attempts, keeping every default comparison.
+          compare_workers() {
+            local -a args=(--workers 16)
+            mkdir observations/workers16
+            compare_workload 150000 run summary pairs counter-stock observations/workers16
+            compare_workload 0 increment increment increment-pairs counter-stock observations/workers16
+          }
+          if [[ "$WORKERS" == default ]] && (( GITHUB_RUN_ATTEMPT % 2 == 0 )); then
+            compare_workers
+          fi
           compare_workload 150000 run summary pairs counter-stock observations
           compare_workload 150000 run summary pairs counter-prior observations/vs-prior
           compare_workload 0 increment increment increment-pairs counter-prior observations/vs-prior
           compare_workload 0 increment increment increment-pairs counter-stock observations
+          if [[ "$WORKERS" == default ]] && (( GITHUB_RUN_ATTEMPT % 2 == 1 )); then
+            compare_workers
+          fi
         shell: bash
       - name: Check continuous traffic
         shell: bash
@@ -147,6 +161,9 @@ jobs:
           .meter/bin/python benchmarks/http/overload/inspect_counter.py \
             counter-stock counter-go counter-trial observations
           .meter/bin/python benchmarks/http/overload/inspect_counter.py counter-prior counter-go counter-trial observations/vs-prior
+          if [[ -d observations/workers16 ]]; then
+            .meter/bin/python benchmarks/http/overload/inspect_counter.py counter-stock counter-go counter-trial observations/workers16
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
