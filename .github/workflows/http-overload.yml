@@ -98,3 +98,35 @@ jobs:
             observations/
             build-default.log
             build-short.log
+      - name: Test increment-only order effects with identical and crossed builds
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/perf/http-order-control'
+        run: |
+          dir=benchmarks/http/overload
+          .meter/bin/python "$dir/test_order_control.py"
+          trial=2c9851fdc2138003632a0bc7a4d07f8a55746e1b
+          git fetch --no-tags --depth=1 origin "$trial"
+          git diff --exit-code "$trial" HEAD -- runtime std tools "$dir"/{counter.ae,counter.go,run.py,compare.py}
+          for src in compiler/codegen/codegen{,_expr}.c; do
+            git show "$trial:$src" > "$src"
+          done
+          git diff --exit-code "$trial" -- compiler
+          make -j"$(nproc)" compiler ae stdlib >build-trial.log
+          AETHER_CACHE_DIR="$RUNNER_TEMP/trial" ./build/ae build "$dir/counter.ae" -o counter-trial
+          mkdir order-control
+          {
+            git rev-parse HEAD
+            echo "$trial"
+            gcc --version
+            go version
+            lscpu
+            sha256sum counter-stock counter-trial counter-go "$dir"/{counter.ae,counter.go,run.py,compare.py,order_control.py}
+          } >order-control/environment.txt
+          for block in {1..8}; do
+            .meter/bin/python "$dir/order_control.py" "$block"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/perf/http-order-control'
+        with:
+          name: increment-order-control
+          path: order-control/
+          if-no-files-found: error
