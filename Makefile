@@ -1744,7 +1744,7 @@ test-ae: compiler ae stdlib
 	@# it would leave the sweep with nothing to run, and nothing reads as a pass.
 	@sh tests/scripts/sweep_shard.sh < /dev/null
 	@rm -f $(BUILD_DIR)/test-ae.verdict $(BUILD_DIR)/test-ae.unreported
-	@tmpdir=$$(mktemp -d); \
+	@tmpdir=$$(mktemp -d) || exit 1; \
 	root=$$(pwd); \
 	script="$$root/tests/scripts/run_ae_test.sh"; \
 	CC="$${CC:-$(BASE_CC)}"; export CC; \
@@ -3804,7 +3804,7 @@ collect-changelogs:
 # that differs. The fix is `make docs` and committing docs/api.
 .PHONY: check-api-docs
 check-api-docs: docgen
-	@tmp=$$(mktemp -d); \
+	@tmp=$$(mktemp -d) || exit 1; \
 	./$(BUILD_DIR)/docgen$(EXE_EXT) std "$$tmp/api" >/dev/null || { rm -rf "$$tmp"; exit 1; }; \
 	(cd "$$tmp/api" && find . -type f | LC_ALL=C sort | xargs cksum) | LC_ALL=C sort > "$$tmp/want"; \
 	(cd docs/api && find . -type f | LC_ALL=C sort | xargs cksum) | LC_ALL=C sort > "$$tmp/have"; \
@@ -3888,7 +3888,7 @@ check-docs: compiler ae stdlib check-api-docs
 #   AE_SWEEP_OPTIONAL=1 make test-ae   # the whole sweep, these included
 .PHONY: test-optional
 test-optional: compiler ae stdlib
-	@tmpdir=$$(mktemp -d); \
+	@tmpdir=$$(mktemp -d) || exit 1; \
 	root=$$(pwd); \
 	sh_script="$$root/tests/scripts/run_ae_sh_dir.sh"; \
 	dirs=$$(find tests/integration -name NEEDS_EXTERNAL_TOOLCHAIN | xargs -n1 dirname | sort -u); \
