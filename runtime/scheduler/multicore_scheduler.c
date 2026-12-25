@@ -3334,6 +3334,15 @@ static int ready_share(Scheduler* sched) {
     int thief = atomic_exchange_explicit(&sched->steal_ask, 0, memory_order_relaxed) - 1;
     int left = sched->ready_work_count - sched->ready_at;
     if (thief < 0 || thief >= num_cores || thief == sched->core_id || left < 2) return 0;
+    // An idle request can outlive the pass it was made in. If the peer
+    // has since started a step, avoid moving actors to it when it already
+    // owns at least as many as we do. Counts include dormant actors, so
+    // always let an idle peer ask again. These samples only guide placement.
+    Scheduler* peer = &schedulers[thief];
+    if ((atomic_load_explicit(&peer->serving, memory_order_relaxed) & 1) &&
+        atomic_load_explicit(&peer->actor_count, memory_order_relaxed) >=
+        atomic_load_explicit(&sched->actor_count, memory_order_relaxed))
+        return 0;
     int give = left / 2;
     if (give > AETHER_STEAL_MAX) give = AETHER_STEAL_MAX;
     AetherReady* work = sched->ready_work;

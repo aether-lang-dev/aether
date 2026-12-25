@@ -239,7 +239,83 @@ static void test_worksteal_atomic_assigned_core_read(void) {
     for (int i = 0; i < NUM_ACTORS; i++) free(actors[i]);
 }
 
+// Hold the requester in a step while the donor reaches its second entry.
+// The request models an idle pass before the requester found local work.
+static atomic_int peer_started, donor_observed, peer_timeout;
+
+static void hold_peer(void* actor) {
+    atomic_store(&peer_started, 1);
+    for (int i = 0; i < 2000 && atomic_load(&donor_observed) < 0; i++)
+        sleep_ms(1);
+    if (atomic_load(&donor_observed) < 0) atomic_store(&peer_timeout, 1);
+    wsteal_step(actor);
+}
+
+static void queue_share(void* actor) {
+    for (int i = 0; i < 2000 && !atomic_load(&peer_started); i++)
+        sleep_ms(1);
+    if (!atomic_load(&peer_started)) atomic_store(&peer_timeout, 1);
+    atomic_store(&schedulers[0].steal_ask, 2);
+    wsteal_step(actor);
+}
+
+static void observe_share(void* actor) {
+    atomic_store(&donor_observed, atomic_load(&schedulers[1].steal_attempts));
+    wsteal_step(actor);
+}
+
+static int run_share_pass(int peer_count, int busy) {
+    scheduler_init(2);
+    atomic_store(&peer_started, !busy);
+    atomic_store(&donor_observed, -1);
+    atomic_store(&peer_timeout, 0);
+    WStealActor* a[6];
+    for (int i = 0; i < 3 + peer_count; i++) {
+        a[i] = make_wsteal_actor(i + 1);
+        if (i == 0) a[i]->step = queue_share;
+        if (i == 1) a[i]->step = observe_share;
+        if (i == 3 && busy) a[i]->step = hold_peer;
+        scheduler_register_actor((ActorBase*)a[i], i < 3 ? 0 : 1);
+        if (i < 3 + busy)
+            mailbox_send(&a[i]->mailbox, message_create_simple(i + 1, 0, 1));
+    }
+    scheduler_start();
+    for (int wait = 0; wait < 3000; wait++) {
+        int done = 1;
+        for (int i = 0; i < 3 + busy; i++)
+            if (!atomic_load(&a[i]->count)) done = 0;
+        if (done) break;
+        sleep_ms(1);
+    }
+    scheduler_shutdown();
+    scheduler_cleanup();
+    int ok = !atomic_load(&peer_timeout);
+    for (int i = 0; i < 3 + peer_count; i++) {
+        if (atomic_load(&a[i]->count) != (i < 3 + busy)) ok = 0;
+        free(a[i]);
+    }
+    return ok ? atomic_load(&donor_observed) : -1;
+}
+
+static void test_worksteal_busy_peer(void) {
+    ASSERT_TRUE(run_share_pass(3, 1) == 0);
+}
+
+static void test_worksteal_smaller_peer(void) {
+    ASSERT_TRUE(run_share_pass(1, 1) == 1);
+}
+
+static void test_worksteal_idle_peer(void) {
+    ASSERT_TRUE(run_share_pass(3, 0) == 1);
+}
+
 void register_worksteal_race_tests(void) {
+    register_test_with_category("Work-steal busy peer with equal actor count",
+        test_worksteal_busy_peer, TEST_CATEGORY_RUNTIME);
+    register_test_with_category("Work-steal busy peer with fewer actors",
+        test_worksteal_smaller_peer, TEST_CATEGORY_RUNTIME);
+    register_test_with_category("Work-steal idle peer with equal actor count",
+        test_worksteal_idle_peer, TEST_CATEGORY_RUNTIME);
     register_test_with_category("Work-steal no message loss",
         test_worksteal_no_message_loss, TEST_CATEGORY_RUNTIME);
     register_test_with_category("Work-steal assigned_core update",
