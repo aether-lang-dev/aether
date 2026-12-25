@@ -1,0 +1,7 @@
+import std.string
+
+main() {
+    s = "hello"
+    a = [1, 2, 3]
+    println("${string.length(s)} ${a.len}")
+}

@@ -60,7 +60,9 @@ tests/integration/lib_catalog_const_values/
 tests/integration/fn_typed_ptr_param_reject/
 tests/integration/bitstruct_cross_module/
 tests/integration/bitstruct_reject/
+tests/integration/string_len_field_reject/
 tests/integration/card_builtin_reject/
+tests/integration/missing_std_import_reject/
 tests/integration/interpolation_one_expression_reject/
 tests/integration/qualified_ptr_type/
 tests/integration/module_scoped_structs/

@@ -1,0 +1,6 @@
+// std names are lower case: `JSON` is none of them, also on a disk that
+// ignores case.
+main() {
+    doc, err = JSON.parse("{}")
+    println(err)
+}

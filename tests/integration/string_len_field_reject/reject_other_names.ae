@@ -1,0 +1,7 @@
+// The other names people try.
+main() {
+    word = "hello"
+    println("${word.length}")
+    println("${word.size}")
+    println("${word.count}")
+}

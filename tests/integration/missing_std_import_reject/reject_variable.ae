@@ -1,0 +1,4 @@
+// A lone undefined name is a variable, though std has a `path` module.
+main() {
+    println(path)
+}

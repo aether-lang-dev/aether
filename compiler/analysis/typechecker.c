@@ -1854,6 +1854,24 @@ static const char* missing_import_hint(const char* prefix, SymbolTable* table) {
     }
 }
 
+/* #3925: the hint for a call `prefix.name(...)` whose prefix is a std module
+ * no file of the program imports, so it was never loaded and
+ * missing_import_hint does not know it. Only for a call: a lone undefined
+ * variable may be called `path` or `time` and have nothing to do with std. */
+static const char* missing_std_import_hint(const char* prefix, const char* call_name,
+                                           SymbolTable* table) {
+    if (!prefix || !*prefix || is_visible_namespace(prefix, table)) return NULL;
+    if (lookup_symbol(table, prefix)) return NULL;
+    /* std names are lower case, and a disk that ignores case (Windows, macOS)
+     * would find std/json for `JSON.parse` and name an import that is none. */
+    for (const char* c = prefix; *c; c++)
+        if (isupper((unsigned char)*c)) return NULL;
+    char* path = module_resolve_stdlib_path(prefix);
+    if (!path) return NULL;
+    free(path);
+    return aether_internf("'%s' needs `import std.%s`", call_name, prefix);
+}
+
 void type_warning(const char* message, int line, int column);
 
 /* ---- string-interpolation operand check -------------------------------
@@ -2259,6 +2277,12 @@ static int is_all_digits(const char* s) {
         if (*p < '0' || *p > '9') return 0;
     }
     return 1;
+}
+
+/* The names a reader from another language tries for a length (#3924). */
+static int is_length_name(const char* name) {
+    return name && (strcmp(name, "len") == 0 || strcmp(name, "length") == 0 ||
+                    strcmp(name, "size") == 0 || strcmp(name, "count") == 0);
 }
 
 // Return a human-readable type name (static buffer — for error messages only)
@@ -17345,7 +17369,9 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
             ASTNode* rhs = stmt->children[var_count];  // Last child is RHS
 
             // Typecheck the RHS
+            int errors_before_rhs = error_count;
             typecheck_expression(rhs, table);
+            int rhs_failed = error_count > errors_before_rhs;
             Type* rhs_type = NULL;
             if (rhs->type == AST_SEND_ASK && var_count == 2) {
                 /* `v, err = actor ? Msg {}` (#3151): the reply and why there
@@ -17367,6 +17393,10 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
 
             // Verify RHS is a tuple with matching element count
             if (!rhs_type || rhs_type->kind != TYPE_TUPLE) {
+                /* #3925: a right side that is already an error has no type to
+                 * complain about; its own error is the one to read. */
+                int already_reported =
+                    rhs_failed && (!rhs_type || rhs_type->kind == TYPE_UNKNOWN);
                 const char* msg = "";
                 msg = aether_internf(
                     "cannot destructure, '%s' returns '%s', not a tuple",
@@ -17389,8 +17419,10 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                         "is typed `void`. Give the parameter a signature so the "
                         "tuple survives, e.g. `f: fn(int, int) -> (int, string)`.";
                 }
-                aether_error_with_suggestion(msg, stmt->line, stmt->column, hint);
-                error_count++;
+                if (!already_reported) {
+                    aether_error_with_suggestion(msg, stmt->line, stmt->column, hint);
+                    error_count++;
+                }
                 /* Still bind the target names (with an unknown/void type) so a
                  * later use of `y`/`e2` does not cascade into a misleading
                  * "Undefined variable" reported at a bogus location (#1778's
@@ -21805,11 +21837,26 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                 if (base_type && (base_type->kind == TYPE_INT || base_type->kind == TYPE_FLOAT ||
                                   base_type->kind == TYPE_BOOL || base_type->kind == TYPE_STRING)) {
                     const char* error_msg = "";
+                    const char* hint = "";
                     error_msg = aether_internf(
                              "Type '%s' has no field '%s'",
                              type_name(base_type), expr->value ? expr->value : "?");
+                    /* #3924: `.len` is what a Go or Python reader tries on a
+                     * string; say what to write. */
+                    if (base_type->kind == TYPE_STRING && !base_type->distinct_name &&
+                        is_length_name(expr->value)) {
+                        ASTNode* base = expr->child_count > 0 ? expr->children[0] : NULL;
+                        hint = aether_internf(
+                                 "a string's length is `string.length(%s)`, with "
+                                 "`import std.string`; `.len` is for arrays and slices",
+                                 base && base->type == AST_IDENTIFIER && base->value
+                                     ? base->value : "s");
+                    } else {
+                        hint = aether_internf("a value of type '%s' has no fields",
+                                              type_name(base_type));
+                    }
                     free_type(base_type);
-                    type_error(error_msg, expr->line, expr->column);
+                    type_error_hint(error_msg, hint, expr->line, expr->column);
                     return 0;
                 }
 
@@ -25372,6 +25419,7 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                 return 0;
             }
             const char* hint = missing_import_hint(tmp, table);
+            if (!hint) hint = missing_std_import_hint(tmp, call->value, table);
             if (hint) {
                 error_msg = aether_internf(
                          "Undefined function '%s'", call->value);
