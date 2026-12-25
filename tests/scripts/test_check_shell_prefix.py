@@ -27,6 +27,12 @@ class PrefixOnFunction(unittest.TestCase):
     def test_plain_assignments_and_calls_pass(self):
         self.assertEqual(flagged("f() { :; }\nA=1; f\nf A=1\nx=$(f); f"), [])
 
+    def test_function_names_as_command_substitution_arguments(self):
+        funcs = {"capture", "build", "probe"}
+        self.assertEqual(flagged("got=$(capture build probe) || exit 1", funcs), [])
+        self.assertEqual(flagged("got=$(capture build probe) probe arg", funcs), [1])
+        self.assertEqual(flagged("got=$(A=1 build probe)", funcs), [1])
+
     def test_comments_and_heredoc_bodies_are_not_code(self):
         self.assertEqual(flagged("f() { :; }\n# A=1 f\ncat <<E\nA=1 f\nE\n"), [])
 

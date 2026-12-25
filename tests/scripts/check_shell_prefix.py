@@ -29,7 +29,9 @@ SCAN = ("tests", "tools")
 WAIVER = "prefix-ok:"
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1")
 DEF = re.compile(r"^\s*(?:function\s+([A-Za-z_][\w.-]*)|([A-Za-z_][\w.-]*)\s*\(\s*\))")
-ASSIGN = r"[A-Za-z_]\w*=(?:\"(?:[^\"\\]|\\.)*\"|'[^']*'|(?:\$\([^)]*\)|[^\s\"';&|])+)?"
+# Keep $(...) together even when CALL backtracks. Otherwise it can take
+# 'x=$(capture' as an assignment and mistake the first argument for a call.
+ASSIGN = r"[A-Za-z_]\w*=(?:\"(?:[^\"\\]|\\.)*\"|'[^']*'|(?:\$\([^)]*\)|(?!\$\()[^\s\"';&|])+)?"
 CALL = re.compile(r"(?:^|[;&|(]|\bthen\b|\bdo\b|\{)\s*((?:" + ASSIGN + r"\s+)+)([A-Za-z_][\w.-]*)(?=\s|;|$)")
 
 
