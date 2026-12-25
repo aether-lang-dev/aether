@@ -14,7 +14,10 @@
 start_proc() {
     role="$1"
     log="$TMPDIR/$role.log"
-    "$TMPDIR/server" "$role" >"$log" 2>&1 &
+    # The parent can poll before the background shell opens its output.
+    # A repeated role must never reuse the previous process's READY port.
+    : >"$log" || { echo "  [FAIL] cannot clear $log" >&2; exit 1; }
+    "$TMPDIR/server" "$role" >>"$log" 2>&1 &
     new_pid=$!
     eval "PID_$role=\$new_pid"
 }
