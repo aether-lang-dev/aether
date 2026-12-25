@@ -3406,6 +3406,10 @@ static int ready_pass(Scheduler* sched) {
             ready_share(sched))
             did = 1;
         AetherReady e = sched->ready_work[sched->ready_at++];
+        // During the last step there is nothing left to share. An idle
+        // core asking then would only get an answer on a later pass.
+        if (sched->ready_at == sched->ready_work_count && sched->ready_at > 1)
+            runnable_publish(sched, 0);
         if (ready_service(sched, e.actor, e.slot)) did = 1;
     }
     sched->ready_work_count = 0;

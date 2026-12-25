@@ -26,6 +26,9 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.25.5'
@@ -38,6 +41,13 @@ jobs:
       - name: Build the three servers
         run: |
           dir=benchmarks/http/overload
+          base=ebd15d7167fe693abb81a20bf346d17f8f18059c
+          test "$(git rev-parse HEAD^)" = "$base"
+          src=runtime/scheduler/multicore_scheduler.c
+          git diff --exit-code "$base" HEAD -- compiler std tools Makefile benchmarks
+          test "$(git diff --name-only "$base" HEAD -- runtime)" = "$src"
+          git show "$base:$src" > "$src"
+          git diff --exit-code "$base" -- runtime
           go build -o counter-go "$dir/counter.go"
           make -j"$(nproc)" compiler ae stdlib >build-default.log
           build_set() {
@@ -50,17 +60,21 @@ jobs:
             done
           }
           build_set stock
-          flags='-DAETHER_IDLE_SPIN_PASSES=64 -DAETHER_IDLE_SPIN_NS=25000ULL'
-          make -j"$(nproc)" compiler ae stdlib EXTRA_CFLAGS="$flags" >build-short.log
-          build_set short
+          git show "HEAD:$src" > "$src"
+          git diff --exit-code HEAD -- runtime
+          make -j"$(nproc)" compiler ae stdlib >build-hint.log
+          build_set hint
+          grep -F "$src" build-hint.log
+          test "$(sha256sum <counter-stock)" != "$(sha256sum <counter-hint)"
           {
             git rev-parse HEAD
             ./build/ae version
             gcc --version
             go version
             lscpu
-            echo "candidate: $flags"
-            sha256sum counter-stock counter-short counter-go stock/* short/*
+            echo "stock: $base"
+            echo "candidate: stop advertising work during the final ready step"
+            sha256sum counter-stock counter-hint counter-go stock/* hint/*
           } >observations/environment.txt
       - name: Compare both scheduler policies with Go
         env:
@@ -74,8 +88,8 @@ jobs:
           python3 "$dir/test_compare.py"
           compare_workload() {
             local steps="$1" trace="$2" summary="$3" pairs="$4"
-            .meter/bin/python "$dir/run.py" counter-stock counter-go --candidate counter-short \
-              "${args[@]}" --steps "$steps" --out "observations/$trace.json.gz" | tee "observations/$summary.txt"
+            .meter/bin/python "$dir/run.py" counter-stock counter-go --candidate counter-hint \
+              "${args[@]}" --waves 1200 --steps "$steps" --out "observations/$trace.json.gz" | tee "observations/$summary.txt"
             python3 "$dir/compare.py" "observations/$trace.json.gz" | tee "observations/$pairs.txt"
           }
           compare_workload 150000 run summary pairs
@@ -84,12 +98,14 @@ jobs:
       - name: Check continuous traffic
         shell: bash
         run: |
-          python3 benchmarks/http/overload/steady.py stock short --out observations/steady.json | tee observations/steady.txt
+          python3 benchmarks/http/overload/steady.py stock hint --out observations/steady.json | tee observations/steady.txt
       - name: Inspect the same binaries after timing
         run: |
           .meter/bin/python benchmarks/http/overload/test_inspect_counter.py
           .meter/bin/python benchmarks/http/overload/inspect_counter.py \
-            counter-stock counter-go counter-short observations
+            counter-stock counter-go counter-hint observations
+      - name: Run candidate C tests after measurement
+        run: make -j"$(nproc)" test >observations/c-tests.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -97,4 +113,4 @@ jobs:
           path: |
             observations/
             build-default.log
-            build-short.log
+            build-hint.log

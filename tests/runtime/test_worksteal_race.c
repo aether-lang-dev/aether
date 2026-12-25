@@ -239,7 +239,50 @@ static void test_worksteal_atomic_assigned_core_read(void) {
     for (int i = 0; i < NUM_ACTORS; i++) free(actors[i]);
 }
 
+// One scheduler writes these samples. Read them only after joining it.
+static int hint_samples[3];
+static int hint_steps;
+
+static void sample_share_hint(void* actor) {
+    if (hint_steps < 3)
+        hint_samples[hint_steps++] = atomic_load(&schedulers[0].runnable);
+    wsteal_step(actor);
+}
+
+static void test_worksteal_last_step_hint(void) {
+    // Queue a whole pass before starting. With no thief, all three steps
+    // run here and the last one has no other entry left to give away.
+    scheduler_init(1);
+    hint_steps = 0;
+    WStealActor* actors[3];
+    for (int i = 0; i < 3; i++) {
+        actors[i] = make_wsteal_actor(i + 1);
+        actors[i]->step = sample_share_hint;
+        scheduler_register_actor((ActorBase*)actors[i], 0);
+        mailbox_send(&actors[i]->mailbox, message_create_simple(i + 1, 0, 1));
+    }
+    scheduler_start();
+    for (int wait = 0; wait < 2000; wait++) {
+        if (atomic_load(&actors[0]->count) && atomic_load(&actors[1]->count) &&
+            atomic_load(&actors[2]->count)) break;
+        sleep_ms(1);
+    }
+    scheduler_shutdown();
+    scheduler_cleanup();
+    int processed = 0;
+    for (int i = 0; i < 3; i++) {
+        processed += atomic_load(&actors[i]->count) == 1;
+        free(actors[i]);
+    }
+    ASSERT_TRUE(processed == 3);
+    ASSERT_TRUE(hint_steps == 3);
+    ASSERT_TRUE(hint_samples[0] >= 2);
+    ASSERT_TRUE(hint_samples[2] == 0);
+}
+
 void register_worksteal_race_tests(void) {
+    register_test_with_category("Work-steal last step clears share hint",
+        test_worksteal_last_step_hint, TEST_CATEGORY_RUNTIME);
     register_test_with_category("Work-steal no message loss",
         test_worksteal_no_message_loss, TEST_CATEGORY_RUNTIME);
     register_test_with_category("Work-steal assigned_core update",
