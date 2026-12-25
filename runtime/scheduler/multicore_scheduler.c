@@ -3985,6 +3985,13 @@ void* AETHER_HOT scheduler_thread(void* arg) {
         
         if (!work_done) {
             idle_count++;
+            // A peer can ask during the last step of a ready pass. Once
+            // this core goes idle there is nothing left to give it. Don't
+            // carry the request over to an unrelated burst. Only this
+            // core clears the slot, and a peer can only fill an empty one.
+            if (idle_count == 1 && sched->ready_count == 0 &&
+                atomic_load_explicit(&sched->steal_ask, memory_order_relaxed) != 0)
+                atomic_store_explicit(&sched->steal_ask, 0, memory_order_relaxed);
             atomic_fetch_add_explicit(&sched->idle_cycles, 1, memory_order_relaxed);
 
             // Nothing to do for a few passes after changing the counts: the

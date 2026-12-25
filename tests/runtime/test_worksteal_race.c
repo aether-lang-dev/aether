@@ -239,7 +239,62 @@ static void test_worksteal_atomic_assigned_core_read(void) {
     for (int i = 0; i < NUM_ACTORS; i++) free(actors[i]);
 }
 
+// Model an idle peer asking while the last ready actor is still stepping.
+// There is no next entry at which ready_share could consume the request.
+static void request_during_step(void* actor) {
+    atomic_store(&schedulers[0].steal_ask, 2);
+    wsteal_step(actor);
+}
+
+static void test_worksteal_expire_on_idle(void) {
+    scheduler_init(2);
+    WStealActor* a = make_wsteal_actor(1);
+    a->step = request_during_step;
+    scheduler_register_actor((ActorBase*)a, 0);
+    // Registration supplies the ready entry. Prime it before either core runs.
+    mailbox_send(&a->mailbox, message_create_simple(1, 0, 1));
+    scheduler_start();
+    for (int wait = 0; wait < 2000 && !atomic_load(&schedulers[0].idle_cycles); wait++)
+        sleep_ms(1);
+    scheduler_shutdown();
+    int idle = atomic_load(&schedulers[0].idle_cycles);
+    int pending = atomic_load(&schedulers[0].steal_ask);
+    int processed = atomic_load(&a->count);
+    scheduler_cleanup();
+    free(a);
+    ASSERT_TRUE(processed == 1);
+    ASSERT_TRUE(idle > 0);
+    ASSERT_TRUE(pending == 0);
+}
+
+// A request with work to share must still move the tail of the ready list.
+static void test_worksteal_share_ready_pass(void) {
+    scheduler_init(2);
+    WStealActor* a = make_wsteal_actor(1);
+    WStealActor* b = make_wsteal_actor(2);
+    scheduler_register_actor((ActorBase*)a, 0);
+    scheduler_register_actor((ActorBase*)b, 0);
+    mailbox_send(&a->mailbox, message_create_simple(1, 0, 1));
+    mailbox_send(&b->mailbox, message_create_simple(2, 0, 1));
+    atomic_store(&schedulers[0].steal_ask, 2);
+    scheduler_start();
+    for (int wait = 0; wait < 2000 && (!atomic_load(&a->count) || !atomic_load(&b->count)); wait++)
+        sleep_ms(1);
+    scheduler_shutdown();
+    int moved = atomic_load(&schedulers[1].steal_attempts);
+    int complete = atomic_load(&a->count) == 1 && atomic_load(&b->count) == 1;
+    scheduler_cleanup();
+    free(a);
+    free(b);
+    ASSERT_TRUE(complete);
+    ASSERT_TRUE(moved == 1);
+}
+
 void register_worksteal_race_tests(void) {
+    register_test_with_category("Work-steal request expires on idle",
+        test_worksteal_expire_on_idle, TEST_CATEGORY_RUNTIME);
+    register_test_with_category("Work-steal share a ready pass",
+        test_worksteal_share_ready_pass, TEST_CATEGORY_RUNTIME);
     register_test_with_category("Work-steal no message loss",
         test_worksteal_no_message_loss, TEST_CATEGORY_RUNTIME);
     register_test_with_category("Work-steal assigned_core update",
