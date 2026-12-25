@@ -11,12 +11,26 @@ ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 AE="$ROOT/build/ae"
 if [ ! -x "$AE" ] && [ -x "$AE.exe" ]; then AE="$AE.exe"; fi
 if [ ! -x "$AE" ]; then echo "  [SKIP] missing_std_import_reject: $AE not built"; exit 0; fi
-TMPDIR="$(mktemp -d)"; trap 'rm -rf "$TMPDIR"' EXIT
+TMPDIR="$(mktemp -d)" || exit 1
+trap 'rm -rf "$TMPDIR"' EXIT
 
 fail() {
     echo "  [FAIL] missing_std_import_reject: $1"
     sed 's/^/    /' "$TMPDIR/$name.log" | head -12; exit 1
 }
+
+# When mktemp fails, the script must stop before it runs the compiler, or the
+# logs would go to /. It says nothing then, so any output means it went on.
+if [ -z "$MKTEMP_FAILS" ]; then
+    name=mktemp
+    mkdir "$TMPDIR/bin"
+    printf '#!/bin/sh\nexit 1\n' >"$TMPDIR/bin/mktemp"
+    chmod +x "$TMPDIR/bin/mktemp"
+    if MKTEMP_FAILS=1 PATH="$TMPDIR/bin:$PATH" sh "$0" >"$TMPDIR/$name.log" 2>&1; then
+        fail "the script passes without a temporary directory"
+    fi
+    [ ! -s "$TMPDIR/$name.log" ] || fail "the script goes on without a temporary directory"
+fi
 
 # $1 = source basename, $2 = the text its one error must hold
 check_one_error() {
