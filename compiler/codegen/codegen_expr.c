@@ -3655,7 +3655,7 @@ static int is_declared_in_function(ASTNode* program, const char* func_name, cons
         if (is_closure_param(c, var_name)) return 1;
         if (subtree_declares(last_block_child(c), var_name)) return 1;
         // Not local to the outer closure — but a name the OUTER closure
-        // captures is live in its C frame (prologue alias `T name = _env->
+        // captures is live in its C frame (prologue alias `T name = _ae_env->
         // name;`), so an inner closure can and must re-capture it. Chain up
         // to the outer closure's own scope: this is what makes a capture
         // transit an arbitrarily deep closure nest, one env hop per level.
@@ -3838,7 +3838,7 @@ static int any_return_is_string(ASTNode* node) {
 // Return 1 if any AST_VARIABLE_DECLARATION node under `node` assigns to
 // `name` (i.e., appears as its `value`). Used by closure codegen to detect
 // which captures are mutated inside the body — those captures cannot use
-// the read-only alias prologue and must route writes through _env->.
+// the read-only alias prologue and must route writes through _ae_env->.
 /* The variable a field or element write goes through: `p` for `p.x`,
  * `p.a.b`, `arr[i]` and `p.xs[i].y`; NULL for a bare name or any other
  * shape. */
@@ -4521,9 +4521,9 @@ static void add_capture(CodeGenerator* gen, int ci, const char* name) {
 // closures capture from scopes further out.
 //
 // The inner closure's construction site is emitted inside the outer closure's C
-// function and reads each captured name raw (`_e->nm = nm;`), so every name the
+// function and reads each captured name raw (`_ae_ce->nm = nm;`), so every name the
 // inner env needs must be live in the outer frame — as the outer's own local,
-// its param, or its own capture (the `T nm = _env->nm;` prologue alias). The
+// its param, or its own capture (the `T nm = _ae_env->nm;` prologue alias). The
 // per-closure analysis can't see this: it stops at nested closures, by design,
 // because their locals are a different scope.
 //
@@ -5013,7 +5013,7 @@ static Type* capture_sized_array_type(CodeGenerator* gen, const char* name,
  * closure is made (capture_source). */
 static void emit_capture_array_copy(CodeGenerator* gen, const char* name, const char* src,
                                     Type* t) {
-    fprintf(gen->output, "for (int _ae_k = 0; _ae_k < %d; _ae_k++) _e->%s[_ae_k] = %s[_ae_k];",
+    fprintf(gen->output, "for (int _ae_k = 0; _ae_k < %d; _ae_k++) _ae_ce->%s[_ae_k] = %s[_ae_k];",
             t->array_size, name, src);
 }
 
@@ -5049,7 +5049,7 @@ static Type* capture_composite_type(CodeGenerator* gen, const char* name, const 
  * taken atomically from here on, a slice's, a string's, those a struct or
  * a tuple holds (own_publish_call). */
 static void capture_publish(CodeGenerator* gen, const char* name, Type* t) {
-    const char* pub = t ? own_publish_call(gen, t, cg_internf("_e->%s", name)) : NULL;
+    const char* pub = t ? own_publish_call(gen, t, cg_internf("_ae_ce->%s", name)) : NULL;
     if (pub) fprintf(gen->output, " %s;", pub);
 }
 
@@ -5057,14 +5057,14 @@ static void capture_publish(CodeGenerator* gen, const char* name, Type* t) {
  * and what it holds published. */
 static void capture_take(CodeGenerator* gen, const char* name, Type* t) {
     if (type_is_slice(t))
-        fprintf(gen->output, " aether_slice_retain(_e->%s);", name);
+        fprintf(gen->output, " aether_slice_retain(_ae_ce->%s);", name);
     else if (t->kind == TYPE_PTR)
-        fprintf(gen->output, " _e->%s = string_seq_retain(_e->%s);", name, name);
+        fprintf(gen->output, " _ae_ce->%s = string_seq_retain(_ae_ce->%s);", name, name);
     else if (t->kind == TYPE_ARRAY)
-        fprintf(gen->output, " %s((%s*)_e->%s);", own_fn(gen, t, "retain"),
+        fprintf(gen->output, " %s((%s*)_ae_ce->%s);", own_fn(gen, t, "retain"),
                 get_c_type(t->element_type), name);
     else
-        fprintf(gen->output, " %s(&_e->%s);", own_fn(gen, t, "retain"), name);
+        fprintf(gen->output, " %s(&_ae_ce->%s);", own_fn(gen, t, "retain"), name);
     capture_publish(gen, name, t);
 }
 
@@ -5263,7 +5263,7 @@ static void emit_closure_signature(CodeGenerator* gen, int ci, const char* ret_t
                                    int definition) {
     int id = gen->closures[ci].id;
     ASTNode* closure = gen->closures[ci].closure_node;
-    fprintf(gen->output, "static %s _closure_fn_%d(_closure_env_%d* _env", ret_type, id, id);
+    fprintf(gen->output, "static %s _closure_fn_%d(_closure_env_%d* _ae_env", ret_type, id, id);
     for (int i = 0; i < closure->child_count; i++) {
         ASTNode* p = closure->children[i];
         if (p && p->type == AST_CLOSURE_PARAM) {
@@ -5295,7 +5295,7 @@ static void emit_closure_env_typedef(CodeGenerator* gen, int ci) {
     const char* parent_func = gen->closures[ci].parent_func;
     /* Captured-variable C names are emitted RAW throughout the closure
      * lowering — env struct field, prologue alias, `_aether_make_
-     * closure` param, the `_e->field = value` stores, and the
+     * closure` param, the `_ae_ce->field = value` stores, and the
      * construction-site argument. They must NOT go through
      * `safe_c_name`: that helper renames libc-colliding identifiers
      * (`dup`, `read`, `bind`, …) and is correct for *function* symbols
@@ -5349,33 +5349,33 @@ static void emit_closure_env_typedef(CodeGenerator* gen, int ci) {
     fprintf(gen->output, "static void _closure_env_%d_teardown(void* _p);\n", id);
     fprintf(gen->output, "static AETHER_MAYBE_UNUSED void _closure_env_%d_free(void* _p) {\n", id);
     fprintf(gen->output, "    if (!_p) return;\n");
-    fprintf(gen->output, "    _closure_env_%d* _e = (_closure_env_%d*)_p;\n", id, id);
-    fprintf(gen->output, "    if (atomic_fetch_sub_explicit(&_e->_refs, 1, memory_order_acq_rel) != 1) return;\n");
-    fprintf(gen->output, "    _e->_dtor = _closure_env_%d_teardown;\n", id);
+    fprintf(gen->output, "    _closure_env_%d* _ae_ce = (_closure_env_%d*)_p;\n", id, id);
+    fprintf(gen->output, "    if (atomic_fetch_sub_explicit(&_ae_ce->_refs, 1, memory_order_acq_rel) != 1) return;\n");
+    fprintf(gen->output, "    _ae_ce->_dtor = _closure_env_%d_teardown;\n", id);
     fprintf(gen->output, "    aether_teardown(_p);\n");
     fprintf(gen->output, "}\n\n");
     fprintf(gen->output, "static void _closure_env_%d_teardown(void* _p) {\n", id);
-    fprintf(gen->output, "    _closure_env_%d* _e = (_closure_env_%d*)_p;\n", id, id);
+    fprintf(gen->output, "    _closure_env_%d* _ae_ce = (_closure_env_%d*)_p;\n", id, id);
     /* Where the releases start: an env with nothing to release reads no
-     * field, and `_e` unread is -Wunused-variable under -Wall. */
+     * field, and `_ae_ce` unread is -Wunused-variable under -Wall. */
     long releases_at = ftell(gen->output);
     {
         for (int i = 0; i < cap_count; i++) {
             int promoted = capture_is_promoted(gen, captures[i], parent_func);
             if (capture_is_closure_value(gen, captures[i], parent_func)) {
-                fprintf(gen->output, "    _aether_closure_env_release(_e->%s.env);\n", captures[i]);
+                fprintf(gen->output, "    _aether_closure_env_release(_ae_ce->%s.env);\n", captures[i]);
                 continue;
             }
             /* #2921: the env's copy of a tuple, an optional or an array
              * holds a reference to each part (capture_take). */
             Type* ct = capture_composite_type(gen, captures[i], parent_func);
             if (ct) {
-                own_emit_part(gen, ct, cg_internf("_e->%s", captures[i]), OWN_DROP);
+                own_emit_part(gen, ct, cg_internf("_ae_ce->%s", captures[i]), OWN_DROP);
                 continue;
             }
             const char* owning = capture_owning_struct(gen, captures[i], parent_func);
             if (owning) {
-                fprintf(gen->output, "    _aether_drop_%s(&_e->%s);\n", owning, captures[i]);
+                fprintf(gen->output, "    _aether_drop_%s(&_ae_ce->%s);\n", owning, captures[i]);
                 continue;
             }
             if (!promoted && !capture_is_retained_string(gen, captures[i], parent_func)) continue;
@@ -5384,14 +5384,14 @@ static void emit_closure_env_typedef(CodeGenerator* gen, int ci) {
                  * struct's owned fields: the last releaser frees them. */
                 const char* release_fn =
                     promoted_cell_release_fn(gen, lookup_var_c_type(gen, captures[i], parent_func));
-                fprintf(gen->output, "    %s(_e->%s);\n", release_fn, captures[i]);
+                fprintf(gen->output, "    %s(_ae_ce->%s);\n", release_fn, captures[i]);
             } else {
-                fprintf(gen->output, "    aether_string_release_captured(_e->%s);\n", captures[i]);
+                fprintf(gen->output, "    aether_string_release_captured(_ae_ce->%s);\n", captures[i]);
             }
         }
     }
     if (releases_at < 0 || ftell(gen->output) == releases_at)
-        fprintf(gen->output, "    (void)_e;\n");
+        fprintf(gen->output, "    (void)_ae_ce;\n");
     fprintf(gen->output, "    free(_p);\n");
     fprintf(gen->output, "}\n\n");
 }
@@ -5559,11 +5559,11 @@ void emit_closure_definitions(CodeGenerator* gen) {
         //   Env slot is already `T*`; prologue aliases as `T* name`;
         //   reads/writes in body dereference (is_promoted_capture path).
         // - Env-backed (pre-Route-1 path): assigned-to in body but NOT
-        //   promoted. Skip the alias and route writes through _env->. Only
+        //   promoted. Skip the alias and route writes through _ae_env->. Only
         //   fires when a closure writes a capture that isn't promoted
         //   in its parent — shouldn't happen after Route 1, but kept as
         //   a safety net.
-        // - Read-only: value-typed alias `T name = _env->name;`.
+        // - Read-only: value-typed alias `T name = _ae_env->name;`.
         char** env_captures = NULL;
         int env_capture_count = 0;
         if (body && cap_count > 0) {
@@ -5605,14 +5605,14 @@ void emit_closure_definitions(CodeGenerator* gen) {
                 // AST_IDENTIFIER emit path when the name is in
                 // current_promoted_captures.
                 const char* cell = promoted_cell_pointer(ctype, captures[i]);
-                fprintf(gen->output, "    %s = _env->%s;\n", cell, captures[i]);
+                fprintf(gen->output, "    %s = _ae_env->%s;\n", cell, captures[i]);
             } else if (arr) {
                 // #2464: the env holds the array; the body indexes it in
                 // place through an element pointer, as C passes an array.
-                fprintf(gen->output, "    %s* %s = _env->%s;\n",
+                fprintf(gen->output, "    %s* %s = _ae_env->%s;\n",
                         get_c_type(arr->element_type), captures[i], captures[i]);
             } else {
-                fprintf(gen->output, "    %s %s = _env->%s;\n",
+                fprintf(gen->output, "    %s %s = _ae_env->%s;\n",
                         ctype, captures[i], captures[i]);
                 alias_caps = aether_xrealloc(alias_caps, sizeof(char*) * (size_t)(alias_cap_count + 1));
                 alias_caps[alias_cap_count++] = captures[i];
@@ -5675,7 +5675,7 @@ void emit_closure_definitions(CodeGenerator* gen) {
             const char* prev_closure_var_scope = gen->closure_var_scope;
             gen->closure_var_scope = own_var_scope;
             // Publish env-backed captures so generate_statement routes writes
-            // through _env-> instead of a local alias.
+            // through _ae_env-> instead of a local alias.
             char** prev_env = gen->current_env_captures;
             int prev_env_count = gen->current_env_capture_count;
             gen->current_env_captures = env_captures;
@@ -5690,7 +5690,7 @@ void emit_closure_definitions(CodeGenerator* gen) {
             //
             // Two sources, and they behave differently:
             //  - the PARENT scope's promoted names: they arrive as `T*` env
-            //    slots with a `T* name = _env->name;` prologue alias, and are
+            //    slots with a `T* name = _ae_env->name;` prologue alias, and are
             //    pre-marked declared below. One this closure's own parameter
             //    shadows is not the parent's variable here, and is skipped;
             //  - this closure's OWN promoted names (recorded against its
@@ -5712,7 +5712,7 @@ void emit_closure_definitions(CodeGenerator* gen) {
                     if (is_closure_param(closure, parent_promoted[p])) continue;
                     // A parent-promoted name is a promoted capture of THIS
                     // closure only if the closure actually captures it — i.e.
-                    // it has the `T* name = _env->name;` prologue alias emitted
+                    // it has the `T* name = _ae_env->name;` prologue alias emitted
                     // above. A parent-promoted name the closure does NOT capture
                     // is either unused here or SHADOWED by a same-named local of
                     // this closure's own body; inheriting it would (a) put a
@@ -5745,7 +5745,7 @@ void emit_closure_definitions(CodeGenerator* gen) {
             // Mark promoted captures as already-declared in this local scope
             // so writes in the body hit the reassignment branch (emits
             // *name = ...) rather than trying to declare+malloc again.
-            // The prologue alias `T* name = _env->name;` is the declaration —
+            // The prologue alias `T* name = _ae_env->name;` is the declaration —
             // so only names this closure actually captures are pre-declared.
             // A parent-promoted name the closure does NOT capture has no alias
             // and may be shadowed by a same-named own local, which must declare
@@ -5766,7 +5766,7 @@ void emit_closure_definitions(CodeGenerator* gen) {
                 else mark_var_declared(gen, parent_promoted[p]);
             }
             /* A read-only capture is a binding of this body as well: the
-             * prologue's `T name = _env->name;` declares it, as the C
+             * prologue's `T name = _ae_env->name;` declares it, as the C
              * signature declares a parameter. Codegen asks "is there a
              * top-level function by this name?" in several places (a `fn`
              * argument, a store, a ptr slot) and each defers to a local
@@ -5905,18 +5905,18 @@ void emit_closure_definitions(CodeGenerator* gen) {
             fprintf(gen->output, "static void* _aether_make_env_%d(", id);
             emit_make_closure_params(gen, ci);
             fprintf(gen->output, ") {\n");
-            fprintf(gen->output, "    _closure_env_%d* _e = (_closure_env_%d*)_aether_alloc(sizeof(_closure_env_%d), 0, \"out of memory allocating a closure environment\");\n", id, id, id);
-            fprintf(gen->output, "    _e->_dtor = _closure_env_%d_free;\n", id);
-            fprintf(gen->output, "    atomic_init(&_e->_refs, 1);\n");
+            fprintf(gen->output, "    _closure_env_%d* _ae_ce = (_closure_env_%d*)_aether_alloc(sizeof(_closure_env_%d), 0, \"out of memory allocating a closure environment\");\n", id, id, id);
+            fprintf(gen->output, "    _ae_ce->_dtor = _closure_env_%d_free;\n", id);
+            fprintf(gen->output, "    atomic_init(&_ae_ce->_refs, 1);\n");
             for (int i = 0; i < cap_count; i++) {
                 if (capture_is_closure_value(gen, captures[i], parent_func)) {
                     /* env owns a reference to the captured env (#2494) */
-                    fprintf(gen->output, "    _e->%s = %s; _aether_closure_env_retain(%s.env);\n",
+                    fprintf(gen->output, "    _ae_ce->%s = %s; _aether_closure_env_retain(%s.env);\n",
                             captures[i], captures[i], captures[i]);
                 } else if (capture_owning_struct(gen, captures[i], parent_func)) {
                     /* env owns a copy of the struct's strings (#2504), and
                      * what the copy holds is published */
-                    fprintf(gen->output, "    _e->%s = _aether_copy_%s(%s);", captures[i],
+                    fprintf(gen->output, "    _ae_ce->%s = _aether_copy_%s(%s);", captures[i],
                             capture_owning_struct(gen, captures[i], parent_func), captures[i]);
                     capture_publish(gen, captures[i], lookup_var_type(gen, captures[i], parent_func));
                     fprintf(gen->output, "\n");
@@ -5924,12 +5924,12 @@ void emit_closure_definitions(CodeGenerator* gen) {
                     /* env owns a reference to the shared cell (#2019) */
                     const char* cell = promoted_cell_pointer(lookup_var_c_type(gen, captures[i], parent_func),
                                                              NULL);
-                    fprintf(gen->output, "    _e->%s = (%s)_aether_cell_retain(%s);\n",
+                    fprintf(gen->output, "    _ae_ce->%s = (%s)_aether_cell_retain(%s);\n",
                             captures[i], cell, captures[i]);
                 } else if (capture_is_retained_string(gen, captures[i], parent_func)) {
                     /* env owns a reference — see aether_str_capture preamble */
                     const char* ctype = lookup_var_c_type(gen, captures[i], parent_func);
-                    fprintf(gen->output, "    _e->%s = (%s)aether_str_capture(%s);\n",
+                    fprintf(gen->output, "    _ae_ce->%s = (%s)aether_str_capture(%s);\n",
                             captures[i], ctype, captures[i]);
                 } else if (capture_sized_array_type(gen, captures[i], parent_func)) {
                     /* #2464: an array does not assign; copy its elements. */
@@ -5940,13 +5940,13 @@ void emit_closure_definitions(CodeGenerator* gen) {
                         capture_take(gen, captures[i], sat);
                     fprintf(gen->output, "\n");
                 } else {
-                    fprintf(gen->output, "    _e->%s = %s;", captures[i], captures[i]);
+                    fprintf(gen->output, "    _ae_ce->%s = %s;", captures[i], captures[i]);
                     Type* ct = capture_composite_type(gen, captures[i], parent_func);
                     if (ct) capture_take(gen, captures[i], ct);
                     fprintf(gen->output, "\n");
                 }
             }
-            fprintf(gen->output, "    return _e;\n");
+            fprintf(gen->output, "    return _ae_ce;\n");
             fprintf(gen->output, "}\n");
             fprintf(gen->output, "#endif\n\n");
         }
@@ -11273,7 +11273,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
             // Route 1: promoted captures are `int* name` — dereference on read.
             // Applies uniformly in outer function bodies and in closure bodies;
             // the difference is only at declaration time (outer: malloc+init;
-            // closure: alias from _env->name).
+            // closure: alias from _ae_env->name).
             // Exception: nodes annotated "raw_promoted" are passing the raw
             // pointer (e.g. to free()) and must not be dereferenced.
             if (is_promoted_capture(gen, expr->value) &&
@@ -11282,7 +11282,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 break;
             }
             // Env-backed captures (mutated inside a closure body) have no local
-            // alias — reads and writes must go through _env->name.
+            // alias — reads and writes must go through _ae_env->name.
             // NOTE: with Route 1, mutated captures are promoted instead, so
             // this path is only taken when current_env_captures is populated
             // with a name that is NOT also promoted (legacy fallback).
@@ -11296,7 +11296,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                     }
                 }
                 if (is_env_cap) {
-                    fprintf(gen->output, "_env->%s", expr->value);
+                    fprintf(gen->output, "_ae_env->%s", expr->value);
                     break;
                 }
             }
@@ -15463,17 +15463,17 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 // Heap-allocate the environment (portable, no use-after-free)
                 fprintf(gen->output, "\n#if AETHER_GCC_COMPAT\n");
                 codegen_force_line(gen, expr);
-                fprintf(gen->output, "({ _closure_env_%d* _e = (_closure_env_%d*)_aether_alloc(sizeof(_closure_env_%d), 0, \"out of memory allocating a closure environment\"); _e->_dtor = _closure_env_%d_free; atomic_init(&_e->_refs, 1); ", id, id, id, id);
+                fprintf(gen->output, "({ _closure_env_%d* _ae_ce = (_closure_env_%d*)_aether_alloc(sizeof(_closure_env_%d), 0, \"out of memory allocating a closure environment\"); _ae_ce->_dtor = _closure_env_%d_free; atomic_init(&_ae_ce->_refs, 1); ", id, id, id, id);
                 for (int i = 0; i < cap_count; i++) {
                     const char* src = capture_source(gen, captures[i]);   /* #2890 */
                     if (capture_is_closure_value(gen, captures[i], cl_parent_func)) {
                         /* env owns a reference to the captured env (#2494) */
-                        fprintf(gen->output, "_e->%s = %s; _aether_closure_env_retain(%s.env); ",
+                        fprintf(gen->output, "_ae_ce->%s = %s; _aether_closure_env_retain(%s.env); ",
                                 captures[i], src, src);
                     } else if (capture_owning_struct(gen, captures[i], cl_parent_func)) {
                         /* env owns a copy of the struct's strings (#2504), and
                          * what the copy holds is published */
-                        fprintf(gen->output, "_e->%s = _aether_copy_%s(%s);", captures[i],
+                        fprintf(gen->output, "_ae_ce->%s = _aether_copy_%s(%s);", captures[i],
                                 capture_owning_struct(gen, captures[i], cl_parent_func), src);
                         capture_publish(gen, captures[i], lookup_var_type(gen, captures[i], cl_parent_func));
                         fprintf(gen->output, " ");
@@ -15481,12 +15481,12 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                         /* env owns a reference to the shared cell (#2019) */
                         const char* cell = promoted_cell_pointer(lookup_var_c_type(gen, captures[i], cl_parent_func),
                                                                  NULL);
-                        fprintf(gen->output, "_e->%s = (%s)_aether_cell_retain(%s); ",
+                        fprintf(gen->output, "_ae_ce->%s = (%s)_aether_cell_retain(%s); ",
                                 captures[i], cell, src);
                     } else if (capture_is_retained_string(gen, captures[i], cl_parent_func)) {
                         /* env owns a reference — see aether_str_capture preamble */
                         const char* ctype = lookup_var_c_type(gen, captures[i], cl_parent_func);
-                        fprintf(gen->output, "_e->%s = (%s)aether_str_capture(%s); ",
+                        fprintf(gen->output, "_ae_ce->%s = (%s)aether_str_capture(%s); ",
                                 captures[i], ctype, src);
                     } else if (capture_sized_array_type(gen, captures[i], cl_parent_func)) {
                         /* #2464: an array does not assign; copy its elements. */
@@ -15496,13 +15496,13 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                             capture_take(gen, captures[i], sat);
                         fprintf(gen->output, " ");
                     } else {
-                        fprintf(gen->output, "_e->%s = %s;", captures[i], src);
+                        fprintf(gen->output, "_ae_ce->%s = %s;", captures[i], src);
                         Type* ct = capture_composite_type(gen, captures[i], cl_parent_func);
                         if (ct) capture_take(gen, captures[i], ct);
                         fprintf(gen->output, " ");
                     }
                 }
-                fprintf(gen->output, "(_AeClosure){ .fn = (void(*)(void))_closure_fn_%d, .env = _e }; })", id);
+                fprintf(gen->output, "(_AeClosure){ .fn = (void(*)(void))_closure_fn_%d, .env = _ae_ce }; })", id);
                 fprintf(gen->output, "\n#else\n");
                 codegen_force_line(gen, expr);
                 /* Without statement expressions the env is built by

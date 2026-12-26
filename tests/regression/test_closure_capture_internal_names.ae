@@ -1,0 +1,48 @@
+// A closure capturing a variable named like a C local of the closure's own
+// environment code: `_e` (the environment pointer) and `_env` (the closure
+// function's parameter). The capture was shadowed, so `_e->_e = retain(_e)`
+// stored the environment in place of the variable: a string `_e` crashed and
+// an int `_e` read back a pointer. `_env` failed to compile. `_e` is what an
+// ignored error is usually called.
+one() -> string { return "x${1}" }
+
+two() -> (string, string) { return "a${1}", "e${2}" }
+
+count_e() -> int {
+    _e = 5
+    f = || -> _e + 41
+    return call(f)
+}
+
+main() {
+    bad = 0
+
+    _e = one()
+    run = || {
+        _e = one()
+        if _e != "x1" { bad = bad + 1 }
+    }
+    call(run)
+    if _e != "x1" { bad = bad + 1 }
+
+    _a, _e = two()
+    run2 = || {
+        _b, _e = two()
+        if _b != "a1" || _e != "e2" { bad = bad + 1 }
+    }
+    call(run2)
+
+    _env = 7
+    k = || {
+        if _env != 7 { bad = bad + 1 }
+    }
+    call(k)
+
+    if count_e() != 46 { bad = bad + 1 }
+
+    if bad != 0 {
+        println("FAIL: ${bad}")
+        exit(1)
+    }
+    println("PASS")
+}
