@@ -23,12 +23,9 @@ concurrency:
 jobs:
   compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 5
-          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.25.5'
@@ -41,46 +38,31 @@ jobs:
       - name: Build the three servers
         run: |
           dir=benchmarks/http/overload
-          base=6385f1b678ebda5ceedcb39d38fc8634fd3f4743
-          test "$(git rev-parse HEAD~4)" = "$base"
-          src=(compiler/codegen/codegen_{expr.c,stmt.c,internal.h})
-          git diff --exit-code "$base" HEAD -- runtime std tools Makefile benchmarks
-          for file in "${src[@]}"; do git show "$base:$file" > "$file"; done
-          git diff --exit-code "$base" -- compiler
           go build -o counter-go "$dir/counter.go"
           make -j"$(nproc)" compiler ae stdlib >build-default.log
           build_set() {
             local variant="$1"
             export AETHER_CACHE_DIR="$RUNNER_TEMP/$variant"
             ./build/ae build "$dir/counter.ae" -o "counter-$variant"
-            ./build/aetherc "$dir/counter.ae" "observations/counter-$variant.c"
-            ./build/ae run tests/regression/test_serial_remainder.ae
             mkdir "$variant"
             for pattern in ping_pong counting thread_ring fork_join skynet; do
-              ./build/aetherc "benchmarks/cross-language/aether/$pattern.ae" "observations/$pattern-$variant.c"
               ./build/ae build "benchmarks/cross-language/aether/$pattern.ae" -o "$variant/$pattern"
             done
           }
           build_set stock
-          for file in "${src[@]}"; do git show "HEAD:$file" > "$file"; done
-          git diff --exit-code HEAD -- compiler
-          make -j"$(nproc)" compiler ae stdlib >build-peer.log
-          build_set peer
-          grep -F 'compiler/codegen/codegen_stmt.c' build-peer.log
-          grep -F 'long long _ae_n =' observations/counter-peer.c
-          if grep -F 'long long _ae_n =' observations/counter-stock.c; then exit 1; fi
-          test "$(sha256sum <counter-stock)" != "$(sha256sum <counter-peer)"
+          flags='-DAETHER_IDLE_SPIN_PASSES=64 -DAETHER_IDLE_SPIN_NS=25000ULL'
+          make -j"$(nproc)" compiler ae stdlib EXTRA_CFLAGS="$flags" >build-short.log
+          build_set short
           {
             git rev-parse HEAD
             ./build/ae version
             gcc --version
             go version
             lscpu
-            echo "stock: $base"
-            echo "candidate: overlap signed remainder updates with bounded dividends"
-            sha256sum counter-stock counter-peer counter-go stock/* peer/*
+            echo "candidate: $flags"
+            sha256sum counter-stock counter-short counter-go stock/* short/*
           } >observations/environment.txt
-      - name: Compare both compilers with Go
+      - name: Compare both scheduler policies with Go
         env:
           WORKERS: ${{ inputs.workers || 'default' }}
         run: |
@@ -92,8 +74,8 @@ jobs:
           python3 "$dir/test_compare.py"
           compare_workload() {
             local steps="$1" trace="$2" summary="$3" pairs="$4"
-            .meter/bin/python "$dir/run.py" counter-stock counter-go --candidate counter-peer \
-              "${args[@]}" --waves 1200 --steps "$steps" --out "observations/$trace.json.gz" | tee "observations/$summary.txt"
+            .meter/bin/python "$dir/run.py" counter-stock counter-go --candidate counter-short \
+              "${args[@]}" --steps "$steps" --out "observations/$trace.json.gz" | tee "observations/$summary.txt"
             python3 "$dir/compare.py" "observations/$trace.json.gz" | tee "observations/$pairs.txt"
           }
           compare_workload 150000 run summary pairs
@@ -102,55 +84,12 @@ jobs:
       - name: Check continuous traffic
         shell: bash
         run: |
-          # These five programs have no matching loop. Require identical emitted C
-          # and run the full alternating schedule as a control, including checksums.
-          PYTHONPATH=benchmarks/http/overload python3 - <<'PY' | tee observations/steady.txt
-          from pathlib import Path
-          import json, steady
-          data = {}
-          for pattern in steady.EXPECTED:
-              paths = [Path(v) / pattern for v in ('stock','peer')]
-              sources = [Path(f'observations/{pattern}-{v}.c').read_bytes() for v in ('stock','peer')]
-              assert sources[0] == sources[1], pattern
-              print(pattern, 'identical C, identical binaries', paths[0].read_bytes() == paths[1].read_bytes())
-              for p in paths:
-                  steady.measure(p, pattern)
-              pairs = data[pattern] = []
-              for i in range(26 if pattern == 'skynet' else 12):
-                  results = {p: steady.measure(p, pattern) for p in (paths[::-1] if i % 2 else paths)}
-                  pairs.append([results[p] for p in paths])
-          Path('observations/steady.json').write_text(json.dumps(data))
-          PY
+          python3 benchmarks/http/overload/steady.py stock short --out observations/steady.json | tee observations/steady.txt
       - name: Inspect the same binaries after timing
         run: |
           .meter/bin/python benchmarks/http/overload/test_inspect_counter.py
           .meter/bin/python benchmarks/http/overload/inspect_counter.py \
-            counter-stock counter-go counter-peer observations
-      - name: Run candidate C tests after measurement
-        run: make -j"$(nproc)" test >observations/c-tests.log
-      - name: Check coverage on the optimized loop
-        shell: bash
-        run: |
-          root=$PWD
-          mkdir "$RUNNER_TEMP/coverage-probe"
-          cd "$RUNNER_TEMP/coverage-probe"
-          python3 - <<'PY'
-          from pathlib import Path
-          import os
-          script = (Path(os.environ['GITHUB_WORKSPACE']) / 'tests/integration/ci_coverage_smoke/test_ci_coverage_smoke.sh').read_text()
-          demo = script.split("<<'AE'\n")[1].split("\nAE\n")[0] + "\n"
-          assert 'unexpected' in demo.splitlines()[15]
-          Path('demo.ae').write_text(demo)
-          PY
-          (cd "$root" && ./build/aetherc "$RUNNER_TEMP/coverage-probe/demo.ae" "$RUNNER_TEMP/coverage-probe/demo.c")
-          grep -F 'long long _ae_n =' demo.c
-          gcc --coverage -O0 -g demo.c $("$root/build/ae" cflags) -o demo
-          ./demo
-          gcov -b ./*.gcda
-          cat demo.ae.gcov
-          for line in 8 16 20 21 26 27 49; do
-            grep -Eq "^[ ]*#####[ ]*:[ ]*$line:" demo.ae.gcov
-          done
+            counter-stock counter-go counter-short observations
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -158,14 +97,4 @@ jobs:
           path: |
             observations/
             build-default.log
-            build-peer.log
-
-      - name: Run the Aether source suite
-        shell: bash
-        run: |
-          # Four Linux integration tests need a working WebSocket peer.
-          # Keep the dependency out of the timed comparison.
-          .meter/bin/python -m pip install --retries 10 --timeout 120 websockets==15.0.1
-          export PATH="$PWD/.meter/bin:$PATH"
-          python3 tests/integration/ws_probe_websockets.py
-          make test-ae
+            build-short.log

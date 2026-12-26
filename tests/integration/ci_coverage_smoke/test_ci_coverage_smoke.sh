@@ -3,7 +3,7 @@
 # attributed back to .ae source via PR #352's #line directives. This
 # is the foundational claim that `make ci-coverage` rests on.
 #
-# Lightweight: compiles a 12-line .ae standalone (no full coverage
+# Lightweight: compiles a standalone .ae fixture (no full coverage
 # rebuild of stdlib) and inspects the resulting .ae.gcov directly.
 # `make ci-coverage` itself is too heavyweight to gate on a regression
 # (rebuilds compiler + libaether.a with --coverage + runs all tests).
