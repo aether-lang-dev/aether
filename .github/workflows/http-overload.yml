@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -42,7 +42,7 @@ jobs:
         run: |
           dir=benchmarks/http/overload
           base=6385f1b678ebda5ceedcb39d38fc8634fd3f4743
-          test "$(git rev-parse HEAD~2)" = "$base"
+          test "$(git rev-parse HEAD~3)" = "$base"
           src=(compiler/codegen/codegen_{expr.c,stmt.c,internal.h})
           git diff --exit-code "$base" HEAD -- runtime std tools Makefile benchmarks
           for file in "${src[@]}"; do git show "$base:$file" > "$file"; done
@@ -159,4 +159,11 @@ jobs:
             build-peer.log
 
       - name: Run the Aether source suite
-        run: make test-ae >sweep.log 2>&1 || { tail -100 sweep.log; exit 1; }
+        shell: bash
+        run: |
+          # Four Linux integration tests need a working WebSocket peer.
+          # Keep the dependency out of the timed comparison.
+          .meter/bin/python -m pip install --retries 10 --timeout 120 websockets==15.0.1
+          export PATH="$PWD/.meter/bin:$PATH"
+          python3 tests/integration/ws_probe_websockets.py
+          make test-ae
