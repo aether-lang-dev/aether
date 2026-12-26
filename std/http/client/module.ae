@@ -63,6 +63,11 @@
 // requests that must all ride it (a proxy forwarding one client connection's
 // requests upstream). docs/design/http-client-connection-owners.md has the
 // reasoning.
+//
+// In a sandbox.enforce block each request needs grant_tcp for the host and
+// port it connects to, and through a proxy for the origin as well. It is
+// asked for every request, pooled or not, and for each redirect hop, so a
+// connection pooled outside the block does not carry a request made in it.
 
 // std.json is pulled in for the v2.1 JSON sugar wrappers
 // (post_json / response_body_json) at the bottom of this file.
