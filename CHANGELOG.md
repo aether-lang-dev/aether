@@ -14,6 +14,12 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1034.0]
+
+### Fixed
+
+- **std.http's client now asks the sandbox for `tcp`, as `tcp.connect` does.** In a `sandbox.enforce` block that granted no `tcp`, an `http://` or `https://` request still went out: dialled, taken from a pool, sent on to another host by a redirect, or through a proxy. Only a request over a Unix socket was checked. Each request now needs `grant_tcp` for the host and port its socket connects to, and through a proxy for the origin as well. The check runs for every request, before the pool is consulted, so a connection pooled outside the block cannot carry a request made inside it, and every redirect hop is checked like a new request. `http.ws_connect` is checked the same way. Found by RexxAE, whose HTTP adapter had to call the runtime's internal `aether_sandbox_check_slow` itself.
+
 ## [0.1033.0]
 
 ### Performance
