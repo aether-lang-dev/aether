@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -42,7 +42,7 @@ jobs:
         run: |
           dir=benchmarks/http/overload
           base=6385f1b678ebda5ceedcb39d38fc8634fd3f4743
-          test "$(git rev-parse HEAD~3)" = "$base"
+          test "$(git rev-parse HEAD~4)" = "$base"
           src=(compiler/codegen/codegen_{expr.c,stmt.c,internal.h})
           git diff --exit-code "$base" HEAD -- runtime std tools Makefile benchmarks
           for file in "${src[@]}"; do git show "$base:$file" > "$file"; done
@@ -148,7 +148,9 @@ jobs:
           ./demo
           gcov -b ./*.gcda
           cat demo.ae.gcov
-          grep -Eq '^[ ]*#####[ ]*:[ ]*16:' demo.ae.gcov
+          for line in 8 16 20 21 26 27 49; do
+            grep -Eq "^[ ]*#####[ ]*:[ ]*$line:" demo.ae.gcov
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

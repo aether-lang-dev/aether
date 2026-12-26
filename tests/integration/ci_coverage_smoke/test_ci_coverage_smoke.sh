@@ -62,6 +62,40 @@ main() {
     if x != 430 {
         println("unexpected")
     }
+    limit = 0
+    for outer in 0..limit {
+        for k in 0..37 {
+            x = (x * 17 + k) % 1009
+        }
+    }
+    captured = 1
+    update = |offset: int| {
+        for k in 0..37 {
+            captured = (captured * 17 + k) % 1009
+        }
+        captured = captured + offset
+    }
+    if limit != 0 {
+        call(update, limit)
+    }
+    if with_drop(1) != 2 || next_fn(limit) != 1 {
+        println("unexpected cleanup result")
+    }
+}
+
+with_drop(x: int) -> int {
+    v = x
+    bump = |n: int| { v = v + n }
+    call(bump, 1)
+    return v
+}
+
+next_fn(limit: int) -> int {
+    x = 1
+    for k in 0..limit {
+        x = (x * 17 + k) % 1009
+    }
+    return x
 }
 AE
 
@@ -150,6 +184,17 @@ if ! grep -qE '^[ ]*#####[ ]*:[ ]*16:' "$ae_gcov"; then
     grep -E ':[[:space:]]*1[2-6]:' "$ae_gcov"
     exit 1
 fi
+
+# Setting up the outer loop or creating a closure must not give
+# coverage to a loop inside it that never ran.
+# Cleanup on return from with_drop must also stay out of next_fn.
+for ln in 20 21 26 27 49; do
+    if ! grep -qE "^[ ]*#####[ ]*:[ ]*$ln:" "$ae_gcov"; then
+        echo "  [FAIL] ci_coverage_smoke: skipped inner loop credited on line $ln"
+        grep -E ':[[:space:]]*(19|20|21|26|27|49):' "$ae_gcov"
+        exit 1
+    fi
+done
 
 # Second check: `ae build --coverage` end-to-end. Verifies the
 # user-facing flag actually reaches the gcc invocation and produces

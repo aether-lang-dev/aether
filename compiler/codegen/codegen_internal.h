@@ -130,6 +130,12 @@ void unindent(CodeGenerator* gen);
 void print_indent(CodeGenerator* gen);
 void print_line(CodeGenerator* gen, const char* format, ...);
 void codegen_maybe_emit_line(CodeGenerator* gen, const ASTNode* node);
+/* A generated C line advances the source location even when several
+ * operations belong to one Aether line. Re-anchor after such expansions. */
+static inline void codegen_force_line(CodeGenerator* gen, const ASTNode* node) {
+    gen->last_line_file = NULL;
+    codegen_maybe_emit_line(gen, node);
+}
 const char* get_c_type(Type* type);
 const char* const_array_elem_c_type(Type* t);
 /* A struct literal of constants (or a struct `const` naming one) as a

@@ -4104,6 +4104,7 @@ static int emit_composite_local_binding(CodeGenerator* gen, ASTNode* stmt) {
         fprintf(gen->output, "{ %s _ae_old = %s; %s = ", ct, name, name);
         emit_composite_take(gen, rhs, t);
         fprintf(gen->output, ";\n");
+        if (rhs->type == AST_CLOSURE) codegen_force_line(gen, stmt);
         own_emit_part(gen, t, "_ae_old", OWN_DROP);
         print_indent(gen);
         fprintf(gen->output, "}\n");
@@ -4113,6 +4114,7 @@ static int emit_composite_local_binding(CodeGenerator* gen, ASTNode* stmt) {
             name);
     emit_composite_take(gen, rhs, t);
     fprintf(gen->output, ";\n");
+    if (rhs->type == AST_CLOSURE) codegen_force_line(gen, stmt);
     mark_var_declared_typed(gen, name, t);
     push_own_drop(gen, name, t, stmt->line, stmt->column);
     return 1;
@@ -10650,13 +10652,6 @@ static int serial_literal(CodeGenerator* gen, ASTNode* n, int* value) {
            range_literal(gen, n, value);
 }
 
-/* Each emitted C line advances the source location, even for a one-line
- * loop. Reset it before each operation so coverage stays on the loop. */
-static void serial_line(CodeGenerator* gen, ASTNode* node) {
-    gen->last_line_file = NULL;
-    codegen_maybe_emit_line(gen, node);
-}
-
 /* A fresh int index and one local update x = (x * a + i) % d.
  * Leave polling, shared storage and all other bodies on the ordinary path. */
 static int emit_serial_loop(CodeGenerator* gen, ASTNode* loop) {
@@ -10703,27 +10698,23 @@ static int emit_serial_loop(CodeGenerator* gen, ASTNode* loop) {
     if (!serial_reciprocal(d, &m, &k) || ad > INT32_MAX ||
         ad - a + end - 1 > INT32_MAX) return 0;
 
-    /* The opening brace of the scope also consumed a line. Put the
-     * initializer back on the loop before emitting either version. */
-    serial_line(gen, loop);
     generate_statement(gen, init);
     print_line(gen, "#if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__)");
-    serial_line(gen, loop);
+    codegen_force_line(gen, loop);
     print_line(gen, "long long _ae_n = (int)((unsigned)%s * %du);", x, a);
-    serial_line(gen, loop);
+    codegen_force_line(gen, loop);
     print_line(gen, "while (++%s < %d) {", i, end);
     indent(gen);
-    serial_line(gen, s);
+    codegen_force_line(gen, s);
     print_line(gen, "long long _ae_q = (_ae_n * %lldLL) >> %u;", m, k);
-    serial_line(gen, s);
+    codegen_force_line(gen, s);
     print_line(gen, "_ae_n = _ae_n * %dLL + %s - ((_ae_n >> 31) & %lldLL) - _ae_q * %lldLL;",
                a, i, ad, ad);
     unindent(gen);
     print_line(gen, "}");
-    serial_line(gen, s);
+    codegen_force_line(gen, s);
     print_line(gen, "%s = _ae_serial_mod_i32((int)_ae_n, %d, %lldLL, %u);", x, d, m, k);
     print_line(gen, "#else");
-    serial_line(gen, loop);
     return 1;
 }
 
@@ -13740,6 +13731,10 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 indent(gen);
                 enter_scope(gen);
             }
+            /* The opening brace advances the C source position. Keep the
+             * initializer and the subsequent test on the loop, even when
+             * the first statement in its body is another loop. */
+            if (own_block) codegen_force_line(gen, stmt);
             int serial_loop = 0;
             if (cell_init) {
                 print_indent(gen);
@@ -13785,6 +13780,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     print_indent(gen);
                 }
             }
+            if (own_block || assign_init) codegen_force_line(gen, stmt);
             if (own_block) print_indent(gen);
             fprintf(gen->output, "for (");
             if (!own_block && !assign_init && for_init) {
@@ -15087,6 +15083,8 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         gen->defer_exit = DEFER_EXIT_RUNTIME;
                         gen->defer_err_slot = errslot;
                         gen->scoped_free_guard = return_slices_guard(stmt, "_builder_ret");
+                        /* Return cleanup can otherwise advance into the next function. */
+                        codegen_force_line(gen, stmt);
                         emit_all_defers(gen);
                         gen->defer_exit = prev_exit;
                         gen->defer_err_slot = prev_slot;
@@ -15094,6 +15092,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     }
                     /* Issue #501: drain try frames. */
                     emit_try_pops_for_nonlocal_exit(gen);
+                    codegen_force_line(gen, stmt);
                     print_line(gen, "return _builder_ret;");
                     gen->indent_level--;
                     print_line(gen, "}");
@@ -15215,12 +15214,15 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         gen->defer_exit = DEFER_EXIT_SUCCESS;
                         if (type_is_slice(ret_type))
                             gen->scoped_free_guard = "aether_slice_holds_or_empty(_builder_ret)";
+                        /* Return cleanup can otherwise advance into the next function. */
+                        codegen_force_line(gen, stmt);
                         emit_all_defers(gen);
                         gen->defer_exit = prev_exit;
                         gen->scoped_free_guard = prev_guard;
                     }
                     /* Issue #501: drain try frames. */
                     emit_try_pops_for_nonlocal_exit(gen);
+                    codegen_force_line(gen, stmt);
                     print_line(gen, "return _builder_ret;");
                     gen->indent_level--;
                     print_line(gen, "}");

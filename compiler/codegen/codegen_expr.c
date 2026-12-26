@@ -15462,6 +15462,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
             } else {
                 // Heap-allocate the environment (portable, no use-after-free)
                 fprintf(gen->output, "\n#if AETHER_GCC_COMPAT\n");
+                codegen_force_line(gen, expr);
                 fprintf(gen->output, "({ _closure_env_%d* _e = (_closure_env_%d*)_aether_alloc(sizeof(_closure_env_%d), 0, \"out of memory allocating a closure environment\"); _e->_dtor = _closure_env_%d_free; atomic_init(&_e->_refs, 1); ", id, id, id, id);
                 for (int i = 0; i < cap_count; i++) {
                     const char* src = capture_source(gen, captures[i]);   /* #2890 */
@@ -15503,6 +15504,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 }
                 fprintf(gen->output, "(_AeClosure){ .fn = (void(*)(void))_closure_fn_%d, .env = _e }; })", id);
                 fprintf(gen->output, "\n#else\n");
+                codegen_force_line(gen, expr);
                 /* Without statement expressions the env is built by
                  * `_aether_make_env_<id>`, and the value is a compound
                  * literal around it, as above. A constructor returning the
@@ -15520,6 +15522,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 }
                 fprintf(gen->output, ") }");
                 fprintf(gen->output, "\n#endif\n");
+                codegen_force_line(gen, expr);
             }
             break;
         }
