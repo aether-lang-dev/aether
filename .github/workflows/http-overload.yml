@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -42,7 +42,7 @@ jobs:
         run: |
           dir=benchmarks/http/overload
           base=6385f1b678ebda5ceedcb39d38fc8634fd3f4743
-          test "$(git rev-parse HEAD^)" = "$base"
+          test "$(git rev-parse HEAD~2)" = "$base"
           src=(compiler/codegen/codegen_{expr.c,stmt.c,internal.h})
           git diff --exit-code "$base" HEAD -- runtime std tools Makefile benchmarks
           for file in "${src[@]}"; do git show "$base:$file" > "$file"; done
@@ -128,6 +128,27 @@ jobs:
             counter-stock counter-go counter-peer observations
       - name: Run candidate C tests after measurement
         run: make -j"$(nproc)" test >observations/c-tests.log
+      - name: Check coverage on the optimized loop
+        shell: bash
+        run: |
+          root=$PWD
+          mkdir "$RUNNER_TEMP/coverage-probe"
+          cd "$RUNNER_TEMP/coverage-probe"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          script = (Path(os.environ['GITHUB_WORKSPACE']) / 'tests/integration/ci_coverage_smoke/test_ci_coverage_smoke.sh').read_text()
+          demo = script.split("<<'AE'\n")[1].split("\nAE\n")[0] + "\n"
+          assert 'unexpected' in demo.splitlines()[15]
+          Path('demo.ae').write_text(demo)
+          PY
+          (cd "$root" && ./build/aetherc "$RUNNER_TEMP/coverage-probe/demo.ae" "$RUNNER_TEMP/coverage-probe/demo.c")
+          grep -F 'long long _ae_n =' demo.c
+          gcc --coverage -O0 -g demo.c $("$root/build/ae" cflags) -o demo
+          ./demo
+          gcov -b ./*.gcda
+          cat demo.ae.gcov
+          grep -Eq '^[ ]*#####[ ]*:[ ]*16:' demo.ae.gcov
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

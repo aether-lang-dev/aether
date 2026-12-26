@@ -10650,6 +10650,13 @@ static int serial_literal(CodeGenerator* gen, ASTNode* n, int* value) {
            range_literal(gen, n, value);
 }
 
+/* Each emitted C line advances the source location, even for a one-line
+ * loop. Reset it before each operation so coverage stays on the loop. */
+static void serial_line(CodeGenerator* gen, ASTNode* node) {
+    gen->last_line_file = NULL;
+    codegen_maybe_emit_line(gen, node);
+}
+
 /* A fresh int index and one local update x = (x * a + i) % d.
  * Leave polling, shared storage and all other bodies on the ordinary path. */
 static int emit_serial_loop(CodeGenerator* gen, ASTNode* loop) {
@@ -10696,20 +10703,27 @@ static int emit_serial_loop(CodeGenerator* gen, ASTNode* loop) {
     if (!serial_reciprocal(d, &m, &k) || ad > INT32_MAX ||
         ad - a + end - 1 > INT32_MAX) return 0;
 
+    /* The opening brace of the scope also consumed a line. Put the
+     * initializer back on the loop before emitting either version. */
+    serial_line(gen, loop);
+    generate_statement(gen, init);
     print_line(gen, "#if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__)");
-    codegen_maybe_emit_line(gen, s);
+    serial_line(gen, loop);
     print_line(gen, "long long _ae_n = (int)((unsigned)%s * %du);", x, a);
+    serial_line(gen, loop);
     print_line(gen, "while (++%s < %d) {", i, end);
     indent(gen);
+    serial_line(gen, s);
     print_line(gen, "long long _ae_q = (_ae_n * %lldLL) >> %u;", m, k);
+    serial_line(gen, s);
     print_line(gen, "_ae_n = _ae_n * %dLL + %s - ((_ae_n >> 31) & %lldLL) - _ae_q * %lldLL;",
                a, i, ad, ad);
     unindent(gen);
     print_line(gen, "}");
+    serial_line(gen, s);
     print_line(gen, "%s = _ae_serial_mod_i32((int)_ae_n, %d, %lldLL, %u);", x, d, m, k);
     print_line(gen, "#else");
-    gen->last_line_file = NULL;
-    codegen_maybe_emit_line(gen, loop);
+    serial_line(gen, loop);
     return 1;
 }
 
@@ -13726,6 +13740,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 indent(gen);
                 enter_scope(gen);
             }
+            int serial_loop = 0;
             if (cell_init) {
                 print_indent(gen);
                 emit_promoted_cell_declaration(gen, loop_var,
@@ -13738,7 +13753,8 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 push_scoped_string_local_free(gen, &str_local, for_init->line, for_init->column);
                 generate_statement(gen, for_init);
             } else if (stmt_init) {
-                generate_statement(gen, for_init);
+                serial_loop = emit_serial_loop(gen, stmt);
+                if (!serial_loop) generate_statement(gen, for_init);
             }
             /* #2742: an increment that binds a variable (`s = f(s)`, `i += 2`)
              * is the statement the parser made of it, emitted as the end of
@@ -13769,7 +13785,6 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     print_indent(gen);
                 }
             }
-            int serial_loop = stmt_init && emit_serial_loop(gen, stmt);
             if (own_block) print_indent(gen);
             fprintf(gen->output, "for (");
             if (!own_block && !assign_init && for_init) {

@@ -55,6 +55,13 @@ main() {
         println("small")
     }
     println("done")
+    x = 1
+    for j in 0..37 {
+        x = (x * 17 + j) % 1009
+    }
+    if x != 430 {
+        println("unexpected")
+    }
 }
 AE
 
@@ -133,6 +140,14 @@ fi
 if ! grep -qE '^[ ]*#####[ ]*:[ ]*8:' "$ae_gcov"; then
     echo "  [FAIL] ci_coverage_smoke: line 8 (unreached else) not flagged as ##### in .ae.gcov"
     grep ':[[:space:]]*[78]:' "$ae_gcov"
+    exit 1
+fi
+
+# The expanded loop must not attribute its arithmetic to the next
+# branch. The update once gave this untaken line 36 hits on x86-64 GCC.
+if ! grep -qE '^[ ]*#####[ ]*:[ ]*16:' "$ae_gcov"; then
+    echo "  [FAIL] ci_coverage_smoke: loop hits leaked into the untaken branch"
+    grep -E ':[[:space:]]*1[2-6]:' "$ae_gcov"
     exit 1
 fi
 
