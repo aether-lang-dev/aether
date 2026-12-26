@@ -130,6 +130,12 @@ void unindent(CodeGenerator* gen);
 void print_indent(CodeGenerator* gen);
 void print_line(CodeGenerator* gen, const char* format, ...);
 void codegen_maybe_emit_line(CodeGenerator* gen, const ASTNode* node);
+/* A generated C line advances the source location even when several
+ * operations belong to one Aether line. Re-anchor after such expansions. */
+static inline void codegen_force_line(CodeGenerator* gen, const ASTNode* node) {
+    gen->last_line_file = NULL;
+    codegen_maybe_emit_line(gen, node);
+}
 const char* get_c_type(Type* type);
 const char* const_array_elem_c_type(Type* t);
 /* A struct literal of constants (or a struct `const` naming one) as a
@@ -506,6 +512,7 @@ Type* lookup_fnptr_global(CodeGenerator* gen, const char* name);   /* #2200 */
 int is_fnptr_const_decl(const ASTNode* cd);                        /* #2648 */
 int fn_const_decl(const ASTNode* cd);                              /* #2648 */
 ASTNode* file_scope_value_const(ASTNode* program, const char* name);   /* #2799 */
+int serial_reciprocal(long long d, long long* multiplier, unsigned* shift);
 /* #3524: an integer `/`, `%`, `<<` or `>>` with Java's rules, and a float
  * converted to an integer type, saturating (codegen_expr.c). Each returns 0
  * having emitted nothing when C's own operator or conversion is defined. */

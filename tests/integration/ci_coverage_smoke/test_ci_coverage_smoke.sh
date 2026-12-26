@@ -3,7 +3,7 @@
 # attributed back to .ae source via PR #352's #line directives. This
 # is the foundational claim that `make ci-coverage` rests on.
 #
-# Lightweight: compiles a 12-line .ae standalone (no full coverage
+# Lightweight: compiles a standalone .ae fixture (no full coverage
 # rebuild of stdlib) and inspects the resulting .ae.gcov directly.
 # `make ci-coverage` itself is too heavyweight to gate on a regression
 # (rebuilds compiler + libaether.a with --coverage + runs all tests).
@@ -55,6 +55,47 @@ main() {
         println("small")
     }
     println("done")
+    x = 1
+    for j in 0..37 {
+        x = (x * 17 + j) % 1009
+    }
+    if x != 430 {
+        println("unexpected")
+    }
+    limit = 0
+    for outer in 0..limit {
+        for k in 0..37 {
+            x = (x * 17 + k) % 1009
+        }
+    }
+    captured = 1
+    update = |offset: int| {
+        for k in 0..37 {
+            captured = (captured * 17 + k) % 1009
+        }
+        captured = captured + offset
+    }
+    if limit != 0 {
+        call(update, limit)
+    }
+    if with_drop(1) != 2 || next_fn(limit) != 1 {
+        println("unexpected cleanup result")
+    }
+}
+
+with_drop(x: int) -> int {
+    v = x
+    bump = |n: int| { v = v + n }
+    call(bump, 1)
+    return v
+}
+
+next_fn(limit: int) -> int {
+    x = 1
+    for k in 0..limit {
+        x = (x * 17 + k) % 1009
+    }
+    return x
 }
 AE
 
@@ -135,6 +176,25 @@ if ! grep -qE '^[ ]*#####[ ]*:[ ]*8:' "$ae_gcov"; then
     grep ':[[:space:]]*[78]:' "$ae_gcov"
     exit 1
 fi
+
+# The expanded loop must not attribute its arithmetic to the next
+# branch. The update once gave this untaken line 36 hits on x86-64 GCC.
+if ! grep -qE '^[ ]*#####[ ]*:[ ]*16:' "$ae_gcov"; then
+    echo "  [FAIL] ci_coverage_smoke: loop hits leaked into the untaken branch"
+    grep -E ':[[:space:]]*1[2-6]:' "$ae_gcov"
+    exit 1
+fi
+
+# Setting up the outer loop or creating a closure must not give
+# coverage to a loop inside it that never ran.
+# Cleanup on return from with_drop must also stay out of next_fn.
+for ln in 20 21 26 27 49; do
+    if ! grep -qE "^[ ]*#####[ ]*:[ ]*$ln:" "$ae_gcov"; then
+        echo "  [FAIL] ci_coverage_smoke: skipped inner loop credited on line $ln"
+        grep -E ':[[:space:]]*(19|20|21|26|27|49):' "$ae_gcov"
+        exit 1
+    fi
+done
 
 # Second check: `ae build --coverage` end-to-end. Verifies the
 # user-facing flag actually reaches the gcc invocation and produces
