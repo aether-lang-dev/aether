@@ -1,0 +1,220 @@
+// Regression: std.http's client asked the sandbox nothing for a TCP
+// request. std.net's tcp.connect is checked ("tcp" on host:port), and a
+// request over a Unix socket was checked (fs_write on its path), but an
+// http:// request inside an enforce block that granted no tcp went out all
+// the same: dialled, taken from a pool, sent on to another host by a
+// redirect, or through a proxy. The WebSocket client dialled unchecked too.
+//
+// Now each request is checked, as tcp.connect checks: on the host and port
+// the socket goes to, and through a proxy on the origin as well. The check
+// comes before the pool is looked at, so a connection opened outside the
+// block does not carry a request made inside it, and each redirect hop is a
+// request of its own. Upstream servers record what they were asked for, so
+// a denial is seen to send nothing.
+
+import std.string
+import std.tcp
+import std.http
+import std.http.client
+import std.sandbox
+
+extern exit(code: int)
+
+message Listen { srv: ptr, to: string }
+message Serve { n: int }
+message Log {}
+message Targets { text: string }
+message Done {}
+
+// A keep-alive answer for /ok, a redirect to `other` for /away, and a 404
+// that closes for anything else.
+fn route(target: string, other: string) -> string {
+    if target == "/ok" { return "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok" }
+    if target == "/away" {
+        return "HTTP/1.1 302 Found\r\nLocation: ${other}/ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    }
+    return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+}
+
+// Takes up to n connections, one request each, waiting at most 1 s for
+// each, and records each request's target (a request through a proxy names
+// the whole URL). A keep-alive connection is held open until Done, so a
+// pooled connection stays one the client could reuse.
+actor Upstream {
+    state log = ""
+    state srv: ptr = null
+    state other = ""
+    state held: ptr = null
+
+    receive {
+        Listen(srv: s, to: t) -> {
+            srv = s
+            other = t
+        }
+        Serve(n: n) -> {
+            i = 0
+            while i < n {
+                i = i + 1
+                if tcp.server_poll(srv, 1000) != 1 {
+                    i = n
+                } else {
+                    sock, aerr = tcp.accept(srv)
+                    if aerr == "" {
+                        seen = ""
+                        going = 1
+                        while going == 1 {
+                            got, rerr = tcp.read(sock, 4096)
+                            if rerr != "" {
+                                going = 0
+                            } else {
+                                seen = string.concat(seen, got)
+                                if string.contains(seen, "\r\n\r\n") == 1 { going = 0 }
+                            }
+                        }
+                        sp1 = string.index_of(seen, " ")
+                        rest = string.substring(seen, sp1 + 1, string.length(seen))
+                        target = string.substring(rest, 0, string.index_of(rest, " "))
+                        log = "${log}${target},"
+                        _n, _werr = tcp.write_n(sock, string.bytes(route(target, other)))
+                        if target == "/ok" {
+                            if held != null { tcp.close(held) }
+                            held = sock
+                        } else {
+                            tcp.close(sock)
+                        }
+                    }
+                }
+            }
+        }
+        Log() -> {
+            reply Targets { text: log }
+            log = ""
+        }
+        Done() -> {
+            if held != null { tcp.close(held) }
+            held = null
+        }
+    }
+}
+
+// Stops at the first failure: most checks run inside an enforce block's
+// closure, which cannot add to a count kept outside it.
+fn check(ok: int, what: string) {
+    if ok == 0 {
+        println("FAIL: ${what}")
+        exit(1)
+    }
+}
+
+// GET `url`, through `pool` when it is not null, following up to 3
+// redirects, through `proxy` when it is not "". What the client answered.
+fn get(url: string, pool: ptr, proxy: string) -> string {
+    req = client.request("GET", url)
+    client.set_timeout(req, 2s)
+    _f = client.set_follow_redirects(req, 3)
+    if pool != null { client.set_pool(req, pool) }
+    if proxy != "" { _p = client.use_http_proxy(req, proxy) }
+    r, err = client.send_request(req)
+    client.request_free(req)
+    if err != "" { return "error: ${err}" }
+    out = "${client.response_status(r)} ${client.response_body(r)}"
+    client.response_free(r)
+    return out
+}
+
+fn listen() -> ptr {
+    srv, lerr = tcp.listen_on("127.0.0.1", 0)
+    if lerr != "" {
+        println("FAIL listen: ${lerr}")
+        exit(1)
+    }
+    return srv
+}
+
+main() {
+    srv_a = listen()
+    srv_b = listen()
+    port_a = tcp.server_port(srv_a)
+    port_b = tcp.server_port(srv_b)
+    base_a = "http://127.0.0.1:${port_a}"
+    base_b = "http://127.0.0.1:${port_b}"
+    a = spawn(Upstream())
+    b = spawn(Upstream())
+    a ! Listen { srv: srv_a, to: base_b }
+    b ! Listen { srv: srv_b, to: base_a }
+
+    pool, perr = client.pool_new()
+    check(perr == "", "pool_new: ${perr}")
+
+    // Outside any block: the request goes, and its connection is pooled.
+    a ! Serve { n: 1 }
+    got = get("${base_a}/ok", pool, "")
+    check(got == "200 ok", "a request outside a block: '${got}'")
+    string seen = a ? Log {}
+    check(seen == "/ok,", "server A saw '${seen}'")
+    check(client.pool_idle_count(pool) == 1, "the connection was not pooled")
+
+    nothing = sandbox.new("nothing") {
+    }
+    only_a = sandbox.new("only A") {
+        grant_tcp("127.0.0.1", port_a)
+    }
+    only_b = sandbox.new("only B") {
+        grant_tcp("127.0.0.1", port_b)
+    }
+
+    // No grant: refused, whether it would dial or reuse the pooled
+    // connection, and the pooled connection is left where it was. A is
+    // serving meanwhile, so whatever reaches it is answered (a WebSocket
+    // handshake with a 404) and logged rather than left waiting.
+    a ! Serve { n: 1 }
+    sandbox.enforce(nothing) callback {
+        d = get("${base_a}/ok", null, "")
+        check(string.contains(d, "denied by sandbox") == 1, "a request with no grant said '${d}'")
+        p = get("${base_a}/ok", pool, "")
+        check(string.contains(p, "denied by sandbox") == 1, "a pooled request with no grant said '${p}'")
+        ws = http.ws_connect("ws://127.0.0.1:${port_a}/ws")
+        check(ws == null, "a WebSocket connect with no grant was made")
+    }
+    string seen2 = a ? Log {}
+    check(seen2 == "", "server A was asked for '${seen2}' by refused requests")
+    check(client.pool_idle_count(pool) == 1, "a refused request took the pooled connection")
+
+    // A grant for A: the request to A goes, and a redirect to B is refused
+    // at the hop, before B is dialled.
+    a ! Serve { n: 2 }
+    sandbox.enforce(only_a) callback {
+        ok = get("${base_a}/ok", null, "")
+        check(ok == "200 ok", "a granted request said '${ok}'")
+        r = get("${base_a}/away", null, "")
+        check(string.contains(r, "denied by sandbox") == 1, "a redirect to an ungranted host said '${r}'")
+    }
+    string seen3 = a ? Log {}
+    check(seen3 == "/ok,/away,", "server A saw '${seen3}'")
+    b ! Serve { n: 1 }
+    string seen4 = b ? Log {}
+    check(seen4 == "", "server B was asked for '${seen4}' by a refused redirect")
+
+    // Through a proxy at A to an origin at B, each grant alone is refused:
+    // the socket goes to A, and the request reaches B.
+    sandbox.enforce(only_a) callback {
+        x = get("${base_b}/ok", null, base_a)
+        check(string.contains(x, "denied by sandbox") == 1, "a proxied request granted only the proxy said '${x}'")
+    }
+    sandbox.enforce(only_b) callback {
+        y = get("${base_b}/ok", null, base_a)
+        check(string.contains(y, "denied by sandbox") == 1, "a proxied request granted only the origin said '${y}'")
+    }
+    a ! Serve { n: 1 }
+    string seen5 = a ? Log {}
+    check(seen5 == "", "the proxy was asked for '${seen5}' by refused requests")
+
+    sandbox.free(nothing)
+    sandbox.free(only_a)
+    sandbox.free(only_b)
+    client.pool_free(pool)
+    a ! Done {}
+    tcp.server_close(srv_a)
+    tcp.server_close(srv_b)
+    println("PASS: std.http's client asks the sandbox for tcp on every request, pooled, redirected and proxied, and on a WebSocket connect")
+}

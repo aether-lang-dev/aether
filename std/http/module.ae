@@ -873,6 +873,8 @@ ws_set_max_message(ws: ptr, max_bytes: long) -> string {
 //
 // Free with ws_client_free (NOT for server-side handles, which the request
 // loop owns).
+// In a sandbox.enforce block the connect needs grant_tcp for the host and
+// port.
 ws_connect(url: string) -> ptr {
     return http_ws_connect(url)
 }

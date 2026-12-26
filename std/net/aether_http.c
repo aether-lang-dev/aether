@@ -4529,6 +4529,24 @@ static HttpResponse* http_request_internal(HttpClientRequest* req) {
                 "denied by sandbox: a Unix socket connect needs fs_write on its path");
             return response;
         }
+    } else {
+        /* The same for TCP, as std.net's connect asks it: the endpoint the
+         * socket goes to, and through a proxy the origin as well, since the
+         * request reaches the origin all the same. Asked on every request,
+         * so neither a pooled connection nor a redirect hop (each comes back
+         * through here) gets past it. */
+        char tcp_res[300];
+        if (!aether_sandbox_check("tcp", aether_net_resource(tcp_res, sizeof tcp_res,
+                                                             dial_host, dial_port)) ||
+            (via_proxy &&
+             !aether_sandbox_check("tcp", aether_net_resource(tcp_res, sizeof tcp_res,
+                                                              host, port)))) {
+            free(path);
+            response->error = string_new(via_proxy
+                ? "denied by sandbox: an HTTP request through a proxy needs tcp on the proxy and on the origin"
+                : "denied by sandbox: an HTTP request needs tcp on its host and port");
+            return response;
+        }
     }
 
     /* The dial address, resolved lazily (#1719).

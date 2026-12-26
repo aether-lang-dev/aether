@@ -5996,6 +5996,10 @@ HttpWsConn* http_ws_connect(const char* url) {
      * IPv4 alike) as aether_net_dial_addrs describes. getaddrinfo rather than gethostbyname: the
      * latter returns a pointer into a process-static struct, which two
      * threads dialling at once would race on. */
+    /* The sandbox's tcp check, as std.net's connect makes it. */
+    char tcp_res[300];
+    if (!aether_sandbox_check("tcp", aether_net_resource(tcp_res, sizeof tcp_res, host, port)))
+        return NULL;
     const char* why = NULL;
     int fd = aether_net_dial(host, port, 0, &why);
     if (fd < 0) return NULL;
