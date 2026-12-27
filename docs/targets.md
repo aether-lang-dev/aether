@@ -33,7 +33,7 @@ the previous release's ABI.
 | macOS arm64 | macos-latest | Tested | `release.yml` `build`, `ci.yml` `macOS / Clang (ARM64)`, `ci-macos-leaks` |
 | macOS x86_64 | macos-15-intel | Tested | `release.yml` `build`, `ci.yml` `macOS / Clang (x86_64)` |
 | Windows x86_64 (UCRT64) | windows-latest | Tested | `release.yml` `build`, `windows.yml` `build-mingw`, `ci.yml` `ci-windows`; ownership grid (`windows.yml` `ownership-grid`) |
-| FreeBSD x86_64 | cross-built on Linux | Tested | `release.yml` `build-freebsd`; `ci.yml` `ci-freebsd-native` (native build and unit tests in a FreeBSD VM) |
+| FreeBSD x86_64 | cross-built on Linux | Tested | `ci.yml` `ci-freebsd-cross`; `ci-freebsd-native` (native build and unit tests in a FreeBSD VM) |
 | Android aarch64 | cross-built on Linux | Built | `release.yml` `build-android` |
 
 The glibc floor and the musl alternative: [release-glibc-portability.md](release-glibc-portability.md).
@@ -45,7 +45,7 @@ The glibc floor and the musl alternative: [release-glibc-portability.md](release
 | `x86_64-linux-musl` | Run | `ci.yml` `ci-sqlite-cross`: builds contrib.sqlite's spec and runs it natively |
 | `aarch64-linux-musl` | Run | `ci.yml` `ci-sqlite-cross`: runs the spec under qemu-user |
 | `x86_64-windows` | Run | `windows.yml` `windows-cross` builds; `windows-wine` runs the tests under Wine on Linux |
-| `x86_64-freebsd` | Built | `ci.yml` `ci-freebsd-cross`; `release.yml` verifies the shipped sysroot cross-links a real program |
+| `x86_64-freebsd` | Built | `ci.yml` `ci-freebsd-cross`; the base sysroot is yours to fetch (aether-crossbuild), no release since 0.1036.0 ships one |
 | `aarch64-linux-android` | Built | `ci.yml` `ci-android-cross` |
 | `x86_64-linux`, `aarch64-linux` (glibc) | Documented | [build-system.md](build-system.md#ae-build---targettriple-cross-os-via-a-zig-cc-backend) |
 | `x86_64-macos`, `aarch64-macos` | Documented | as above |

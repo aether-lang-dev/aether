@@ -818,23 +818,23 @@ jobs:
   # cc (Makefile FREEBSD=1 mode), against a FreeBSD base sysroot        #
   # provisioned from the aether-crossbuild repo.                        #
   #                                                                    #
-  # This leg is REQUIRED, not best-effort. It used to be                #
-  # continue-on-error with publish deliberately excluding it from the   #
-  # gate, so a FreeBSD compile failure produced a green release that    #
-  # silently shipped without the FreeBSD asset. That is precisely how   #
-  # the MNT_NODEV break stayed invisible after merge (#402). A broken   #
-  # FreeBSD build is now a broken release. PR CI cross-compiles for     #
-  # FreeBSD on every pull request, so a code break is caught before it  #
-  # can ever reach this point.                                          #
+  # This leg is OFF, and a release carries no FreeBSD archive or       #
+  # sysroot. Its base comes from ftp-archive.freebsd.org alone, now    #
+  # that 15.0 has left download.freebsd.org, and that server being     #
+  # down kept 0.1037.0 from being published on any platform.           #
+  #                                                                    #
+  # To bring it back: give the base a source that stays up (deps.lock  #
+  # in aether-crossbuild), put back the `if` build-android has, and    #
+  # name the job again in `needs` and `if` of sign and publish. It has #
+  # to be in both: when it was best-effort, a FreeBSD compile failure  #
+  # gave a green release that was silently short of an asset (#402).   #
+  # PR CI still cross-compiles for FreeBSD, and runs the tests in a    #
+  # FreeBSD VM.                                                        #
   # ================================================================== #
   build-freebsd:
     name: Build -- freebsd-x86_64 (cross)
     needs: tag
-    if: |
-      always() && (
-        (needs.tag.result != 'cancelled' && needs.tag.outputs.tag != '') ||
-        startsWith(github.ref, 'refs/tags/')
-      )
+    if: false
     runs-on: ubuntu-26.04
     timeout-minutes: 30
 
@@ -1072,7 +1072,7 @@ jobs:
   # cross-built on the Linux runner with the Android NDK's clang        #
   # (Makefile ANDROID=1 mode) and packaged without running the suite.   #
   # GitHub's ubuntu image carries the NDK ($ANDROID_NDK_LATEST_HOME).    #
-  # Required like the FreeBSD leg, for the same reason (#402): a broken #
+  # Required, as every leg that is on is (#402): a broken               #
   # cross build must break the release, not ship it short an asset.     #
   # PR CI cross-compiles for Android too (ci-android-cross).            #
   # ================================================================== #
@@ -1185,12 +1185,11 @@ jobs:
   # release does not fail for it (scripts/release-mldsa-keygen.sh makes one).
   sign:
     name: Sign -- SHA256SUMS and provenance
-    needs: [tag, build, build-freebsd, build-android]
+    needs: [tag, build, build-android]
     runs-on: ubuntu-26.04
     environment: release-signing
     if: |
       always() && needs.build.result == 'success'
-      && needs.build-freebsd.result == 'success'
       && needs.build-android.result == 'success' && (
         (needs.tag.result != 'cancelled' && needs.tag.outputs.tag != '') ||
         startsWith(github.ref, 'refs/tags/')
@@ -1296,16 +1295,15 @@ jobs:
       group: release
       queue: max
       cancel-in-progress: false
-    # build-freebsd is in the `if` gate, not just in `needs`: a release that
+    # Every build is in the `if` gate, not just in `needs`: a release that
     # quietly drops a platform because its build broke is worse than no
-    # release, and dropping it silently is what hid the last FreeBSD break.
+    # release. build-freebsd is in neither, being off (see its header).
     # So is sign: a release goes out with its SHA256SUMS, signature and
     # provenance, or not at all (#3752).
-    needs: [tag, build, build-freebsd, build-android, sign]
+    needs: [tag, build, build-android, sign]
     runs-on: ubuntu-26.04
     if: |
       always() && needs.build.result == 'success'
-      && needs.build-freebsd.result == 'success'
       && needs.build-android.result == 'success'
       && needs.sign.result == 'success' && (
         (needs.tag.result != 'cancelled' && needs.tag.outputs.tag != '') ||

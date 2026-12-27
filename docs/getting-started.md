@@ -86,13 +86,14 @@ ahead of other compilers. `ae build -v` says which runtime it links.
 
 Every [release](https://github.com/aether-lang-dev/aether/releases/latest)
 has an archive per platform, `aether-<version>-<platform>.tar.gz` with
-`<platform>` one of `linux-x86_64`, `macos-arm64`, `macos-x86_64`,
-`freebsd-x86_64` and `android-aarch64` (a `.zip` for `windows-x86_64`), and
-a `SHA256SUMS` beside them. Check the archive before unpacking it:
+`<platform>` one of `linux-x86_64`, `macos-arm64`, `macos-x86_64`
+and `android-aarch64` (a `.zip` for `windows-x86_64`), and a `SHA256SUMS`
+beside them. FreeBSD has no archive since 0.1036.0: `get.sh` builds from
+source there. Check the archive before unpacking it:
 
 ```bash
 VER=$(curl -fsSI https://github.com/aether-lang-dev/aether/releases/latest | sed -n 's#^[Ll]ocation: .*/tag/v\([^[:space:]]*\).*#\1#p')
-PLATFORM=linux-x86_64        # or macos-arm64, macos-x86_64, freebsd-x86_64, android-aarch64
+PLATFORM=linux-x86_64        # or macos-arm64, macos-x86_64, android-aarch64
 curl -fsSLO "https://github.com/aether-lang-dev/aether/releases/download/v$VER/aether-$VER-$PLATFORM.tar.gz"
 curl -fsSLO "https://github.com/aether-lang-dev/aether/releases/download/v$VER/SHA256SUMS"
 grep " aether-$VER-$PLATFORM.tar.gz\$" SHA256SUMS | sha256sum -c - \

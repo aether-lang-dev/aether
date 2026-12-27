@@ -995,7 +995,7 @@ Aether uses [Semantic Versioning](https://semver.org/). Releases are fully autom
 
 2. **A release pull request**: each push to `main` runs `.github/workflows/release.yml`. When the version in `VERSION` is already tagged, it computes the next one and opens a pull request `chore: release X.Y.Z` that sets `VERSION`; while that pull request is open, each later push to `main` rebuilds it from the new head, so the release carries every change merged before it.
 
-3. **The release**: merging the release pull request tags its commit `vX.Y.Z`. The tag builds the archives for Linux, macOS (arm64 and x86_64), Windows, FreeBSD and Android; a signing job writes `SHA256SUMS`, signs it with cosign and records build provenance ([release signing](docs/release-signing.md)); and the publish job creates the GitHub release with all of them. Nothing is published unless every build and the signing succeed.
+3. **The release**: merging the release pull request tags its commit `vX.Y.Z`. The tag builds the archives for Linux, macOS (arm64 and x86_64), Windows and Android (the FreeBSD job is off); a signing job writes `SHA256SUMS`, signs it with cosign and records build provenance ([release signing](docs/release-signing.md)); and the publish job creates the GitHub release with all of them. Nothing is published unless every build and the signing succeed.
 
 4. **Version bump rules**:
    - Commit message starts with `major` → bumps MAJOR (e.g., 0.17.0 → 1.0.0)
