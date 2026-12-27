@@ -1830,9 +1830,18 @@ typedef struct {
 static int order_operand_room(const ASTNode* e) {
     if (!e) return 2;
     int n = 2 + e->child_count;
+    for (int i = 0; i < e->child_count; i++) {
+        /* A tuple literal gives its parts (order_add_operand), as an
+         * argument, a named one or a field's value. */
+        const ASTNode* c = e->children[i];
+        if (c && (c->type == AST_NAMED_ARG || c->type == AST_ASSIGNMENT || c->type == AST_FIELD_INIT) &&
+            c->child_count > 0)
+            c = c->children[0];
+        if (c && c->type == AST_TUPLE_LITERAL) n += order_operand_room(c);
+    }
     if ((e->type == AST_SEND_FIRE_FORGET || e->type == AST_SEND_ASK) && e->child_count > 1 &&
         e->children[1])
-        n += e->children[1]->child_count;
+        n += order_operand_room(e->children[1]);
     if (e->type == AST_BINARY_EXPRESSION && e->child_count > 0)
         for (const ASTNode* t = e->children[0]; t && t->child_count > 0; t = t->children[0]) n++;
     return n;
@@ -1886,6 +1895,22 @@ static int order_target_operands(ASTNode* lhs, ASTNode** ops, int n, int cap) {
     return n;
 }
 
+/* Operand `a` added to the `n` in `ops`, a tuple literal as its parts: the
+ * slot it goes to takes it part by part, so it is no value a temporary could
+ * hold. Held in one, it was written again where it was read, and each call
+ * in it ran twice (`f((g(), 1), (h(), 2))`). The new count, or -1 when `ops`
+ * is full. */
+static int order_add_operand(ASTNode** ops, int n, int cap, ASTNode* a) {
+    if (a && a->type == AST_TUPLE_LITERAL) {
+        for (int i = 0; n >= 0 && i < a->child_count; i++)
+            n = order_add_operand(ops, n, cap, a->children[i]);
+        return n;
+    }
+    if (n == cap) return -1;
+    ops[n++] = a;
+    return n;
+}
+
 /* The operands of a construct whose C spelling leaves their order open: a
  * call's arguments (its receiver among them, a named argument's value in
  * its place), the two sides of a binary operator other than `&&` / `||`
@@ -1925,8 +1950,8 @@ static int order_operands(ASTNode* expr, ASTNode** ops, int cap) {
                 if (a && a->type == AST_CLOSURE && a->value &&
                     strcmp(a->value, "trailing") == 0) continue;
                 if (a && a->type == AST_NAMED_ARG) a = a->child_count > 0 ? a->children[0] : NULL;
-                if (n == cap) return 0;
-                ops[n++] = a;
+                n = order_add_operand(ops, n, cap, a);
+                if (n < 0) return 0;
             }
             return n;
         case AST_BINARY_EXPRESSION:
@@ -1963,8 +1988,8 @@ static int order_operands(ASTNode* expr, ASTNode** ops, int cap) {
                 ASTNode* fi = fields->children[i];
                 if (!fi || (fi->type != AST_ASSIGNMENT && fi->type != AST_FIELD_INIT) ||
                     fi->child_count < 1) continue;
-                if (n == cap) return 0;
-                ops[n++] = fi->children[0];
+                n = order_add_operand(ops, n, cap, fi->children[0]);
+                if (n < 0) return 0;
             }
             return n;
         }
@@ -2045,8 +2070,36 @@ static int order_string_name_read(const ASTNode* op) {
            op->node_type->kind == TYPE_STRING;
 }
 
+/* The owning optional, tuple or sum an `if` evaluated ahead gives, or NULL.
+ * Its branches make it or read it from a place, which only they know, so its
+ * temporary owns it, and what reads the temporary takes a reference of its
+ * own (emit_composite_take). A plain temporary's was never given back. */
+static Type* order_owned_if(CodeGenerator* gen, ASTNode* op) {
+    if (!hoist_ready(gen) || !if_takes_by_branch(op)) return NULL;
+    Type* t = op->node_type;
+    return own_value_composite(gen, t) && own_type_owns(gen, t) ? t : NULL;
+}
+
+/* `if` operand `op`, of owning type `t`, into the temporary `name` that owns
+ * it until its statement is done. */
+static void order_hoist_owned_if(CodeGenerator* gen, ASTNode* op, Type* t, const char* name) {
+    hoist_append_text(gen, cg_internf("%s %s = {0}; ", get_c_type(t), name));
+    fprintf(gen->output, "(void)(aether_unwind_track((const void*)&%s, %s), %s(&%s), %s = ", name,
+            own_fn(gen, t, "drop_unwind"), own_fn(gen, t, "drop"), name, name);
+    emit_composite_take(gen, op, t);
+    fprintf(gen->output, ")");
+    push_own_drop_carrier(gen, name, t, 0, 0);
+}
+
 static void order_hoist_operand(CodeGenerator* gen, TempSeq* s, ASTNode* op) {
     const char* name = cg_internf("_eo%d", g_order_counter++);
+    Type* if_t = order_owned_if(gen, op);
+    if (if_t) {
+        order_hoist_owned_if(gen, op, if_t, name);
+        seq_next(gen, s);
+        order_bind(op, name);
+        return;
+    }
     if (hoist_ready(gen) && (string_reads_place(gen, op) || order_string_name_read(op)) &&
         !module_string_var_read(gen, op)) {   /* #3522: held by its own read */
         /* R3: a string read from a place a later operand can store into
@@ -2167,10 +2220,16 @@ void order_prelude_end(int depth) {
  * back). `target` is the array an element-by-element store writes (#2289),
  * or NULL: an element that reads it is evaluated before the first store,
  * so `a = [a[1], a[0]]` swaps. */
-void order_prelude_begin(CodeGenerator* gen, ASTNode** items, int n, const char* target) {
-    if (!items || n < 1) return;
+void order_prelude_begin(CodeGenerator* gen, ASTNode** list, int count, const char* target) {
+    if (!list || count < 1) return;
     OrderOps room;
-    order_ops_init(&room, n);
+    int cap = count;
+    for (int i = 0; i < count; i++)
+        if (list[i] && list[i]->type == AST_TUPLE_LITERAL) cap += order_operand_room(list[i]);
+    order_ops_init(&room, cap);
+    ASTNode** items = room.ops;
+    int n = 0;
+    for (int i = 0; i < count; i++) n = order_add_operand(items, n, room.cap, list[i]);
     int* hoist = room.hoist;
     int any = n >= 2 ? order_hoist_set(gen, items, n, hoist) : 0;
     if (n < 2) hoist[0] = 0;
@@ -2191,6 +2250,13 @@ void order_prelude_begin(CodeGenerator* gen, ASTNode** items, int n, const char*
     for (int k = 0; k < n; k++) {
         if (!hoist[k]) continue;
         const char* name = cg_internf("_eo%d", g_order_counter++);
+        Type* if_t = order_owned_if(gen, items[k]);
+        if (if_t) {
+            order_hoist_owned_if(gen, items[k], if_t, name);
+            fprintf(gen->output, "; ");
+            order_bind(items[k], name);
+            continue;
+        }
         const char* c11 = order_c11_type(items[k]);
         if (c11) fprintf(gen->output, "_AE_AUTO(%s) %s = (", c11, name);
         else fprintf(gen->output, "__auto_type %s = (", name);
@@ -8905,9 +8971,36 @@ const char* stmt_struct_temp_of(const ASTNode* expr) {
  * and a struct a call gives a field of it stays the statement's. */
 static const ASTNode* g_owned_literal = NULL;
 
+int operand_evaluated_ahead(ASTNode* e) { return order_bound(e); }
+
+/* The statement's temporaries that hold what the fields of literal `e` do,
+ * each emptied: the structs calls gave them, in a literal inside it too. */
+static void disown_literal_temps(CodeGenerator* gen, ASTNode* e) {
+    for (int i = 0; i < e->child_count; i++) {
+        ASTNode* fi = e->children[i];
+        ASTNode* fv = fi && fi->type == AST_ASSIGNMENT && fi->child_count > 0 ? fi->children[0] : NULL;
+        if (!fv) continue;
+        if (fv->type == AST_STRUCT_LITERAL) disown_literal_temps(gen, fv);
+        const char* sname = struct_value_handed_over(fv) ? struct_owning_strings(gen, fv->node_type) : NULL;
+        const char* temp = sname ? stmt_struct_temp_of(fv) : NULL;
+        if (temp) fprintf(gen->output, "(void)_aether_move_%s(&%s), ", sname, temp);
+    }
+}
+
 /* Struct literal `e` as the value of a slot that owns it (emit_struct_take):
- * a struct a call gives one of its fields is taken by the field. */
+ * a struct a call gives one of its fields is taken by the field. A literal
+ * evaluated ahead, into a temporary that keeps the order of its statement's
+ * operands, was written before its slot was known, so what its fields hold
+ * is still the statement's: the slot takes it from there as it reads the
+ * temporary. It was released by both. */
 void generate_owned_struct_literal(CodeGenerator* gen, ASTNode* e) {
+    if (order_bound(e)) {
+        fprintf(gen->output, "(");
+        disown_literal_temps(gen, e);
+        generate_expression(gen, e);
+        fprintf(gen->output, ")");
+        return;
+    }
     const ASTNode* saved = g_owned_literal;
     g_owned_literal = e;
     generate_expression(gen, e);

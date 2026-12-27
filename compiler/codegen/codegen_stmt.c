@@ -970,6 +970,15 @@ void emit_string_take(CodeGenerator* gen, ASTNode* e, const char* target) {
      * in), so neither leaks nor is taken twice. */
     if (e && e->type == AST_NULL_COALESCE && e->child_count >= 2 && e->children[0] &&
         is_opt_string_type(e->children[0]->node_type)) {
+        if (operand_evaluated_ahead(e)) {
+            /* Its temporary has the string: the one a call handed over, or
+             * a view of a place's. Written out again, `o` ran twice. */
+            int fresh = struct_value_handed_over(e->children[0]);
+            if (!fresh) fprintf(gen->output, "aether_uniform_heap_str((const char*)(");
+            generate_expression(gen, e);
+            if (!fresh) fprintf(gen->output, "), 0)");
+            return;
+        }
         TempSeq s;
         seq_open(gen, &s);
         const char* ov = seq_let(gen, &s, "ae_opt_string", "_ae_oc");
@@ -7597,6 +7606,17 @@ static int struct_optional_take(CodeGenerator* gen, ASTNode* e, const char* snam
     if ((!unwrap && e->type != AST_NULL_COALESCE) || e->child_count < (unwrap ? 1 : 2)) return 0;
     ASTNode* x = e->children[0];
     if (!x || !x->node_type || x->node_type->kind != TYPE_OPTIONAL) return 0;
+    if (operand_evaluated_ahead(e)) {
+        /* Its temporary views what a temporary of the statement or a place
+         * holds: copied. Only a call's payload that no temporary holds is
+         * the slot's to take, and with it a default made fresh. Written out again, `x` ran twice. */
+        int adopt = struct_value_handed_over(x) && !stmt_struct_temp_of(x) &&
+                    (unwrap || !struct_take_shape(e->children[1]));
+        if (!adopt) fprintf(gen->output, "_aether_copy_%s(", sname);
+        generate_expression(gen, e);
+        if (!adopt) fprintf(gen->output, ")");
+        return 1;
+    }
     TempSeq s;
     seq_open(gen, &s);
     const char* ov = seq_let(gen, &s, get_c_type(x->node_type), "_ae_so");
