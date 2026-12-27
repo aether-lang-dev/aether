@@ -213,7 +213,7 @@
       <h3 class="function-name">glyph_bounds <span class="kind">fn</span></h3>
       <pre class="usage"><code>glyph_bounds(f, glyph) <span class="arrow">-&gt;</span> (int, int, int, int)</code></pre>
       <p class="signature"><span class="sig-params">f: *Typeface, glyph: int</span></p>
-      <p class="doc">A glyph's box as glyf's header gives it, em units: (x_min, y_min, x_max, y_max); all 0 for a glyph with no outline or one outside the font.</p>
+      <p class="doc">A glyph's box, em units: (x_min, y_min, x_max, y_max); all 0 for a glyph with no outline or one outside the font. glyf's header gives it. CFF keeps none, so there the outline is drawn to find it, and the box is the least whole one that holds it.</p>
     </div>
     <div class="function" id="full_name" data-name="full_name">
       <h3 class="function-name">full_name <span class="kind">fn</span></h3>
@@ -237,7 +237,7 @@
       <h3 class="function-name">glyph_points <span class="kind">fn</span></h3>
       <pre class="usage"><code>glyph_points(f, glyph) <span class="arrow">-&gt;</span> *GlyphPoints</code></pre>
       <p class="signature"><span class="sig-params">f: *Typeface, glyph: int</span></p>
-      <p class="doc">A glyph's points and contours, font units: empty for a glyph with nothing to draw (a space), null for one the font cannot give, with last_error() saying why. points_free releases it.</p>
+      <p class="doc">A glyph's points and contours, font units: empty for a glyph with nothing to draw (a space), null for one the font cannot give, with last_error() saying why. points_free releases it. A CFF glyph's cubics arrive as quadratics within a ten-thousandth of the em of them.</p>
     </div>
     <div class="function" id="points_free" data-name="points_free">
       <h3 class="function-name">points_free <span class="kind">fn</span></h3>

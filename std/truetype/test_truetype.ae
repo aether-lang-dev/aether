@@ -297,7 +297,7 @@ fn test_refusals() -> int {
 
     put_tag(b, 0, "OTTO")
     cff = truetype.load_bytes(bytes.data(b), n, "cff")
-    fails = fails + ck(cff == null, "CFF outlines do not load")
+    fails = fails + ck(cff == null, "an OpenType font with no CFF table does not load")
     fails = fails + ck(string.contains(truetype.last_error(), "CFF"), "and say why: ${truetype.last_error()}")
     bytes.free(b)
 

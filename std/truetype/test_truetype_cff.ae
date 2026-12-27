@@ -1,0 +1,576 @@
+// std.truetype on CFF outlines (an OpenType .otf): fonts put together here
+// from charstrings written out as text, so what each glyph draws is known.
+//
+// Most glyphs come in pairs: one drawn with the operator under test, and the
+// same shape spelt out with rlineto and rrcurveto, worked out by hand from
+// the Type 2 charstring format. The two must give the same points.
+
+import std.bytes
+import std.string
+import std.truetype
+
+extern exit(code: int)
+
+fn ck(cond: bool, msg: string) -> int {
+    if !cond { println("FAIL: ${msg}"); return 1 }
+    return 0
+}
+
+// --- building a font ---------------------------------------------------------------------------
+
+// Bytes written end to end.
+struct Out {
+    b: ptr
+    n: int
+}
+
+fn u8(o: *Out, v: int) { _ = bytes.set(o.b, o.n, v & 255); o.n = o.n + 1 }
+fn u16(o: *Out, v: int) { u8(o, v >> 8); u8(o, v) }
+fn u32(o: *Out, v: int) { u16(o, v >> 16); u16(o, v) }
+fn tag(o: *Out, s: string) {
+    for (k = 0; k < 4; k++) { u8(o, string.char_at(s, k)) }
+}
+
+// A DICT's number in the form of a fixed size, so an offset can be filled in later.
+fn dict_int(o: *Out, v: int) { u8(o, 29); u32(o, v) }
+
+fn patch32(o: *Out, at: int, v: int) { _ = bytes.set_be32(o.b, at, v) }
+
+fn operator(word: string) -> int {
+    return match (word) {
+        "hstem" -> 1
+        "vstem" -> 3
+        "vmoveto" -> 4
+        "rlineto" -> 5
+        "hlineto" -> 6
+        "vlineto" -> 7
+        "rrcurveto" -> 8
+        "callsubr" -> 10
+        "return" -> 11
+        "endchar" -> 14
+        "hstemhm" -> 18
+        "hintmask" -> 19
+        "cntrmask" -> 20
+        "rmoveto" -> 21
+        "hmoveto" -> 22
+        "vstemhm" -> 23
+        "rcurveline" -> 24
+        "rlinecurve" -> 25
+        "vvcurveto" -> 26
+        "hhcurveto" -> 27
+        "callgsubr" -> 29
+        "vhcurveto" -> 30
+        "hvcurveto" -> 31
+        "add" -> 1210
+        "div" -> 1212
+        "hflex" -> 1234
+        "flex" -> 1235
+        "hflex1" -> 1236
+        "flex1" -> 1237
+        _ -> 0 - 1
+    }
+}
+
+// A charstring from its words: operators by name, numbers, and `#n` for a
+// byte as it is (a hint mask's).
+fn assemble(o: *Out, program: string) {
+    words = string.split_to_seq(program, " ")
+    s = words
+    while string.seq_is_empty(s) == 0 {
+        word = string.seq_head(s)
+        s = string.seq_tail(s)
+        op = operator(word)
+        if string.char_at(word, 0) == 35 {
+            v, _ = string.to_int(string.substring(word, 1, string.length(word)))
+            u8(o, v)
+        } else if op >= 1200 {
+            u8(o, 12)
+            u8(o, op - 1200)
+        } else if op >= 0 {
+            u8(o, op)
+        } else {
+            v, err = string.to_int(word)
+            if err != "" { println("FAIL: the test's own word '${word}'"); exit(1) }
+            if v >= 0 - 107 && v <= 107 {
+                u8(o, v + 139)
+            } else if v >= 108 && v <= 1131 {
+                u8(o, 247 + (v - 108) / 256)
+                u8(o, (v - 108) % 256)
+            } else if v <= 0 - 108 && v >= 0 - 1131 {
+                u8(o, 251 + (0 - v - 108) / 256)
+                u8(o, (0 - v - 108) % 256)
+            } else if v > 32767 { // a 16.16, written as its 32 bits
+                u8(o, 255)
+                u32(o, v)
+            } else {
+                u8(o, 28)
+                u16(o, v)
+            }
+        }
+    }
+    string.seq_free(words)
+}
+
+// An INDEX of charstrings, written with two-byte offsets.
+fn index(o: *Out, programs: string[]) {
+    u16(o, programs.len)
+    if programs.len == 0 { return }
+    u8(o, 2)
+    offsets = o.n
+    for (i = 0; i <= programs.len; i++) { u16(o, 0) }
+    base = o.n - 1
+    for (i = 0; i < programs.len; i++) {
+        _ = bytes.set_be16(o.b, offsets + 2 * i, o.n - base)
+        assemble(o, programs[i])
+    }
+    _ = bytes.set_be16(o.b, offsets + 2 * programs.len, o.n - base)
+}
+
+// The INDEX of one item that starts here; index_close says where it ends.
+fn index_open(o: *Out) -> int {
+    u16(o, 1); u8(o, 2); u16(o, 1); u16(o, 0)
+    return o.n
+}
+fn index_close(o: *Out, start: int) { _ = bytes.set_be16(o.b, start - 2, o.n - start + 1) }
+
+// A Private DICT of one entry, its subroutines right after it. Returns where it is.
+fn private_dict(o: *Out, subrs: string[]) -> int {
+    at = o.n
+    dict_int(o, 6)
+    u8(o, 19)
+    index(o, subrs)
+    return at
+}
+
+// What a font under test differs in.
+struct Kind {
+    tag: string // the outline table's name
+    type: int // CharstringType
+    keyed: int // CID-keyed: 1 with an FDSelect of format 0, 2 with format 3
+    claim: int // glyphs maxp counts beyond those there are
+    wild: int // an FDSelect naming a Font DICT there is not
+}
+
+fn plain() -> Kind { return Kind { tag: "CFF ", type: 2, keyed: 0, claim: 0, wild: 0 } }
+
+// The `CFF ` table. A CID-keyed font's first glyphs go by the first Font
+// DICT and its last glyph by the second, whose subroutines are `others`.
+fn cff_table(o: *Out, k: Kind, glyphs: string[], gsubrs: string[], subrs: string[], others: string[]) {
+    at = o.n
+    u8(o, 1); u8(o, 0); u8(o, 4); u8(o, 2)
+    names = index_open(o)
+    u8(o, 84)
+    index_close(o, names)
+    top = index_open(o)
+    if k.keyed != 0 { dict_int(o, 391); dict_int(o, 392); u8(o, 139); u8(o, 12); u8(o, 30) } // ROS
+    u8(o, 30); u8(o, 160); u8(o, 95); u8(o, 12); u8(o, 3) // a real, to be stepped over
+    dict_int(o, k.type); u8(o, 12); u8(o, 6)
+    charset_at = o.n + 1
+    dict_int(o, 0); u8(o, 15)
+    charstrings_at = o.n + 1
+    dict_int(o, 0); u8(o, 17)
+    first_at = o.n + 1 // Private's size and offset, or FDArray's and FDSelect's offsets
+    dict_int(o, 6)
+    if k.keyed != 0 { u8(o, 12); u8(o, 36) }
+    second_at = o.n + 1
+    dict_int(o, 0)
+    if k.keyed != 0 { u8(o, 12); u8(o, 37) } else { u8(o, 18) }
+    index_close(o, top)
+    u16(o, 0) // no strings
+    index(o, gsubrs)
+
+    // Glyph 1 is "A" (34) and glyph 2 "grave" (124); the rest follow on from 200.
+    patch32(o, charset_at, o.n - at)
+    u8(o, 1)
+    u16(o, 34); u8(o, 0)
+    u16(o, 124); u8(o, 0)
+    u16(o, 200); u8(o, 200)
+
+    patch32(o, charstrings_at, o.n - at)
+    index(o, glyphs)
+    if k.keyed == 0 {
+        private = private_dict(o, subrs)
+        patch32(o, second_at, private - at)
+        return
+    }
+    one = private_dict(o, subrs)
+    two = private_dict(o, others)
+    patch32(o, first_at, o.n - at)
+    u16(o, 2); u8(o, 1); u8(o, 1); u8(o, 12); u8(o, 23) // two Font DICTs of 11 bytes
+    dict_int(o, 6); dict_int(o, one - at); u8(o, 18)
+    dict_int(o, 6); dict_int(o, two - at); u8(o, 18)
+    patch32(o, second_at, o.n - at)
+    second = 1 + 8 * k.wild
+    if k.keyed == 1 {
+        u8(o, 0)
+        for (i = 0; i < glyphs.len - 1; i++) { u8(o, 0) }
+        u8(o, second)
+    } else {
+        u8(o, 3); u16(o, 2)
+        u16(o, 0); u8(o, 0)
+        u16(o, glyphs.len - 1); u8(o, second)
+        u16(o, glyphs.len)
+    }
+}
+
+// The whole font: (its bytes, how many, where the outline table starts).
+// Every glyph's advance is 600 and 'A' is glyph 1.
+fn build(k: Kind, glyphs: string[], gsubrs: string[], subrs: string[], others: string[]) -> (ptr, int, int) {
+    o = Out { b: bytes.new(16384), n: 0 }
+    for (i = 0; i < 16384; i++) { _ = bytes.set(o.b, i, 0) }
+    count = glyphs.len + k.claim
+    tag(&o, "OTTO"); u16(&o, 6); u16(&o, 0); u16(&o, 0); u16(&o, 0)
+    let lengths: int[] = [54, 6, 36, 2 * count + 2, 36, 0]
+    let tags: string[] = ["head", "maxp", "hhea", "hmtx", "cmap", k.tag]
+    at = 12 + 16 * 6
+    for (i = 0; i < 6; i++) {
+        tag(&o, tags[i]); u32(&o, 0); u32(&o, at); u32(&o, lengths[i])
+        at = at + (lengths[i] + 3) / 4 * 4
+    }
+    head = o.n
+    _ = bytes.set_be32(o.b, head + 12, 1594834165)
+    _ = bytes.set_be16(o.b, head + 18, 1000)
+    maxp = head + 56
+    _ = bytes.set_be32(o.b, maxp, 20480) // version 0.5, which counts glyphs only
+    _ = bytes.set_be16(o.b, maxp + 4, count)
+    hhea = maxp + 8
+    _ = bytes.set_be16(o.b, hhea + 34, 1)
+    hmtx = hhea + 36
+    _ = bytes.set_be16(o.b, hmtx, 600)
+    o.n = hmtx + (lengths[3] + 3) / 4 * 4
+    u16(&o, 0); u16(&o, 1); u16(&o, 3); u16(&o, 1); u32(&o, 12)
+    u16(&o, 4); u16(&o, 24); u16(&o, 0); u16(&o, 2); u16(&o, 0); u16(&o, 0); u16(&o, 0)
+    u16(&o, 65); u16(&o, 0); u16(&o, 65); u16(&o, 1 - 65); u16(&o, 0)
+    cff = o.n
+    cff_table(&o, k, glyphs, gsubrs, subrs, others)
+    _ = bytes.set_be32(o.b, 12 + 16 * 5 + 12, o.n - cff)
+    return o.b, o.n, cff
+}
+
+fn font(k: Kind, glyphs: string[], gsubrs: string[], subrs: string[], others: string[]) -> *Typeface {
+    b, n, _ = build(k, glyphs, gsubrs, subrs, others)
+    f = truetype.load_bytes(bytes.data(b), n, "synthetic")
+    bytes.free(b)
+    return f
+}
+
+// A glyph's points as text: "x,y" on the curve, "(x,y)" a control point, a
+// ";" after each contour. Its error when it has empty.
+fn shape(f: *Typeface, glyph: int) -> string {
+    p = truetype.glyph_points(f, glyph)
+    if p == null { return truetype.last_error() }
+    out = ""
+    i = 0
+    for (c = 0; c < p.contours; c++) {
+        while i <= truetype.contour_end(p, c) {
+            at = "${truetype.point_x(p, i)},${truetype.point_y(p, i)}"
+            if truetype.point_on(p, i) { out = "${out}${at} " } else { out = "${out}(${at}) " }
+            i = i + 1
+        }
+        out = "${out};"
+    }
+    truetype.points_free(p)
+    return out
+}
+
+// --- what is tested ----------------------------------------------------------------------------
+
+// Each operator's glyph, then the same shape spelt out.
+fn test_operators() -> int {
+    fails = 0
+    let pairs: string[] = [
+        "10 20 rmoveto 300 400 -300 hlineto endchar",
+        "10 20 rmoveto 300 0 rlineto 0 400 rlineto -300 0 rlineto endchar",
+        "10 hmoveto 400 300 vlineto endchar", "10 0 rmoveto 0 400 rlineto 300 0 rlineto endchar",
+        "600 20 vmoveto 100 hlineto 50 vlineto endchar", // an advance ahead of the move
+        "0 20 rmoveto 100 0 rlineto 0 50 rlineto endchar",
+        "0 0 rmoveto 50 60 70 80 9 hvcurveto endchar", "0 0 rmoveto 50 0 60 70 9 80 rrcurveto endchar",
+        "0 0 rmoveto 50 60 70 80 11 22 33 44 9 vhcurveto endchar",
+        "0 0 rmoveto 0 50 60 70 80 0 11 0 22 33 9 44 rrcurveto endchar",
+        "0 0 rmoveto 7 50 60 70 80 1 2 3 4 hhcurveto endchar",
+        "0 0 rmoveto 50 7 60 70 80 0 1 0 2 3 4 0 rrcurveto endchar",
+        "0 0 rmoveto 7 50 60 70 80 1 2 3 4 vvcurveto endchar",
+        "0 0 rmoveto 7 50 60 70 0 80 0 1 2 3 0 4 rrcurveto endchar",
+        "0 0 rmoveto 7 50 60 70 80 1 2 3 rcurveline endchar",
+        "0 0 rmoveto 7 50 60 70 80 1 rrcurveto 2 3 rlineto endchar",
+        "0 0 rmoveto 2 3 7 50 60 70 80 1 rlinecurve endchar",
+        "0 0 rmoveto 2 3 rlineto 7 50 60 70 80 1 rrcurveto endchar",
+        "0 0 rmoveto 50 60 20 70 80 60 50 hflex endchar",
+        "0 0 rmoveto 50 0 60 20 70 0 80 0 60 -20 50 0 rrcurveto endchar",
+        "0 0 rmoveto 50 3 60 20 70 1 80 -2 60 -20 50 4 50 flex endchar",
+        "0 0 rmoveto 50 3 60 20 70 1 80 -2 60 -20 50 4 rrcurveto endchar",
+        "0 0 rmoveto 50 3 60 20 70 80 60 -9 50 hflex1 endchar",
+        "0 0 rmoveto 50 3 60 20 70 0 80 0 60 -9 50 -14 rrcurveto endchar",
+        "0 0 rmoveto 50 3 60 20 70 1 80 -2 60 -9 55 flex1 endchar", // wide: back to its height
+        "0 0 rmoveto 50 3 60 20 70 1 80 -2 60 -9 55 -13 rrcurveto endchar",
+        "0 0 rmoveto 3 50 20 60 1 70 -2 80 -9 60 55 flex1 endchar", // tall: back to its side
+        "0 0 rmoveto 3 50 20 60 1 70 -2 80 -9 60 -13 55 rrcurveto endchar",
+        "0 0 rmoveto 300 8 div hlineto 9 vlineto endchar", // 37.5
+        "0 0 rmoveto 2457600 0 rlineto 0 9 rlineto endchar", // 37.5 as a 16.16
+        // Nine stems take a mask of two bytes; these would be endchar and callsubr.
+        "1 2 1 2 1 2 1 2 hstemhm 1 2 1 2 1 2 1 2 1 2 hintmask #14 #10 5 6 rmoveto 70 hlineto 80 vlineto endchar",
+        "5 6 rmoveto 70 0 rlineto 0 80 rlineto endchar",
+        "1 2 1 2 1 2 1 2 hstemhm 1 2 1 2 1 2 1 2 hintmask #14 5 6 rmoveto 70 hlineto 80 vlineto endchar", // eight take one
+        "5 6 rmoveto 70 0 rlineto 0 80 rlineto endchar",
+        "600 5 6 rmoveto 70 hlineto 80 vlineto endchar", "5 6 rmoveto 70 0 rlineto 0 80 rlineto endchar",
+        "5 6 rmoveto 0 hlineto 1 2 rmoveto 70 hlineto 80 vlineto endchar", // a contour of one point is none
+        "6 8 rmoveto 70 0 rlineto 0 80 rlineto endchar",
+        "600 1 2 hstem 1 2 vstem 1 2 vstemhm 5 6 rmoveto cntrmask #14 70 hlineto 80 vlineto endchar",
+        "5 6 rmoveto 70 0 rlineto 0 80 rlineto endchar",
+        // subr 0 draws 100 across then calls global 0, which goes 70 up and returns.
+        "5 6 rmoveto -107 callsubr -50 hlineto endchar", "5 6 rmoveto 100 0 rlineto 0 70 rlineto -50 0 rlineto endchar",
+        "5 6 rmoveto 60 hlineto -106 callgsubr 50 hlineto endchar", // endchar inside a subroutine ends the glyph
+        "5 6 rmoveto 60 0 rlineto 0 9 rlineto endchar",
+        "5 6 rmoveto 60 60 -60 hlineto -60 vlineto 200 hmoveto 5 5 rmoveto 10 20 hlineto endchar", // closed by hand, and a move that draws nothing
+        "5 6 rmoveto 60 0 rlineto 0 60 rlineto -60 0 rlineto 205 -55 rmoveto 10 0 rlineto 0 20 rlineto endchar"
+    ]
+    let gsubrs: string[] = ["70 vlineto return", "9 vlineto endchar"]
+    let subrs: string[] = ["100 hlineto -107 callgsubr return"]
+    f = font(plain(), pairs, gsubrs, subrs, subrs)
+    if f == null { println("FAIL: operators: ${truetype.last_error()}"); return 1 }
+    for (i = 0; i < pairs.len; i = i + 2) {
+        got = shape(f, i)
+        want = shape(f, i + 1)
+        fails = fails + ck(got == want && string.length(got) > 8 && string.contains(got, ";"),
+            "'${pairs[i]}' draws ${got}, not ${want}")
+    }
+    // The spelt-out form itself, where there is no curve to approximate.
+    fails = fails + ck(shape(f, 1) == "10,20 310,20 310,420 10,420 ;", "a box: ${shape(f, 1)}")
+    truetype.typeface_free(f)
+    return fails
+}
+
+fn cubic(a: float, b: float, c: float, d: float, t: float) -> float {
+    m = 1.0 - t
+    return m * m * m * a + 3.0 * m * m * t * b + 3.0 * m * t * t * c + t * t * t * d
+}
+
+fn apart(a: float, b: float) -> float {
+    if a > b { return a - b }
+    return b - a
+}
+
+// The cubic (0,0) (0,400) (300,400) (300,-200) as quadratics: on it at their
+// ends, a tenth of a unit from it at most between, and no more than needed.
+fn test_curve() -> int {
+    fails = 0
+    let glyphs: string[] = ["endchar", "0 0 rmoveto 0 400 300 0 0 -600 rrcurveto endchar",
+        "0 0 rmoveto 100 200 100 200 100 200 rrcurveto endchar"]
+    let empty: string[] = []
+    f = font(plain(), glyphs, empty, empty, empty)
+    if f == null { println("FAIL: curve: ${truetype.last_error()}"); return 1 }
+    fails = fails + ck(truetype.glyph_index(f, 65) == 1 && truetype.advance(f, 1) == 600, "'A' is glyph 1, 600 wide")
+    p = truetype.glyph_points(f, 1)
+    pieces = (p.count - 1) / 2
+    fails = fails + ck(p.contours == 1 && pieces >= 4 && pieces <= 8, "4 to 8 quadratics (${pieces})")
+    worst = 0.0
+    for (k = 0; k < pieces; k++) {
+        fails = fails + ck(truetype.point_on(p, 2 * k) && !truetype.point_on(p, 2 * k + 1), "piece ${k} is a quadratic")
+        for (s = 0; s <= 8; s++) {
+            u = (s as float) / 8.0
+            m = 1.0 - u
+            t = ((k as float) + u) / (pieces as float)
+            x = m * m * truetype.point_x(p, 2 * k) + 2.0 * m * u * truetype.point_x(p, 2 * k + 1) +
+            u * u * truetype.point_x(p, 2 * k + 2)
+            y = m * m * truetype.point_y(p, 2 * k) + 2.0 * m * u * truetype.point_y(p, 2 * k + 1) +
+            u * u * truetype.point_y(p, 2 * k + 2)
+            dx = apart(x, cubic(0.0, 0.0, 300.0, 300.0, t))
+            dy = apart(y, cubic(0.0, 400.0, 400.0, 0.0 - 200.0, t))
+            if dx > worst { worst = dx }
+            if dy > worst { worst = dy }
+        }
+    }
+    fails = fails + ck(worst > 0.0 && worst <= 0.1, "the quadratics keep within 0.1 of the cubic (${worst})")
+    truetype.points_free(p)
+
+    // Its y turns where t t + 4 t = 2, at 0.4495, 278.8 up: the box is the curve's, not its control points'.
+    x0, y0, x1, y1 = truetype.glyph_bounds(f, 1)
+    fails = fails + ck(x0 == 0 && y0 == 0 - 200 && x1 == 300 && y1 == 279, "the curve's box ${x0} ${y0} ${x1} ${y1}")
+    x0, y0, x1, y1 = truetype.glyph_bounds(f, 0)
+    fails = fails + ck(x0 == 0 && y0 == 0 && x1 == 0 && y1 == 0, "an empty glyph's box is 0")
+    fails = fails + ck(shape(f, 0) == "", "an empty glyph has no points: ${shape(f, 0)}")
+    // A straight cubic is one quadratic.
+    fails = fails + ck(shape(f, 2) == "0,0 (150,300) 300,600 ;", "a straight cubic: ${shape(f, 2)}")
+
+    // The outline keeps its tolerance against the cubic when that is finer
+    // than the points' own: ten times the em, half a hundredth of a pixel.
+    o = truetype.outline(f, 1, 10.0, 0.005)
+    peak = 0.0
+    for (t = 0.4; t < 0.5; t = t + 0.0001) {
+        y = 10.0 * cubic(0.0, 400.0, 400.0, 0.0 - 200.0, t)
+        if y > peak { peak = y }
+    }
+    fails = fails + ck(apart(o.y_max, peak) <= 0.005, "at a fine tolerance the peak is ${peak} (${o.y_max})")
+    // A point of the outline is on the cubic to within the tolerance: at its middle x is 1500.
+    near = 1000.0
+    for (k = 0; k < o.count; k++) {
+        ax, ay, bx, by = truetype.segment(o, k)
+        if ax <= 1500.0 && bx > 1500.0 { near = apart(ay + (by - ay) * (1500.0 - ax) / (bx - ax), 2750.0) }
+    }
+    fails = fails + ck(near <= 0.006, "and halfway across it is 2750 up, give or take ${near}")
+    truetype.outline_free(o)
+    truetype.typeface_free(f)
+    return fails
+}
+
+// An accented glyph of old: the letter, then the accent moved into place.
+fn test_accented() -> int {
+    fails = 0
+    let glyphs: string[] = ["endchar", "10 hmoveto 100 200 hlineto endchar", "20 30 rmoveto -107 callsubr endchar",
+        "40 50 65 193 endchar", // A and grave, by their StandardEncoding codes
+        "600 40 50 65 193 endchar", // with an advance
+        "40 50 66 193 endchar", // B is not in this font
+        "40 50 65 251 endchar"]
+    let subrs: string[] = ["5 6 hlineto return"]
+    f = font(plain(), glyphs, subrs, subrs, subrs)
+    if f == null { println("FAIL: accented: ${truetype.last_error()}"); return 1 }
+    want = "10,0 110,0 110,200 ;60,80 65,80 65,86 ;"
+    fails = fails + ck(shape(f, 3) == want, "A and its accent: ${shape(f, 3)}")
+    fails = fails + ck(shape(f, 4) == want, "and with an advance: ${shape(f, 4)}")
+    fails = fails + ck(string.contains(shape(f, 5), "accented"), "a letter the font lacks is said: ${shape(f, 5)}")
+    fails = fails + ck(string.contains(shape(f, 6), "accented"), "so is an accent: ${shape(f, 6)}")
+    x0, y0, x1, y1 = truetype.glyph_bounds(f, 3)
+    fails = fails + ck(x0 == 10 && y0 == 0 && x1 == 110 && y1 == 200, "their box ${x0} ${y0} ${x1} ${y1}")
+    truetype.typeface_free(f)
+    return fails
+}
+
+// A CID-keyed font: the same call reaches a different subroutine by the glyph's Font DICT.
+fn test_cid() -> int {
+    fails = 0
+    let glyphs: string[] = ["endchar", "0 hmoveto -107 callsubr endchar", "0 hmoveto -107 callsubr endchar",
+        "0 hmoveto -107 callsubr endchar"]
+    let one: string[] = ["11 12 hlineto return"]
+    let two: string[] = ["21 22 hlineto return"]
+    let empty: string[] = []
+    for (format = 1; format <= 2; format++) {
+        f = font(Kind { tag: "CFF ", type: 2, keyed: format, claim: 0, wild: 0 }, glyphs, empty, one, two)
+        if f == null { println("FAIL: CID-keyed ${format}: ${truetype.last_error()}"); return 1 }
+        fails = fails + ck(shape(f, 1) == "0,0 11,0 11,12 ;" && shape(f, 2) == "0,0 11,0 11,12 ;",
+            "FDSelect ${format}: the first Font DICT's glyphs: ${shape(f, 1)} ${shape(f, 2)}")
+        fails = fails + ck(shape(f, 3) == "0,0 21,0 21,22 ;", "FDSelect ${format}: the second's: ${shape(f, 3)}")
+        truetype.typeface_free(f)
+        w = font(Kind { tag: "CFF ", type: 2, keyed: format, claim: 0, wild: 1 }, glyphs, empty, one, two)
+        fails = fails + ck(string.contains(shape(w, 3), "Font DICT the font does not have"),
+            "a glyph of no Font DICT is refused: ${shape(w, 3)}")
+        truetype.typeface_free(w)
+    }
+    return fails
+}
+
+// A font that does not load, and what it says.
+fn refused(k: Kind, why: string) -> int {
+    let glyphs: string[] = ["endchar"]
+    let empty: string[] = []
+    f = font(k, glyphs, empty, empty, empty)
+    if f != null {
+        truetype.typeface_free(f)
+        println("FAIL: a font that should say '${why}' loads")
+        return 1
+    }
+    return ck(string.contains(truetype.last_error(), why), "'${truetype.last_error()}' does not say '${why}'")
+}
+
+fn test_refusals() -> int {
+    fails = 0
+    fails = fails + refused(Kind { tag: "CFF2", type: 2, keyed: 0, claim: 0, wild: 0 }, "CFF2")
+    fails = fails + refused(Kind { tag: "glyf", type: 2, keyed: 0, claim: 0, wild: 0 }, "CFF table missing")
+    fails = fails + refused(Kind { tag: "CFF ", type: 1, keyed: 0, claim: 0, wild: 0 }, "not Type 2")
+    fails = fails + refused(Kind { tag: "CFF ", type: 2, keyed: 0, claim: 1, wild: 0 }, "fewer glyphs")
+
+    // Glyphs that cannot be drawn, each followed by what it says. The font loads.
+    many = "0 0"
+    for (i = 0; i < 6; i++) { many = "${many} ${many}" }
+    let bad: string[] = [
+        "-107 callsubr endchar", "nested too deep", // calls itself
+        "50 callsubr endchar", "a subroutine the font does not have",
+        "50 callgsubr endchar", "a subroutine the font does not have",
+        "callsubr endchar", "without saying which",
+        "1 2 add endchar", "operator 12 10 is not read",
+        "1 0 div endchar", "divides by 0",
+        "1 div endchar", "too few operands",
+        "1 2 3 flex endchar", "too few operands",
+        "1 rmoveto endchar", "too few operands",
+        "#2 endchar", "operator 2 is not read",
+        "1 2 hstemhm hintmask", "hint mask runs past it",
+        "5 5 rmoveto #28 #1", "number runs past it",
+        "5 5 rmoveto #255 #1 #2 #3", "number runs past it",
+        "5 5 rmoveto #247", "number runs past it",
+        "#12", "operator runs past it",
+        many, "too many operands",
+        "-106 callsubr endchar", "runs too long" // 32 calls of 32 calls of 32 ...
+    ]
+    calls = "-105 callsubr"
+    for (i = 0; i < 5; i++) { calls = "${calls} ${calls}" }
+    next = string.replace_all(calls, "-105", "-104")
+    after = string.replace_all(calls, "-105", "-103")
+    last = string.replace_all(calls, "-105", "-102")
+    let subrs: string[] = ["-107 callsubr return", "${calls} return", "${next} return", "${after} return",
+        "${last} return", "return"]
+    let empty: string[] = []
+    let programs: string[] = []
+    for (i = 0; i < bad.len; i = i + 2) { programs.push(bad[i]) }
+    f = font(plain(), programs, empty, subrs, empty)
+    if f == null { println("FAIL: refusals: ${truetype.last_error()}"); return fails + 1 }
+    for (i = 0; i < bad.len; i = i + 2) {
+        got = shape(f, i / 2)
+        fails = fails + ck(string.contains(got, bad[i + 1]), "glyph ${i / 2} says '${got}', not '${bad[i + 1]}'")
+        x0, y0, x1, y1 = truetype.glyph_bounds(f, i / 2)
+        fails = fails + ck(x0 == 0 && y0 == 0 && x1 == 0 && y1 == 0, "glyph ${i / 2} has no box")
+    }
+    truetype.typeface_free(f)
+    return fails
+}
+
+// Every byte of the table changed in turn, and the file cut short at every
+// place: each font is refused or read, and never read outside its bytes,
+// which the sanitizer runs would show.
+fn test_malformed() -> int {
+    let glyphs: string[] = ["endchar", "10 hmoveto 100 200 hlineto endchar", "1 2 hstemhm 3 4 hintmask #14 20 30 rmoveto -107 callsubr endchar",
+        "40 50 65 193 endchar", "0 0 rmoveto 0 400 300 0 0 -600 rrcurveto -107 callgsubr"]
+    let gsubrs: string[] = ["5 6 hlineto endchar"]
+    let subrs: string[] = ["50 60 20 70 80 60 50 hflex return"]
+    let values: int[] = [0, 1, 127, 255]
+    loaded = 0
+    drawn = 0
+    tried = 0
+    for (keyed = 0; keyed <= 2; keyed++) {
+        b, n, start = build(Kind { tag: "CFF ", type: 2, keyed: keyed, claim: 0, wild: 0 }, glyphs, gsubrs, subrs, subrs)
+        for (at = start; at < n; at++) {
+            kept = bytes.get(b, at)
+            for (v = 0; v <= values.len; v++) {
+                size = n
+                if v < values.len { _ = bytes.set(b, at, values[v]) } else { size = at }
+                // Cut short, the table is said to end where the file does.
+                _ = bytes.set_be32(b, 12 + 16 * 5 + 12, size - start)
+                tried = tried + 1
+                f = truetype.load_bytes(bytes.data(b), size, "malformed")
+                _ = bytes.set(b, at, kept)
+                if f == null { continue }
+                loaded = loaded + 1
+                for (g = 0; g < f.glyph_count; g++) {
+                    _, _, _, _ = truetype.glyph_bounds(f, g)
+                    p = truetype.glyph_points(f, g)
+                    if p != null { drawn = drawn + 1; truetype.points_free(p) }
+                }
+                truetype.typeface_free(f)
+            }
+        }
+        bytes.free(b)
+    }
+    // Both ways out were taken, or this shows nothing.
+    return ck(loaded > 100 && loaded < tried && drawn > loaded && drawn < 5 * loaded,
+        "of ${tried} malformed fonts ${loaded} loaded, with ${drawn} glyphs")
+}
+
+main() {
+    fails = 0
+    fails = fails + test_operators()
+    fails = fails + test_curve()
+    fails = fails + test_accented()
+    fails = fails + test_cid()
+    fails = fails + test_refusals()
+    fails = fails + test_malformed()
+    if fails > 0 { println("${fails} failure(s)"); exit(1) }
+    println("OK: std.truetype reads CFF outlines")
+}
