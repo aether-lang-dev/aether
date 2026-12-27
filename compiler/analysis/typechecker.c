@@ -271,6 +271,28 @@ static int qualified_prefix_blocked(SymbolTable* table, const char* prefix) {
     return 0;
 }
 
+// The generated spawner `name` names (`spawn_W`), or NULL: a function of the
+// program's own that begins `spawn_` is not one.
+static Symbol* actor_spawner_symbol(SymbolTable* table, const char* name) {
+    while (table && table->parent) table = table->parent;
+    Symbol* s = table && name ? lookup_symbol_local(table, name) : NULL;
+    return s && s->is_actor_spawner ? s : NULL;
+}
+
+// Returns 1 if a `hide` or `seal except` blocks actor `actor`, which a
+// `spawn(actor())` names. A directive may also give the spawner's own name,
+// `spawn_W`: it was the only one that worked, and still does.
+static int actor_name_blocked(SymbolTable* table, const char* actor) {
+    const char* spawner = aether_internf("spawn_%s", actor);
+    for (SymbolTable* t = table; t; t = t->parent) {
+        if (scope_name_is_hidden(t, actor) || scope_name_is_hidden(t, spawner)) return 1;
+        if (t->is_sealed && !scope_name_in_whitelist(t, actor) &&
+            !scope_name_in_whitelist(t, spawner))
+            return 1;
+    }
+    return 0;
+}
+
 // Returns 1 if a `hide ns.member` between `table` and the root blocks
 // `member` of namespace `ns` (`hide ui.open_url` against `ui.open_url`),
 // leaving the rest of `ns` visible. As for a hidden prefix, a value bound
@@ -300,6 +322,7 @@ static int qualified_member_blocked(SymbolTable* table, const char* ns, const ch
 // members are at file scope: a parameter `geo_top` is not `geo.top` (#4200).
 // Type inference keeps the locals of the function it walks in that scope too,
 // marked with its walk_id.
+static ASTNode* enum_def_lookup(const char* name);
 static const char* enum_member_source_prefix(const ASTNode* nd);
 
 static Symbol* lookup_member_symbol(SymbolTable* table, const char* name) {
@@ -419,6 +442,7 @@ void add_symbol(SymbolTable* table, const char* name, Type* type, int is_actor, 
     symbol->inferred_closure = NULL;
     symbol->global_write = 0;
     symbol->import_bound = 0;
+    symbol->is_actor_spawner = 0;
     symbol->null_bound = 0;
     symtab_link(table, symbol);
 }
@@ -797,11 +821,17 @@ static Symbol* lookup_symbol_in(SymbolTable* table, const char* name, const char
 
     // Leaving this scope, whether through a DSL receiver or the parent chain:
     // enforce hide / seal directives before resolving an outward name.
-    if (obey_directives && scope_name_is_hidden(table, name)) {
-        return NULL;
-    }
-    if (obey_directives && table->is_sealed && !scope_name_in_whitelist(table, name)) {
-        return seal_admits_own(table, name);
+    // An actor's spawner is a name the compiler made (`spawn_W` for `W`), so
+    // no directive decides it: the call does, by the name it wrote
+    // (reject_hidden_actor).
+    if (obey_directives && (table->hidden_names || table->is_sealed) &&
+        !(strncmp(name, "spawn_", 6) == 0 && actor_spawner_symbol(table, name))) {
+        if (scope_name_is_hidden(table, name)) {
+            return NULL;
+        }
+        if (table->is_sealed && !scope_name_in_whitelist(table, name)) {
+            return seal_admits_own(table, name);
+        }
     }
 
     // Issue #333 DSL block receiver fallback: when this scope is the
@@ -906,6 +936,7 @@ void add_module_alias(SymbolTable* table, const char* alias, const char* module_
     symbol->inferred_closure = NULL;
     symbol->global_write = 0;
     symbol->import_bound = 0;
+    symbol->is_actor_spawner = 0;
     symbol->null_bound = 0;
     symtab_link(table, symbol);
 }
@@ -1874,6 +1905,31 @@ static const char* import_alias_of_module(AetherModule* m, SymbolTable* table) {
         alias = as->value;
     }
     return alias;
+}
+
+/* What a hide / seal blocks of `prefix`, which `prefix.member` was written
+ * under, or NULL. An enum of an imported module is written `mod.Hue`, and
+ * the merge leaves `Hue`: hiding either name, or `mod.Hue`, hides it, and a
+ * seal that lists either admits it. */
+static const char* enum_prefix_blocked(SymbolTable* table, const char* prefix) {
+    ASTNode* def = enum_def_lookup(prefix);
+    AetherModule* m = def && def->origin_module && global_module_registry
+        ? module_find(def->origin_module) : NULL;
+    if (!m) return qualified_prefix_blocked(table, prefix) ? prefix : NULL;
+    if (def->source_name) prefix = def->source_name;
+    const char* ns = module_namespace_of(m->name);
+    const char* as = import_alias_of_module(m, table);
+    if (!as) as = ns;
+    for (SymbolTable* t = table; t; t = t->parent) {
+        if (scope_name_is_hidden(t, prefix)) return prefix;
+        if (scope_name_is_hidden(t, as)) return as;
+        const char* whole = aether_internf("%s.%s", as, prefix);
+        if (scope_name_is_hidden(t, whole)) return whole;
+        if (t->is_sealed && !scope_name_in_whitelist(t, prefix) &&
+            !scope_name_in_whitelist(t, as))
+            return whole;
+    }
+    return NULL;
 }
 
 /* Refuse `ns.name`, which module `ns` does not give: one it declares and
@@ -7897,6 +7953,10 @@ static int coerce_bare_enum_member(ASTNode* expr, Type* expected, SymbolTable* t
     if (!enum_has_member(expected->struct_name, expr->value)) return 0;
     if (table && lookup_symbol(table, expr->value)) return 0;  // a real binding wins
     const char* qualified = aether_internf("%s_%s", expected->struct_name, expr->value);
+    /* As for the qualified form: hide / seal decide it by the enum's name,
+     * not by `Color_Blue`, which no source wrote. */
+    expr->annotation = annotation_add_marker(
+        expr->annotation, aether_internf("member_of:%s", expected->struct_name));
     free(expr->value);
     expr->value = strdup(qualified);
     if (expr->node_type) free_type(expr->node_type);
@@ -8654,6 +8714,10 @@ static void drop_actor_form_qualifiers(ASTNode* program, ASTNode* n) {
                       strncmp(n->value, "spawn_", 6) == 0);
     if (actor_form && n->node_type && n->node_type->kind == TYPE_STRUCT &&
         n->node_type->qualifier) {
+        /* hide / seal decide `spawn(mod.W())` by `mod` (reject_hidden_actor). */
+        if (n->type == AST_FUNCTION_CALL)
+            n->annotation = annotation_add_marker(
+                n->annotation, aether_internf("member_of:%s", n->node_type->qualifier));
         free_type(n->node_type);
         n->node_type = NULL;
     }
@@ -9502,8 +9566,10 @@ static int typecheck_program_checked(ASTNode* program) {
                 // Use TYPE_ACTOR_REF to represent pointer type
                 Type* spawn_return_type = create_type(TYPE_ACTOR_REF);
                 spawn_return_type->element_type = clone_type(actor_type);
-                add_symbol(global_table, aether_internf("spawn_%s", child->value),
-                           spawn_return_type, 0, 1, 0);
+                const char* spawner = aether_internf("spawn_%s", child->value);
+                add_symbol(global_table, spawner, spawn_return_type, 0, 1, 0);
+                Symbol* spawner_sym = lookup_symbol_local(global_table, spawner);
+                if (spawner_sym) spawner_sym->is_actor_spawner = 1;
 
                 // Add generated send_ActorName() function - returns void
                 Type* send_type = create_type(TYPE_VOID);
@@ -20560,7 +20626,10 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
         case AST_IDENTIFIER: {
             const char* enum_prefix = enum_member_source_prefix(expr);
             int qualified_enum = enum_prefix != NULL;
-            if (qualified_enum && qualified_prefix_blocked(table, enum_prefix)) {
+            const char* hidden_by = qualified_enum
+                ? enum_prefix_blocked(table, enum_prefix) : NULL;
+            if (hidden_by) {
+                enum_prefix = hidden_by;
                 const char* error_msg = "";
                 error_msg = aether_internf(
                          "'%s' is hidden in this scope by `hide` or `seal except`",
@@ -25018,8 +25087,30 @@ int typecheck_function_call(ASTNode* call, SymbolTable* table) {
     return ok;
 }
 
+/* `spawn(W())` or `spawn(mod.W())` where a `hide` or `seal except` blocks the
+ * name it wrote. The call is of the generated `spawn_W`, which hide never
+ * matched (`hide W` left the actor within reach) and a seal always did
+ * (`seal except W` refused it). Returns 1 after reporting. */
+static int reject_hidden_actor(ASTNode* call, SymbolTable* table) {
+    if (!call->value || strncmp(call->value, "spawn_", 6) != 0 ||
+        !actor_spawner_symbol(table, call->value))
+        return 0;
+    const char* actor = call->value + 6;
+    const char* mod = enum_member_source_prefix(call);
+    const char* blocked = NULL;
+    if (mod && qualified_prefix_blocked(table, mod)) blocked = mod;
+    else if (mod && qualified_member_blocked(table, mod, actor))
+        blocked = aether_internf("%s.%s", mod, actor);
+    else if (!mod && actor_name_blocked(table, actor)) blocked = actor;
+    if (!blocked) return 0;
+    type_error(aether_internf("'%s' is hidden in this scope by `hide` or `seal except`", blocked),
+               call->line, call->column);
+    return 1;
+}
+
 static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
     if (!call || call->type != AST_FUNCTION_CALL) return 0;
+    if (reject_hidden_actor(call, table)) return 0;
     note_short_name(call, table);   /* #2976: as written, before any rewrite */
 
     /* #3116: `free(x)` in a module that defines its own `free`, which the

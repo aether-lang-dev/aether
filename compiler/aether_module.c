@@ -5440,6 +5440,7 @@ static void merge_module_decls(ASTNode* program, AetherModule* mod, const char* 
             if (program_has_enum(program, ename)) continue;
             ASTNode* clone = clone_ast_node(decl);
             clone->is_imported = 1;
+            stamp_origin(clone, mod);   /* hide / seal of the module holds for it */
             if (strcmp(ename, decl->value) != 0) {
                 free(clone->source_name);
                 clone->source_name = clone->value;
