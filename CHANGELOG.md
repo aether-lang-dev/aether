@@ -14,6 +14,34 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1037.0]
+
+### Added
+
+- **`json.clone(value)` copies a document, or a part of one, into a value of its own.** It outlives its source, keeps integers over the whole 64-bit range and strings with an embedded `U+0000`, and replaces an encode and a parse.
+
+- **`sandbox.check(category, resource)` asks whether the sandbox in force allows an access.** For code that reaches a resource without going through std and has to keep to the same grants. It is the check std's own operations make: every level has to allow it, a path is judged where it leads, and the answer is in the audit log. A category no grant has is always refused.
+
+- **`url.parse` reads a whole URL and `url.resolve` a relative reference (RFC 3986).** The scheme, user information, host (lower case, IPv6 without its brackets), port or the scheme's default, path, query and fragment. Text two readers could take for different hosts is refused: a second `@`, a backslash, a percent-encoded host, an empty port.
+
+### Changed
+
+- **A line that starts with `-` is refused with a call in it too (E0702).** `area = area + f(i) * f(2)` followed by a line `- f(1) * f(i)` is two statements, and the second was let through because a call does something, so the subtraction was lost without a word. A statement that begins with a minus is now an error whatever is in it, and also as the last line of an `if`, `else`, `match` arm, `try` or bare block that is itself a statement, where not even `- b` was caught. To subtract, end the line above with the operator. `-f()` as a statement of its own no longer compiles: write `f()`.
+
+- **A call of a function a module does not have says so.** With `import std.string as s`, `s.nope()` is "module 'string' (imported as 's') has no function 'nope'" (E0301), where it was "'nope' is not exported from module 'string'" with advice to export it. A function that is there and private is still E0303, and names the alias too.
+
+### Fixed
+
+- **A struct a call returns is released once when it is wrapped where it is used.** `apply(b, add(i))`, where `apply` takes a sum type, an optional or a tuple, released what `add` returned twice, and so did `apply(b, Add { data: mk(i) })`, `t = (mk(i), 5)`, a tuple in a literal's field and a variant in an array literal of a sum. What the callee had kept was then freed memory: wrong values, or "double free detected". The value is now moved out of the statement's temporary into what wraps it.
+
+- **`b = r!.box()` calls the `box` of what `r` holds, when the file has a `box` of its own.** The assignment was refused with "'box' returns no value", or, for an own function giving another type, with "Type mismatch", the second on a receiver of any shape (`f().box()`, `s.r.box()`, `xs[0].box()`). Both the check for a value and the inference of the result's type looked the method up by name before asking what the receiver is. Left over from 0.1035.0's fix of the same kind (#4234).
+
+- **`hide` and `seal except` decide an actor and an enum member by the name written.** `hide W` did not stop `spawn(W())`, `hide Color` did not stop a bare `Green`, and `hide mod` let `spawn(mod.W())`, `mod.Color.Green` and its bare form through: each was looked up by a name the compiler makes (`spawn_W`, `Color_Green`). A seal had the opposite fault and refused them all, `W` listed or not. A list that names `spawn_W`, the only way there was, still works.
+
+- **Defaulted parameters a call leaves out are filled when a block follows the call.** `at(2.0) { ... }` for `at(_ctx, x, degrees = 0.0)` took the block for `degrees` ("expected float, got fn"), so a builder word with optional settings could not have a block of its own.
+
+- **`math.pow(10.0, n)` is exact for every whole `n`, on every platform.** It was the C library's `pow`: glibc's gives 10^23 and 10^210 an ulp off, and MinGW's most powers past 10^33, so `math.pow(10.0, 23.0) == 1.0e23` was false.
+
 ## [0.1036.0]
 
 ### Added

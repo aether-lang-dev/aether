@@ -1,1 +1,0 @@
-- **A call of a function a module does not have says so.** With `import std.string as s`, `s.nope()` is "module 'string' (imported as 's') has no function 'nope'" (E0301), where it was "'nope' is not exported from module 'string'" with advice to export it. A function that is there and private is still E0303, and names the alias too.
