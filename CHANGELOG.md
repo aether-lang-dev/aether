@@ -14,6 +14,12 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1038.0]
+
+### Changed
+
+- **A release has no FreeBSD archive or sysroot, for now.** Building them needs a file from a FreeBSD server that was down, which kept 0.1037.0 from being published on any platform, so what 0.1037.0 lists first ships in the release after it. On FreeBSD, `get.sh` builds from source and `ae upgrade` finds no archive. Every pull request is still built and tested on FreeBSD.
+
 ## [0.1037.0]
 
 ### Added
