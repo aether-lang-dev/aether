@@ -1,0 +1,1 @@
+- **`math.pow(10.0, n)` is exact for every whole `n`, on every platform.** It was the C library's `pow`: glibc's gives 10^23 and 10^210 an ulp off, and MinGW's most powers past 10^33, so `math.pow(10.0, 23.0) == 1.0e23` was false.
