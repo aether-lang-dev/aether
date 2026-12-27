@@ -8,12 +8,19 @@
 // em, the loca format), `maxp`, `hhea` and `hmtx` (advances and left side
 // bearings), `cmap` (formats 4 and 12, Unicode), `loca` and `glyf` (simple
 // glyphs of quadratic contours; compound glyphs of components placed by
-// offset, by matched points, and scaled), pair kerning from `kern` format
-// 0, and the face's own declarations: its full name (`name`), fixed pitch
-// (`post`) and serif style (`OS/2` PANOSE).
+// offset, by matched points, and scaled), `CFF ` in their place in an
+// OpenType .otf (Type 2 charstrings and their subroutines, CID-keyed fonts
+// too), pair kerning from `kern` format 0, and the face's own
+// declarations: its full name (`name`), fixed pitch (`post`) and serif
+// style (`OS/2` PANOSE).
 //
-// Not read: CFF outlines (.otf), GPOS, hinting. A font with CFF outlines
-// fails to load and says so.
+// Not read: CFF2 outlines, GPOS, hinting. Charstring arithmetic other than
+// div is refused, a glyph at a time, and a CFF FontMatrix is not applied:
+// a charstring's units are taken to be the font's.
+//
+// CFF's curves are cubic. glyph_points gives them as quadratics, as many as
+// keep within a ten-thousandth of the em, so that a caller reads one kind
+// of font.
 //
 // Every read is bounds-checked against the file and its table, and the
 // work a glyph can claim is capped (points, components, nesting), so a
@@ -21,7 +28,7 @@
 // reading past its bytes.
 //
 // A glyph comes two ways:
-//   glyph_points  its contours as TrueType gives them, font units, each
+//   glyph_points  its contours as TrueType draws them, font units, each
 //                 point on or off the curve: for a reader with its own
 //                 curve handling (vector paths)
 //   outline       the same contours flattened to line segments at a scale,
@@ -53,6 +60,7 @@ extern realloc(p: ptr, size: long) -> ptr
 extern free(p: ptr)
 extern sqrt(x: float) -> float
 extern ceil(x: float) -> float
+extern floor(x: float) -> float
 
 // A font, as the tables it was read from: offsets into its bytes.
 struct Typeface {
@@ -71,6 +79,14 @@ struct Typeface {
     loca: int
     glyf: int
     glyf_length: int
+    cff: int // the `CFF ` table, or 0: the outlines are in loca and glyf
+    cff_end: int
+    cff_charstrings: int // the INDEX of the glyphs' programs
+    cff_gsubrs: int // and of the subroutines any may call
+    cff_subrs: int // and of the font's own, or 0; a CID-keyed font's hang off its Font DICTs
+    cff_fd_array: int // the INDEX of a CID-keyed font's Font DICTs
+    cff_fd_select: int // which one each glyph goes by; 0 when not CID-keyed
+    cff_charset: int // the glyphs' names, from the CFF table's start; 0 to 2 are predefined
     hmtx: int
     hmtx_length: int
     cmap: int // the Unicode subtable used, from the file's start
@@ -108,7 +124,7 @@ struct GlyphOutline {
     segments: ptr // float[count * 4]: x0 y0 x1 y1
     count: int
     capacity: int
-    points: int // the TrueType points it was made from, on and off the curve
+    points: int // the glyph_points it was made from, on and off the curve
     contours: int
     x_min: float
     y_min: float
@@ -314,8 +330,8 @@ parse(f: *Typeface) -> string {
         if dir < 0 { return "font collection header points outside the file" }
         version = u32(f, dir)
     }
-    if version == (1330926671 as long) { return "CFF outlines (an OpenType .otf) are not read; a TrueType font is needed" }
-    if version != (65536 as long) && version != (1953658213 as long) { return "not a TrueType font (unknown sfnt version)" }
+    postscript = version == (1330926671 as long) // "OTTO": the outlines are CFF
+    if !postscript && version != (65536 as long) && version != (1953658213 as long) { return "not a TrueType font (unknown sfnt version)" }
     if dir + 12 + 16 * u16(f, dir + 4) > f.size { return "table directory runs past the end of the file" }
 
     head, head_length = find_table(f, dir, "head")
@@ -344,16 +360,27 @@ parse(f: *Typeface) -> string {
     f.hmtx = hmtx
     f.hmtx_length = hmtx_length
 
-    loca, loca_length = find_table(f, dir, "loca")
-    entry = 2
-    if f.index_to_loc == 1 { entry = 4 }
-    if loca_length < entry * (f.glyph_count + 1) { return "loca table missing or shorter than numGlyphs + 1 offsets" }
-    f.loca = loca
+    if postscript {
+        cff, cff_length = find_table(f, dir, "CFF ")
+        if cff_length < 0 {
+            _, cff2_length = find_table(f, dir, "CFF2")
+            if cff2_length >= 0 { return "CFF2 outlines (a variable OpenType .otf) are not read" }
+            return "CFF table missing or outside the file"
+        }
+        why = parse_cff(f, cff, cff_length)
+        if why != "" { return why }
+    } else {
+        loca, loca_length = find_table(f, dir, "loca")
+        entry = 2
+        if f.index_to_loc == 1 { entry = 4 }
+        if loca_length < entry * (f.glyph_count + 1) { return "loca table missing or shorter than numGlyphs + 1 offsets" }
+        f.loca = loca
 
-    glyf, glyf_length = find_table(f, dir, "glyf")
-    if glyf_length < 0 { return "glyf table missing (no TrueType outlines)" }
-    f.glyf = glyf
-    f.glyf_length = glyf_length
+        glyf, glyf_length = find_table(f, dir, "glyf")
+        if glyf_length < 0 { return "glyf table missing (no TrueType outlines)" }
+        f.glyf = glyf
+        f.glyf_length = glyf_length
+    }
 
     cmap, cmap_length = find_table(f, dir, "cmap")
     if cmap_length < 4 { return "cmap table missing or short" }
@@ -409,6 +436,10 @@ adopt(blob: @keep ptr, size: int, path: string) -> *Typeface {
     f.name = 0
     f.post = 0
     f.os2 = 0
+    f.cff = 0
+    f.cff_subrs = 0
+    f.cff_fd_select = 0
+    f.cff_charset = 0
     why = parse(f)
     if why != "" {
         reason = string.concat("truetype: ", why)
@@ -563,13 +594,29 @@ glyph_range(f: *Typeface, glyph: int) -> (int, int) {
     return f.glyf + start, f.glyf + end
 }
 
-// A glyph's box as glyf's header gives it, em units: (x_min, y_min, x_max,
-// y_max); all 0 for a glyph with no outline or one outside the font.
+// A glyph's box, em units: (x_min, y_min, x_max, y_max); all 0 for a glyph
+// with no outline or one outside the font. glyf's header gives it. CFF
+// keeps none, so there the outline is drawn to find it, and the box is the
+// least whole one that holds it.
 glyph_bounds(f: *Typeface, glyph: int) -> (int, int, int, int) {
     if f == null || glyph < 0 || glyph >= f.glyph_count { return 0, 0, 0, 0 }
+    if f.cff != 0 { return cff_bounds(f, glyph) }
     start, end = glyph_range(f, glyph)
     if start < 0 || end - start < 10 { return 0, 0, 0, 0 }
     return s16(f, start + 2), s16(f, start + 4), s16(f, start + 6), s16(f, start + 8)
+}
+
+cff_bounds(f: *Typeface, glyph: int) -> (int, int, int, int) {
+    f.bad = 0
+    p = points_new()
+    why, x0, y0, x1, y1 = decode_cff(f, glyph, p, cubic_fit(f))
+    points_free(p)
+    bad = f.bad
+    f.bad = 0
+    if why != "" || bad != 0 { return 0, 0, 0, 0 }
+    // A curve that turns on a whole unit may be computed a hair past it.
+    hair = 0.000001
+    return floor(x0 + hair) as int, floor(y0 + hair) as int, ceil(x1 - hair) as int, ceil(y1 - hair) as int
 }
 
 // --- the face's own declarations ---------------------------------------------------------------
@@ -932,14 +979,689 @@ decode_compound(f: *Typeface, start: int, end: int, p: *GlyphPoints, depth: int)
     return ""
 }
 
+// --- CFF: PostScript outlines ------------------------------------------------------------------
+
+// An INDEX is CFF's array: a count, how many bytes an offset takes, one
+// offset more than the count, then the items end to end. Every offset
+// counts from the byte before the first item.
+
+// An unsigned number of `width` bytes, or -1 when it is past the file's size.
+sized(f: *Typeface, at: int, width: int) -> int {
+    v = 0 as long
+    k = 0
+    while k < width {
+        v = v * (256 as long) + (u8(f, at + k) as long)
+        k = k + 1
+    }
+    if v > (f.size as long) { return 0 - 1 }
+    return v as int
+}
+
+// Where the INDEX at `at` ends, or -1 when it does not fit the CFF table.
+index_end(f: *Typeface, at: int) -> int {
+    if at < 0 || at > f.cff_end - 2 { return 0 - 1 }
+    count = u16(f, at)
+    if count == 0 { return at + 2 }
+    if at > f.cff_end - 3 { return 0 - 1 }
+    width = u8(f, at + 2)
+    if width < 1 || width > 4 { return 0 - 1 }
+    if (count + 1) * width > f.cff_end - at - 3 { return 0 - 1 }
+    base = at + 2 + (count + 1) * width
+    last = sized(f, at + 3 + count * width, width)
+    if last < 1 || last > f.cff_end - base { return 0 - 1 }
+    return base + last
+}
+
+// Item i of an INDEX that index_end has passed: (start, end), or (-1, -1)
+// when it has no such item.
+index_item(f: *Typeface, at: int, i: int) -> (int, int) {
+    count = u16(f, at)
+    if i < 0 || i >= count { return 0 - 1, 0 - 1 }
+    width = u8(f, at + 2)
+    base = at + 2 + (count + 1) * width
+    start = sized(f, at + 3 + i * width, width)
+    end = sized(f, at + 3 + (i + 1) * width, width)
+    if start < 1 || end < start || end > f.cff_end - base { return 0 - 1, 0 - 1 }
+    return base + start, base + end
+}
+
+// The whole-number operands of one operator in a DICT, which is a list of
+// operands each followed by its operator: (how many, the last but one, the
+// last). (-1, 0, 0) when the DICT does not have the operator, (-2, 0, 0)
+// when it is malformed. A two-byte operator 12 n is asked for as 1200 + n.
+// A real number counts as an operand and reads as 0: none is needed here.
+dict_find(f: *Typeface, start: int, end: int, wanted: int) -> (int, int, int) {
+    at = start
+    count = 0
+    before = 0
+    last = 0
+    while at < end {
+        b = u8(f, at)
+        at = at + 1
+        if b <= 21 {
+            op = b
+            if b == 12 {
+                if at >= end { return 0 - 2, 0, 0 }
+                op = 1200 + u8(f, at)
+                at = at + 1
+            }
+            if op == wanted { return count, before, last }
+            count = 0
+            before = 0
+            last = 0
+        } else {
+            v = 0
+            if b == 28 {
+                if end - at < 2 { return 0 - 2, 0, 0 }
+                v = s16(f, at)
+                at = at + 2
+            } else if b == 29 {
+                if end - at < 4 { return 0 - 2, 0, 0 }
+                v = s16(f, at) * 65536 + u16(f, at + 2)
+                at = at + 4
+            } else if b == 30 { // a real: two digits a byte, up to one that is 15
+                more = true
+                while more {
+                    if at >= end { return 0 - 2, 0, 0 }
+                    pair = u8(f, at)
+                    at = at + 1
+                    if pair / 16 == 15 || pair % 16 == 15 { more = false }
+                }
+            } else if b >= 32 && b <= 246 {
+                v = b - 139
+            } else if b >= 247 && b <= 254 {
+                if at >= end { return 0 - 2, 0, 0 }
+                if b <= 250 { v = (b - 247) * 256 + u8(f, at) + 108 } else { v = 0 - (b - 251) * 256 - u8(f, at) - 108 }
+                at = at + 1
+            } else {
+                return 0 - 2, 0, 0
+            }
+            before = last
+            last = v
+            count = count + 1
+        }
+    }
+    return 0 - 1, 0, 0
+}
+
+// The local subroutines a Top DICT or a Font DICT leads to, by way of its
+// Private DICT: where their INDEX is, 0 when it has none, -1 when what it
+// says does not fit the table.
+local_subrs(f: *Typeface, start: int, end: int) -> int {
+    count, size, offset = dict_find(f, start, end, 18)
+    if count == 0 - 1 { return 0 }
+    if count < 2 || size < 0 || offset < 0 { return 0 - 1 }
+    if offset > f.cff_end - f.cff || size > f.cff_end - f.cff - offset { return 0 - 1 }
+    private = f.cff + offset
+    found, _, subrs = dict_find(f, private, private + size, 19)
+    if found == 0 - 1 { return 0 }
+    if found < 1 || subrs < 0 || subrs > f.cff_end - private { return 0 - 1 }
+    if index_end(f, private + subrs) < 0 { return 0 - 1 }
+    return private + subrs
+}
+
+// Reads what the glyphs of a `CFF ` table need. "" when it is whole, else what is wrong.
+parse_cff(f: *Typeface, cff: int, length: int) -> string {
+    if length < 4 { return "CFF table missing or short" }
+    f.cff = cff
+    f.cff_end = cff + length
+    if u8(f, cff) != 1 { return "CFF table's version is not 1" }
+    names = cff + u8(f, cff + 2)
+    tops = index_end(f, names)
+    if tops < 0 { return "CFF font names run past the table" }
+    strings = index_end(f, tops)
+    if strings < 0 { return "CFF Top DICT runs past the table" }
+    f.cff_gsubrs = index_end(f, strings)
+    if f.cff_gsubrs < 0 { return "CFF strings run past the table" }
+    if index_end(f, f.cff_gsubrs) < 0 { return "CFF global subroutines run past the table" }
+
+    top, top_end = index_item(f, tops, 0)
+    if top < 0 { return "CFF table has no font" }
+    count, _, value = dict_find(f, top, top_end, 1206)
+    if count == 0 - 2 { return "CFF Top DICT is malformed" }
+    if count >= 1 && value != 2 { return "CFF charstrings are not Type 2" }
+    count, _, value = dict_find(f, top, top_end, 17)
+    if count < 1 || value <= 0 || value > length { return "CFF Top DICT has no CharStrings" }
+    f.cff_charstrings = cff + value
+    if index_end(f, f.cff_charstrings) < 0 { return "CFF CharStrings run past the table" }
+    if u16(f, f.cff_charstrings) < f.glyph_count { return "CFF CharStrings has fewer glyphs than maxp says" }
+    count, _, value = dict_find(f, top, top_end, 15)
+    if count >= 1 {
+        if value < 0 || value > length { return "CFF charset is outside the table" }
+        f.cff_charset = value
+    }
+
+    count, _, _ = dict_find(f, top, top_end, 1230) // ROS: a CID-keyed font
+    if count == 0 - 1 {
+        f.cff_subrs = local_subrs(f, top, top_end)
+        if f.cff_subrs < 0 { return "CFF Private DICT or its subroutines run past the table" }
+        return ""
+    }
+    // Its glyphs are shared out among several Font DICTs, each with its
+    // own Private DICT: FDSelect says which one a glyph goes by.
+    count, _, value = dict_find(f, top, top_end, 1236)
+    if count < 1 || value <= 0 || value > length { return "CID-keyed CFF font has no FDArray" }
+    f.cff_fd_array = cff + value
+    if index_end(f, f.cff_fd_array) < 0 { return "CFF FDArray runs past the table" }
+    count, _, value = dict_find(f, top, top_end, 1237)
+    if count < 1 || value <= 0 || value > length { return "CID-keyed CFF font has no FDSelect" }
+    f.cff_fd_select = cff + value
+    room = length - value
+    if room < 1 { return "CFF FDSelect runs past the table" }
+    format = u8(f, f.cff_fd_select)
+    if format == 0 {
+        if room < 1 + f.glyph_count { return "CFF FDSelect runs past the table" }
+    } else if format == 3 {
+        if room < 5 || room < 5 + 3 * u16(f, f.cff_fd_select + 1) { return "CFF FDSelect runs past the table" }
+    } else {
+        return "CFF FDSelect's format is neither 0 nor 3"
+    }
+    return ""
+}
+
+// The Font DICT a CID-keyed font's glyph goes by, or -1 when FDSelect names none.
+font_dict_of(f: *Typeface, glyph: int) -> int {
+    at = f.cff_fd_select
+    if u8(f, at) == 0 { return u8(f, at + 1 + glyph) }
+    // Ranges in glyph order, three bytes each: the last that starts at or before the glyph.
+    lo = 0
+    hi = u16(f, at + 1) - 1
+    found = 0 - 1
+    while lo <= hi {
+        mid = (lo + hi) / 2
+        if u16(f, at + 3 + 3 * mid) <= glyph { found = mid; lo = mid + 1 } else { hi = mid - 1 }
+    }
+    if found < 0 { return 0 - 1 }
+    return u8(f, at + 5 + 3 * found)
+}
+
+// The glyph a StandardEncoding character code draws, or -1: how an old
+// accented glyph names the two it is made of. The code gives a name's
+// number (its SID) and the charset the glyph of that name.
+standard_glyph(f: *Typeface, code: int) -> int {
+    sid = 0
+    if code >= 32 && code <= 126 { sid = code - 31 }
+    if code >= 161 && code <= 175 { sid = code - 65 }
+    if code >= 177 && code <= 180 { sid = code - 66 }
+    if code >= 182 && code <= 189 { sid = code - 67 }
+    if code == 191 { sid = 123 }
+    if code >= 193 && code <= 200 { sid = code - 69 }
+    if code >= 202 && code <= 203 { sid = code - 70 }
+    if code >= 205 && code <= 208 { sid = code - 71 }
+    if code == 225 { sid = 138 }
+    if code == 227 { sid = 139 }
+    if code >= 232 && code <= 235 { sid = code - 92 }
+    if code == 241 { sid = 144 }
+    if code == 245 { sid = 145 }
+    if code >= 248 && code <= 251 { sid = code - 102 }
+    if sid == 0 { return 0 - 1 }
+    if f.cff_charset == 0 { // ISOAdobe: glyph n has name n
+        if sid < f.glyph_count { return sid }
+        return 0 - 1
+    }
+    if f.cff_charset <= 2 { return 0 - 1 } // the Expert sets: no letters to put an accent on
+    at = f.cff + f.cff_charset
+    format = u8(f, at)
+    at = at + 1
+    if format > 2 { return 0 - 1 }
+    glyph = 1 // the missing glyph is not listed
+    while glyph < f.glyph_count && at < f.cff_end - 1 {
+        first = u16(f, at)
+        at = at + 2
+        more = 0 // names that follow on from the first
+        if format == 1 { more = u8(f, at); at = at + 1 }
+        if format == 2 { more = u16(f, at); at = at + 2 }
+        if sid >= first && sid <= first + more {
+            glyph = glyph + sid - first
+            if glyph < f.glyph_count { return glyph }
+            return 0 - 1
+        }
+        glyph = glyph + more + 1
+    }
+    return 0 - 1
+}
+
+// The operands a charstring may hold at once, how deep its subroutines may
+// nest, and the bytes of program one glyph may run: subroutines calling
+// subroutines could claim any number.
+const MAX_OPERANDS = 48
+const MAX_SUBR_DEPTH = 10
+const MAX_STEPS = 1000000
+
+// A charstring as it runs: a program of numbers and operators that moves a
+// pen, and the points it has drawn.
+struct Charstring {
+    f: *Typeface
+    points: *GlyphPoints
+    operands: ptr // float[MAX_OPERANDS]
+    count: int
+    x: float // the pen, font units
+    y: float
+    first: int // the contour being drawn's first point, or -1
+    stems: int // stem hints declared: a hint mask has a bit for each
+    steps: int
+    subrs: int // the local subroutines, 0 for none
+    done: int // endchar was reached
+    part: int // this is the letter or the accent of an accented glyph
+    fit: float // how far from its cubic a quadratic may stray
+    boxed: int // the box holds something
+    x_min: float
+    y_min: float
+    x_max: float
+    y_max: float
+}
+
+box_take(c: *Charstring, x: float, y: float) {
+    if c.boxed == 0 {
+        c.boxed = 1
+        c.x_min = x
+        c.x_max = x
+        c.y_min = y
+        c.y_max = y
+        return
+    }
+    c.x_min = least(c.x_min, x)
+    c.x_max = most(c.x_max, x)
+    c.y_min = least(c.y_min, y)
+    c.y_max = most(c.y_max, y)
+}
+
+// Ends the contour being drawn. A contour closes itself, so a last point
+// back on the first is left out; one that drew nothing is no contour.
+close_contour(c: *Charstring) {
+    p = c.points
+    if c.first >= 0 {
+        last = p.count - 1
+        if last > c.first && point_on(p, last) && point_x(p, last) == point_x(p, c.first) &&
+        point_y(p, last) == point_y(p, c.first) {
+            p.count = last
+        }
+        if p.count - c.first < 2 { p.count = c.first } else { points_end_contour(p, p.count - 1) }
+    }
+    c.first = 0 - 1
+}
+
+move_by(c: *Charstring, dx: float, dy: float) {
+    close_contour(c)
+    c.x = c.x + dx
+    c.y = c.y + dy
+}
+
+// The contour's first point, at the first line or curve after a move.
+start_contour(c: *Charstring) {
+    if c.first >= 0 { return }
+    c.first = c.points.count
+    points_add(c.points, c.x, c.y, 1.0)
+    box_take(c, c.x, c.y)
+}
+
+line_by(c: *Charstring, dx: float, dy: float) {
+    start_contour(c)
+    c.x = c.x + dx
+    c.y = c.y + dy
+    points_add(c.points, c.x, c.y, 1.0)
+    box_take(c, c.x, c.y)
+}
+
+// The parameter in (0, 1) where one coordinate of a cubic turns, `which`
+// being 0 or 1 of the two there can be; 0 when there is none.
+cubic_turn(p0: float, p1: float, p2: float, p3: float, which: int) -> float {
+    // A third of the derivative: a t^2 + b t + d.
+    a = p3 - 3.0 * p2 + 3.0 * p1 - p0
+    b = 2.0 * (p2 - 2.0 * p1 + p0)
+    d = p1 - p0
+    under = b * b - 4.0 * a * d
+    if under < 0.0 { return 0.0 }
+    // The root of larger size first and the other from their product:
+    // neither subtracts two near-equal numbers, nor needs a to be far from 0.
+    root = sqrt(under)
+    q = 0.0 - (b + root) / 2.0
+    if b < 0.0 { q = (root - b) / 2.0 }
+    over = q
+    under = a
+    if which == 1 { over = d; under = q }
+    if under == 0.0 { return 0.0 }
+    t = over / under
+    if t > 0.0 && t < 1.0 { return t }
+    return 0.0
+}
+
+cubic_at(p0: float, p1: float, p2: float, p3: float, t: float) -> float {
+    m = 1.0 - t
+    return m * m * m * p0 + 3.0 * m * m * t * p1 + 3.0 * m * t * t * p2 + t * t * t * p3
+}
+
+// The most quadratics one cubic is drawn with.
+const MAX_PIECES = 64
+
+// A cubic from the pen, each point a step from the one before, as
+// quadratics: n of them, of equal parameter. The quadratic nearest a cubic
+// strays sqrt(3)/36 of |P3 - 3 P2 + 3 P1 - P0| from it at most, and a
+// piece an nth as long an n-cubed-th of that.
+curve_by(c: *Charstring, dx1: float, dy1: float, dx2: float, dy2: float, dx3: float, dy3: float) {
+    start_contour(c)
+    x0 = c.x
+    y0 = c.y
+    x1 = x0 + dx1
+    y1 = y0 + dy1
+    x2 = x1 + dx2
+    y2 = y1 + dy2
+    x3 = x2 + dx3
+    y3 = y2 + dy3
+    ex = x3 - 3.0 * x2 + 3.0 * x1 - x0
+    ey = y3 - 3.0 * y2 + 3.0 * y1 - y0
+    stray = sqrt(ex * ex + ey * ey) * 0.04811252243
+    n = 1
+    while n < MAX_PIECES && stray > c.fit * ((n * n * n) as float) { n = n + 1 }
+    h = 1.0 / (n as float)
+    ax = x0
+    ay = y0
+    k = 0
+    while k < n {
+        t = (k as float) * h
+        u = ((k + 1) as float) * h
+        bx = cubic_at(x0, x1, x2, x3, u)
+        by = cubic_at(y0, y1, y2, y3, u)
+        if k == n - 1 { bx = x3; by = y3 }
+        // The control point that puts the quadratic's middle on the cubic's.
+        m = (t + u) / 2.0
+        qx = 2.0 * cubic_at(x0, x1, x2, x3, m) - (ax + bx) / 2.0
+        qy = 2.0 * cubic_at(y0, y1, y2, y3, m) - (ay + by) / 2.0
+        points_add(c.points, qx, qy, 0.0)
+        points_add(c.points, bx, by, 1.0)
+        ax = bx
+        ay = by
+        k = k + 1
+    }
+    c.x = x3
+    c.y = y3
+    box_take(c, x3, y3)
+    // The box is the cubic's own, where it turns.
+    k = 0
+    while k < 2 {
+        t = cubic_turn(x0, x1, x2, x3, k)
+        if t > 0.0 { box_take(c, cubic_at(x0, x1, x2, x3, t), cubic_at(y0, y1, y2, y3, t)) }
+        t = cubic_turn(y0, y1, y2, y3, k)
+        if t > 0.0 { box_take(c, cubic_at(x0, x1, x2, x3, t), cubic_at(y0, y1, y2, y3, t)) }
+        k = k + 1
+    }
+}
+
+// The operators that draw lines and curves from as many operands as there
+// are. Those left over at the end are ignored, as other readers do.
+draw(c: *Charstring, op: int) {
+    a = c.operands as float[]
+    n = c.count
+    i = 0
+    if op == 5 { // rlineto
+        while n - i >= 2 { line_by(c, a[i], a[i + 1]); i = i + 2 }
+    } else if op == 6 || op == 7 { // hlineto, vlineto: by turns
+        across = op == 6
+        while i < n {
+            if across { line_by(c, a[i], 0.0) } else { line_by(c, 0.0, a[i]) }
+            across = !across
+            i = i + 1
+        }
+    } else if op == 8 || op == 24 { // rrcurveto, rcurveline
+        while n - i >= 6 {
+            curve_by(c, a[i], a[i + 1], a[i + 2], a[i + 3], a[i + 4], a[i + 5])
+            i = i + 6
+        }
+        if op == 24 && n - i >= 2 { line_by(c, a[i], a[i + 1]) }
+    } else if op == 25 { // rlinecurve
+        while n - i >= 8 { line_by(c, a[i], a[i + 1]); i = i + 2 }
+        if n - i >= 6 { curve_by(c, a[i], a[i + 1], a[i + 2], a[i + 3], a[i + 4], a[i + 5]) }
+    } else if op == 26 || op == 27 { // vvcurveto, hhcurveto: an odd operand first is the other way's
+        side = 0.0
+        if n % 2 == 1 { side = a[0]; i = 1 }
+        while n - i >= 4 {
+            if op == 26 {
+                curve_by(c, side, a[i], a[i + 1], a[i + 2], 0.0, a[i + 3])
+            } else {
+                curve_by(c, a[i], side, a[i + 1], a[i + 2], a[i + 3], 0.0)
+            }
+            side = 0.0
+            i = i + 4
+        }
+    } else { // vhcurveto, hvcurveto: by turns, an operand left over ending the last askew
+        across = op == 31
+        while n - i >= 4 {
+            askew = 0.0
+            if n - i == 5 { askew = a[i + 4] }
+            if across {
+                curve_by(c, a[i], 0.0, a[i + 1], a[i + 2], askew, a[i + 3])
+            } else {
+                curve_by(c, 0.0, a[i], a[i + 1], a[i + 2], a[i + 3], askew)
+            }
+            across = !across
+            i = i + 4
+        }
+    }
+}
+
+// The flex operators, each two curves meeting in a shallow dip. "" or what is wrong.
+draw_flex(c: *Charstring, op: int) -> string {
+    a = c.operands as float[]
+    need = 13 // flex; its last operand is for hinting
+    if op == 34 { need = 7 }
+    if op == 36 { need = 9 }
+    if op == 37 { need = 11 }
+    if c.count < need { return "charstring's flex has too few operands" }
+    if op == 35 { // flex
+        curve_by(c, a[0], a[1], a[2], a[3], a[4], a[5])
+        curve_by(c, a[6], a[7], a[8], a[9], a[10], a[11])
+    } else if op == 34 { // hflex
+        curve_by(c, a[0], 0.0, a[1], a[2], a[3], 0.0)
+        curve_by(c, a[4], 0.0, a[5], 0.0 - a[2], a[6], 0.0)
+    } else if op == 36 { // hflex1: ends at the height it began
+        curve_by(c, a[0], a[1], a[2], a[3], a[4], 0.0)
+        curve_by(c, a[5], 0.0, a[6], a[7], a[8], 0.0 - (a[1] + a[3] + a[7]))
+    } else { // flex1: ends level with where it began, the way it went least
+        dx = a[0] + a[2] + a[4] + a[6] + a[8]
+        dy = a[1] + a[3] + a[5] + a[7] + a[9]
+        wide = dx
+        if wide < 0.0 { wide = 0.0 - wide }
+        tall = dy
+        if tall < 0.0 { tall = 0.0 - tall }
+        curve_by(c, a[0], a[1], a[2], a[3], a[4], a[5])
+        if wide > tall {
+            curve_by(c, a[6], a[7], a[8], a[9], a[10], 0.0 - dy)
+        } else {
+            curve_by(c, a[6], a[7], a[8], a[9], 0.0 - dx, a[10])
+        }
+    }
+    return ""
+}
+
+// Runs the program between two places in the file: a glyph's, or a
+// subroutine's. "" or what is wrong.
+run_charstring(c: *Charstring, start: int, end: int, depth: int) -> string {
+    f = c.f
+    a = c.operands as float[]
+    at = start
+    while at < end {
+        c.steps = c.steps + 1
+        if c.steps > MAX_STEPS { return "charstring runs too long" }
+        if c.points.count > MAX_POINTS { return "glyph has too many points" }
+        b = u8(f, at)
+        at = at + 1
+        if b >= 32 || b == 28 { // a number
+            v = 0.0
+            if b == 28 {
+                if end - at < 2 { return "charstring's number runs past it" }
+                v = s16(f, at) as float
+                at = at + 2
+            } else if b <= 246 {
+                v = (b - 139) as float
+            } else if b < 255 {
+                if at >= end { return "charstring's number runs past it" }
+                low = u8(f, at)
+                if b <= 250 { v = ((b - 247) * 256 + low + 108) as float } else { v = (0 - (b - 251) * 256 - low - 108) as float }
+                at = at + 1
+            } else { // 16.16
+                if end - at < 4 { return "charstring's number runs past it" }
+                v = (s16(f, at) as float) + (u16(f, at + 2) as float) / 65536.0
+                at = at + 4
+            }
+            if c.count >= MAX_OPERANDS { return "charstring has too many operands" }
+            a[c.count] = v
+            c.count = c.count + 1
+            continue
+        }
+        if b == 10 || b == 29 { // callsubr, callgsubr
+            if c.count < 1 { return "charstring calls a subroutine without saying which" }
+            if depth >= MAX_SUBR_DEPTH { return "charstring's subroutines nested too deep" }
+            subrs = c.subrs
+            if b == 29 { subrs = f.cff_gsubrs }
+            if subrs == 0 { return "charstring calls a subroutine the font does not have" }
+            many = u16(f, subrs)
+            bias = 32768 // numbers are kept short by counting from the middle
+            if many < 33900 { bias = 1131 }
+            if many < 1240 { bias = 107 }
+            c.count = c.count - 1
+            which = (a[c.count] as int) + bias
+            from, to = index_item(f, subrs, which)
+            if from < 0 { return "charstring calls a subroutine the font does not have" }
+            why = run_charstring(c, from, to, depth + 1)
+            if why != "" { return why }
+            if c.done != 0 { return "" }
+            continue
+        }
+        if b == 11 { return "" } // return
+        if b == 12 {
+            if at >= end { return "charstring's operator runs past it" }
+            op = u8(f, at)
+            at = at + 1
+            if op == 12 { // div, the one sum fonts do
+                if c.count < 2 { return "charstring's div has too few operands" }
+                if a[c.count - 1] == 0.0 { return "charstring divides by 0" }
+                a[c.count - 2] = a[c.count - 2] / a[c.count - 1]
+                c.count = c.count - 1
+                continue
+            }
+            if op < 34 || op > 37 { return "charstring's operator 12 ${op} is not read" }
+            why = draw_flex(c, op)
+            if why != "" { return why }
+            c.count = 0
+            continue
+        }
+        if b == 14 { // endchar
+            close_contour(c)
+            c.done = 1
+            if c.count >= 4 { return draw_accented(c) }
+            return ""
+        }
+        // A glyph's first operator can carry its advance ahead of its own
+        // operands. hmtx has it, so moves take the last operands and stems
+        // go in pairs.
+        if b == 21 {
+            if c.count < 2 { return "charstring's move has too few operands" }
+            move_by(c, a[c.count - 2], a[c.count - 1])
+        } else if b == 22 || b == 4 {
+            if c.count < 1 { return "charstring's move has too few operands" }
+            if b == 22 { move_by(c, a[c.count - 1], 0.0) } else { move_by(c, 0.0, a[c.count - 1]) }
+        } else if b == 1 || b == 3 || b == 18 || b == 23 { // stem hints
+            c.stems = c.stems + c.count / 2
+        } else if b == 19 || b == 20 { // hint masks, after any last stems
+            c.stems = c.stems + c.count / 2
+            at = at + (c.stems + 7) / 8
+            if at > end { return "charstring's hint mask runs past it" }
+        } else if (b >= 5 && b <= 8) || (b >= 24 && b <= 27) || b == 30 || b == 31 {
+            draw(c, b)
+        } else {
+            return "charstring's operator ${b} is not read"
+        }
+        c.count = 0
+    }
+    return ""
+}
+
+// An old accented glyph: endchar with the accent's offset, then the
+// letter's and the accent's codes. "" or what is wrong.
+draw_accented(c: *Charstring) -> string {
+    if c.part != 0 { return "accented glyph is made of accented glyphs" }
+    c.part = 1
+    a = c.operands as float[]
+    dx = a[c.count - 4]
+    dy = a[c.count - 3]
+    letter = standard_glyph(c.f, a[c.count - 2] as int)
+    accent = standard_glyph(c.f, a[c.count - 1] as int)
+    if letter < 0 || accent < 0 { return "accented glyph is made of one the font does not have" }
+    why = run_glyph(c, letter, 0.0, 0.0)
+    if why != "" { return why }
+    return run_glyph(c, accent, dx, dy)
+}
+
+// Runs one glyph's charstring with the pen starting at (x, y). "" or what is wrong.
+run_glyph(c: *Charstring, glyph: int, x: float, y: float) -> string {
+    f = c.f
+    if glyph < 0 || glyph >= f.glyph_count { return "glyph index outside the font" }
+    start, end = index_item(f, f.cff_charstrings, glyph)
+    if start < 0 { return "CFF CharStrings points outside itself" }
+    c.subrs = f.cff_subrs
+    if f.cff_fd_select != 0 {
+        dict, dict_end = index_item(f, f.cff_fd_array, font_dict_of(f, glyph))
+        if dict < 0 { return "glyph goes by a Font DICT the font does not have" }
+        c.subrs = local_subrs(f, dict, dict_end)
+        if c.subrs < 0 { return "CFF Private DICT or its subroutines run past the table" }
+    }
+    c.count = 0
+    c.stems = 0
+    c.done = 0
+    c.x = x
+    c.y = y
+    why = run_charstring(c, start, end, 0)
+    if why != "" { return why }
+    close_contour(c)
+    return ""
+}
+
+// A CFF glyph's points onto `p`, each cubic as quadratics within `fit` of
+// it: ("" or what is wrong, x_min, y_min, x_max, y_max), the box the
+// cubics' own, all 0 for a glyph with nothing to draw.
+decode_cff(f: *Typeface, glyph: int, p: *GlyphPoints, fit: float) -> (string, float, float, float, float) {
+    c = heap.new(Charstring)
+    c.f = f
+    c.points = p
+    c.operands = calloc(MAX_OPERANDS, 8)
+    c.first = 0 - 1
+    c.steps = 0
+    c.part = 0
+    c.fit = fit
+    c.boxed = 0
+    c.x_min = 0.0
+    c.y_min = 0.0
+    c.x_max = 0.0
+    c.y_max = 0.0
+    why = run_glyph(c, glyph, 0.0, 0.0)
+    x0 = c.x_min
+    y0 = c.y_min
+    x1 = c.x_max
+    y1 = c.y_max
+    free(c.operands)
+    heap.free(c)
+    return why, x0, y0, x1, y1
+}
+
+// How far a CFF glyph's quadratics may stray from its cubics, font units:
+// a ten-thousandth of the em.
+cubic_fit(f: *Typeface) -> float { return (f.units_per_em as float) / 10000.0 }
+
 // A glyph's points and contours, font units: empty for a glyph with
 // nothing to draw (a space), null for one the font cannot give, with
-// last_error() saying why. points_free releases it.
+// last_error() saying why. points_free releases it. A CFF glyph's cubics
+// arrive as quadratics within a ten-thousandth of the em of them.
 glyph_points(f: *Typeface, glyph: int) -> *GlyphPoints {
     if f == null { return null }
+    return points_within(f, glyph, cubic_fit(f))
+}
+
+// glyph_points, a CFF glyph's quadratics within `fit` font units of its cubics.
+points_within(f: *Typeface, glyph: int, fit: float) -> *GlyphPoints {
     f.bad = 0
     p = points_new()
-    why = decode(f, glyph, p, 0)
+    why = ""
+    if f.cff != 0 { why, _, _, _, _ = decode_cff(f, glyph, p, fit) } else { why = decode(f, glyph, p, 0) }
     if why == "" && f.bad != 0 { why = "glyph reads outside the file" }
     if why != "" {
         refuse(f, why)
@@ -1106,7 +1828,16 @@ flatten_contour(p: *GlyphPoints, first: int, count: int, scale: float, tolerance
 // `tolerance` of true. Empty for a glyph with nothing to draw; null for
 // one the font cannot give, with last_error() saying why.
 outline(f: *Typeface, glyph: int, scale: float, tolerance: float) -> *GlyphOutline {
-    p = glyph_points(f, glyph)
+    if f == null { return null }
+    // A CFF glyph strays twice, its quadratics from its cubics and the
+    // segments from those, so the tolerance is shared between the two.
+    fit = 0.0
+    chord = tolerance
+    if f.cff != 0 {
+        fit = least(cubic_fit(f), tolerance / scale / 2.0)
+        chord = tolerance - fit * scale
+    }
+    p = points_within(f, glyph, fit)
     if p == null { return null }
     o = outline_new()
     o.points = p.count
@@ -1116,7 +1847,7 @@ outline(f: *Typeface, glyph: int, scale: float, tolerance: float) -> *GlyphOutli
     c = 0
     while c < p.contours {
         last = ends[c]
-        if last - first + 1 >= 2 { flatten_contour(p, first, last - first + 1, scale, tolerance, o) }
+        if last - first + 1 >= 2 { flatten_contour(p, first, last - first + 1, scale, chord, o) }
         first = last + 1
         c = c + 1
     }
