@@ -1,0 +1,10 @@
+// A type with methods, and ways to come by one.
+exports(Region, box, tag, found, sure)
+struct Region { x: int }
+box(r: Region) -> int { return r.x }
+tag(r: Region) -> int { return r.x + 100 }
+sure(x: int) -> Region { return Region { x: x } }
+found(x: int) -> Region? {
+    if x > 0 { return Region { x: x } }
+    return none
+}

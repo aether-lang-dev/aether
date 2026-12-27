@@ -6425,7 +6425,14 @@ Type* infer_type(ASTNode* expr, SymbolTable* table) {
             if (expr->value && strcmp(expr->value, "call") == 0) {
                 return call_builtin_result_type(expr, table);
             }
-            Symbol* symbol = lookup_qualified_symbol(table, expr->value);
+            Symbol* symbol = NULL;
+            if (expr->annotation && strcmp(expr->annotation, "ufcs") == 0) {
+                char* callee = ufcs_callee(expr, table, table);
+                if (callee) symbol = lookup_qualified_symbol(table, callee);
+                free(callee);
+            } else {
+                symbol = lookup_qualified_symbol(table, expr->value);
+            }
             if (symbol && symbol->is_function && symbol->type
                 && symbol->type->kind != TYPE_VOID
                 && symbol->type->kind != TYPE_UNKNOWN) {
@@ -23450,6 +23457,63 @@ static char* ufcs_resolve(const char* method, Type* rtype, SymbolTable* table) {
     return NULL;
 }
 
+/* The type of a method call's receiver, as far as inference has read it: the
+ * type on the node, or for `r!` and `r ?? d`, which inference does not type,
+ * what `r` holds. NULL when not known. Borrowed. */
+static Type* ufcs_receiver_type(ASTNode* recv) {
+    if (!recv) return NULL;
+    if (recv->node_type && recv->node_type->kind != TYPE_UNKNOWN) return recv->node_type;
+    if (recv->type != AST_TUPLE_UNWRAP && recv->type != AST_NULL_COALESCE) return NULL;
+    Type* held = recv->child_count > 0 ? ufcs_receiver_type(recv->children[0]) : NULL;
+    if (!held) return NULL;
+    if (held->kind == TYPE_OPTIONAL) held = held->element_type;
+    else if (held->kind == TYPE_TUPLE && held->tuple_count > 0) held = held->tuple_types[0];
+    else return NULL;
+    return held && held->kind != TYPE_UNKNOWN ? held : NULL;
+}
+
+/* The function a call the parser tagged "ufcs" will be rewritten to, asked
+ * before the rewrite (a heap string, or NULL when none is known to be it).
+ * The method's name alone does not say: the file's own function of that name
+ * takes the call only when the receiver is its first parameter's type, and
+ * read by name `b = r!.box()` was typed, or refused, by the wrong `box`. A
+ * receiver of no known type names a function only when there is one to name.
+ * `table` is not NULL in the checker, which can work the receiver out. */
+char* ufcs_callee(ASTNode* call, SymbolTable* symbols, SymbolTable* table) {
+    if (!call || !call->value || call->child_count < 1) return NULL;
+    Type* worked_out = NULL;
+    Type* rtype = ufcs_receiver_type(call->children[0]);
+    if (!rtype && table) {
+        worked_out = infer_type(call->children[0], table);
+        if (worked_out && worked_out->kind != TYPE_UNKNOWN) rtype = worked_out;
+    }
+    char* target = NULL;
+    if (rtype) {
+        target = ufcs_resolve(call->value, rtype, symbols);
+        if (!target && call->source_name) target = ufcs_resolve(call->source_name, rtype, symbols);
+    } else {
+        const char* method = call->source_name ? call->source_name : call->value;
+        Type* unknown = create_type(TYPE_UNKNOWN);
+        target = ufcs_resolve(call->value, unknown, symbols);
+        for (int i = 0; target && global_module_registry && i < global_module_registry->module_count; i++) {
+            AetherModule* m = global_module_registry->modules[i];
+            if (!m || !m->name || !is_visible_namespace(m->name, symbols) ||
+                !module_is_exported(m, method)) continue;
+            const char* qualified = aether_internf("%s.%s", m->name, method);
+            Symbol* other = lookup_qualified_symbol(symbols, qualified);
+            Symbol* first = lookup_qualified_symbol(symbols, target);
+            if (other && other->is_function && first && other->node != first->node &&
+                ufcs_first_param_matches(other->node, unknown)) {
+                free(target);
+                target = NULL;
+            }
+        }
+        free_type(unknown);
+    }
+    if (worked_out) free_type(worked_out);
+    return target;
+}
+
 /* #928 method-call-on-value (UFCS): rewrite `recv.method(args)` into the
  * free-function call `method(recv, args)` when `method` is a free function
  * whose FIRST parameter type unifies with typeof(recv). Strictly a
@@ -24058,13 +24122,15 @@ static int tc_call_yields(ASTNode* call, SymbolTable* table, StrMap* locals, int
      * inference gave the receiver (read, not computed: nothing is checked,
      * and nothing reported, before the checker runs). */
     if (call->annotation && strcmp(call->annotation, "ufcs") == 0) {
-        if (!table || call->child_count < 1 || !call->children[0]) return 1;
-        int y = tc_method_call_yields(NULL, call->value, call->children[0]->node_type,
-                                      table, depth);
-        if (y < 0 && call->source_name)
-            y = tc_method_call_yields(NULL, call->source_name, call->children[0]->node_type,
-                                      table, depth);
-        return y < 0 ? 1 : y;
+        if (!table) return 1;
+        ASTNode as_call;
+        memset(&as_call, 0, sizeof(as_call));
+        as_call.type = AST_FUNCTION_CALL;
+        as_call.value = ufcs_callee(call, table, locals ? NULL : table);
+        if (!as_call.value) return 1;
+        int y = tc_call_yields(&as_call, table, NULL, depth + 1);
+        free(as_call.value);
+        return y;
     }
     /* `call(k, x)`, which a checked `k(x)` of a closure binding becomes: the
      * closure literal it is known to call gives what its body returns, as

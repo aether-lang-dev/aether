@@ -236,6 +236,8 @@ void typecheck_warn_short_names(void);
 
 // Type inference functions
 Type* infer_type(ASTNode* expr, SymbolTable* table);
+/* The function a parser-tagged method call will be rewritten to, or NULL. */
+char* ufcs_callee(ASTNode* call, SymbolTable* symbols, SymbolTable* table);
 Type* infer_binary_type(ASTNode* left, ASTNode* right, AeTokenType operator);
 Type* infer_unary_type(ASTNode* operand, AeTokenType operator);
 

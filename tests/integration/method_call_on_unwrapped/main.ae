@@ -1,0 +1,51 @@
+// Regression: `b = r!.box()` was read as a call of this file's own `box`, not
+// of the function that takes what `r` holds. Two places asked by the name
+// alone: whether the call gives a value ("'box' returns no value, so there is
+// nothing to assign here"), and what type it gives, so an own function of
+// another result type was a "Type mismatch" for a receiver of any shape.
+import regions(Region, found, sure)
+
+extern exit(code: int)
+
+struct Holder { r: Region }
+
+// Neither takes a Region: one returns nothing, one something else.
+box(x: int, y: int) { println("${x} ${y}") }
+tag(x: int) -> string { return "own ${x}" }
+
+fn expect(what: string, got: int, want: int) {
+    if got != want {
+        println("FAIL: ${what}: got ${got}, want ${want}")
+        exit(1)
+    }
+}
+
+main() {
+    r = found(7)
+    a = r!.box()
+    expect("an unwrapped optional", a, 7)
+    b = found(8)!.box()
+    expect("an unwrapped call", b, 8)
+    let c: int = found(9)!.box()
+    expect("into a typed local", c, 9)
+    d = (found(0) ?? sure(3)).box()
+    expect("a default", d, 3)
+
+    e = r!.tag()
+    expect("an own function of another type, unwrapped", e + 1, 108)
+    f = sure(4).tag()
+    expect("on a call", f + 1, 105)
+    h = Holder { r: sure(5) }
+    g = h.r.tag()
+    expect("on a field", g + 1, 106)
+    let rs: Region[] = [sure(6)]
+    i = rs[0].tag()
+    expect("on an element", i + 1, 107)
+    j = if a > 0 { r!.tag() } else { 0 }
+    expect("in a branch", j + 1, 108)
+
+    // This file's own are still its own.
+    k = 5.tag()
+    if k != "own 5" { println("FAIL: an int's tag is this file's: ${k}"); exit(1) }
+    println("PASS: a method's receiver says whose it is")
+}
