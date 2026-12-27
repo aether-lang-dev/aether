@@ -4493,6 +4493,22 @@ a program (#2632). A selective import is different: `import std.string
 the name out (see "Selective-import shadow rejection" in
 [module-system-design.md](module-system-design.md)).
 
+**Two globs, one name.** A bare name that two glob imports of a file both
+bring in is an error where it is used, in a program and in a module:
+
+```aether,fragment
+import one (*)    // exports who
+import two (*)    // exports who
+
+main() { println(who()) }
+// 'who' is ambiguous here: `import one (*)` and `import two (*)` both bring one in
+```
+
+Write `one.who()`, or import the one you mean by its name (`import one
+(who)`): a selective import, the file's own definition and a local each win
+over the globs. A name both modules have that the file never uses is no
+error. (The first import used to win, silently.)
+
 Use the glob form when you'd otherwise list 20+ symbols just to use
 the module without the namespace prefix. Bare `import std.math` (no
 parens) loads the module but does **not** register short aliases,
@@ -4564,7 +4580,8 @@ A struct name resolves where it is written, the way a function's does:
 - A bare `Shader` is the file's own struct of that name, if it has one; a
   module's code names its own structs bare, as before.
 - Otherwise it is the one struct of that name among the modules the file
-  imports. When two imports define one, a selective import naming it
+  imports. One an import exports comes before one another import keeps to
+  itself. When two imports export one, a selective import naming it
   decides (`import gpu (Shader)`); without one the bare name is an error,
   `struct 'Shader' is ambiguous here: the imported modules 'gpu' and 'core'
   each define one`, and the qualified spelling is the fix.
@@ -4587,6 +4604,12 @@ program's own structs keep their names, and so, in an `--emit=lib` build,
 does a struct its module exports, since that name is part of the library's
 ABI (see [emit-lib.md](emit-lib.md)). Messages and actors are still one
 namespace across modules.
+
+**So do enum types.** Two modules, and the program, may each have an enum
+`Kind`. The name resolves by the rules above, in a type and in `Kind.A`, and
+`mod.Kind.A` names a member of an imported module's. In the C an enum keeps
+its plain name unless another type of the build has it; then a module's is
+`<ns>_<Name>`.
 
 **An actor or a message is named qualified the same way** in the actor forms
 (#3950): `spawn(notes.Notes())`, `ref ! notes.Hi {}`, `ref ? notes.Ping {}`

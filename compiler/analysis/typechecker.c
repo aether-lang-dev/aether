@@ -2342,7 +2342,7 @@ static const char* base_type_name(Type* t) {
         case TYPE_SUM:      return t->struct_name ? t->struct_name : "sum";
         /* Named nominal types report their own name — "expected uint8_t, got B"
          * is actionable where "got unknown" is not. */
-        case TYPE_ENUM:     return t->struct_name ? t->struct_name : "enum";
+        case TYPE_ENUM:     return t->struct_name ? ast_struct_display_name(t->struct_name) : "enum";
         case TYPE_BITSTRUCT: return t->struct_name ? t->struct_name : "bitstruct";
         case TYPE_BITSET:   return "bit_set";
         case TYPE_UNKNOWN:  return "unknown";
@@ -7955,6 +7955,18 @@ static ASTNode* aether_typecheck_program_node(void) { return g_typecheck_program
  * member access that carried a node_type would skip the second pass's
  * rewrite to the prefixed identifier. TYPE_UNKNOWN when a leaf is not
  * resolved yet; the caller retries until nothing changes. */
+static int untyped_literal(const ASTNode* e);
+
+/* An array literal's element type so far is `have`: does a number of kind
+ * `next` widen it? Among integers only the 64-bit kinds do; a uint32-,
+ * uint16- or byte-led literal keeps its kind (the `uint32 x = 4000000000;
+ * [x, 0]` array stays uint32). */
+static int numeric_join_takes(TypeKind have, TypeKind next) {
+    if (next == TYPE_FLOAT || next == TYPE_LONGDOUBLE) return have != TYPE_LONGDOUBLE;
+    if (!is_integer_scalar(have)) return 0;
+    return next == TYPE_UINT64 || (next == TYPE_INT64 && have != TYPE_UINT64);
+}
+
 static Type* const_initializer_type(ASTNode* e, SymbolTable* table) {
     if (!e) return create_type(TYPE_UNKNOWN);
     switch (e->type) {
@@ -7994,9 +8006,51 @@ static Type* const_initializer_type(ASTNode* e, SymbolTable* table) {
             free_type(o.node_type);
             return t;
         }
+        case AST_STRUCT_LITERAL: {
+            Symbol* s = e->value ? lookup_symbol(table, e->value) : NULL;
+            return s && s->type && s->type->kind == TYPE_STRUCT ? clone_type(s->type)
+                                                                : create_type(TYPE_UNKNOWN);
+        }
+        case AST_ARRAY_LITERAL: {
+            /* As the checker types one: the join of numbers, else the one
+             * type its elements agree on, `null` and `none` aside. */
+            Type* join = NULL;
+            for (int i = 0; i < e->child_count; i++) {
+                if (untyped_literal(e->children[i])) continue;
+                Type* et = const_initializer_type(e->children[i], table);
+                int fits = et && et->kind != TYPE_UNKNOWN;
+                if (fits && !join) {
+                    join = et;
+                    continue;
+                }
+                if (fits && is_numeric_scalar(et->kind) && is_numeric_scalar(join->kind)) {
+                    if (numeric_join_takes(join->kind, et->kind)) {
+                        free_type(join);
+                        join = et;
+                        et = NULL;
+                    }
+                } else {
+                    fits = fits && types_equal(et, join);
+                }
+                if (et) free_type(et);
+                if (!fits) {
+                    if (join) free_type(join);
+                    return create_type(TYPE_UNKNOWN);
+                }
+            }
+            return join ? create_array_type(join, e->child_count) : create_type(TYPE_UNKNOWN);
+        }
         default:
             return e->node_type ? clone_type(e->node_type) : create_type(TYPE_UNKNOWN);
     }
+}
+
+/* A `const NAME[] = [...]` the parser could not type (its elements are
+ * struct literals, floats, expressions): an array of unknowns, which took
+ * the literal's type only when the second pass reached the declaration. */
+static int untyped_const_array(const ASTNode* c, const Type* t) {
+    return c->type_inferred && c->annotation && strcmp(c->annotation, "array_const") == 0 &&
+           t->kind == TYPE_ARRAY && (!t->element_type || t->element_type->kind == TYPE_UNKNOWN);
 }
 
 /* #2475: a const whose initializer is an expression (`const MOVED = 1 << 30`)
@@ -8007,7 +8061,9 @@ static Type* const_initializer_type(ASTNode* e, SymbolTable* table) {
  * to an untyped local and codegen guessed int. Type each such const from its
  * initializer once every const is registered, repeating while a pass makes
  * progress so a const defined through another (`B = A | 4`, in either order)
- * resolves too. */
+ * resolves too. A const array is typed here as well: a function read before
+ * it had elements of no type, so `ROWS[1].id == s` compared two addresses
+ * and `x = SCALES[1]` cut a float to an int. */
 static void resolve_const_initializer_types(ASTNode* program, SymbolTable* table) {
     int progress = 1;
     while (progress) {
@@ -8018,7 +8074,8 @@ static void resolve_const_initializer_types(ASTNode* program, SymbolTable* table
                 c->child_count < 1)
                 continue;
             Symbol* s = lookup_symbol_local(table, c->value);
-            if (!s || (s->type && s->type->kind != TYPE_UNKNOWN)) continue;
+            if (!s || (s->type && s->type->kind != TYPE_UNKNOWN &&
+                       !untyped_const_array(c, s->type))) continue;
             /* #2614: a merged constant names the modules its own module
              * imports, as the second pass checks it. */
             table->merged_from = c->origin_module;
@@ -21051,15 +21108,7 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                 Type* et = expr->children[i] ? expr->children[i]->node_type : NULL;
                 if (!et || !is_numeric_scalar(et->kind)) { join = NULL; break; }
                 if (!join) { join = et; continue; }
-                if (et->kind == TYPE_FLOAT || et->kind == TYPE_LONGDOUBLE) {
-                    if (join->kind != TYPE_LONGDOUBLE) join = et;
-                } else if (is_integer_scalar(join->kind)) {
-                    /* Among integers only the 64-bit kinds widen; a
-                     * uint32/uint16/byte-led literal keeps its kind (the
-                     * `uint32 x = 4000000000; [x, 0]` array stays uint32). */
-                    if (et->kind == TYPE_UINT64 ||
-                        (et->kind == TYPE_INT64 && join->kind != TYPE_UINT64)) join = et;
-                }
+                if (numeric_join_takes(join->kind, et->kind)) join = et;
             }
             if (join) {
                 Type* have = expr->node_type;
@@ -23356,6 +23405,14 @@ static int try_ufcs_rewrite(ASTNode* call, SymbolTable* table) {
     Type* rtype = infer_type(recv, table);
 
     char* resolved = ufcs_resolve(method, rtype, table);  /* the name to put on the call */
+    /* A module's own function of the method's name, which the merge put on
+     * the call, does not take this receiver: the method as written is
+     * something else's (rename_intra_module_refs). */
+    if (!resolved && parser_tagged && call->source_name) {
+        free(method);
+        method = strdup(call->source_name);
+        resolved = ufcs_resolve(method, rtype, table);
+    }
     /* `xs.push(v)`: grows the slice `xs` names in place, one element longer
      * with `v` at its end (the slice method no function of the program's
      * own claims). The checks are __slice_push's. */
@@ -23894,6 +23951,9 @@ static int tc_call_yields(ASTNode* call, SymbolTable* table, StrMap* locals, int
     if (call->annotation && strcmp(call->annotation, "ufcs") == 0) {
         if (!table || call->child_count < 1 || !call->children[0]) return 1;
         int y = tc_method_call_yields(NULL, call->value, call->children[0]->node_type,
+                                      table, depth);
+        if (y < 0 && call->source_name)
+            y = tc_method_call_yields(NULL, call->source_name, call->children[0]->node_type,
                                       table, depth);
         return y < 0 ? 1 : y;
     }
@@ -24961,7 +25021,8 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
              * a named receiver's field is (#2653): `call(recv.cb, ...)`. */
             ASTNode* recv = call->child_count > 0 ? call->children[0] : NULL;
             if (recv && call->value && !strchr(call->value, '.')) {
-                ASTNode* fn_ref = create_ast_node(AST_MEMBER_ACCESS, call->value, call->line, call->column);
+                const char* field = call->source_name ? call->source_name : call->value;
+                ASTNode* fn_ref = create_ast_node(AST_MEMBER_ACCESS, field, call->line, call->column);
                 add_child(fn_ref, recv);
                 Type* ft = infer_type(fn_ref, table);
                 int is_fn = ft && ft->kind == TYPE_FUNCTION;

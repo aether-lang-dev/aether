@@ -1,0 +1,16 @@
+// Each use here says which it means, or only one import has the name.
+import one(*)
+import two(*)
+
+fn local_wins(who: string) -> string {
+    SIZE = 9
+    return "${who} ${SIZE}"
+}
+
+main() {
+    println("${only_one()} ${only_two()} ${one.who()} ${two.who()} ${two.SIZE} ${area(5)} ${local_wins("me")}")
+    // In a call's block a bare call is the receiver's own first.
+    one.group() {
+        println(who())
+    }
+}

@@ -464,3 +464,11 @@ tests/integration/module_cflags_scope/
 tests/integration/recursive_bodies/
 # app.ae and mix.ae import the package in src/; test_binary_import_across_modules.sh runs one from source and from a library, and the other is refused.
 tests/integration/binary_import_across_modules/
+# main.ae imports modules of its own lib/ that import each other; the .sh runs it from its directory.
+tests/integration/module_fn_named_like_method/
+# main.ae imports modules of its own lib/ that import each other; the .sh runs it from its directory.
+tests/integration/module_enums_same_name/
+# main.ae imports modules of its own lib/ that import each other; the .sh runs it from its directory.
+tests/integration/module_const_array_string_field/
+# reject_*.ae are expected to fail; test_glob_import_ambiguous.sh builds each and runs the ok_ ones.
+tests/integration/glob_import_ambiguous/

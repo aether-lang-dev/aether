@@ -1,0 +1,38 @@
+// A module whose own functions are named as methods of other types are.
+import crates
+
+exports(Stack, Host, grow, tally, boxed, held)
+
+struct Stack {
+    top: int
+    xs: int[]
+}
+
+struct Host {
+    count: fn(int) -> int
+}
+
+push(s: *Stack, n: int) { s.top = s.top + n }
+
+box(n: int) -> int { return n + 1000 }
+
+count(s: *Stack) -> string { return "${s.top} on top" }
+
+at(s: *Stack) -> *Stack { return s }
+
+hosts(h: *Host) -> *Host { return h }
+
+grow(s: *Stack) {
+    s.xs.push(1) // the slice's
+    s.xs.push(5)
+    push(s, 2) // this module's
+    at(s).push(3) // and so is this, by its receiver
+}
+
+tally(s: *Stack) -> string { return at(s).count() }
+
+// Another module's `box`, by the receiver's type.
+boxed(c: *crates.Crate) -> int { return crates.same(c).box() }
+
+// A function held in a field, whatever this module calls its own.
+held(h: *Host) -> int { return hosts(h).count(4) }

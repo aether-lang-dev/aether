@@ -1,0 +1,34 @@
+import table
+
+exports(many, all, weigh, first_row, Kind)
+
+enum Kind { C = 7, D, E }
+
+many() -> int {
+    k = Kind.D
+    if k == Kind.D { return table.ROWS.len }
+    return 0
+}
+
+flags() -> bit_set[Kind] { return bit_set[Kind] { Kind.D, E } }
+
+all() -> string {
+    f = flags()
+    return "${Kind.C as int} ${Kind.D in f} ${Kind.C in f}"
+}
+
+weigh(k: Kind) -> int {
+    match k {
+        C -> { return 1 }
+        Kind.D -> { return 2 }
+        E -> { return 3 }
+    }
+    return 0
+}
+
+// The other module's, through its name.
+first_row() -> string {
+    k = table.ROWS[0].k
+    if k == table.Kind.B { return table.name(k) }
+    return "not B"
+}

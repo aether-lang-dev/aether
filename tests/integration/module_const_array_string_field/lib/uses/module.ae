@@ -1,0 +1,18 @@
+import table
+
+exports(is_second, find, scale)
+
+is_second(s: string) -> bool { return table.ROWS[1].id == s }
+
+find(s: string) -> int {
+    for i in 0..table.ROWS.len {
+        row = table.ROWS[i]
+        if row.id == s { return row.n }
+    }
+    return -1
+}
+
+scale() -> float {
+    x = table.SCALES[1]
+    return x
+}

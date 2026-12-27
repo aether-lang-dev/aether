@@ -1,0 +1,44 @@
+// Regression: a function above a const array of struct literals, floats or
+// expressions read elements of no type: a string field was compared by
+// address, and a float element bound to a local was cut to an int.
+
+import std.string
+
+extern exit(code: int)
+
+struct Row {
+    id: string
+}
+
+second(s: string) -> bool { return ROWS[1].id == s }
+
+named(s: string) -> bool { return NAMES[1] == s }
+
+scale(i: int) -> float {
+    x = SCALES[i]
+    return x
+}
+
+wide() -> long {
+    n = WIDE[1]
+    return n
+}
+
+origin() -> bool { return ORIGIN.id == string.substring("xzerox", 1, 5) }
+
+const ROWS[] = [Row { id: "one" }, Row { id: "two" }]
+const NAMES[] = ["one", "two"]
+const SCALES[] = [1, 2.5, BASE * 2]
+const BASE = 1.25
+const WIDE[] = [-1, 1 << 2, 5000000000]
+const ORIGIN = Row { id: "zero" }
+
+main() {
+    two = string.substring("xtwox", 1, 4)
+    got = "${second(two)} ${named(two)} ${scale(1)} ${scale(2)} ${wide()} ${origin()}"
+    if got != "true true 2.5 2.5 4 true" {
+        println("FAIL: got '${got}'")
+        exit(1)
+    }
+    println("PASS: a const array has its elements' type in the functions above it")
+}

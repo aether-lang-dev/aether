@@ -1,0 +1,1 @@
+- **A type a module keeps to itself no longer makes another module's ambiguous.** With `one` exporting a `Frame` and `two` having an unexported one, a `Frame` in a file importing both stopped with "struct 'Frame' is ambiguous here", though two's cannot be named from there. An exported type is preferred; two exported ones are still ambiguous. Found by Schevana.

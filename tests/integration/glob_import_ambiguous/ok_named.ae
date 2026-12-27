@@ -1,0 +1,8 @@
+// A selective import, and the file's own definition, win over the globs.
+import one(*)
+import two(*)
+import two(who)
+
+const SIZE = 3
+
+main() { println("${who()} ${SIZE}") }
