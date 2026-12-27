@@ -6873,11 +6873,21 @@ void collect_tuple_typedefs(CodeGenerator* gen, ASTNode* node) {
 // concrete `T?` that appears as a node's type (var/param/field/return/expr).
 // Optional typedefs must precede the function bodies that use them, so this
 // runs in the type-emission pre-pass.
+//
+// The `T?` may be the element of a slice, an array or a pointer the type is
+// of: `int?[]` is an AetherSlice, whose elements the function bodies read and
+// write as `ae_opt_int`, and no node of the program need be an `int?` itself.
+static void ensure_optional_typedefs_in(CodeGenerator* gen, Type* t) {
+    while (t && (t->kind == TYPE_ARRAY || t->kind == TYPE_PTR)) t = t->element_type;
+    if (t && t->kind == TYPE_OPTIONAL) {
+        ensure_optional_typedefs_in(gen, t->element_type);
+        ensure_optional_typedef(gen, t);
+    }
+}
+
 void collect_optional_typedefs(CodeGenerator* gen, ASTNode* node) {
     if (!node) return;
-    if (node->node_type && node->node_type->kind == TYPE_OPTIONAL) {
-        ensure_optional_typedef(gen, node->node_type);
-    }
+    ensure_optional_typedefs_in(gen, node->node_type);
     for (int i = 0; i < node->child_count; i++) {
         collect_optional_typedefs(gen, node->children[i]);
     }

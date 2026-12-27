@@ -1,0 +1,95 @@
+// Regression: a `T?[]` grown element by element. An `int?[]` in a program
+// with no other `int?` named a C type nothing declared ("unknown type name
+// 'ae_opt_int'"), and `xs.push(3)`, `append(xs, 3)` stored the bare int, or
+// `none`, where the element is an optional ("incompatible types when
+// assigning to type 'ae_opt_int' from type 'int'"). Elements that own what
+// they hold (a string, a struct with one, a slice) are taken and released as
+// a `string[]`'s are: the test runs under the leak checks.
+
+import std.string
+
+extern exit(code: int)
+
+struct R { name: string }
+struct V { x: int }
+struct Box { ns: int?[], rs: R?[] }
+
+fn check(what: string, ok: bool) {
+    if !ok {
+        println("FAIL ${what}")
+        exit(1)
+    }
+}
+
+// The only mention of a `float?` in the program: its slices.
+fn count(xs: float?[]) -> int { return xs.len }
+
+fn five() -> int? { return 5 }
+fn word(s: string) -> string? {
+    if s == "" { return none }
+    return string.concat(s, "!")
+}
+fn row(s: string) -> R? { return R { name: string.concat(s, "?") } }
+
+fn numbers() {
+    fs = make([]float?, 0)
+    fs.push(1.5)
+    fs = append(fs, none)
+    check("a slice of floats", count(fs) == 2)
+
+    xs = make([]int?, 0)
+    xs.push(3)
+    xs.push(none)
+    xs.push(five())
+    xs = append(xs, 7)
+    xs.push(if xs.len > 2 { 9 } else { none })
+    check("the count", xs.len == 5)
+    check("a pushed value", (xs[0] ?? 0) == 3)
+    check("a pushed none", xs[1] == none)
+    check("a pushed optional", (xs[2] ?? 0) == 5)
+    check("an appended value", (xs[3] ?? 0) == 7)
+    check("a pushed branch", (xs[4] ?? 0) == 9)
+
+    ls = make([]long?, 0)
+    ls.push(4000000000)
+    check("a long", (ls[0] ?? 0) == 4000000000)
+    bs = make([]bool?, 0)
+    bs.push(false)
+    check("a false is there", bs[0] != none)
+    vs = make([]V?, 0)
+    vs.push(V { x: 4 })
+    vs.push(none)
+    check("a struct that owns nothing", vs[0]!.x == 4 && vs[1] == none)
+}
+
+fn owned() {
+    ss = make([]string?, 0)
+    for i in 0..40 {
+        ss.push(string.concat("s", "${i}"))
+        ss.push(none)
+        ss.push(word("w${i}"))
+    }
+    ss[0] = string.concat("new", "")
+    ss[2] = none
+    check("strings", ss.len == 120 && (ss[0] ?? "") == "new" && ss[2] == none &&
+        (ss[117] ?? "") == "s39" && (ss[119] ?? "") == "w39!")
+
+    b = Box { ns: make([]int?, 0), rs: make([]R?, 0) }
+    b.ns.push(1)
+    b.rs.push(R { name: string.concat("a", "b") })
+    b.rs.push(row("c"))
+    b.rs.push(none)
+    seen = ""
+    for r in b.rs { seen = if r == none { "${seen}-" } else { "${seen}${r!.name}" } }
+    check("structs in a field's slice", seen == "abc?-" && (b.ns[0] ?? 0) == 1)
+
+    rows = make([]string?[], 0)
+    rows.push(ss)
+    check("rows of them", (rows[0][3] ?? "") == "s1")
+}
+
+main() {
+    numbers()
+    owned()
+    println("PASS")
+}

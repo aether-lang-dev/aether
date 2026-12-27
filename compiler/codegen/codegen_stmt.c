@@ -3821,6 +3821,7 @@ void emit_value_take(CodeGenerator* gen, ASTNode* e, Type* t) {
     else if (sname) emit_struct_take(gen, e, sname, NULL);
     else if (own_type_owns(gen, t)) emit_composite_take(gen, e, t);
     else if (t && t->kind == TYPE_SUM && needs_sum_coerce(e, t)) emit_sum_coerced(gen, e, t);
+    else if (t && t->kind == TYPE_OPTIONAL) emit_optional_coerced(gen, e, t);   /* `int?`: a bare value is wrapped */
     else generate_expression(gen, e);   /* #3071: a variant into a sum is wrapped above */
 }
 
