@@ -14,6 +14,42 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1035.0]
+
+### Added
+
+- **`tcp.shutdown_write(sock)`, and a socket read to its end can still answer.** A peer that sends its request and then stops writing (`printf ping | nc -N host port`) waits for the answer, but once a read had reached the end of what it sent, `std.tcp` took the whole connection for closed and every write gave "send failed". The end of the peer's writing now ends the reads alone. `shutdown_write` is the other side of it: it ends this side's writing and keeps reading. Found by Schevana's port.
+
+### Changed
+
+- **A name that two glob imports both bring in must say which it means.** **Breaking:** with `import one (*)` and `import two (*)`, both exporting `who`, a bare `who()` was the first import's, with no word of it, so swapping the two lines changed the program. The use is now an error that names both modules. Write `one.who()`, or import the one you mean by its name (`import one (who)`), which wins over the globs, as the file's own definition and a local do. A name both have and nothing uses is no error. Found by Schevana.
+
+### Fixed
+
+- **A closure capturing a variable named `_e` or `_env` works.** Those were the names of C locals in a closure's own environment code (the environment pointer and the closure function's parameter), so the capture was shadowed: `_e = f()` inside a closure whose enclosing function also had `_e` stored the environment in place of the string and crashed (SIGBUS on macOS, SIGSEGV on Linux), an int `_e` read back a pointer, and a captured `_env` did not compile. The generated locals are now `_ae_ce` and `_ae_env`. `_e` is what an ignored error is usually called. Found by Grove.
+
+- **The build cache sees a change to a file that a compiled C file includes.** For a module's `@source("answer.c")`, or an `--extra` file, only that file's own contents were in the key, so an edit to an `inner.c` or a header it includes from beside itself served the old program until `ae cache clear`. Those files are keyed now, and what they include in turn. Found by Schevana's port.
+
+- **Windows programs name the Windows versions they support.** The manifest linked into every program built on Windows replaced MinGW's default one and left out its `supportedOS` entries, so Windows ran the program as for Vista: a layered child window never showed, which hid aether-ui's overlays, modals and toasts. It names Vista to 11 now, and asks to run `asInvoker`, so a program with "setup" in its name is not taken for an installer. Found by aether-ui and RexxAE.
+
+- **The variable of `for x in xs` is the loop's own, as the language reference says.** It was the function's variable of that name, so two loops of one function over elements of different types failed in the C compiler ("request for member 'file' in something not a structure or union"), a loop overwrote a variable of its name bound before it (a local, a module's `var`, an actor's state), and a loop in a closure took the type and the storage of a variable of the function around it. Each loop's variable is now separate, whatever else in the function has its name; one that relied on the loop to leave its last element in an outer variable must assign it. A name declared again with another type in the same block (`s = "x"`, then `int s = 5`), which compiled and crashed, is an error that names both types.
+
+- **A slice of optionals can be grown: `xs.push(3)`, `xs.push(none)` and `append(xs, 3)` on an `int?[]`.** The bare value and `none` were stored without being made an `int?`, which the C compiler refused, and so for every element that owns nothing (`float?`, `bool?`, an enum's, a plain struct's). A program whose only `int?` was the element of a slice did not compile either: `unknown type name 'ae_opt_int'`.
+
+- **An array given to a closure held in a struct's field reaches its slice parameter with its length.** With `find: fn` holding `|names: string[]| { ... }`, `g = h.find` and `call(g, w)` for `w = ["a", "b"]` passed the array's address alone, and the closure read a length from whatever was next to it. `call(g, ["a", "b"])` did not compile. Both pass a slice of the array now; a closure that takes a `T[N]` still gets the array. A call through a closure in an array, `call(fs[0], 5)`, whose result isn't used and whose argument is converted compiles too. Found by slint-ports.
+
+- **A call through a `fn` with no signature takes the type of the pointer slot it goes into, everywhere.** `let q: *P = call(g)` and `return call(g)` did. `call(g) as *P`, a branch of an `if` or an arm of a `match`, an argument, a struct field and a store read the result as an int, which cut the pointer to 32 bits and crashed. `call(g) as ptr` and `call(g) as string` compile now too. An untyped `q = if c { call(f) } else { call(g) }` is warned about as `q = call(f)` is. Found by Schevana.
+
+- **A closure made inside another closure reads a local that one of them sets, not its address.** `h.set = |v: int| { n = v  h.later = || { println("${n}") } }` printed a different number each run, a captured bool was always true and a string crashed, with only a warning from the C compiler; a float or a slice did not compile. The inner closure shares the variable now, as two closures side by side do, however deep it is made. The closures guide said that captures are by value; it now states the rule: a local that some closure sets is shared, one they only read is copied. Found by Schevana.
+
+- **`xs.push(v)` in a module that has a `push` of its own is the slice's.** A method call whose receiver is not a plain name (`s.xs.push(1)`, `f(x).box()`) took the name of the module's own function before the receiver's type was known, so a module with a `push(s: *Stack, n: int)` could not push to any slice field ("expected *stacks.Stack, got array"), and another module's method of that name, or a function held in a field, was lost the same way. The receiver's type decides now, in a module as in a program. Found by Schevana.
+
+- **A type a module keeps to itself no longer makes another module's ambiguous.** With `one` exporting a `Frame` and `two` having an unexported one, a `Frame` in a file importing both stopped with "struct 'Frame' is ambiguous here", though two's cannot be named from there. An exported type is preferred; two exported ones are still ambiguous. Found by Schevana.
+
+- **Two modules may each have an enum of one name.** Enums were merged under their bare names, one per build, so the second was dropped and its members looked for in the first: "'B' is not a member of enum 'Kind'", at a line in neither file. An enum now belongs to its module as a struct does, resolved by the same rules where its name is written, and the program may have one of that name too. Its C name changes, to `<module>_<Name>`, only where another type of the build has the name. `mod.Kind.A` names a member through the module. A bare name that two imported modules both export is an error that names them, where the first was taken. Found by slint-ports.
+
+- **A const array has its elements' type in functions above it.** One of struct literals, floats or expressions had elements of no type until its declaration was checked, which for an imported table is after the functions of another module that reads it: `table.ROWS[1].id == s` compared two addresses and was false, and `x = SCALES[1]` cut 2.5 to 2. Nothing was said of either but a codegen warning. It is typed before any function is checked. Found by slint-ports.
+
 ## [0.1034.0]
 
 ### Fixed
