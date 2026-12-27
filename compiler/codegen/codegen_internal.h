@@ -706,6 +706,8 @@ ASTNode* owning_struct_field_def_n(CodeGenerator* gen, ASTNode* field, int* len)
  * over such), which a take copies or moves, rather than a fresh one? */
 int struct_take_shape(ASTNode* e);
 void generate_owned_struct_literal(CodeGenerator* gen, ASTNode* e);
+/* Is `e` evaluated already, into a temporary read in its place? */
+int operand_evaluated_ahead(ASTNode* e);
 /* #3958: is `e` a struct value handed over to what holds it, which nothing
  * else holds: a call's result or an ask's (see the definition). */
 int struct_value_handed_over(ASTNode* e);

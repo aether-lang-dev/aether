@@ -1,0 +1,127 @@
+// Regression: an operand evaluated ahead of a later one it must come before
+// (both call something) is run once, and what it made is released once.
+//
+// A struct literal holding a call's struct, passed as a sum, an optional or an
+// array's element, was released by the statement and by its slot. A tuple, an
+// `f()!` and an `f() ?? d` were written out again where they were read, so
+// `f` ran twice and the first result leaked.
+import std.heap
+
+extern exit(code: int)
+
+struct Data { parts: int[] }
+struct Add { data: Data }
+struct Del { at: int }
+type Edit = Add | Del
+struct Two { a: Add b: Add }
+struct Rec { s: string t: string }
+struct Tups { t: (string, int) u: (string, int) }
+struct Box { all: Data[] }
+
+var ran = 0
+
+mk(n: int) -> Data {
+    ran = ran + 1
+    int[] ps = []
+    for (i = 0; i < 40; i++) { ps.push(n) }
+    return Data { parts: ps }
+}
+may(n: int) -> Add? {
+    if n < 0 { return none }
+    return Add { data: mk(n) }
+}
+name(n: int) -> string { ran = ran + 1 return "s${n}" }
+maybe(n: int) -> string? {
+    ran = ran + 1
+    if n < 0 { return none }
+    return "s${n}"
+}
+yes() -> bool { return ran >= 0 }
+
+keep(b: *Box, e: Edit) {
+    match e {
+        Add -> { b.all.push(e.data) }
+        Del -> { b.all.push(mk(-1)) }
+    }
+}
+both(b: *Box, e: Edit, f: Edit) { keep(b, e) keep(b, f) }
+opts(b: *Box, e: Add?, f: Add?) { both(b, e!, f!) }
+tups(b: *Box, t: (Add, int), u: (Add, int)) {
+    x, _ = t
+    y, _ = u
+    both(b, x, y)
+}
+text(t: (string, int), u: (string, int)) -> string {
+    a, i = t
+    b, k = u
+    return "${a}${i}${b}${k}"
+}
+strs(a: string?, b: string?) -> string { return "${a ?? "-"}${b ?? "-"}" }
+
+// Every shape once, each keeping `n` and then `n + 1`.
+round(b: *Box, n: int) {
+    both(b, Add { data: mk(n) }, Add { data: mk(n + 1) })
+    opts(b, Add { data: mk(n) }, Add { data: mk(n + 1) })
+    tups(b, (Add { data: mk(n) }, 0), (Add { data: mk(n + 1) }, 0))
+    both(b, may(n)!, may(n + 1)!)
+    both(b, may(n) ?? Add { data: mk(-1) }, may(-1) ?? Add { data: mk(n + 1) })
+    both(b, if yes() { Add { data: mk(n) } } else { Add { data: mk(-1) } }, Add { data: mk(n + 1) })
+    f = | e: Edit, g: Edit | { both(b, e, g) }
+    call(f, Add { data: mk(n) }, Add { data: mk(n + 1) })
+    Edit[] es = [Add { data: mk(n) }, Add { data: mk(n + 1) }]
+    both(b, es[0], es[1])
+    Edit[] us = [may(n)!, may(n + 1)!]
+    both(b, us[0], us[1])
+    t = Two { a: may(n)!, b: may(n + 1)! }
+    both(b, t.a, t.b)
+    // One the program keeps is still its own.
+    x = Add { data: mk(n) }
+    both(b, x, Add { data: mk(n + 1) })
+    b.all.push(x.data)
+    b.all.push(mk(n + 1))
+}
+
+says(what: string, got: string, want: string, calls: int) {
+    if got != want || ran != calls {
+        println("FAIL: ${what}: ${got} after ${ran} calls, want ${want} after ${calls}")
+        exit(1)
+    }
+    ran = 0
+}
+
+main() {
+    b = heap.new(Box)
+    for (n = 0; n < 40; n = n + 2) { round(b, n) }
+    each = b.all.len / 20
+    if each != 24 || ran != 20 * 23 {
+        println("FAIL: ${each} kept a round, ${ran} calls")
+        exit(1)
+    }
+    for (i = 0; i < b.all.len; i++) {
+        want = i / each * 2 + i % 2
+        for v in b.all[i].parts {
+            if v != want {
+                println("FAIL: value ${i % each} of round ${i / each} is ${v}, not ${want}")
+                exit(1)
+            }
+        }
+    }
+    heap.free(b)
+    ran = 0
+
+    s = text((name(1), 2), (name(3), 4))
+    says("tuples", s, "s12s34", 2)
+    s = text((name(ran), ran), (name(ran + 5), ran))
+    says("the parts of a tuple in order", s, "s01s62", 2)
+    s = text(u: (name(3), 4), t: (name(1), 2))
+    says("tuples by name", s, "s12s34", 2)
+    r = Tups { t: (name(1), 2), u: (name(3), 4) }
+    says("tuples in a literal", text(r.t, r.u), "s12s34", 2)
+    q = Rec { s: maybe(1) ?? "d", t: maybe(-1) ?? "e" }
+    says("defaults in a literal", "${q.s}${q.t}", "s1e", 2)
+    s = strs(maybe(1) ?? "d", maybe(-1) ?? "e")
+    says("defaults", s, "s1e", 2)
+    s = strs(if yes() { name(1) } else { none }, name(2))
+    says("an if", s, "s1s2", 2)
+    println("PASS: an operand evaluated ahead is run and released once")
+}
