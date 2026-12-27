@@ -8591,6 +8591,11 @@ static int erased_number_rank(TypeKind k) {
 static int erased_arg_fit(Type* a, Type* p) {
     if (!a || !p || a->kind == TYPE_UNKNOWN || p->kind == TYPE_UNKNOWN) return 0;
     if (strcmp(cg_intern(get_c_type(a)), cg_intern(get_c_type(p))) == 0) return 0;
+    /* An array into a slice parameter is a view of it, which carries its
+     * length; passed as it is, it went as its address alone. */
+    if (type_is_sized_array(a) && a->array_size > 0 && type_is_slice(p))
+        return a->element_type && p->element_type &&
+               erased_arg_fit(a->element_type, p->element_type) == 0 ? 1 : -1;
     if (p->kind == TYPE_OPTIONAL && a->kind != TYPE_OPTIONAL && p->element_type)
         return erased_arg_fit(a, p->element_type) < 0 ? -1 : 1;
     if (p->kind == TYPE_SUM && a->kind == TYPE_STRUCT && a->struct_name) {
@@ -8611,6 +8616,16 @@ static int erased_arg_fit(Type* a, Type* p) {
  * an optional or a sum as a call to the literal makes it. */
 static void erased_emit_arg(CodeGenerator* gen, ASTNode* arg, Type* p) {
     Type* a = arg ? arg->node_type : NULL;
+    if (a && type_is_sized_array(a) && type_is_slice(p)) {
+        fprintf(gen->output, "aether_slice_borrowed(aether_slice_make((void*)(");
+        if (!array_literal_arg_temp(gen, arg)) {
+            if (arg->type == AST_ARRAY_LITERAL)
+                fprintf(gen->output, "(%s[])", get_c_type(a->element_type));
+            generate_expression(gen, arg);
+        }
+        fprintf(gen->output, "), %d))", a->array_size);
+        return;
+    }
     if (a && erased_number_rank(a->kind) >= 0 && erased_number_rank(p->kind) >= 0) {
         fprintf(gen->output, "(%s)(", get_c_type(p));
         generate_expression(gen, arg);
@@ -13719,11 +13734,14 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                             ad.closure[ad.count] = 2;
                             ad.idx[ad.count++] = 0;
                         }
-                        arg_drain_open(gen, expr, &ad);
                         /* #2847: with no parameter types to coerce to, the
                          * closures this call reaches only coerced are
                          * called through their own. */
                         int erased = !closure_sig || closure_sig->param_count == 0;
+                        /* A result nobody reads is cast to void in each
+                         * branch below, so the wrap must not store it. */
+                        if (erased && ad_call_discarded) ad.have_value = 0;
+                        arg_drain_open(gen, expr, &ad);
                         int as_void = !ad.have_value || ad_call_discarded;
                         int dispatched = erased ? emit_erased_call_dispatch(gen, expr, closure_arg,
                                                                             ret, as_void) : 0;
@@ -13775,7 +13793,8 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                              * gives: with none, the argument's own type is no
                              * slot to wrap it for (an erased `fn`, #2840). */
                             if (sig_pt) emit_value_call_argument(gen, arg, sig_pt, closure_sig, arg_pi - 1);
-                            else generate_sized_array_argument(gen, arg, arg ? arg->node_type : NULL);
+                            else if (!arg || !array_literal_arg_temp(gen, arg))
+                                generate_sized_array_argument(gen, arg, arg ? arg->node_type : NULL);
                         }
                         fprintf(gen->output, ")");
                         for (int d = 0; d < dispatched; d++) fprintf(gen->output, ")");
