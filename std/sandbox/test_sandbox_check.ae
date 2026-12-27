@@ -1,0 +1,107 @@
+// sandbox.check: the question std's own operations ask, for code that acts
+// some other way. It has to answer as they do (every level, frozen grants,
+// a path where it leads), leave the trace they leave, and change nothing.
+import std.spec
+import std.sandbox
+import std.fs
+import std.os
+import std.audit
+import std.string
+
+fn asked(category: string, resource: string, want: bool, what: string) {
+    spec.assert_true(sandbox.check(category, resource) == want, what)
+}
+
+main() {
+    fw = spec.init()
+    dir, derr = fs.make_temp_dir("", "ae_sandbox_check")
+    if derr != "" { println("no temp dir: ${derr}") return 1 }
+    box = "${dir}/box"
+    _ = fs.create_dir(box)
+    _ = fs.write("${dir}/secret", "s")
+
+    spec.describe(fw, "sandbox.check") {
+        spec.it("allows a known category with no sandbox, and never an unknown one") callback {
+            asked("tcp", "h:1", true, "tcp")
+            asked("fs_read", "${dir}/secret", true, "fs_read")
+            asked("fs_raed", "/x", false, "a misspelt category")
+            asked("", "", false, "no category")
+            asked("*", "*", false, "the all-grant's own spelling")
+        }
+
+        spec.it("answers as the grants do") callback {
+            g = sandbox.new("some") {
+                grant_tcp("db.example", 5432)
+                grant_env("AE_CHECK_*")
+                grant_fs_read("${box}/*")
+            }
+            sandbox.enforce(g) callback {
+                asked("tcp", "db.example:5432", true, "the granted port")
+                asked("tcp", "db.example:80", false, "another port")
+                asked("udp", "db.example:5432", false, "another category")
+                asked("env", "AE_CHECK_X", true, "a granted name")
+                asked("env", "PATH", false, "another name")
+                asked("exec", "ls", false, "nothing granted")
+                asked("fs_read", "${box}/f", true, "in the box")
+                asked("fs_write", "${box}/f", false, "read is not write")
+                asked("*", "*", false, "asking for everything")
+            }
+            sandbox.free(g)
+        }
+
+        spec.it("takes a path where it leads") callback {
+            g = sandbox.new("box") { grant_fs_read("${box}/*") }
+            sandbox.enforce(g) callback {
+                asked("fs_read", "${box}/../secret", false, "out through ..")
+                asked("fs_read", "${box}/f\0/../../secret", false, "a name with a NUL")
+            }
+            sandbox.free(g)
+        }
+
+        spec.it("needs every level, and a frozen list stays frozen") callback {
+            outer = sandbox.new("outer") { grant_env("A") }
+            inner = sandbox.new("inner") { grant_env("A") grant_env("B") }
+            sandbox.enforce(outer) callback {
+                sandbox.enforce(inner) callback {
+                    asked("env", "A", true, "both grant it")
+                    asked("env", "B", false, "only the inner one does")
+                }
+                sandbox.grant_env(outer, "B")
+                asked("env", "B", false, "granted after the block began")
+            }
+            sandbox.free(inner)
+            sandbox.free(outer)
+        }
+
+        spec.it("is recorded as an attempt is") callback {
+            g = sandbox.new("none") {}
+            audit.clear()
+            sandbox.enforce(g) callback {
+                _ = sandbox.check("env", "AE_CHECK_PROBE")
+            }
+            seen = false
+            for (i = 0; i < audit.count(); i++) {
+                cat, res, allowed = audit.entry(i)
+                if cat == "env" && res == "AE_CHECK_PROBE" && allowed == 0 { seen = true }
+            }
+            spec.assert_true(seen, "the refusal is in the audit log")
+            sandbox.free(g)
+        }
+
+        spec.it("agrees with the operation, and performs nothing") callback {
+            path = "${box}/made"
+            g = sandbox.new("write") { grant_fs_write("${box}/*") }
+            sandbox.enforce(g) callback {
+                asked("fs_write", path, true, "may be written")
+            }
+            spec.assert_true(fs.exists(path) == 0, "asking made no file")
+            sandbox.enforce(g) callback {
+                spec.assert_str_eq(fs.write(path, "x"), "", "and then it is")
+            }
+            sandbox.free(g)
+        }
+    }
+    rc = spec.run_summary(fw)
+    _ = fs.remove_tree(dir)
+    return rc
+}
