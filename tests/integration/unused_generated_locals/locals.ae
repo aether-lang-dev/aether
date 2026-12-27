@@ -2,7 +2,7 @@
 // -Wunused-variable under -Wall: a closure env with nothing to release
 // (`_e`), an actor arm that binds no field (`_pattern`) or binds one it
 // never reads, a `_`-prefixed local and one never read, a `_ = f()` in a
-// loop (hoisted), a match whose arms are all `_` (`_match_val`), and a
+// loop (hoisted), a match whose arms are all `_` (`_ae_match_val`), and a
 // list pattern's unread tail length.
 message Tick {}
 message Count { n: int, tag: int }

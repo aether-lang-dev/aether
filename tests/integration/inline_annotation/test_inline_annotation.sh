@@ -156,16 +156,16 @@ else
     for fn in helper sq cube; do
         n=$(grep -c "^static AETHER_ALWAYS_INLINE AETHER_MAYBE_UNUSED int ${fn}__aether_inline(" "$c")
         [ "$n" = "2" ] || bad "$fn's body should be a static AETHER_ALWAYS_INLINE ${fn}__aether_inline, prototype and definition (found $n)"
-        grep -q "^int $fn(int _arg0) {" "$c" ||
+        grep -q "^int $fn(int _ae_arg0) {" "$c" ||
             bad "$fn lost its external definition under its own name"
-        grep -q "return ${fn}__aether_inline(_arg0);" "$c" ||
+        grep -q "return ${fn}__aether_inline(_ae_arg0);" "$c" ||
             bad "$fn's external definition does not call its inline body"
     done
     # A @c_callback keeps its weak external symbol, the one it binds.
     for sym in my_tick tock; do
         n=$(grep -c "^static AETHER_ALWAYS_INLINE AETHER_MAYBE_UNUSED int ${sym}__aether_inline(" "$c")
         [ "$n" = "2" ] || bad "the @c_callback $sym's body should be static AETHER_ALWAYS_INLINE (found $n)"
-        grep -q "^AETHER_WEAK_DEF int $sym(int _arg0) {" "$c" ||
+        grep -q "^AETHER_WEAK_DEF int $sym(int _ae_arg0) {" "$c" ||
             bad "the @c_callback $sym lost its weak external definition"
     done
     grep -q "AETHER_ALWAYS_INLINE.* plain(" "$c" && bad "a function without @inline became always-inline"
@@ -305,7 +305,7 @@ else
     for fn in hot warm; do
         n=$(grep -c "^static AETHER_ALWAYS_INLINE AETHER_MAYBE_UNUSED int ${fn}__aether_inline(" "$tmp/entry/out.c")
         [ "$n" = "2" ] || bad "the entry file's exported $fn should have an always-inline body (found $n)"
-        grep -q "^int $fn(int _arg0) {" "$tmp/entry/out.c" || bad "the entry file's exported $fn lost its external definition"
+        grep -q "^int $fn(int _ae_arg0) {" "$tmp/entry/out.c" || bad "the entry file's exported $fn lost its external definition"
     done
     for lvl in $LEVELS; do
         s="$tmp/entry/out$lvl.s"

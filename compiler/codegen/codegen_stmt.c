@@ -1067,7 +1067,7 @@ void emit_c_import_string_give(CodeGenerator* gen, ASTNode* v) {
 static void emit_string_take_rebind(CodeGenerator* gen, const char* name, ASTNode* rhs) {
     fprintf(gen->output, "{ const char* _ae_new = ");
     emit_string_take(gen, rhs, name);
-    fprintf(gen->output, "; const char* _tmp_old = %s; %s = _ae_new; aether_heap_str_free(_tmp_old); }\n",
+    fprintf(gen->output, "; const char* _ae_tmp_old = %s; %s = _ae_new; aether_heap_str_free(_ae_tmp_old); }\n",
             name, name);
 }
 
@@ -1471,7 +1471,7 @@ static int selector_has_range(ASTNode* sel) {
 }
 
 /* #1047: the C type of a switch/match scrutinee, for the temp that a lowered
- * if-chain compares against. Mirrors the match `_match_val` typing. */
+ * if-chain compares against. Mirrors the match `_ae_match_val` typing. */
 static const char* scrutinee_c_type(ASTNode* expr) {
     Type* t = expr ? expr->node_type : NULL;
     if (!t) return "int";
@@ -1657,7 +1657,7 @@ static void generate_list_pattern_bindings(CodeGenerator* gen, ASTNode* pattern,
     int needs_arr = pattern_needs_array(pattern, body);
     if (needs_arr) {
         print_indent(gen);
-        fprintf(gen->output, "%s* _match_arr = (%s*)(", ect, ect);
+        fprintf(gen->output, "%s* _ae_match_arr = (%s*)(", ect, ect);
         generate_expression_as_elem_ptr(gen, match_expr);   /* #1286 */
         fprintf(gen->output, ");\n");
     }
@@ -1667,7 +1667,7 @@ static void generate_list_pattern_bindings(CodeGenerator* gen, ASTNode* pattern,
             ASTNode* elem = pattern->children[i];
             if (elem && elem->type == AST_PATTERN_VARIABLE && elem->value &&
                 expr_references_var(body, elem->value)) {
-                print_line(gen, "%s %s = _match_arr[%d];", ect, elem->value, i);
+                print_line(gen, "%s %s = _ae_match_arr[%d];", ect, elem->value, i);
                 mark_var_declared_typed(gen, elem->value, elem_t);
                 /* A view of the array's string: one the arm re-binds takes
                  * a reference of its own first, as a list's head does. */
@@ -1682,7 +1682,7 @@ static void generate_list_pattern_bindings(CodeGenerator* gen, ASTNode* pattern,
 
         if (head && head->type == AST_PATTERN_VARIABLE && head->value) {
             if (expr_references_var(body, head->value)) {
-                print_line(gen, "%s %s = _match_arr[0];", ect, head->value);
+                print_line(gen, "%s %s = _ae_match_arr[0];", ect, head->value);
                 mark_var_declared_typed(gen, head->value, elem_t);
                 if (elem_t->kind == TYPE_STRING)
                     own_rebound_string_binding(gen, head->value, body, head->line,
@@ -1703,11 +1703,11 @@ static void generate_list_pattern_bindings(CodeGenerator* gen, ASTNode* pattern,
                     fprintf(gen->output, "AetherSlice %s = aether_slice_borrowed(aether_slice_derive(",
                             tail->value);
                     generate_expression(gen, match_expr);
-                    fprintf(gen->output, ", &_match_arr[1], (uint64_t)(%s - 1)));\n", len_name);
+                    fprintf(gen->output, ", &_ae_match_arr[1], (uint64_t)(%s - 1)));\n", len_name);
                 } else {
                     print_line(gen,
                                "AetherSlice %s = aether_slice_borrowed(aether_slice_make("
-                               "&_match_arr[1], (uint64_t)(%s - 1)));",   /* #3072: owns nothing */
+                               "&_ae_match_arr[1], (uint64_t)(%s - 1)));",   /* #3072: owns nothing */
                                tail->value, len_name);
                 }
                 Type* tt = create_array_type(clone_type(elem_t), -1);
@@ -3053,14 +3053,14 @@ static int emit_nested_field_heap_assign(CodeGenerator* gen, ASTNode* lhs,
     generate_expression(gen, obj);
     fprintf(gen->output, ");");
     if (release_old) {
-        fprintf(gen->output, " const char* _tmp_old = %s->%s;", tgt, lhs->value);
+        fprintf(gen->output, " const char* _ae_tmp_old = %s->%s;", tgt, lhs->value);
     }
     /* R3: the field takes the value (moved when fresh or a local's last use,
      * else retained) and releases the one it held. */
     fprintf(gen->output, " %s->%s = ", tgt, lhs->value);
     emit_string_take_owned(gen, rhs, 0);
     fprintf(gen->output, ";");
-    if (release_old) fprintf(gen->output, " aether_heap_str_free(_tmp_old);");
+    if (release_old) fprintf(gen->output, " aether_heap_str_free(_ae_tmp_old);");
     if (store_publishes(lhs))
         fprintf(gen->output, " aether_string_publish(%s->%s);", tgt, lhs->value);
     fprintf(gen->output, " }\n");
@@ -3677,10 +3677,10 @@ static int emit_struct_field_heap_assign(CodeGenerator* gen, ASTNode* lhs, ASTNo
         generate_expression(gen, obj);
         fprintf(gen->output, "); ");
     }
-    fprintf(gen->output, "const char* _tmp_old = %s%s%s; %s%s%s = ",
+    fprintf(gen->output, "const char* _ae_tmp_old = %s%s%s; %s%s%s = ",
             objs, acc, lhs->value, objs, acc, lhs->value);
     emit_string_take_owned(gen, rhs, 0);
-    fprintf(gen->output, "; aether_heap_str_free(_tmp_old);");
+    fprintf(gen->output, "; aether_heap_str_free(_ae_tmp_old);");
     if (store_publishes(lhs))
         fprintf(gen->output, " aether_string_publish(%s%s%s);", objs, acc, lhs->value);
     fprintf(gen->output, " }\n");
@@ -4268,7 +4268,7 @@ static int emit_uniform_heap_return_expr(CodeGenerator* gen, ASTNode* expr) {
          * path; spelled as a statement expression, it was GNU C there. */
         TempSeq rs;
         seq_open(gen, &rs);
-        const char* ro = seq_let(gen, &rs, "ae_opt_string", "_ro");
+        const char* ro = seq_let(gen, &rs, "ae_opt_string", "_ae_g_ro");
         generate_expression(gen, expr->children[0]);
         seq_next(gen, &rs);
         fprintf(gen->output, "%s.has ? aether_uniform_heap_str(%s.val, 0) : (const char*)(", ro, ro);
@@ -4566,7 +4566,7 @@ static void collect_heap_string_var_names(CodeGenerator* gen, ASTNode* node,
 // `is_var_declared(gen, name)` both return true for every collected
 // non-special name, so the per-stmt codegen routes ALL assignments
 // (including the original "first" assignment) through the
-// reassignment path, which reads `_tmp_old` from the function-scoped
+// reassignment path, which reads `_ae_tmp_old` from the function-scoped
 // variable, never from a freshly-declared per-block stack slot.
 //
 // History: the first #405 fix left the C variable at its first-use
@@ -8014,7 +8014,7 @@ void emit_optional_coerced(CodeGenerator* gen, ASTNode* value, Type* target) {
     fprintf(gen->output, " }");
 }
 
-/* #2794, #2795: the C text of slot `j` of tuple temporary `_tup<id>`, of
+/* #2794, #2795: the C text of slot `j` of tuple temporary `_ae_tup<id>`, of
  * position type `pt`, as an optional of C type `dst_c` holds it: an
  * optional position as it is, any other wrapped, as emit_optional_coerced
  * wraps a value. For a holder that owns its string (`own_str`: a
@@ -8028,12 +8028,12 @@ static const char* opt_slot_text(const char* dst_c, Type* pt, int tmp_id, int j,
     if (take) *take = -1;
     if (pt && pt->kind == TYPE_OPTIONAL) {
         if (optstr && take) *take = owned ? 1 : 0;
-        return cg_internf("_tup%d._%d", tmp_id, j);
+        return cg_internf("_ae_tup%d._%d", tmp_id, j);
     }
     if (optstr)
-        return cg_internf("(ae_opt_string){ .has = 1, .val = _aether_str_cell_own(_tup%d._%d, %d) }",
+        return cg_internf("(ae_opt_string){ .has = 1, .val = _aether_str_cell_own(_ae_tup%d._%d, %d) }",
                           tmp_id, j, owned ? 1 : 0);
-    return cg_internf("(%s){ .has = 1, .val = _tup%d._%d }", dst_c, tmp_id, j);
+    return cg_internf("(%s){ .has = 1, .val = _ae_tup%d._%d }", dst_c, tmp_id, j);
 }
 
 /* #2796: the type of the module-level `var` `name`, or NULL. */
@@ -8114,7 +8114,7 @@ static void emit_global_rebind_trailing(CodeGenerator* gen, ASTNode* stmt) {
 }
 
 
-/* #2796: slot `j` of `_tup<id>`, of position type `pt`, into the
+/* #2796: slot `j` of `_ae_tup<id>`, of position type `pt`, into the
  * module-level `var` `name`, taken as `name = value` takes a value into a
  * global (#701, #2461, #2525): the slot's value (adopted when the call
  * handed it over, `owned` / `closure_owned`, else taken), published since
@@ -8133,13 +8133,13 @@ static void emit_destructure_global_store(CodeGenerator* gen, const char* name, 
         return;
     }
     if (pt && pt->kind == TYPE_FUNCTION && !pt->is_fnptr) {
-        fprintf(gen->output, "{ void* _ae_old = %s.env; %s = %s_tup%d._%d%s; "
+        fprintf(gen->output, "{ void* _ae_old = %s.env; %s = %s_ae_tup%d._%d%s; "
                 "_aether_closure_env_release(_ae_old); }\n",
                 name, name, closure_owned ? "(" : "_aether_closure_retain(", tmp_id, j, ")");
         return;
     }
     if (pt && pt->kind == TYPE_STRING && gt && gt->kind == TYPE_PTR) {
-        fprintf(gen->output, "%s = (void*)aether_uniform_heap_str(_tup%d._%d, %d);\n",
+        fprintf(gen->output, "%s = (void*)aether_uniform_heap_str(_ae_tup%d._%d, %d);\n",
                 name, tmp_id, j, owned ? 1 : 0);
         return;
     }
@@ -8147,7 +8147,7 @@ static void emit_destructure_global_store(CodeGenerator* gen, const char* name, 
         /* As `g = v` stores it: taken, then swapped in under the var's
          * lock and the old one released (#3522). */
         emit_module_string_store(gen, name, NULL,
-                                 cg_internf("aether_uniform_heap_str(_tup%d._%d, %d)", tmp_id, j,
+                                 cg_internf("aether_uniform_heap_str(_ae_tup%d._%d, %d)", tmp_id, j,
                                             owned ? 1 : 0));
         fprintf(gen->output, ";\n");
         return;
@@ -8155,14 +8155,14 @@ static void emit_destructure_global_store(CodeGenerator* gen, const char* name, 
     if (pt && pt->kind == TYPE_STRING) {
         /* A var of no declared type of its own: taken, published, the old
          * one released. */
-        fprintf(gen->output, "{ const char* _ae_old = %s; %s = aether_uniform_heap_str(_tup%d._%d, %d); "
+        fprintf(gen->output, "{ const char* _ae_old = %s; %s = aether_uniform_heap_str(_ae_tup%d._%d, %d); "
                 "aether_string_publish(%s); aether_heap_str_free(_ae_old); }\n",
                 name, name, tmp_id, j, owned ? 1 : 0, name);
         return;
     }
     if (pt && own_type_owns(gen, pt) && pt->kind != TYPE_ARRAY) {
         /* A struct or composite: the global's own copy (#2921). */
-        const char* src = cg_internf("_tup%d._%d", tmp_id, j);
+        const char* src = cg_internf("_ae_tup%d._%d", tmp_id, j);
         fprintf(gen->output, "{ %s _ae_old = %s; %s = %s;\n", get_c_type(pt), name, name, src);
         if (!owned) own_emit_part(gen, pt, name, OWN_RETAIN);
         own_emit_part(gen, pt, name, OWN_PUBLISH);
@@ -8171,10 +8171,10 @@ static void emit_destructure_global_store(CodeGenerator* gen, const char* name, 
         fprintf(gen->output, "}\n");
         return;
     }
-    fprintf(gen->output, "%s = _tup%d._%d;\n", name, tmp_id, j);
+    fprintf(gen->output, "%s = _ae_tup%d._%d;\n", name, tmp_id, j);
 }
 
-/* #2806: slot `j` of `_tup<id>`, of position type `pt`, into the state
+/* #2806: slot `j` of `_ae_tup<id>`, of position type `pt`, into the state
  * field `name` of the actor being generated, taken as the bare `name = v`
  * takes a value into state: a string of its own (adopted when the call
  * handed it over, `owned`, taken otherwise), the one it held released; a reference of its
@@ -8184,21 +8184,21 @@ static void emit_destructure_global_store(CodeGenerator* gen, const char* name, 
 static void emit_destructure_state_store(CodeGenerator* gen, const char* name, Type* pt,
                                          int tmp_id, int j, int owned, int closure_owned) {
     if (pt && pt->kind == TYPE_STRING) {
-        fprintf(gen->output, "{ const char* _tmp_old = self->%s; self->%s = %s_tup%d._%d%s;",
+        fprintf(gen->output, "{ const char* _ae_tmp_old = self->%s; self->%s = %s_ae_tup%d._%d%s;",
                 name, name, owned ? "(" : "aether_uniform_heap_str(", tmp_id, j,
                 owned ? ")" : ", 0)");
-        fprintf(gen->output, " aether_heap_str_free(_tmp_old); }\n");
+        fprintf(gen->output, " aether_heap_str_free(_ae_tmp_old); }\n");
         return;
     }
     if (pt && pt->kind == TYPE_FUNCTION && !pt->is_fnptr) {
-        fprintf(gen->output, "{ void* _ae_old = self->%s.env; self->%s = %s_tup%d._%d%s; "
+        fprintf(gen->output, "{ void* _ae_old = self->%s.env; self->%s = %s_ae_tup%d._%d%s; "
                 "_aether_closure_env_release(_ae_old); }\n",
                 name, name, closure_owned ? "(" : "_aether_closure_retain(", tmp_id, j, ")");
         return;
     }
     const char* sname = struct_owning_strings(gen, pt);
     if (sname) {
-        fprintf(gen->output, "_aether_store_%s(&self->%s, _tup%d._%d);\n", sname, name, tmp_id, j);
+        fprintf(gen->output, "_aether_store_%s(&self->%s, _ae_tup%d._%d);\n", sname, name, tmp_id, j);
         return;
     }
     Type* st = actor_state_decl(gen, name) ? actor_state_decl(gen, name)->node_type : NULL;
@@ -8209,10 +8209,10 @@ static void emit_destructure_state_store(CodeGenerator* gen, const char* name, T
     }
     if (actor_state_atomic_bits(gen, name)) {   /* #3772 */
         emit_state_store_open(gen, name);
-        fprintf(gen->output, "_tup%d._%d);\n", tmp_id, j);
+        fprintf(gen->output, "_ae_tup%d._%d);\n", tmp_id, j);
         return;
     }
-    fprintf(gen->output, "self->%s = _tup%d._%d;\n", name, tmp_id, j);
+    fprintf(gen->output, "self->%s = _ae_tup%d._%d;\n", name, tmp_id, j);
 }
 
 static void emit_match_result_value(CodeGenerator* gen, ASTNode* result);
@@ -8938,9 +8938,9 @@ static int emit_optional_chain_assign(CodeGenerator* gen, ASTNode* lhs, ASTNode*
     const char* acc = (inner && inner->kind == TYPE_PTR) ? "->" : ".";
     static int oca_counter = 0;
     int id = oca_counter++;
-    fprintf(gen->output, "{ %s* _oca%d = &(", get_c_type(ot), id);
+    fprintf(gen->output, "{ %s* _ae_oca%d = &(", get_c_type(ot), id);
     generate_expression(gen, recv);
-    fprintf(gen->output, "); if (_oca%d->has) _oca%d->val%s%s = ",
+    fprintf(gen->output, "); if (_ae_oca%d->has) _ae_oca%d->val%s%s = ",
             id, id, acc, lhs->value);
     generate_expression(gen, rhs);
     fprintf(gen->output, "; }\n");
@@ -9298,7 +9298,7 @@ void seq_decl(CodeGenerator* gen, TempSeq* s, const char* ctype, const char* nam
 
 /* A fresh temporary `<prefix><n>`. The temporaries ahead of one statement
  * share its scope, and other counters number names of their own
- * (`_ae_own<n>`, `_ad_<n>`), so a prefix here is never one of theirs: two
+ * (`_ae_own<n>`, `_ae_ad_<n>`), so a prefix here is never one of theirs: two
  * counters would mint the same name. */
 const char* seq_let(CodeGenerator* gen, TempSeq* s, const char* ctype, const char* prefix) {
     static int seq = 0;
@@ -9376,7 +9376,7 @@ static void emit_builder_args_prelude(CodeGenerator* gen, ASTNode* call) {
  * can be a declaration of what the call returns (#2874). */
 static int g_builder_cfg_seq = 0;
 static const char* emit_builder_prelude(CodeGenerator* gen, ASTNode* call) {
-    const char* cfg = cg_internf("_bcfg%d", g_builder_cfg_seq++);
+    const char* cfg = cg_internf("_ae_bcfg%d", g_builder_cfg_seq++);
     print_indent(gen);
     /* (void*)(intptr_t) bridges int-returning factories (aether-ui's
      * `_surface_window_factory() -> int`): a bare int to pointer
@@ -9953,16 +9953,16 @@ static void emit_defer_thunk(CodeGenerator* gen, ASTNode* body, int id, DeferCap
     gen->indent_level = 1;
     gen->last_line_file = NULL;
     gen->last_line_num = 0;
-    fprintf(tmp, "static void _ae_defer_%d(const void* _p) {\n", id);
-    fprintf(tmp, "    void* const* _c = (void* const*)_p; (void)_c;\n");
+    fprintf(tmp, "static void _ae_defer_%d(const void* _ae_p) {\n", id);
+    fprintf(tmp, "    void* const* _ae_c = (void* const*)_ae_p; (void)_ae_c;\n");
     for (int i = 0; i < n; i++)
-        fprintf(tmp, "    %s; memcpy(&%s, _c[%d], sizeof(%s));\n", caps[i].decl, caps[i].name, i,
+        fprintf(tmp, "    %s; memcpy(&%s, _ae_c[%d], sizeof(%s));\n", caps[i].decl, caps[i].name, i,
                 caps[i].name);
     enter_scope(gen);
     generate_statement(gen, body);
     exit_scope(gen);
     for (int i = 0; i < n; i++)
-        fprintf(tmp, "    memcpy(_c[%d], &%s, sizeof(%s));\n", i, caps[i].name, caps[i].name);
+        fprintf(tmp, "    memcpy(_ae_c[%d], &%s, sizeof(%s));\n", i, caps[i].name, caps[i].name);
     fprintf(tmp, "}\n");
     fflush(tmp);
     size_t len = (size_t)(ftell(tmp) - start);
@@ -10034,7 +10034,7 @@ void emit_defer_thunks(CodeGenerator* gen) {
     if (gen->owned_thunk_count > 0)
         fputs("\n// The drops of owned places a panic runs (#3413)\n", gen->output);
     for (int i = 0; i < gen->owned_thunk_count; i++)
-        fprintf(gen->output, "static void _ae_owned_drop_%s(void* _p) { %s((void*)_p); }\n",
+        fprintf(gen->output, "static void _ae_owned_drop_%s(void* _ae_p) { %s((void*)_ae_p); }\n",
                 gen->owned_thunks[i], gen->owned_thunks[i]);
     fflush(gen->output);
     long end = ftell(gen->output);
@@ -10047,9 +10047,9 @@ void emit_defer_thunks(CodeGenerator* gen) {
         exit(1);
     }
     for (int i = 0; i < gen->defer_thunk_count; i++)
-        fprintf(gen->output, "static void _ae_defer_%d(const void* _p);\n", i);
+        fprintf(gen->output, "static void _ae_defer_%d(const void* _ae_p);\n", i);
     for (int i = 0; i < gen->owned_thunk_count; i++)
-        fprintf(gen->output, "static void _ae_owned_drop_%s(void* _p);\n", gen->owned_thunks[i]);
+        fprintf(gen->output, "static void _ae_owned_drop_%s(void* _ae_p);\n", gen->owned_thunks[i]);
     fwrite(tail, 1, n, gen->output);
     fflush(gen->output);
     free(tail);
@@ -11445,28 +11445,28 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                  * when it replied. The reasons are literals the pair lends. */
                 int to = ask_timeout_ms(rhs);
                 print_indent(gen);
-                fprintf(gen->output, "int _ask_st%d = 0;\n", tmp_id);
+                fprintf(gen->output, "int _ae_ask_st%d = 0;\n", tmp_id);
                 print_indent(gen);
-                fprintf(gen->output, "%s _ask_v%d = ", get_c_type(rhs_type->tuple_types[0]), tmp_id);
-                gen->ask_status_var = cg_internf("_ask_st%d", tmp_id);
+                fprintf(gen->output, "%s _ae_ask_v%d = ", get_c_type(rhs_type->tuple_types[0]), tmp_id);
+                gen->ask_status_var = cg_internf("_ae_ask_st%d", tmp_id);
                 generate_expression(gen, rhs);
                 gen->ask_status_var = NULL;
                 fprintf(gen->output, ";\n");
                 print_indent(gen);
                 fprintf(gen->output,
-                        "%s _tup%d = { _ask_v%d, _ask_st%d == AETHER_ASK_REPLIED ? \"\" : "
-                        "_ask_st%d == AETHER_ASK_TIMED_OUT ? \"ask timed out after %d ms\" : "
-                        "_ask_st%d == AETHER_ASK_DEAD ? \"the actor is dead\" : "
-                        "_ask_st%d == AETHER_ASK_DIED ? \"the actor died before it replied\" : "
-                        "_ask_st%d == AETHER_ASK_NO_REPLY ? \"the handler returned without replying\" : "
-                        "_ask_st%d == AETHER_ASK_KILLED ? \"the asking actor was killed\" : "
-                        "_ask_st%d == AETHER_ASK_FULL ? \"the mailbox is full\" : "
+                        "%s _ae_tup%d = { _ae_ask_v%d, _ae_ask_st%d == AETHER_ASK_REPLIED ? \"\" : "
+                        "_ae_ask_st%d == AETHER_ASK_TIMED_OUT ? \"ask timed out after %d ms\" : "
+                        "_ae_ask_st%d == AETHER_ASK_DEAD ? \"the actor is dead\" : "
+                        "_ae_ask_st%d == AETHER_ASK_DIED ? \"the actor died before it replied\" : "
+                        "_ae_ask_st%d == AETHER_ASK_NO_REPLY ? \"the handler returned without replying\" : "
+                        "_ae_ask_st%d == AETHER_ASK_KILLED ? \"the asking actor was killed\" : "
+                        "_ae_ask_st%d == AETHER_ASK_FULL ? \"the mailbox is full\" : "
                         "\"out of memory\" };\n",
                         tuple_type_name, tmp_id, tmp_id, tmp_id, tmp_id, to, tmp_id, tmp_id, tmp_id,
                         tmp_id, tmp_id);
             } else {
                 print_indent(gen);
-                fprintf(gen->output, "%s _tup%d = ", tuple_type_name, tmp_id);
+                fprintf(gen->output, "%s _ae_tup%d = ", tuple_type_name, tmp_id);
                 generate_expression(gen, rhs);
                 fprintf(gen->output, ";\n");
             }
@@ -11518,8 +11518,8 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 /* A closure position a C function lends is taken. */
                 int pos_alias = pos_closure && !pos_closure_owned;
                 const char* slot_value = pos_alias
-                    ? cg_internf("_aether_closure_retain(_tup%d._%d)", tmp_id, j)
-                    : cg_internf("_tup%d._%d", tmp_id, j);
+                    ? cg_internf("_aether_closure_retain(_ae_tup%d._%d)", tmp_id, j)
+                    : cg_internf("_ae_tup%d._%d", tmp_id, j);
                 Type* pos_t = (rhs_type && rhs_type->kind == TYPE_TUPLE &&
                                j < rhs_type->tuple_count) ? rhs_type->tuple_types[j] : NULL;
 
@@ -11529,7 +11529,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                  * retains each. Thrown away, a call's are dropped. */
                 if (pos_t && is_sized_array_param(pos_t) && var->value) {
                     int moved = tuple_part_handed_over(rhs, ask_pair, j);
-                    const char* src = cg_internf("_tup%d._%d", tmp_id, j);
+                    const char* src = cg_internf("_ae_tup%d._%d", tmp_id, j);
                     const char* et = get_c_type(pos_t->element_type);
                     if (strcmp(var->value, "_") == 0) {
                         if (moved && own_type_owns(gen, pos_t)) {
@@ -11573,7 +11573,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     !is_actor_state_var(gen, var->value)) {
                     int moved = tuple_part_handed_over(rhs, ask_pair, j) ||
                                 (rhs && rhs->type == AST_TUPLE_LITERAL);
-                    const char* src = cg_internf("_tup%d._%d", tmp_id, j);
+                    const char* src = cg_internf("_ae_tup%d._%d", tmp_id, j);
                     if (strcmp(var->value, "_") == 0) {
                         if (moved) {
                             print_indent(gen);
@@ -11615,7 +11615,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     !is_module_global_var(gen, var->value) &&
                     !is_actor_state_var(gen, var->value)) {
                     int moved = tuple_part_handed_over(rhs, ask_pair, j);
-                    const char* src = cg_internf("_tup%d._%d", tmp_id, j);
+                    const char* src = cg_internf("_ae_tup%d._%d", tmp_id, j);
                     const char* ct = get_c_type(pos_t);
                     if (strcmp(var->value, "_") == 0) {
                         if (moved) own_emit_part(gen, pos_t, src, OWN_DROP);
@@ -11648,16 +11648,16 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     if (pos_is_heap) {
                         print_indent(gen);
                         fprintf(gen->output,
-                                "if (_tup%d._%d) aether_heap_str_free(_tup%d._%d);\n",
+                                "if (_ae_tup%d._%d) aether_heap_str_free(_ae_tup%d._%d);\n",
                                 tmp_id, j, tmp_id, j);
                     } else if (pos_opt_owned) {
                         print_indent(gen);
                         fprintf(gen->output,
-                                "if (_tup%d._%d.has) aether_heap_str_free((void*)_tup%d._%d.val);\n",
+                                "if (_ae_tup%d._%d.has) aether_heap_str_free((void*)_ae_tup%d._%d.val);\n",
                                 tmp_id, j, tmp_id, j);
                     } else if (pos_closure_owned) {
                         print_indent(gen);
-                        fprintf(gen->output, "_aether_closure_env_release(_tup%d._%d.env);\n",
+                        fprintf(gen->output, "_aether_closure_env_release(_ae_tup%d._%d.env);\n",
                                 tmp_id, j);
                     }
                     continue;
@@ -11720,7 +11720,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                      * stores one. */
                     if (pos_is_string && cell_t && cell_t->kind == TYPE_PTR &&
                         is_var_declared(gen, var->value)) {
-                        fprintf(gen->output, "_aether_ptr_cell_set_str(%s, _aether_str_cell_own(_tup%d._%d, %d));\n",
+                        fprintf(gen->output, "_aether_ptr_cell_set_str(%s, _aether_str_cell_own(_ae_tup%d._%d, %d));\n",
                                 var->value, tmp_id, j, pos_is_heap);
                         continue;
                     }
@@ -11728,10 +11728,10 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                      * call did not hand over is copied in. */
                     char slot[96];
                     if (pos_is_string)
-                        snprintf(slot, sizeof(slot), "aether_uniform_heap_str(_tup%d._%d, %d)",
+                        snprintf(slot, sizeof(slot), "aether_uniform_heap_str(_ae_tup%d._%d, %d)",
                                  tmp_id, j, pos_is_heap);
                     else
-                        snprintf(slot, sizeof(slot), "_tup%d._%d", tmp_id, j);
+                        snprintf(slot, sizeof(slot), "_ae_tup%d._%d", tmp_id, j);
                     if (!is_var_declared(gen, var->value)) {
                         emit_promoted_cell_declaration(gen, var->value, var_type, NULL, NULL, slot,
                                                        stmt->line, stmt->column);
@@ -11744,7 +11744,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     }
                     if (pos_closure_owned) {
                         print_indent(gen);
-                        fprintf(gen->output, "_aether_closure_env_release(_tup%d._%d.env);\n",
+                        fprintf(gen->output, "_aether_closure_env_release(_ae_tup%d._%d.env);\n",
                                 tmp_id, j);
                     }
                     continue;
@@ -11779,7 +11779,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         }
                     }
                     if (destruct_is_env_cap) {
-                        fprintf(gen->output, "_ae_env->%s = _tup%d._%d;\n", var->value, tmp_id, j);
+                        fprintf(gen->output, "_ae_env->%s = _ae_tup%d._%d;\n", var->value, tmp_id, j);
                         continue;
                     }
                     /* #2751: a `string?` local is replaced as a binding
@@ -11848,11 +11848,11 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                          * position's C string copied), and releases what
                          * it held. */
                         const char* taken = pos_is_string && pos_is_heap
-                            ? cg_internf("_tup%d._%d", tmp_id, j)
-                            : cg_internf("aether_uniform_heap_str((const char*)_tup%d._%d, 0)",
+                            ? cg_internf("_ae_tup%d._%d", tmp_id, j)
+                            : cg_internf("aether_uniform_heap_str((const char*)_ae_tup%d._%d, 0)",
                                          tmp_id, j);
                         fprintf(gen->output,
-                            "{ const char* _tmp_old = %s; %s = %s; aether_heap_str_free(_tmp_old); }\n",
+                            "{ const char* _ae_tmp_old = %s; %s = %s; aether_heap_str_free(_ae_tmp_old); }\n",
                             var->value, var->value, taken);
                         continue;
                     }
@@ -12073,16 +12073,16 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                                dk == TYPE_PTR || dk == TYPE_ACTOR_REF ||
                                (dk == TYPE_STRING && !is_owned_opt_string_call(gen, drhs)))) {
                     print_indent(gen);
-                    fprintf(gen->output, "{ %s _od = ", get_c_type(drhs->node_type));
+                    fprintf(gen->output, "{ %s _ae_od = ", get_c_type(drhs->node_type));
                     generate_expression(gen, drhs);
                     fprintf(gen->output, ";\n");
                     gen->indent_level++;
                     print_indent(gen);
-                    fprintf(gen->output, "_aether_ctx_push((void*)(intptr_t)_od);\n");
+                    fprintf(gen->output, "_aether_ctx_push((void*)(intptr_t)_ae_od);\n");
                     emit_trailing_block_body(gen, dblock);
                     if (fresh_heap) {
                         print_indent(gen);
-                        fprintf(gen->output, "aether_heap_str_free((void*)_od);\n");
+                        fprintf(gen->output, "aether_heap_str_free((void*)_ae_od);\n");
                     }
                     gen->indent_level--;
                     print_indent(gen);
@@ -12092,9 +12092,9 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 print_indent(gen);
                 if (is_owned_opt_string_call(gen, drhs)) {
                     /* #2750: a `string?` an Aether function handed over. */
-                    fprintf(gen->output, "{ %s _od = ", get_c_type(drhs->node_type));
+                    fprintf(gen->output, "{ %s _ae_od = ", get_c_type(drhs->node_type));
                     generate_expression(gen, drhs);
-                    fprintf(gen->output, "; if (_od.has) aether_heap_str_free((void*)_od.val); }\n");
+                    fprintf(gen->output, "; if (_ae_od.has) aether_heap_str_free((void*)_ae_od.val); }\n");
                 } else if (fresh_heap) {
                     fprintf(gen->output, "aether_heap_str_free((void*)(");
                     generate_expression(gen, drhs);
@@ -12107,19 +12107,19 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 } else if (type_is_slice(drhs->node_type)) {
                     /* #3568: a slice thrown away gives back the reference
                      * it holds (slice ownership hands `_` one). */
-                    fprintf(gen->output, "{ AetherSlice _od = ");
+                    fprintf(gen->output, "{ AetherSlice _ae_od = ");
                     generate_expression(gen, drhs);
-                    fprintf(gen->output, "; aether_slice_release(&_od); }\n");
+                    fprintf(gen->output, "; aether_slice_release(&_ae_od); }\n");
                 } else if (type_is_sized_array(drhs->node_type)) {
                     /* An array is no C value: it fills a temporary, which
                      * drops what it took. */
                     Type* dt = drhs->node_type;
-                    fprintf(gen->output, "{ %s; ", c_member_decl(dt, "_od"));
-                    emit_array_fill(gen, "_od", drhs, dt);
+                    fprintf(gen->output, "{ %s; ", c_member_decl(dt, "_ae_od"));
+                    emit_array_fill(gen, "_ae_od", drhs, dt);
                     if (own_type_owns(gen, dt))
-                        fprintf(gen->output, "; %s(_od); }\n", own_fn(gen, dt, "drop"));
+                        fprintf(gen->output, "; %s(_ae_od); }\n", own_fn(gen, dt, "drop"));
                     else
-                        fprintf(gen->output, "; (void)_od; }\n");
+                        fprintf(gen->output, "; (void)_ae_od; }\n");
                 } else if (discarded_value_owns(gen, drhs)) {
                     /* #2921: a struct or composite handed over and thrown
                      * away is dropped. */
@@ -12186,8 +12186,8 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                      * releases the one it replaces. */
                     fprintf(gen->output, "{ const char* _ae_new = ");
                     emit_string_take(gen, stmt->children[0], stmt->value);
-                    fprintf(gen->output, "; const char* _tmp_old = self->%s; self->%s = _ae_new; "
-                            "aether_heap_str_free(_tmp_old); }\n", stmt->value, stmt->value);
+                    fprintf(gen->output, "; const char* _ae_tmp_old = self->%s; self->%s = _ae_new; "
+                            "aether_heap_str_free(_ae_tmp_old); }\n", stmt->value, stmt->value);
                 } else if (stmt->child_count > 0 && actor_state_is_ptr(gen, stmt->value) &&
                            fn_value_into_ptr(gen, stmt->children[0])) {
                     /* #2904: a `ptr` state field takes a closure boxed and a
@@ -12702,7 +12702,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     //   lit  → heap  : no free (_heap was 0), _heap=1
                     //   lit  → lit   : no free, _heap=0
                     // The wrapper does this uniformly via `if (_heap_X)
-                    // free(_tmp_old); _heap_X = <init_heap>`. Without
+                    // free(_ae_tmp_old); _heap_X = <init_heap>`. Without
                     // this, heap→lit would leave _heap stale and a
                     // later free could attempt to release a literal.
                     int rhs_is_heap = (stmt->child_count > 0 &&
@@ -14066,7 +14066,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
         case AST_MATCH_STATEMENT:
             // Generate match as a series of if-else statements
             // match (x) { 1 -> a, 2 -> b, _ -> c }
-            // becomes: { T _match_val = x; if (_match_val == 1) { a; } else if ... }
+            // becomes: { T _ae_match_val = x; if (_ae_match_val == 1) { a; } else if ... }
             // Using a temp variable avoids re-evaluating the match expression per arm.
             /* #2768: the names every arm of a statement match binds, when
              * an arm runs for every value, are declared before it, as both
@@ -14111,11 +14111,11 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     print_line(gen, "{");
                     indent(gen);
                     print_indent(gen);
-                    fprintf(gen->output, "%s _om%d = ", oc, id);
+                    fprintf(gen->output, "%s _ae_om%d = ", oc, id);
                     generate_expression(gen, match_expr);
                     fprintf(gen->output, ";\n");
                     print_indent(gen);
-                    fprintf(gen->output, "if (!_om%d.has) {\n", id);
+                    fprintf(gen->output, "if (!_ae_om%d.has) {\n", id);
                     indent(gen);
                     emit_opt_match_arm(gen, none_body ? none_body : wild_body);
                     unindent(gen);
@@ -14144,10 +14144,10 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                          * the arm hands it on (returns it, stores it, binds
                          * a local to it). */
                         ASTNode* arm_body = some_body ? some_body : wild_body;
-                        const char* own = some_bind ? some_bind : cg_internf("_om%d_s", id);
+                        const char* own = some_bind ? some_bind : cg_internf("_ae_om%d_s", id);
                         int saved_var_count = gen->declared_var_count;
                         print_indent(gen);
-                        fprintf(gen->output, "%s %s = %s_om%d.val%s;\n",
+                        fprintf(gen->output, "%s %s = %s_ae_om%d.val%s;\n",
                                 volatile_decl_type(try_volatile_qual_for(gen, own), "const char*"),
                                 own, holder_copy ? "aether_uniform_heap_str(" : "", id,
                                 holder_copy ? ", 0)" : "");
@@ -14180,10 +14180,10 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                          * to a fresh closure does, released at every exit of
                          * the arm unless the arm hands it on. */
                         ASTNode* arm_body = some_body ? some_body : wild_body;
-                        const char* own = some_bind ? some_bind : cg_internf("_om%d_c", id);
+                        const char* own = some_bind ? some_bind : cg_internf("_ae_om%d_c", id);
                         int saved_var_count = gen->declared_var_count;
                         print_indent(gen);
-                        fprintf(gen->output, "%s %s = _om%d.val;\n",
+                        fprintf(gen->output, "%s %s = _ae_om%d.val;\n",
                                 volatile_decl_type(try_volatile_qual_for(gen, own), inner_c), own,
                                 id);
                         mark_var_declared_typed(gen, own, inner);
@@ -14205,7 +14205,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     int saved_some_vars = gen->declared_var_count;
                     if (some_bind) {
                         print_indent(gen);
-                        fprintf(gen->output, "%s %s = _om%d.val;\n", inner_c, some_bind, id);
+                        fprintf(gen->output, "%s %s = _ae_om%d.val;\n", inner_c, some_bind, id);
                         /* A local of the arm, declared here: a `v = ...` in
                          * the arm rebinds it, and no hoist in the arm declares
                          * it again in the same C block ("redefinition"). */
@@ -14236,11 +14236,11 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     print_line(gen, "{");
                     indent(gen);
                     print_indent(gen);
-                    fprintf(gen->output, "%s _sm%d = ", sname, id);
+                    fprintf(gen->output, "%s _ae_sm%d = ", sname, id);
                     generate_expression(gen, match_expr);
                     fprintf(gen->output, ";\n");
                     print_indent(gen);
-                    fprintf(gen->output, "switch (_sm%d.tag) {\n", id);
+                    fprintf(gen->output, "switch (_ae_sm%d.tag) {\n", id);
                     indent(gen);
                     /* #2696: a `break` in an arm leaves the loop or switch
                      * around the match, not this C switch. */
@@ -14293,7 +14293,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         indent(gen);
                         if (variant && scrut) {
                             print_indent(gen);
-                            fprintf(gen->output, "%s %s = _sm%d.data.%s_; (void)%s;\n",
+                            fprintf(gen->output, "%s %s = _ae_sm%d.data.%s_; (void)%s;\n",
                                     variant, scrut, id, variant, scrut);
                         }
                         emit_opt_match_arm(gen, body);
@@ -14322,7 +14322,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                  * cell layout. */
                 int is_seq_match = uses_list_patterns &&
                     is_string_seq_ptr_type(match_expr->node_type);
-                char len_name[64] = "_match_len";
+                char len_name[64] = "_ae_match_len";
                 ValueTemps subject_temps;
                 int has_subject_temps = 0;
                 const char* subject_owner = NULL;   /* a fresh string subject's owner */
@@ -14335,29 +14335,29 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
 
                 // If using list patterns, generate length variable for conditions
                 if (is_seq_match) {
-                    snprintf(len_name, sizeof(len_name), "_match_seq");
+                    snprintf(len_name, sizeof(len_name), "_ae_match_seq");
                     print_indent(gen);
                     fprintf(gen->output, "StringSeq* %s = ", len_name);
                     generate_expression(gen, match_expr);
                     fprintf(gen->output, ";\n");
                 } else if (uses_list_patterns && type_is_slice(match_expr->node_type)) {
                     /* #1286: a slice carries its own length. #3568: the
-                     * subject is evaluated once, into `_match_subj`, which
+                     * subject is evaluated once, into `_ae_match_subj`, which
                      * every arm reads. A call there ran once per read (its
                      * length, its elements, its tail), and each read of a
                      * result its statement holds released the one before,
                      * under the arm's bindings. */
                     print_indent(gen);
-                    fprintf(gen->output, "AetherSlice _match_subj = ");
+                    fprintf(gen->output, "AetherSlice _ae_match_subj = ");
                     generate_expression(gen, match_expr);
                     fprintf(gen->output, ";\n");
-                    print_line(gen, "int64_t %s = aether_slice_len(_match_subj);   /* #3843: no cut to int */", len_name);
-                    ASTNode* subj = create_ast_node(AST_IDENTIFIER, "_match_subj", match_expr->line,
+                    print_line(gen, "int64_t %s = aether_slice_len(_ae_match_subj);   /* #3843: no cut to int */", len_name);
+                    ASTNode* subj = create_ast_node(AST_IDENTIFIER, "_ae_match_subj", match_expr->line,
                                                     match_expr->column);
                     if (subj) {
                         subj->node_type = clone_type(match_expr->node_type);
                         codegen_own_node(gen, subj);
-                        mark_var_declared_typed(gen, "_match_subj", subj->node_type);
+                        mark_var_declared_typed(gen, "_ae_match_subj", subj->node_type);
                         match_expr = subj;
                     }
                 } else if (uses_list_patterns && type_is_sized_array(match_expr->node_type) &&
@@ -14393,11 +14393,11 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                                                               &subject_temps);
                     stmt_control_prelude_deferred(gen, stmt);   /* #2798 */
                     print_indent(gen);
-                    fprintf(gen->output, "%s _match_val = ", match_c_type);
+                    fprintf(gen->output, "%s _ae_match_val = ", match_c_type);
                     generate_expression(gen, match_expr);
                     fprintf(gen->output, ";");
                     /* A match whose every arm is `_` compares nothing, and
-                     * `_match_val` unread is -Wunused-variable. */
+                     * `_ae_match_val` unread is -Wunused-variable. */
                     int compares = 0;
                     for (int a = 1; a < stmt->child_count && !compares; a++) {
                         ASTNode* ma = stmt->children[a];
@@ -14411,21 +14411,21 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         if (mp && mp->type == AST_PATTERN_STRUCT) wild = 1;
                         if (!wild) compares = 1;
                     }
-                    if (!compares) fprintf(gen->output, " (void)_match_val;");
+                    if (!compares) fprintf(gen->output, " (void)_ae_match_val;");
                     fprintf(gen->output, "\n");
                     if (has_subject_temps) temps_unmap(&subject_temps);
                     /* A fresh string the match is on (a call's result, an
                      * ask's reply) is the match's alone: only the arms'
-                     * tests read `_match_val`, so it is freed when the match
+                     * tests read `_ae_match_val`, so it is freed when the match
                      * ends, whichever way it ends (#3207). Nothing freed it,
                      * and each such match leaked its subject. A name of its
                      * own, so a match nested in an arm frees only its own. */
                     if (match_expr->node_type && match_expr->node_type->kind == TYPE_STRING &&
                         is_fresh_heap_string_temp(gen, match_expr)) {
                         static int match_str_counter = 0;
-                        subject_owner = cg_internf("_match_str%d", match_str_counter++);
+                        subject_owner = cg_internf("_ae_match_str%d", match_str_counter++);
                         print_indent(gen);
-                        fprintf(gen->output, "%s %s = _match_val;\n",
+                        fprintf(gen->output, "%s %s = _ae_match_val;\n",
                                 volatile_decl_type(try_volatile_qual_for(gen, subject_owner),
                                                    "const char*"),
                                 subject_owner);
@@ -14462,7 +14462,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         print_indent(gen);
                         fprintf(gen->output, i > 1 ? "else if (" : "if (");
                         int first = 1;
-                        emit_struct_pattern_test(gen, "_match_val", pattern, &first);
+                        emit_struct_pattern_test(gen, "_ae_match_val", pattern, &first);
                         if (first) fprintf(gen->output, "1");
                         fprintf(gen->output, ") {\n");
                     } else if (is_wildcard) {
@@ -14494,17 +14494,17 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                             print_indent(gen);
                             fprintf(gen->output, "if (");
                         }
-                        // Use _match_val (temp) instead of re-evaluating
+                        // Use _ae_match_val (temp) instead of re-evaluating
                         // match_expr. emit_selector_condition (#1047) handles a
                         // single value, an inclusive/half-open range, or a
                         // comma-list. For strings it uses string_equals (NULL
-                        // -safe, magic-aware: _match_val may be a magic
+                        // -safe, magic-aware: _ae_match_val may be a magic
                         // AetherString, so a raw strcmp would compare the struct
                         // header; the NULL guard makes a NULL scrutinee match no
                         // pattern).
                         Type* mexpr_type = match_expr->node_type;
                         int mexpr_is_string = mexpr_type && mexpr_type->kind == TYPE_STRING;
-                        emit_selector_condition(gen, pattern, "_match_val", mexpr_is_string);
+                        emit_selector_condition(gen, pattern, "_ae_match_val", mexpr_is_string);
                         fprintf(gen->output, ") {\n");
                     }
 
@@ -14519,7 +14519,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         generate_list_pattern_bindings(gen, pattern, match_expr, len_name, result, is_seq_match);
                     } else if (is_struct_pattern) {
                         enter_scope(gen);
-                        emit_struct_pattern_bindings(gen, "_match_val", pattern, result, result);
+                        emit_struct_pattern_bindings(gen, "_ae_match_val", pattern, result, result);
                     }
 
                     if (result->type == AST_BLOCK) {
@@ -14641,7 +14641,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
             print_line(gen, "{");
             indent(gen);
             print_indent(gen);
-            fprintf(gen->output, "%s _switch_val = ", scrutinee_c_type(sexpr));
+            fprintf(gen->output, "%s _ae_switch_val = ", scrutinee_c_type(sexpr));
             if (sexpr) generate_expression(gen, sexpr);
             else fprintf(gen->output, "0");
             fprintf(gen->output, ";\n");
@@ -14651,9 +14651,9 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
             ScopedStringLocal subject_sl;
             if (is_str && is_fresh_heap_string_temp(gen, sexpr)) {
                 static int switch_str_counter = 0;
-                subject_owner = cg_internf("_switch_str%d", switch_str_counter++);
+                subject_owner = cg_internf("_ae_switch_str%d", switch_str_counter++);
                 print_indent(gen);
-                fprintf(gen->output, "%s %s = _switch_val;\n",
+                fprintf(gen->output, "%s %s = _ae_switch_val;\n",
                         volatile_decl_type(try_volatile_qual_for(gen, subject_owner), "const char*"),
                         subject_owner);
                 scoped_string_local_begin(gen, &subject_sl, subject_owner, NULL, 1);
@@ -14670,7 +14670,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 if (is_default) { default_case = c; continue; }
                 print_indent(gen);
                 fprintf(gen->output, emitted ? "else if (" : "if (");
-                emit_selector_condition(gen, c->children[0], "_switch_val", is_str);
+                emit_selector_condition(gen, c->children[0], "_ae_switch_val", is_str);
                 fprintf(gen->output, ") {\n");
                 indent(gen);
                 emit_case_body(gen, c, 1);
@@ -14811,7 +14811,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 if (!ct) ct = "int";
                 static int ret_match_ctr = 0;
                 char tmp[32];
-                snprintf(tmp, sizeof(tmp), "_ret_match%d", ret_match_ctr++);
+                snprintf(tmp, sizeof(tmp), "_ae_ret_match%d", ret_match_ctr++);
                 /* #2461: a string the function returns is the caller's, so
                  * the arms take their values (a local of this function
                  * moved out, a field read retained) into a local the
@@ -15047,18 +15047,18 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
             int returns_value = stmt->child_count > 0 && stmt->children[0] &&
                                 stmt->children[0]->type != AST_PRINT_STATEMENT;
             if (gen->defer_count > 0 || returns_value) {
-                // Multi-value return + defer: build a _builder_ret typed
+                // Multi-value return + defer: build a _ae_builder_ret typed
                 // as the function's tuple return so the existing defer-
                 // unwind machinery still applies. Without this branch,
                 // we'd save children[0]'s type alone and the C compiler
-                // would reject `return _builder_ret;` against the tuple-
+                // would reject `return _ae_builder_ret;` against the tuple-
                 // typed function. Issue #254. Mirrors the no-defer
                 // multi-value path below at the "return (_tuple_X_Y){...}"
                 // line — same tuple-literal shape, just stuffed into
-                // _builder_ret first.
+                // _ae_builder_ret first.
                 if (stmt->child_count > 1) {
                     /* Each defer-unwinding return declares its own
-                     * `_builder_ret`, so it gets its own C scope: two
+                     * `_ae_builder_ret`, so it gets its own C scope: two
                      * returns in one Aether block (`return a` then an
                      * unreachable `return b`, as a converted build file
                      * had) otherwise redeclare it in the same C scope
@@ -15086,13 +15086,13 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     const char* tname = get_c_type(tuple);
                     /* #2478: the positions are evaluated left to right. */
                     order_prelude_begin(gen, stmt->children, stmt->child_count, NULL);
-                    fprintf(gen->output, "%s _builder_ret = (%s){", tname, tname);
+                    fprintf(gen->output, "%s _ae_builder_ret = (%s){", tname, tname);
                     for (int j = 0; j < stmt->child_count; j++) {
                         if (j > 0) fprintf(gen->output, ", ");
                         emit_tuple_return_position(gen, stmt->children[j], j);
                     }
                     fprintf(gen->output, "};\n");
-                    emit_tuple_array_fills(gen, stmt, "_builder_ret");
+                    emit_tuple_array_fills(gen, stmt, "_ae_builder_ret");
                     if (owned) free_type(tuple);
                     /* #752: a struct element of the returned tuple is
                      * handed over as a value of its own
@@ -15107,7 +15107,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     // return.
                     /* #1140: this is a `(value, err)` return, so `defer try` /
                      * `defer catch` fire here — conditionally on the error slot.
-                     * `_builder_ret` is already constructed above, so the guard
+                     * `_ae_builder_ret` is already constructed above, so the guard
                      * can test it directly, using the same "non-NULL and
                      * non-empty" convention the rest of the compiler uses for
                      * "this result carries an error". A literal `""` in the
@@ -15116,14 +15116,14 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                      * path and keeps this to one code path. */
                     {
                         char errslot[32];
-                        snprintf(errslot, sizeof(errslot), "_builder_ret._%d",
+                        snprintf(errslot, sizeof(errslot), "_ae_builder_ret._%d",
                                  stmt->child_count - 1);
                         DeferExit prev_exit = gen->defer_exit;
                         const char* prev_slot = gen->defer_err_slot;
                         const char* prev_guard = gen->scoped_free_guard;
                         gen->defer_exit = DEFER_EXIT_RUNTIME;
                         gen->defer_err_slot = errslot;
-                        gen->scoped_free_guard = return_slices_guard(stmt, "_builder_ret");
+                        gen->scoped_free_guard = return_slices_guard(stmt, "_ae_builder_ret");
                         /* Return cleanup can otherwise advance into the next function. */
                         codegen_force_line(gen, stmt);
                         emit_all_defers(gen);
@@ -15134,13 +15134,13 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     /* Issue #501: drain try frames. */
                     emit_try_pops_for_nonlocal_exit(gen);
                     codegen_force_line(gen, stmt);
-                    print_line(gen, "return _builder_ret;");
+                    print_line(gen, "return _ae_builder_ret;");
                     gen->indent_level--;
                     print_line(gen, "}");
                     break;
                 }
                 /* The C type the function returns, which `return
-                 * _builder_ret;` is checked against: a closure's is its
+                 * _ae_builder_ret;` is checked against: a closure's is its
                  * resolved signature (resolve_closure_return_type, the one
                  * its C prototype has); a function's, its declared return
                  * type. The value's own stamped type can be wrong in a
@@ -15174,11 +15174,11 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     stmt->children[0]->type != AST_PRINT_STATEMENT) {
                     /* Own C scope per return, as in the multi-value
                      * branch above: a second return in the same block
-                     * would otherwise redeclare `_builder_ret`. */
+                     * would otherwise redeclare `_ae_builder_ret`. */
                     print_line(gen, "{");
                     gen->indent_level++;
                     print_indent(gen);
-                    /* Pick the C type for `_builder_ret`: the function's C
+                    /* Pick the C type for `_ae_builder_ret`: the function's C
                      * return type (above); in a function with no declared
                      * type, the expression's stamped node_type; `int` as the
                      * last resort, so something compilable is emitted.
@@ -15231,7 +15231,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         closure_ct ? closure_ct
                         : (ret_type && ret_type->kind != TYPE_VOID && ret_type->kind != TYPE_UNKNOWN)
                             ? c_result_type(ret_type) : "int";
-                    fprintf(gen->output, "%s _builder_ret = ", ret_c_type);
+                    fprintf(gen->output, "%s _ae_builder_ret = ", ret_c_type);
                     /* R3: every return hands the caller one reference,
                      * whichever branch produced it. See
                      * emit_uniform_heap_return_expr. */
@@ -15254,7 +15254,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         const char* prev_guard = gen->scoped_free_guard;
                         gen->defer_exit = DEFER_EXIT_SUCCESS;
                         if (type_is_slice(ret_type))
-                            gen->scoped_free_guard = "aether_slice_holds_or_empty(_builder_ret)";
+                            gen->scoped_free_guard = "aether_slice_holds_or_empty(_ae_builder_ret)";
                         /* Return cleanup can otherwise advance into the next function. */
                         codegen_force_line(gen, stmt);
                         emit_all_defers(gen);
@@ -15264,7 +15264,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     /* Issue #501: drain try frames. */
                     emit_try_pops_for_nonlocal_exit(gen);
                     codegen_force_line(gen, stmt);
-                    print_line(gen, "return _builder_ret;");
+                    print_line(gen, "return _ae_builder_ret;");
                     gen->indent_level--;
                     print_line(gen, "}");
                 } else {
@@ -15796,9 +15796,9 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                             emit_tuple_call_discard(gen, inner);
                         } else if (is_owned_opt_string_call(gen, inner)) {
                             gen->discard_call_node = NULL;
-                            fprintf(gen->output, "{ %s _od = ", get_c_type(inner->node_type));
+                            fprintf(gen->output, "{ %s _ae_od = ", get_c_type(inner->node_type));
                             generate_expression(gen, inner);
-                            fprintf(gen->output, "; if (_od.has) aether_heap_str_free((void*)_od.val); }");
+                            fprintf(gen->output, "; if (_ae_od.has) aether_heap_str_free((void*)_ae_od.val); }");
                         } else if (discarded_string_owned(gen, inner)) {
                             /* The value is used (freed), not discarded: an
                              * argument drain keeps the result. */
@@ -15931,11 +15931,11 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     if (msg_def) {
                         print_indent(gen);
                         // Construct the reply message (validates fields at compile time)
-                        fprintf(gen->output, "{ %s _reply = { ._message_id = %d",
+                        fprintf(gen->output, "{ %s _ae_reply = { ._message_id = %d",
                                 reply_expr->value, msg_def->message_id);
                         emit_message_field_inits(gen, reply_expr, msg_def, 0);
                         fprintf(gen->output, " }; ");
-                        emit_message_array_fills(gen, reply_expr, "_reply", NULL);
+                        emit_message_array_fills(gen, reply_expr, "_ae_reply", NULL);
 
                         /* Deep-copy heap-string reply-message fields
                          * (#466). The reply message crosses an actor
@@ -15945,12 +15945,12 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                          * handler's defer-free has run. */
                         for (MessageFieldDef* f = msg_def->fields; f; f = f->next) {
                             if (f->type_kind == TYPE_STRING) {
-                                const char* lv = cg_internf("_reply.%s", f->name);
+                                const char* lv = cg_internf("_ae_reply.%s", f->name);
                                 emit_message_string_copy(gen, lv,
                                     message_field_init_expr(reply_expr, f->name));
                             }
                         }
-                        emit_message_publishes(gen, reply_expr, "_reply", NULL);
+                        emit_message_publishes(gen, reply_expr, "_ae_reply", NULL);
 
                         /* Send reply back to the waiting asker via the
                          * scheduler reply slot. #2528: a reply that owns
@@ -15959,10 +15959,10 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                          * (message_owns_fields), a box the reply made in a
                          * `ptr` field among them (#3847). */
                         if (message_owns_fields(gen, reply_expr->value)) {
-                            fprintf(gen->output, "scheduler_reply_owned((ActorBase*)self, &_reply, sizeof(%s), (void (*)(void*))_aether_msg_release_%s); }\n",
+                            fprintf(gen->output, "scheduler_reply_owned((ActorBase*)self, &_ae_reply, sizeof(%s), (void (*)(void*))_aether_msg_release_%s); }\n",
                                     reply_expr->value, reply_expr->value);
                         } else {
-                            fprintf(gen->output, "scheduler_reply((ActorBase*)self, &_reply, sizeof(%s)); }\n",
+                            fprintf(gen->output, "scheduler_reply((ActorBase*)self, &_ae_reply, sizeof(%s)); }\n",
                                     reply_expr->value);
                         }
                     } else {
@@ -15984,22 +15984,22 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         /* #2528: the asker's binding owns the reply's
                          * closure, so a view is retained and a fresh one
                          * handed over. */
-                        fprintf(gen->output, "{ _AeClosure _reply_val = ");
+                        fprintf(gen->output, "{ _AeClosure _ae_reply_val = ");
                         emit_closure_take(gen, reply_expr);
                         fprintf(gen->output,
-                                "; scheduler_reply_owned((ActorBase*)self, &_reply_val, "
-                                "sizeof(_reply_val), _aether_release_closure_buf); }\n");
+                                "; scheduler_reply_owned((ActorBase*)self, &_ae_reply_val, "
+                                "sizeof(_ae_reply_val), _aether_release_closure_buf); }\n");
                     } else if (k == TYPE_STRING) {
                         /* Deep-copy so the asker's read outlives the
                          * handler's defer-free, same contract as
                          * message-field string replies (#466). */
-                        fprintf(gen->output, "{ const char* _reply_val = ");
+                        fprintf(gen->output, "{ const char* _ae_reply_val = ");
                         generate_expression(gen, reply_expr);
                         fprintf(gen->output, "; ");
-                        emit_message_string_copy(gen, "_reply_val", reply_expr);
+                        emit_message_string_copy(gen, "_ae_reply_val", reply_expr);
                         /* #2528: the copy is released if nobody takes it. */
                         fprintf(gen->output,
-                                "scheduler_reply_owned((ActorBase*)self, &_reply_val, "
+                                "scheduler_reply_owned((ActorBase*)self, &_ae_reply_val, "
                                 "sizeof(const char*), _aether_release_string_buf); }\n");
                     } else {
                         /* #3963: the value travels as its own C type, the
@@ -16015,28 +16015,28 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         int aggregate = k == TYPE_STRUCT || k == TYPE_TUPLE ||
                                         k == TYPE_OPTIONAL || k == TYPE_SUM;
                         if (rt && strcmp(c_type, "int") != 0 && own_type_owns(gen, rt)) {
-                            fprintf(gen->output, "{ %s _reply_val = ", c_type);
+                            fprintf(gen->output, "{ %s _ae_reply_val = ", c_type);
                             emit_value_take(gen, reply_expr, rt);
                             fprintf(gen->output, "; ");
-                            const char* pub = own_publish_call(gen, rt, "_reply_val");
+                            const char* pub = own_publish_call(gen, rt, "_ae_reply_val");
                             if (pub) fprintf(gen->output, "%s; ", pub);
                             fprintf(gen->output,
-                                    "scheduler_reply_owned((ActorBase*)self, &_reply_val, "
-                                    "sizeof(_reply_val), (void (*)(void*))%s); }\n",
+                                    "scheduler_reply_owned((ActorBase*)self, &_ae_reply_val, "
+                                    "sizeof(_ae_reply_val), (void (*)(void*))%s); }\n",
                                     own_unwind_fn(gen, rt));
                         } else if (aggregate) {
                             /* C casts no value to a struct type. */
-                            fprintf(gen->output, "{ %s _reply_val = ", c_type);
+                            fprintf(gen->output, "{ %s _ae_reply_val = ", c_type);
                             generate_expression(gen, reply_expr);
                             fprintf(gen->output,
-                                    "; scheduler_reply((ActorBase*)self, &_reply_val, "
-                                    "sizeof(_reply_val)); }\n");
+                                    "; scheduler_reply((ActorBase*)self, &_ae_reply_val, "
+                                    "sizeof(_ae_reply_val)); }\n");
                         } else {
-                            fprintf(gen->output, "{ %s _reply_val = (%s)(", c_type, c_type);
+                            fprintf(gen->output, "{ %s _ae_reply_val = (%s)(", c_type, c_type);
                             generate_expression(gen, reply_expr);
                             fprintf(gen->output,
-                                    "); scheduler_reply((ActorBase*)self, &_reply_val, "
-                                    "sizeof(_reply_val)); }\n");
+                                    "); scheduler_reply((ActorBase*)self, &_ae_reply_val, "
+                                    "sizeof(_ae_reply_val)); }\n");
                         }
                     }
                 }

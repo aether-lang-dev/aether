@@ -11954,18 +11954,18 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
      * keeps the cell's value aligned for any type. _aether_cell_last is the
      * one decrement every release shares, the generated struct cell
      * releases included. */
-    print_line(gen, "typedef union { atomic_long _refs; long double _ld; void* _p; long long _ll; } _AeCellHeader;");
+    print_line(gen, "typedef union { atomic_long _ae_refs; long double _ld; void* _p; long long _ll; } _AeCellHeader;");
     print_line(gen, "static inline void* _aether_cell_new(size_t size) {");
     print_line(gen, "    _AeCellHeader* h = (_AeCellHeader*)_aether_alloc(sizeof(_AeCellHeader) + size, 1, \"out of memory allocating a captured variable\");");
-    print_line(gen, "    atomic_init(&h->_refs, 1);");
+    print_line(gen, "    atomic_init(&h->_ae_refs, 1);");
     print_line(gen, "    return (void*)(h + 1);");
     print_line(gen, "}");
     print_line(gen, "static inline void* _aether_cell_retain(void* cell) {");
-    print_line(gen, "    if (cell) atomic_fetch_add_explicit(&((_AeCellHeader*)cell - 1)->_refs, 1, memory_order_relaxed);");
+    print_line(gen, "    if (cell) atomic_fetch_add_explicit(&((_AeCellHeader*)cell - 1)->_ae_refs, 1, memory_order_relaxed);");
     print_line(gen, "    return cell;");
     print_line(gen, "}");
     print_line(gen, "static inline int _aether_cell_last(_AeCellHeader* h) {");
-    print_line(gen, "    return atomic_fetch_sub_explicit(&h->_refs, 1, memory_order_acq_rel) == 1;");
+    print_line(gen, "    return atomic_fetch_sub_explicit(&h->_ae_refs, 1, memory_order_acq_rel) == 1;");
     print_line(gen, "}");
     print_line(gen, "static inline void _aether_cell_release(const void* cell) {");
     print_line(gen, "    if (!cell) return;");
@@ -12335,7 +12335,7 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
      * (#2494). An env is held by the closure value's owner and by every env
      * that captured the closure; each holder releases through the
      * destructor, which tears the env down on the last release. */
-    print_line(gen, "static inline void _aether_closure_env_retain(void* e) { if (e) atomic_fetch_add_explicit(&((_AeEnvHead*)e)->_refs, 1, memory_order_relaxed); }");
+    print_line(gen, "static inline void _aether_closure_env_retain(void* e) { if (e) atomic_fetch_add_explicit(&((_AeEnvHead*)e)->_ae_refs, 1, memory_order_relaxed); }");
     /* #2765: every element of an `fn[N]` field taken from another array, a
      * reference to each env (emit_array_field_take), as a call. */
     print_line(gen, "static inline AETHER_MAYBE_UNUSED void _aether_closure_elems_take(_AeClosure* into, const volatile _AeClosure* src, int n) {");
@@ -12344,7 +12344,7 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     /* #2480: releases an env without knowing its closure, for a local bound
      * to more than one closure or to a call's result, and for a captured
      * closure (#2494). */
-    print_line(gen, "static inline void _aether_closure_env_release(void* e) { if (e) ((_AeEnvHead*)e)->_dtor(e); }");
+    print_line(gen, "static inline void _aether_closure_env_release(void* e) { if (e) ((_AeEnvHead*)e)->_ae_dtor(e); }");
     /* #2525: a closure value a holder keeps by a reference of its own (a
      * struct or message field, a global, an actor's state): retained and
      * passed through, so a store can take a view in one expression. */

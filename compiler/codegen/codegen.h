@@ -205,7 +205,7 @@ typedef struct {
      * dozen existing call sites unchanged — they all mean DEFER_EXIT_PLAIN. */
     DeferExit defer_exit;
     /* #1140: the C expression naming the error slot of the result being
-     * returned, e.g. "_builder_ret._1". Only set when defer_exit is
+     * returned, e.g. "_ae_builder_ret._1". Only set when defer_exit is
      * DEFER_EXIT_RUNTIME — the conditional defers are then emitted under a
      * runtime test on it. NULL otherwise. Borrowed; not owned. */
     const char* defer_err_slot;

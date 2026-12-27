@@ -7090,7 +7090,7 @@ static void collect_references(ASTNode* node, TrackedVars* t) {
     }
 
     // Match statements with list patterns implicitly reference <expr>_len variables
-    // (the codegen generates: int _match_len = <expr>_len;). #2995: only
+    // (the codegen generates: int _ae_match_len = <expr>_len;). #2995: only
     // over a subject with no length of its own, a raw pointer: a fixed-size
     // array's is its size, and a slice and a `*StringSeq` carry theirs, so
     // a `_len` beside one of them is a local nothing reads.
@@ -10167,7 +10167,7 @@ static int typecheck_program_checked(ASTNode* program) {
     // the pre-inference placeholder (int/unknown). A bare `list, err =
     // list_dir(...)` call then resolves through the stale short symbol,
     // stamps the call node's return type as `int`, and codegen emits
-    // `int _tup0 = fs_list_dir(...)` — a C type error. Selective imports
+    // `int _ae_tup0 = fs_list_dir(...)` — a C type error. Selective imports
     // happened to dodge this when the call rewrote-and-re-resolved to the
     // full symbol, but the glob path did not; refreshing every alias from
     // the canonical full symbol makes both forms carry the wrappers' real
@@ -16741,7 +16741,7 @@ static void check_match_arm_reachability(ASTNode* stmt, int closed) {
  *
  * A `match` arm or a `switch` case compares the value matched with what it
  * names: a value, a range or a comma-list of them. Nothing checked that
- * against the value, so codegen's `_match_val == <pattern>` met it first: an
+ * against the value, so codegen's `_ae_match_val == <pattern>` met it first: an
  * arm naming no variable reached the C compiler as an undeclared identifier,
  * a string arm over an int was a pointer compared with an integer that never
  * matched, and a literal arm over an optional or a sum was dropped without a
@@ -19691,7 +19691,7 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                 // qualified (`Color.Red`, already lowered to the constant
                 // `Color_Red` by resolve_enum_types) or bare (`Red`). Resolve a
                 // bare member to the constant here (so codegen emits
-                // `_match_val == Color_Red`), reject non-members with a clear
+                // `_ae_match_val == Color_Red`), reject non-members with a clear
                 // error, and record coverage for the exhaustiveness check. `_`
                 // is the catch-all.
                 if (enum_match && enum_def && pattern) {

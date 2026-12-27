@@ -29,11 +29,11 @@
  *
  * Generated shape (parent returns non-void):
  *
- *     (_ad_0 = (char*)(heap_value()),
- *      _ad_1 = (char*)(heap_value()),
- *      _ad_r2 = combine(_ad_0, _ad_1),
- *      aether_heap_str_free(_ad_0),
- *      aether_heap_str_free(_ad_1),
+ *     (_ae_ad_0 = (char*)(heap_value()),
+ *      _ae_ad_1 = (char*)(heap_value()),
+ *      _ad_r2 = combine(_ae_ad_0, _ae_ad_1),
+ *      aether_heap_str_free(_ae_ad_0),
+ *      aether_heap_str_free(_ae_ad_1),
  *      _ad_r2)
  *
  * The substitution registry below is consulted at the very top of
@@ -301,7 +301,7 @@ static int member_field_is_c_owned(CodeGenerator* gen, ASTNode* macc) {
  * may itself mint inner temps and would otherwise collide). */
 static char* arg_drain_mint_name(void) {
     char buf[64];
-    snprintf(buf, sizeof(buf), "_ad_%d", g_arg_drain_counter++);
+    snprintf(buf, sizeof(buf), "_ae_ad_%d", g_arg_drain_counter++);
     return strdup(buf);
 }
 
@@ -340,7 +340,7 @@ static void arg_drain_truncate(int target_count) {
 }
 
 /* One call's argument-temp wrap (see ArgDrainSub above): which arguments
- * are hoisted into `_ad_N` temps and freed after the call, and what the
+ * are hoisted into `_ae_ad_N` temps and freed after the call, and what the
  * wrap yields. A named call and a closure call (`call(f, ...)`, `f(...)` on
  * a closure local) share it; the closure call used to pass a heap-string
  * argument straight through, so nothing freed it (#2493).
@@ -595,7 +595,7 @@ static void emit_module_string_read(CodeGenerator* gen, const char* name) {
         fprintf(gen->output, "%s", name);
         return;
     }
-    const char* t = cg_internf("_eo%d", g_order_counter++);
+    const char* t = cg_internf("_ae_eo%d", g_order_counter++);
     hoist_declare_null(gen, "const char*", t);
     fprintf(gen->output, "(aether_unwind_track_str_place((const void*)&%s, NULL), "
             "aether_heap_str_free(%s), %s = aether_string_var_take(&%s, &%s))",
@@ -641,7 +641,7 @@ static void emit_module_slice_read(CodeGenerator* gen, const char* name) {
         fprintf(gen->output, "%s", name);
         return;
     }
-    const char* t = cg_internf("_eo%d", g_order_counter++);
+    const char* t = cg_internf("_ae_eo%d", g_order_counter++);
     hoist_append_text(gen, cg_internf("AetherSlice %s = {0}; int %s_j = 0; ", t, t));
     fprintf(gen->output, "(");
     emit_slice_temp_set_open(gen, t);
@@ -865,7 +865,7 @@ static void arg_drain_select(CodeGenerator* gen, ASTNode* expr, int first_arg,
 
 /* Open the wrap: declare and fill each temp, bind the arguments to them
  * (generate_expression then emits the temp's name for each), and start the
- * `_ad_r` result. The callee's own emission follows. */
+ * `_ae_ad_r` result. The callee's own emission follows. */
 /* A callee that is a name or a field path read through names (`f`, `h.cb`,
  * `a.b.cb`): reading it again has no effect and gives the same closure, so
  * a closure call may name it twice (`.fn`, `.env`). Anything else, an
@@ -955,11 +955,11 @@ static void arg_drain_open(CodeGenerator* gen, ASTNode* expr, ArgDrainWrap* w) {
         arg_drain_bind(expr->children[w->idx[h]], names[h]);
     }
     free(names);
-    /* A void parent emits the call bare (no _ad_r); the wrap yields void
+    /* A void parent emits the call bare (no _ae_ad_r); the wrap yields void
      * through the final free in arg_drain_close. */
     w->r = NULL;
     if (w->have_value) {
-        w->r = seq_let(gen, &w->seq, w->ret_ct ? w->ret_ct : get_c_type(w->ret_type), "_ad_r");
+        w->r = seq_let(gen, &w->seq, w->ret_ct ? w->ret_ct : get_c_type(w->ret_type), "_ae_ad_r");
     }
 }
 
@@ -985,7 +985,7 @@ static void arg_drain_close(CodeGenerator* gen, ASTNode* expr, ArgDrainWrap* w) 
     }
     if (w->have_value) {
         /* In statement position the value is discarded, and a bare
-         * `_ad_r;` there is -Wunused-value in the user's own build
+         * `_ae_ad_r;` there is -Wunused-value in the user's own build
          * (`fs.delete("${dir}/f")` warned). Cast it away: the wrap then
          * yields void, which is all a statement wants. */
         seq_next(gen, &w->seq);
@@ -2062,7 +2062,7 @@ static const char* order_c11_type(ASTNode* op) {
 }
 
 /* Evaluate operand `op` into a fresh temp of sequence `s` and bind it:
- * `_eoN = (op)`, then the separator. */
+ * `_ae_eoN = (op)`, then the separator. */
 /* A string local or parameter read: a later operand may store into it, by
  * name (`f(s, s = t)`) or through its address (`f(s, g(&s))`, #4055). */
 static int order_string_name_read(const ASTNode* op) {
@@ -2092,7 +2092,7 @@ static void order_hoist_owned_if(CodeGenerator* gen, ASTNode* op, Type* t, const
 }
 
 static void order_hoist_operand(CodeGenerator* gen, TempSeq* s, ASTNode* op) {
-    const char* name = cg_internf("_eo%d", g_order_counter++);
+    const char* name = cg_internf("_ae_eo%d", g_order_counter++);
     Type* if_t = order_owned_if(gen, op);
     if (if_t) {
         order_hoist_owned_if(gen, op, if_t, name);
@@ -2129,7 +2129,7 @@ static void order_hoist_operand(CodeGenerator* gen, TempSeq* s, ASTNode* op) {
          * call's slice is its statement's already (slice_stmt_temp).
          * The operand is read by its name (order_bind), never as the
          * sequence's value: void, or under GNU C the statement `( ...,
-         * _eoN);` is an unused value, an error under clang -Werror
+         * _ae_eoN);` is an unused value, an error under clang -Werror
          * (#4085). */
         hoist_append_text(gen, cg_internf("AetherSlice %s = {0}; int %s_j = 0; ", name, name));
         fprintf(gen->output, "(void)(");
@@ -2160,7 +2160,7 @@ static void order_hoist_operand(CodeGenerator* gen, TempSeq* s, ASTNode* op) {
  * the call runs frees it (order_handover_add). */
 static void order_hoist_handoff(CodeGenerator* gen, TempSeq* s, ASTNode* op, int kind,
                                 ASTNode* call) {
-    const char* name = cg_internf("_eo%d", g_order_counter++);
+    const char* name = cg_internf("_ae_eo%d", g_order_counter++);
     const char* own = emit_string_field_handover_ahead(gen, op, kind, s, name);
     order_bind(op, name);
     order_handover_add(gen, op, call, push_handover_exit_free(gen, own, name), kind);
@@ -2244,12 +2244,12 @@ void order_prelude_begin(CodeGenerator* gen, ASTNode** list, int count, const ch
         order_ops_free(&room);
         return;
     }
-    /* Statements, ahead of the one the list belongs to: `T _eoN = (op);`,
+    /* Statements, ahead of the one the list belongs to: `T _ae_eoN = (op);`,
      * T inferred (__auto_type) where the compiler can, and the operand's
      * own type elsewhere (#2765). */
     for (int k = 0; k < n; k++) {
         if (!hoist[k]) continue;
-        const char* name = cg_internf("_eo%d", g_order_counter++);
+        const char* name = cg_internf("_ae_eo%d", g_order_counter++);
         Type* if_t = order_owned_if(gen, items[k]);
         if (if_t) {
             order_hoist_owned_if(gen, items[k], if_t, name);
@@ -2334,8 +2334,8 @@ static int order_plan(CodeGenerator* gen, ASTNode* expr, OrderPlan* p) {
 
 /* Emit `expr` with the operands a later one conflicts with evaluated first,
  * in source order, into temps it then reads, an ordered sequence (#2765):
- *     ({ __auto_type _eo0 = (i++); f(_eo0, i); })     GCC-compatible
- *     (_eo0 = (i++), f(_eo0, i))                       any other compiler
+ *     ({ __auto_type _ae_eo0 = (i++); f(_ae_eo0, i); })     GCC-compatible
+ *     (_ae_eo0 = (i++), f(_ae_eo0, i))                       any other compiler
  * Returns 0, emitting nothing, when no operand needs it. The sequence holds
  * the temps of its operands' operands too (order_plan), so the operands
  * themselves are then written with nothing left to order (#3574). */
@@ -2352,7 +2352,7 @@ static int emit_in_operand_order_in(CodeGenerator* gen, ASTNode* expr, ASTNode**
         fprintf(gen->output, "{ ");
         for (int k = 0; k < n; k++) {
             if (!hoist[k]) continue;
-            const char* name = cg_internf("_eo%d", g_order_counter++);
+            const char* name = cg_internf("_ae_eo%d", g_order_counter++);
             const char* c11 = order_c11_type(ops[k]);
             if (c11) fprintf(gen->output, "_AE_AUTO(%s) %s = (", c11, name);
             else fprintf(gen->output, "__auto_type %s = (", name);
@@ -2886,7 +2886,7 @@ static int emit_chain_by_links(CodeGenerator* gen, ASTNode* expr) {
     TempSeq s;
     seq_open_ordered(gen, &s, typed);
     for (int k = n - 1; k >= 1; k--) {
-        const char* name = cg_internf("_eo%d", g_order_counter++);
+        const char* name = cg_internf("_ae_eo%d", g_order_counter++);
         seq_let_named(gen, &s, order_c11_type(spine[k]), name);
         fprintf(gen->output, "(");
         generate_expression(gen, spine[k]);
@@ -5465,16 +5465,16 @@ static void emit_closure_env_typedef(CodeGenerator* gen, int ci) {
        aether_teardown, which queues it when another env's teardown reaches
        it: a chain of closures each holding the one before is torn down in
        constant stack. */
-    fprintf(gen->output, "static void _closure_env_%d_teardown(void* _p);\n", id);
-    fprintf(gen->output, "static AETHER_MAYBE_UNUSED void _closure_env_%d_free(void* _p) {\n", id);
-    fprintf(gen->output, "    if (!_p) return;\n");
-    fprintf(gen->output, "    _closure_env_%d* _ae_ce = (_closure_env_%d*)_p;\n", id, id);
-    fprintf(gen->output, "    if (atomic_fetch_sub_explicit(&_ae_ce->_refs, 1, memory_order_acq_rel) != 1) return;\n");
-    fprintf(gen->output, "    _ae_ce->_dtor = _closure_env_%d_teardown;\n", id);
-    fprintf(gen->output, "    aether_teardown(_p);\n");
+    fprintf(gen->output, "static void _closure_env_%d_teardown(void* _ae_p);\n", id);
+    fprintf(gen->output, "static AETHER_MAYBE_UNUSED void _closure_env_%d_free(void* _ae_p) {\n", id);
+    fprintf(gen->output, "    if (!_ae_p) return;\n");
+    fprintf(gen->output, "    _closure_env_%d* _ae_ce = (_closure_env_%d*)_ae_p;\n", id, id);
+    fprintf(gen->output, "    if (atomic_fetch_sub_explicit(&_ae_ce->_ae_refs, 1, memory_order_acq_rel) != 1) return;\n");
+    fprintf(gen->output, "    _ae_ce->_ae_dtor = _closure_env_%d_teardown;\n", id);
+    fprintf(gen->output, "    aether_teardown(_ae_p);\n");
     fprintf(gen->output, "}\n\n");
-    fprintf(gen->output, "static void _closure_env_%d_teardown(void* _p) {\n", id);
-    fprintf(gen->output, "    _closure_env_%d* _ae_ce = (_closure_env_%d*)_p;\n", id, id);
+    fprintf(gen->output, "static void _closure_env_%d_teardown(void* _ae_p) {\n", id);
+    fprintf(gen->output, "    _closure_env_%d* _ae_ce = (_closure_env_%d*)_ae_p;\n", id, id);
     /* Where the releases start: an env with nothing to release reads no
      * field, and `_ae_ce` unread is -Wunused-variable under -Wall. */
     long releases_at = ftell(gen->output);
@@ -5511,7 +5511,7 @@ static void emit_closure_env_typedef(CodeGenerator* gen, int ci) {
     }
     if (releases_at < 0 || ftell(gen->output) == releases_at)
         fprintf(gen->output, "    (void)_ae_ce;\n");
-    fprintf(gen->output, "    free(_p);\n");
+    fprintf(gen->output, "    free(_ae_p);\n");
     fprintf(gen->output, "}\n\n");
 }
 
@@ -5592,9 +5592,9 @@ void emit_closure_declarations(CodeGenerator* gen) {
 void emit_closure_definitions(CodeGenerator* gen) {
     /* A closure body is not a continuation of whatever function was
      * emitted last, so it must not inherit that function's return type.
-     * gen->current_func_return_type feeds the `_builder_ret` type in
+     * gen->current_func_return_type feeds the `_ae_builder_ret` type in
      * return lowering; leaving a stale value there made a closure that
-     * `return 0`s emit `_tuple_int_string _builder_ret = 0;` when the
+     * `return 0`s emit `_tuple_int_string _ae_builder_ret = 0;` when the
      * previously-emitted function happened to return a tuple.
      *
      * This was latent while bodies were emitted before the top-level
@@ -6025,8 +6025,8 @@ void emit_closure_definitions(CodeGenerator* gen) {
             emit_make_closure_params(gen, ci);
             fprintf(gen->output, ") {\n");
             fprintf(gen->output, "    _closure_env_%d* _ae_ce = (_closure_env_%d*)_aether_alloc(sizeof(_closure_env_%d), 0, \"out of memory allocating a closure environment\");\n", id, id, id);
-            fprintf(gen->output, "    _ae_ce->_dtor = _closure_env_%d_free;\n", id);
-            fprintf(gen->output, "    atomic_init(&_ae_ce->_refs, 1);\n");
+            fprintf(gen->output, "    _ae_ce->_ae_dtor = _closure_env_%d_free;\n", id);
+            fprintf(gen->output, "    atomic_init(&_ae_ce->_ae_refs, 1);\n");
             for (int i = 0; i < cap_count; i++) {
                 if (capture_is_closure_value(gen, captures[i], parent_func)) {
                     /* env owns a reference to the captured env (#2494) */
@@ -6175,7 +6175,7 @@ void emit_message_array_hoists(CodeGenerator* gen, ASTNode* message, MessageDef*
 }
 
 /* The deep copy a string crossing an actor boundary gets (#466), into the
- * slot `lv` (`_msg.text`, `_reply_val`). `init` is the expression the slot
+ * slot `lv` (`_msg.text`, `_ae_reply_val`). `init` is the expression the slot
  * was filled from: when it is an owned temporary (a call or interpolation
  * result held by nothing else), the temporary is freed once it is copied.
  * Nothing else frees it, so every such send leaked one string. */
@@ -6210,7 +6210,7 @@ const char* message_binding_move_place(CodeGenerator* gen, ASTNode* init) {
     for (int i = 0; i < gen->msg_binding_count; i++) {
         if (strcmp(gen->msg_binding_names[i], init->value) != 0) continue;
         return binding_read_is_last_use(gen->msg_binding_body, init->value, init)
-               ? cg_internf("_pattern->%s", gen->msg_binding_fields[i]) : NULL;
+               ? cg_internf("_ae_pattern->%s", gen->msg_binding_fields[i]) : NULL;
     }
     return NULL;
 }
@@ -8003,7 +8003,7 @@ static void emit_match_operand(CodeGenerator* gen, ASTNode* m) {
     const char* dims = arr ? cg_internf("[%d]", vt->array_size) : "";
     int as_stmts = g_ctl_emitting == m;
     int owns = as_stmts && vt && own_type_owns(gen, vt);
-    const char* tmp = cg_internf("_mv%d", g_match_operand_seq++);
+    const char* tmp = cg_internf("_ae_g_mv%d", g_match_operand_seq++);
     if (as_stmts) {
         /* Zeroed: an owning store drops what the temporary held, nothing
          * the first time. Its release is armed before the arms run, so an
@@ -8114,11 +8114,11 @@ static int trailing_call_is_builder(CodeGenerator* gen, ASTNode* call) {
 }
 
 /* Evaluate operand `op` now, ahead of the statement, into a temporary the
- * statement reads: `_eoN = (op);`. 0 when its type has no C spelling. */
+ * statement reads: `_ae_eoN = (op);`. 0 when its type has no C spelling. */
 static int ctl_emit_hoist(CodeGenerator* gen, ASTNode* op) {
     const char* ct = order_c11_type(op);
     if (!ct) return 0;
-    const char* name = cg_internf("_eo%d", g_order_counter++);
+    const char* name = cg_internf("_ae_eo%d", g_order_counter++);
     hoist_declare(gen, ct, name);
     print_indent(gen);
     fprintf(gen->output, "%s = (", name);
@@ -8147,7 +8147,7 @@ static int ctl_hoist_operand(CodeGenerator* gen, ASTNode* parent, ASTNode* op) {
      * is read (order_hoist_handoff), a statement ahead of the statement. */
     int kind = parent ? order_operand_hands_off(gen, parent, op) : 0;
     if (!kind || !op || order_bound(op) || ctl_lookup(op)) return ctl_hoist(gen, op);
-    const char* name = cg_internf("_eo%d", g_order_counter++);
+    const char* name = cg_internf("_ae_eo%d", g_order_counter++);
     const char* own = emit_string_field_handover_ahead(gen, op, kind, NULL, name);
     order_bind(op, name);
     order_handover_add(gen, op, parent, push_handover_exit_free(gen, own, name), kind);
@@ -8886,43 +8886,43 @@ static int emit_trailing_call_expression(CodeGenerator* gen, ASTNode* call) {
     int n = g_trailing_tmp++;
     if (call->value && is_builder_func_reg(gen, call->value)) {
         if (as_stmts) {
-            hoist_declare(gen, "void*", cg_internf("_tcfg%d", n));
-            hoist_declare(gen, trailing_call_c_type(gen, call), cg_internf("_tcr%d", n));
+            hoist_declare(gen, "void*", cg_internf("_ae_tcfg%d", n));
+            hoist_declare(gen, trailing_call_c_type(gen, call), cg_internf("_ae_tcr%d", n));
             print_indent(gen);
-            fprintf(gen->output, "_tcfg%d = (void*)(intptr_t)%s(); _aether_ctx_push(_tcfg%d);\n",
+            fprintf(gen->output, "_ae_tcfg%d = (void*)(intptr_t)%s(); _aether_ctx_push(_ae_tcfg%d);\n",
                     n, get_builder_factory(gen, call->value), n);
         } else {
-            fprintf(gen->output, "({ void* _tcfg%d = (void*)(intptr_t)%s(); _aether_ctx_push(_tcfg%d);\n",
+            fprintf(gen->output, "({ void* _ae_tcfg%d = (void*)(intptr_t)%s(); _aether_ctx_push(_ae_tcfg%d);\n",
                     n, get_builder_factory(gen, call->value), n);
         }
-        emit_builder_block_body(gen, block, cg_internf("_tcfg%d", n), call->value);
+        emit_builder_block_body(gen, block, cg_internf("_ae_tcfg%d", n), call->value);
         if (as_stmts) {
             /* #2798: the arguments, which the call evaluates after the
              * block, left to right as the statement form does. */
             ctl_builder_args(gen, call);
             print_indent(gen);
-            fprintf(gen->output, "_tcr%d = ", n);
+            fprintf(gen->output, "_ae_tcr%d = ", n);
         }
-        emit_builder_call(gen, call, cg_internf("_tcfg%d", n));
+        emit_builder_call(gen, call, cg_internf("_ae_tcfg%d", n));
         fprintf(gen->output, "%s", as_stmts ? ";\n" : "; })");
-        if (as_stmts) ctl_bind(call, cg_internf("_tcr%d", n));
+        if (as_stmts) ctl_bind(call, cg_internf("_ae_tcr%d", n));
         return 1;
     }
     ASTNode* saved = gen->trailing_stmt_call;
     if (as_stmts) {
-        hoist_declare(gen, trailing_call_c_type(gen, call), cg_internf("_tcv%d", n));
+        hoist_declare(gen, trailing_call_c_type(gen, call), cg_internf("_ae_tcv%d", n));
         print_indent(gen);
-        fprintf(gen->output, "_tcv%d = ", n);
+        fprintf(gen->output, "_ae_tcv%d = ", n);
     } else {
-        fprintf(gen->output, "({ __auto_type _tcv%d = ", n);
+        fprintf(gen->output, "({ __auto_type _ae_tcv%d = ", n);
     }
     gen->trailing_stmt_call = call;      /* the plain call, block skipped */
     generate_expression(gen, call);
     gen->trailing_stmt_call = saved;
-    fprintf(gen->output, "; _aether_ctx_push((void*)(intptr_t)_tcv%d);\n", n);
+    fprintf(gen->output, "; _aether_ctx_push((void*)(intptr_t)_ae_tcv%d);\n", n);
     emit_trailing_block_body(gen, block);
-    if (as_stmts) ctl_bind(call, cg_internf("_tcv%d", n));
-    else fprintf(gen->output, "_tcv%d; })", n);
+    if (as_stmts) ctl_bind(call, cg_internf("_ae_tcv%d", n));
+    else fprintf(gen->output, "_ae_tcv%d; })", n);
     return 1;
 }
 
@@ -10807,8 +10807,8 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                  * leave the function), so it stays a statement expression. */
                 TempSeq s;
                 seq_open(gen, &s);
-                const char* oe = cg_internf("_oe%d", id);
-                const char* oer = cg_internf("_oer%d", id);
+                const char* oe = cg_internf("_ae_g_oe%d", id);
+                const char* oer = cg_internf("_ae_oer%d", id);
                 seq_let_named(gen, &s, tuple_c, oe);
                 generate_expression(gen, fallible);
                 seq_next(gen, &s);
@@ -10836,12 +10836,12 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
              * cannot be done. */
             int as_stmts = g_ctl_emitting == expr;
             if (as_stmts) {
-                hoist_declare(gen, tuple_c, cg_internf("_oe%d", id));
-                hoist_declare(gen, val_c, cg_internf("_oer%d", id));
+                hoist_declare(gen, tuple_c, cg_internf("_ae_g_oe%d", id));
+                hoist_declare(gen, val_c, cg_internf("_ae_oer%d", id));
                 print_indent(gen);
-                fprintf(gen->output, "_oe%d = ", id);
+                fprintf(gen->output, "_ae_g_oe%d = ", id);
             } else {
-                fprintf(gen->output, "({ %s _oe%d = ", tuple_c, id);
+                fprintf(gen->output, "({ %s _ae_g_oe%d = ", tuple_c, id);
             }
             generate_expression(gen, fallible);
             /* "Is this an error" is "is the error slot non-empty", and the
@@ -10851,8 +10851,8 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
              * returns an empty one on SUCCESS and `or` took the handler.
              * aether_string_data yields the payload for either shape. */
             if (as_stmts) fprintf(gen->output, ";\n");
-            else fprintf(gen->output, "; %s _oer%d;\n", val_c, id);
-            fprintf(gen->output, "if (_oe%d._%d && aether_string_data((const void*)_oe%d._%d)[0]) {\n",
+            else fprintf(gen->output, "; %s _ae_oer%d;\n", val_c, id);
+            fprintf(gen->output, "if (_ae_g_oe%d._%d && aether_string_data((const void*)_ae_g_oe%d._%d)[0]) {\n",
                     id, err_idx, id, err_idx);
             /* The handler is a block (an expression is emitted above).
              * Block statements emit their own `#line` directives, which
@@ -10871,7 +10871,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
              * falls through, so no assignment is needed there; the
              * typechecker rejects every other ending, so by the time we
              * get here the last child is one or the other. */
-            fprintf(gen->output, "const char* err = _oe%d._%d; (void)err;\n",
+            fprintf(gen->output, "const char* err = _ae_g_oe%d._%d; (void)err;\n",
                     id, err_idx);
             /* The handler's own scope: the slots it replaces are released at
              * its every exit, not only where it falls through. A handler
@@ -10890,8 +10890,8 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
              *     box_val the value slot's ownership is unknown, so it is
              *     left alone. */
             enter_scope(gen);
-            if (box_val) push_scoped_temp_free(gen, cg_internf("_oe%d._0", id));
-            if (err_slot_heap) push_scoped_temp_free(gen, cg_internf("_oe%d._%d", id, err_idx));
+            if (box_val) push_scoped_temp_free(gen, cg_internf("_ae_g_oe%d._0", id));
+            if (err_slot_heap) push_scoped_temp_free(gen, cg_internf("_ae_g_oe%d._%d", id, err_idx));
             int last = handler->child_count - 1;
             for (int j = 0; j < last; j++) {
                 generate_statement(gen, handler->children[j]);
@@ -10907,7 +10907,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                  * a literal is malloc-copied. */
                 int hv_heap = is_heap_string_expr(gen, hv);
                 print_indent(gen);
-                fprintf(gen->output, "_oer%d = ", id);
+                fprintf(gen->output, "_ae_oer%d = ", id);
                 if (box_val) fprintf(gen->output, "aether_uniform_heap_str((const char*)(");
                 generate_expression(gen, hv);
                 if (box_val) fprintf(gen->output, "), %d)", hv_heap ? 1 : 0);
@@ -10922,16 +10922,16 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
              * discarded success-sentinel error slot, again only when heap. */
             if (err_slot_heap) {
                 fprintf(gen->output,
-                        "} else { _oer%d = _oe%d._0; aether_heap_str_free((void*)_oe%d._%d); }",
+                        "} else { _ae_oer%d = _ae_g_oe%d._0; aether_heap_str_free((void*)_ae_g_oe%d._%d); }",
                         id, id, id, err_idx);
             } else {
-                fprintf(gen->output, "} else { _oer%d = _oe%d._0; }", id, id);
+                fprintf(gen->output, "} else { _ae_oer%d = _ae_g_oe%d._0; }", id, id);
             }
             if (as_stmts) {
                 fprintf(gen->output, "\n");
-                ctl_bind(expr, cg_internf("_oer%d", id));
+                ctl_bind(expr, cg_internf("_ae_oer%d", id));
             } else {
-                fprintf(gen->output, " _oer%d; })", id);
+                fprintf(gen->output, " _ae_oer%d; })", id);
             }
             break;
         }
@@ -10962,13 +10962,13 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 int id = fu_counter++;
                 TempSeq s;
                 seq_open(gen, &s);
-                seq_let_named(gen, &s, get_c_type(ot), cg_internf("_fu%d", id));
+                seq_let_named(gen, &s, get_c_type(ot), cg_internf("_ae_fu%d", id));
                 generate_expression(gen, operand);
                 seq_next(gen, &s);
-                fprintf(gen->output, "_fu%d.has ? (void)0 : aether_panic(\"forced_unwrap_none: forced unwrap of `none`\")",
+                fprintf(gen->output, "_ae_fu%d.has ? (void)0 : aether_panic(\"forced_unwrap_none: forced unwrap of `none`\")",
                         id);
                 seq_next(gen, &s);
-                fprintf(gen->output, "_fu%d.val", id);
+                fprintf(gen->output, "_ae_fu%d.val", id);
                 seq_close(gen, &s);
                 break;
             }
@@ -11003,22 +11003,22 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                  * statement, so it stays a statement expression. */
                 TempSeq s;
                 seq_open(gen, &s);
-                seq_let_named(gen, &s, tuple_c, cg_internf("_unw%d", uid));
+                seq_let_named(gen, &s, tuple_c, cg_internf("_ae_unw%d", uid));
                 generate_expression(gen, operand);
                 seq_next(gen, &s);
                 /* A heap error string goes to the catcher with the panic
                  * (aether_panic_owned), as a heap-built message does. */
                 fprintf(gen->output,
                         unw_err_heap
-                            ? "(_unw%d._%d && aether_string_data((const void*)_unw%d._%d)[0]) ? aether_panic_owned(_unw%d._%d, aether_unwind_free_str) : "
-                            : "(_unw%d._%d && aether_string_data((const void*)_unw%d._%d)[0]) ? aether_panic(_unw%d._%d) : ",
+                            ? "(_ae_unw%d._%d && aether_string_data((const void*)_ae_unw%d._%d)[0]) ? aether_panic_owned(_ae_unw%d._%d, aether_unwind_free_str) : "
+                            : "(_ae_unw%d._%d && aether_string_data((const void*)_ae_unw%d._%d)[0]) ? aether_panic(_ae_unw%d._%d) : ",
                         uid, err_idx, uid, err_idx, uid, err_idx);
                 if (unw_err_heap)
-                    fprintf(gen->output, "aether_heap_str_free((void*)_unw%d._%d)", uid, err_idx);
+                    fprintf(gen->output, "aether_heap_str_free((void*)_ae_unw%d._%d)", uid, err_idx);
                 else
                     fprintf(gen->output, "(void)0");
                 seq_next(gen, &s);
-                fprintf(gen->output, "_unw%d._0", uid);
+                fprintf(gen->output, "_ae_unw%d._0", uid);
                 seq_close(gen, &s);
                 break;
             }
@@ -11027,11 +11027,11 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
              * cannot be done (#2765, #2798). */
             int as_stmts = g_ctl_emitting == expr;
             if (as_stmts) {
-                hoist_declare(gen, tuple_c, cg_internf("_unw%d", uid));
+                hoist_declare(gen, tuple_c, cg_internf("_ae_unw%d", uid));
                 print_indent(gen);
-                fprintf(gen->output, "_unw%d = ", uid);
+                fprintf(gen->output, "_ae_unw%d = ", uid);
             } else {
-                fprintf(gen->output, "({ %s _unw%d = ", tuple_c, uid);
+                fprintf(gen->output, "({ %s _ae_unw%d = ", tuple_c, uid);
             }
             generate_expression(gen, operand);
             fprintf(gen->output, as_stmts ? ";\n" : "; ");
@@ -11059,7 +11059,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
              * mid-line (right after `if (...) {`) it is a stray `#` and the
              * C compiler rejects the file. */
             fprintf(gen->output,
-                    "if (_unw%d._%d && aether_string_data((const void*)_unw%d._%d)[0]) {\n",
+                    "if (_ae_unw%d._%d && aether_string_data((const void*)_ae_unw%d._%d)[0]) {\n",
                     uid, err_idx, uid, err_idx);
             /* #1140: propagation is unambiguously an ERROR exit: we are
              * inside the `if` that tested the error slot. So `defer catch`
@@ -11093,27 +11093,27 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                     function_def_returns_heap_at(gen, gen->current_function, cerr);
                 if (tup->tuple_types[0] && tup->tuple_types[0]->kind == TYPE_STRING &&
                     or_fallible_value_slot_is_heap(gen, operand)) {
-                    fprintf(gen->output, "\naether_heap_str_free((void*)_unw%d._0);", uid);
+                    fprintf(gen->output, "\naether_heap_str_free((void*)_ae_unw%d._0);", uid);
                 }
                 /* Leading newline for the same reason: a defer body can end
                  * mid-line, and the next thing must not be glued onto it. */
                 if (cur_err_heap) {
                     fprintf(gen->output,
-                            "\nreturn (%s){ ._1 = aether_uniform_heap_str((const char*)(_unw%d._%d), %d) }; } ",
+                            "\nreturn (%s){ ._1 = aether_uniform_heap_str((const char*)(_ae_unw%d._%d), %d) }; } ",
                             get_c_type(crt), uid, err_idx, unw_err_heap ? 1 : 0);
                 } else {
                     fprintf(gen->output,
-                            "\nreturn (%s){ ._1 = _unw%d._%d }; } ",
+                            "\nreturn (%s){ ._1 = _ae_unw%d._%d }; } ",
                             get_c_type(crt), uid, err_idx);
                 }
                 if (unw_err_heap)
-                    fprintf(gen->output, "aether_heap_str_free((void*)_unw%d._%d); ", uid, err_idx);
+                    fprintf(gen->output, "aether_heap_str_free((void*)_ae_unw%d._%d); ", uid, err_idx);
             }
             if (as_stmts) {
                 fprintf(gen->output, "\n");
-                ctl_bind(expr, cg_internf("_unw%d._0", uid));
+                ctl_bind(expr, cg_internf("_ae_unw%d._0", uid));
             } else {
-                fprintf(gen->output, "_unw%d._0; })", uid);
+                fprintf(gen->output, "_ae_unw%d._0; })", uid);
             }
             break;
         }
@@ -11142,10 +11142,10 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
             int id = nc_counter++;
             TempSeq s;
             seq_open(gen, &s);
-            seq_let_named(gen, &s, get_c_type(ot), cg_internf("_nc%d", id));
+            seq_let_named(gen, &s, get_c_type(ot), cg_internf("_ae_nc%d", id));
             generate_expression(gen, operand);
             seq_next(gen, &s);
-            fprintf(gen->output, "_nc%d.has ? _nc%d.val : (", id, id);
+            fprintf(gen->output, "_ae_nc%d.has ? _ae_nc%d.val : (", id, id);
             if (is_owned_string_unwrap(gen, expr)) {
                 /* #2750: over an owned `string?` call the value is the
                  * call's string, a fresh one, so the default is made one of
@@ -11193,10 +11193,10 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
             int id = oc_counter++;
             TempSeq s;
             seq_open(gen, &s);
-            seq_let_named(gen, &s, get_c_type(ot), cg_internf("_oc%d", id));
+            seq_let_named(gen, &s, get_c_type(ot), cg_internf("_ae_g_oc%d", id));
             generate_expression(gen, operand);
             seq_next(gen, &s);
-            fprintf(gen->output, "_oc%d.has ? (%s){ .has = 1, .val = _oc%d.val%s%s } : (%s){0}",
+            fprintf(gen->output, "_ae_g_oc%d.has ? (%s){ .has = 1, .val = _ae_g_oc%d.val%s%s } : (%s){0}",
                     id, rc, id, acc, expr->value, rc);
             seq_close(gen, &s);
             break;
@@ -12612,7 +12612,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                     if (!ctype) ctype = "void*";
                     TempSeq s;
                     seq_open(gen, &s);
-                    const char* tmp = seq_let(gen, &s, ctype, "_move_tmp");
+                    const char* tmp = seq_let(gen, &s, ctype, "_ae_move_tmp");
                     fprintf(gen->output, "%s", var_name);
                     seq_next(gen, &s);
                     fprintf(gen->output, "%s = 0", var_name);
@@ -12824,7 +12824,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 int ad_call_discarded = gen->discard_call_node == expr;
                 /* ...unless the statement keeps it in a struct temporary to
                  * destroy (codegen_stmt.c, `_ae_stmpN = call`): that needs
-                 * the value, so the wrap must yield `_ad_r`, not void. */
+                 * the value, so the wrap must yield `_ae_ad_r`, not void. */
                 if (ad_call_discarded && stmt_struct_temp_of(expr)) ad_call_discarded = 0;
 
                 /* Typed fn-pointer local call: `fp(a, b)` where `fp` was
@@ -13429,9 +13429,9 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 // ref(value) — create a heap-allocated mutable cell
                 else if (strcmp(func_name, "ref") == 0 && expr->child_count == 1) {
                     fprintf(gen->output, "\n#if AETHER_GCC_COMPAT\n");
-                    fprintf(gen->output, "({ intptr_t* _r = (intptr_t*)_aether_alloc(sizeof(intptr_t), 0, \"out of memory allocating a ref\"); *_r = (intptr_t)(");
+                    fprintf(gen->output, "({ intptr_t* _ae_r = (intptr_t*)_aether_alloc(sizeof(intptr_t), 0, \"out of memory allocating a ref\"); *_ae_r = (intptr_t)(");
                     generate_expression(gen, expr->children[0]);
-                    fprintf(gen->output, "); (void*)_r; })");
+                    fprintf(gen->output, "); (void*)_ae_r; })");
                     fprintf(gen->output, "\n#else\n");
                     fprintf(gen->output, "_aether_ref_new((intptr_t)(");
                     generate_expression(gen, expr->children[0]);
@@ -14773,7 +14773,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 // Mode 2: heap-allocated C string — always use portable helper function
                 const char* it_r = NULL;
                 if (it_hoisted > 0) {
-                    it_r = seq_let(gen, &it_seq, "const char*", "_it_r");
+                    it_r = seq_let(gen, &it_seq, "const char*", "_ae_it_r");
                 }
                 fprintf(gen->output, "_aether_interp(\"");
                 EMIT_INTERP_FMT();
@@ -14870,21 +14870,21 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                     TempSeq sq;
                     seq_open(gen, &sq);
                     for (int i = 0; i < expr->child_count; i++) {
-                        seq_let_named(gen, &sq, "const char*", cg_internf("_sqe%d_%d", id, i));
+                        seq_let_named(gen, &sq, "const char*", cg_internf("_ae_sqe%d_%d", id, i));
                         fprintf(gen->output, "(const char*)(");
                         generate_expression(gen, expr->children[i]);
                         fprintf(gen->output, ")");
                         seq_next(gen, &sq);
                     }
-                    const char* sqa = cg_internf("_sqa%d", id);
-                    const char* sqn = cg_internf("_sqn%d", id);
+                    const char* sqa = cg_internf("_ae_sqa%d", id);
+                    const char* sqn = cg_internf("_ae_sqn%d", id);
                     seq_let_named(gen, &sq, "StringSeq*", sqa);
                     fprintf(gen->output, "string_seq_empty()");
                     for (int i = expr->child_count - 1; i >= 0; i--) {
                         seq_next(gen, &sq);
                         if (i == expr->child_count - 1) seq_let_named(gen, &sq, "StringSeq*", sqn);
                         else fprintf(gen->output, "%s = ", sqn);
-                        fprintf(gen->output, "string_seq_cons(_sqe%d_%d, %s)", id, i, sqa);
+                        fprintf(gen->output, "string_seq_cons(_ae_sqe%d_%d, %s)", id, i, sqa);
                         seq_next(gen, &sq);
                         fprintf(gen->output, "string_seq_free(%s)", sqa);
                         seq_next(gen, &sq);
@@ -14893,7 +14893,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                     for (int i = 0; i < expr->child_count; i++) {
                         if (!is_heap_string_expr(gen, expr->children[i])) continue;
                         seq_next(gen, &sq);
-                        fprintf(gen->output, "aether_heap_str_free(_sqe%d_%d)", id, i);
+                        fprintf(gen->output, "aether_heap_str_free(_ae_sqe%d_%d)", id, i);
                     }
                     seq_next(gen, &sq);
                     fprintf(gen->output, "%s", sqa);
@@ -15197,7 +15197,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 int try_as_stmts = 0;
                 if (expr->annotation && strcmp(expr->annotation, "try_send") == 0) {
                     static int try_send_seq = 0;
-                    try_var = cg_internf("_ts%d", try_send_seq++);
+                    try_var = cg_internf("_ae_ts%d", try_send_seq++);
                     try_as_stmts = g_ctl_emitting == expr;
                     if (try_as_stmts) {
                         hoist_declare(gen, "const char*", try_var);
@@ -15226,7 +15226,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                              * heap path below (#3827). */
                             fprintf(gen->output, "{ void* _ae_to = ");
                             emit_send_target_value(gen, target);
-                            fprintf(gen->output, "; Message _imsg = {%d, 0, ", msg_def->message_id);
+                            fprintf(gen->output, "; Message _ae_imsg = {%d, 0, ", msg_def->message_id);
                             if (no_fields) fprintf(gen->output, "0");
                             for (int i = 0; i < message->child_count; i++) {
                                 ASTNode* field_init = message->children[i];
@@ -15250,22 +15250,22 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                             if (try_var) {
                                 fprintf(gen->output, "%s = scheduler_try_send(", try_var);
                                 emit_send_target_read(gen, "_ae_to", target, "send");
-                                fprintf(gen->output, ", _imsg); }");
+                                fprintf(gen->output, ", _ae_imsg); }");
                             } else if (gen->in_main_loop) {
                                 fprintf(gen->output, "scheduler_send_batch_add(");
                                 emit_send_target_read(gen, "_ae_to", target, "send");
-                                fprintf(gen->output, ", _imsg); }");
+                                fprintf(gen->output, ", _ae_imsg); }");
                             } else if (gen->current_actor == NULL) {
                                 fprintf(gen->output, "scheduler_send_remote(");
                                 emit_send_target_read(gen, "_ae_to", target, "send");
-                                fprintf(gen->output, ", _imsg, aether_core_id_get()); }");
+                                fprintf(gen->output, ", _ae_imsg, aether_core_id_get()); }");
                             } else {
-                                fprintf(gen->output, "ActorBase* _send_target = ");
+                                fprintf(gen->output, "ActorBase* _ae_send_target = ");
                                 emit_send_target_read(gen, "_ae_to", target, "send");
                                 fprintf(gen->output, "; ");
-                                fprintf(gen->output, "{ int _cid = aether_core_id_get(); if (_cid >= 0 && _cid == _send_target->assigned_core) { ");
-                                fprintf(gen->output, "scheduler_send_local(_send_target, _imsg); } else { ");
-                                fprintf(gen->output, "scheduler_send_remote(_send_target, _imsg, _cid); } } }");
+                                fprintf(gen->output, "{ int _ae_cid = aether_core_id_get(); if (_ae_cid >= 0 && _ae_cid == _ae_send_target->assigned_core) { ");
+                                fprintf(gen->output, "scheduler_send_local(_ae_send_target, _ae_imsg); } else { ");
+                                fprintf(gen->output, "scheduler_send_remote(_ae_send_target, _ae_imsg, _ae_cid); } } }");
                             }
                         } else {
                             // Heap-allocated path (2+ fields or non-scalar types).
@@ -15286,11 +15286,11 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                             emit_send_target_value(gen, target);
                             fprintf(gen->output, "; ");
                             emit_message_array_hoists(gen, message, msg_def);
-                            fprintf(gen->output, "%s _msg = { ._message_id = %d",
+                            fprintf(gen->output, "%s _ae_msg = { ._message_id = %d",
                                     message->value, msg_def->message_id);
                             emit_message_field_inits(gen, message, msg_def, 0);
                             fprintf(gen->output, " }; ");
-                            emit_message_array_fills(gen, message, "_msg", NULL);
+                            emit_message_array_fills(gen, message, "_ae_msg", NULL);
                             /* Deep-copy heap-string fields (#466).
                              * The shallow `_msg.text = original_ptr`
                              * assignment leaves the receiver pointing
@@ -15325,13 +15325,13 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                                     ASTNode* init = message_field_init_expr(message, f->name);
                                     const char* place = moves ? message_binding_move_place(gen, init) : NULL;
                                     if (place)
-                                        fprintf(gen->output, "_msg.%s = _aether_msg_str(%s, 1); %s = NULL; ",
+                                        fprintf(gen->output, "_ae_msg.%s = _aether_msg_str(%s, 1); %s = NULL; ",
                                                 f->name, place, place);
                                     else
-                                        emit_message_string_copy(gen, cg_internf("_msg.%s", f->name), init);
+                                        emit_message_string_copy(gen, cg_internf("_ae_msg.%s", f->name), init);
                                 }
                             }
-                            emit_message_publishes(gen, message, "_msg", NULL);
+                            emit_message_publishes(gen, message, "_ae_msg", NULL);
                             /* #3847: the message owns its fields from here
                              * (a string copied, a fresh one or a received
                              * one moved in, #3827, a closure boxed and
@@ -15341,7 +15341,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                              * try_send's too: what the message took is given
                              * back first (message_take_releases), or that
                              * panic left it to no one. */
-                            emit_null_target_releases(gen, message, "_msg", "_ae_to");
+                            emit_null_target_releases(gen, message, "_ae_msg", "_ae_to");
                             /* #3117: in a batched loop every send joins the
                              * batch, so a payload message keeps its place
                              * among the loop's one-int ones. */
@@ -15351,7 +15351,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                                 fprintf(gen->output, gen->in_main_loop ? "aether_send_message_batch("
                                                                        : "aether_send_message(");
                             emit_send_target_read(gen, "_ae_to", target, "send");
-                            fprintf(gen->output, ", &_msg, sizeof(%s)); }", message->value);
+                            fprintf(gen->output, ", &_ae_msg, sizeof(%s)); }", message->value);
                         }
                     } else {
                         fprintf(gen->output, "/* ERROR: unknown message type %s */", message->value ? message->value : "<?>");
@@ -15448,19 +15448,19 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                          * taken, and what the request took is given back
                          * before that panic (#3847, message_take_releases),
                          * on both paths. */
-                        int ask_takes = message_take_releases(gen, message, "_msg", 0);
+                        int ask_takes = message_take_releases(gen, message, "_ae_msg", 0);
 
                         // Emit the ask expression with GCC/MSVC guards
                         fprintf(gen->output, "\n#if AETHER_GCC_COMPAT\n");
                         // GCC/Clang: statement expression
-                        fprintf(gen->output, "({ void* _ask_to = ");
+                        fprintf(gen->output, "({ void* _ae_ask_to = ");
                         emit_send_target_value(gen, target);
-                        fprintf(gen->output, "; %s _msg = { ._message_id = %d",
+                        fprintf(gen->output, "; %s _ae_msg = { ._message_id = %d",
                                 message->value, msg_def->message_id);
 
                         emit_message_field_inits(gen, message, msg_def, 0);
                         fprintf(gen->output, " }; ");
-                        emit_message_array_fills(gen, message, "_msg", NULL);
+                        emit_message_array_fills(gen, message, "_ae_msg", NULL);
 
                         /* Deep-copy heap-string request-message fields
                          * (#466). Same shape as the AST_SEND_FIRE_
@@ -15472,20 +15472,20 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                         for (MessageFieldDef* f = msg_def->fields; f; f = f->next) {
                             if (f->type_kind == TYPE_STRING) {
                                 emit_message_string_copy(gen,
-                                    cg_internf("_msg.%s", f->name),
+                                    cg_internf("_ae_msg.%s", f->name),
                                     message_field_init_expr(message, f->name));
                             }
                         }
-                        emit_message_publishes(gen, message, "_msg", NULL);
-                        emit_null_target_releases(gen, message, "_msg", "_ask_to");
+                        emit_message_publishes(gen, message, "_ae_msg", NULL);
+                        emit_null_target_releases(gen, message, "_ae_msg", "_ae_ask_to");
 
-                        fprintf(gen->output, "void* _ask_r = scheduler_ask_message_status(");
-                        emit_send_target_read(gen, "_ask_to", target, "ask");
-                        fprintf(gen->output, ", &_msg, sizeof(%s), %d, %s); ", message->value, timeout_ms,
+                        fprintf(gen->output, "void* _ae_ask_r = scheduler_ask_message_status(");
+                        emit_send_target_read(gen, "_ae_ask_to", target, "ask");
+                        fprintf(gen->output, ", &_ae_msg, sizeof(%s), %d, %s); ", message->value, timeout_ms,
                                 ask_status);
 
                         if (reply_msg_name && reply_field) {
-                            fprintf(gen->output, "%s _ask_val = _ask_r ? ((%s*)_ask_r)->%s : %s; ",
+                            fprintf(gen->output, "%s _ae_ask_val = _ae_ask_r ? ((%s*)_ae_ask_r)->%s : %s; ",
                                     c_type, reply_msg_name, reply_field, c_zero);
                             /* #2528: the reply's strings were copied and its
                              * closures taken for the asker: the field read
@@ -15493,16 +15493,16 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                              * skips it), every other owned field goes with
                              * the buffer. */
                             if (strcmp(reply_release, "NULL") != 0) {
-                                fprintf(gen->output, "if (_ask_r) { ((%s*)_ask_r)->%s = %s; _aether_msg_release_%s((%s*)_ask_r); } ",
+                                fprintf(gen->output, "if (_ae_ask_r) { ((%s*)_ae_ask_r)->%s = %s; _aether_msg_release_%s((%s*)_ae_ask_r); } ",
                                         reply_msg_name, reply_field, c_zero, reply_msg_name, reply_msg_name);
                             }
-                            fprintf(gen->output, "free(_ask_r); _ask_val; })");
+                            fprintf(gen->output, "free(_ae_ask_r); _ae_ask_val; })");
                         } else if (reply_scalar_kind != TYPE_UNKNOWN) {
                             /* Expression reply (#1324): the handler sent a
                              * typed copy; deref the buffer as that type. */
-                            fprintf(gen->output, "%s _ask_val = _ask_r ? *(%s*)_ask_r : %s; ",
+                            fprintf(gen->output, "%s _ae_ask_val = _ae_ask_r ? *(%s*)_ae_ask_r : %s; ",
                                     c_type, c_type, c_zero);
-                            fprintf(gen->output, "free(_ask_r); _ask_val; })");
+                            fprintf(gen->output, "free(_ae_ask_r); _ae_ask_val; })");
                         } else {
                             /* No reply statement found in the target's
                              * handler: any reply that still arrives (e.g.
@@ -15510,7 +15510,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                              * is deref'd as int, mirroring the MSVC
                              * _aether_ask_helper semantics; a timeout
                              * yields 0. */
-                            fprintf(gen->output, "int _ask_val = _ask_r ? *(int*)_ask_r : 0; free(_ask_r); _ask_val; })");
+                            fprintf(gen->output, "int _ae_ask_val = _ae_ask_r ? *(int*)_ae_ask_r : 0; free(_ae_ask_r); _ae_ask_val; })");
                         }
 
                         fprintf(gen->output, "\n#else\n");
@@ -15644,7 +15644,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 // Heap-allocate the environment (portable, no use-after-free)
                 fprintf(gen->output, "\n#if AETHER_GCC_COMPAT\n");
                 codegen_force_line(gen, expr);
-                fprintf(gen->output, "({ _closure_env_%d* _ae_ce = (_closure_env_%d*)_aether_alloc(sizeof(_closure_env_%d), 0, \"out of memory allocating a closure environment\"); _ae_ce->_dtor = _closure_env_%d_free; atomic_init(&_ae_ce->_refs, 1); ", id, id, id, id);
+                fprintf(gen->output, "({ _closure_env_%d* _ae_ce = (_closure_env_%d*)_aether_alloc(sizeof(_closure_env_%d), 0, \"out of memory allocating a closure environment\"); _ae_ce->_ae_dtor = _closure_env_%d_free; atomic_init(&_ae_ce->_ae_refs, 1); ", id, id, id, id);
                 for (int i = 0; i < cap_count; i++) {
                     const char* src = capture_source(gen, captures[i]);   /* #2890 */
                     if (capture_is_closure_value(gen, captures[i], cl_parent_func)) {

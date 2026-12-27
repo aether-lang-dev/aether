@@ -25,7 +25,7 @@ want=$(cat "$here/expected.txt")
 "$root/build/aetherc" "$here/strings.ae" "$tmp/strings.c" > "$tmp/c.log" 2>&1 || { cat "$tmp/c.log"; exit 1; }
 lent=$(grep -c 'const char\* [abw]\(__aefi[0-9]*\)\{0,1\} = (\*' "$tmp/strings.c" || :)
 own=$(grep -c '_ae_new = aether_uniform_heap_str((const char\*)((\*(const char\*\*)' "$tmp/strings.c" || :)
-held=$(grep -c '_ad_[0-9]* = (char\*)aether_uniform_heap_str' "$tmp/strings.c" || :)
+held=$(grep -c '_ae_ad_[0-9]* = (char\*)aether_uniform_heap_str' "$tmp/strings.c" || :)
 [ "$lent $own $held" = "10 2 2" ] || { echo "  [FAIL] $name: strings: $lent loops borrow, $own keep a reference and $held arguments are held, not 10, 2 and 2"; exit 1; }
 "$root/build/ae" run "$here/strings.ae" > "$tmp/out" 2>&1 || { cat "$tmp/out"; echo "  [FAIL] $name: strings.ae"; exit 1; }
 got=$(tr -d '\r' < "$tmp/out")

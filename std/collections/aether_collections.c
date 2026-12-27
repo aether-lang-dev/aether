@@ -228,14 +228,14 @@ int list_add_string_owned(ArrayList* list, const void* item) {
 void aether_closure_env_free(void* env) {
     if (!env) return;
     _AeEnvHead* h = (_AeEnvHead*)env;
-    if (h->_dtor) { h->_dtor(env); return; }
+    if (h->_ae_dtor) { h->_ae_dtor(env); return; }
     free(env);
 }
 
 /* The container's own reference to a closure box's env (#2518). */
 static void closure_box_retain_env(const void* box) {
     void* env = box ? ((const _AeClosureBox*)box)->env : NULL;
-    if (env) atomic_fetch_add_explicit(&((_AeEnvHead*)env)->_refs, 1, memory_order_relaxed);
+    if (env) atomic_fetch_add_explicit(&((_AeEnvHead*)env)->_ae_refs, 1, memory_order_relaxed);
 }
 
 /* Release an element the container owns: a string (owned 1) or a closure

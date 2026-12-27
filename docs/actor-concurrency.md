@@ -159,7 +159,7 @@ void _aether_step_ActorName(ActorName* self) {
     }
     // A payload that travelled in the message is copied to the actor's
     // _aether_step_inline, the last member of its struct (#3534).
-    void* _msg_data = aether_message_take_payload(&self->_aether_base, &msg,
+    void* _ae_msg_data = aether_message_take_payload(&self->_aether_base, &msg,
                                                   &self->_aether_step_inline);
     int _msg_id = msg.type;
 
@@ -175,12 +175,12 @@ void _aether_step_ActorName(ActorName* self) {
     return;
 
     handle_MessageA:
-        self->_aether_base.step_payload = _msg_data;
+        self->_aether_base.step_payload = _ae_msg_data;
         self->_aether_base.step_type = _msg_id;
-        ActorName_handle_MessageA(self, _msg_data);
+        ActorName_handle_MessageA(self, _ae_msg_data);
         self->_aether_base.step_payload = NULL;
-        _aether_msg_release_MessageA(_msg_data);   // what its fields own
-        aether_message_payload_done(_msg_data, &self->_aether_step_inline);  // a heap copy is freed
+        _aether_msg_release_MessageA(_ae_msg_data);   // what its fields own
+        aether_message_payload_done(_ae_msg_data, &self->_aether_step_inline);  // a heap copy is freed
         return;
 }
 ```

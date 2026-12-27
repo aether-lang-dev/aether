@@ -475,9 +475,9 @@ ASTNode* actor_ref_owned_state(CodeGenerator* gen, ASTNode* ref, const char* fie
  * closure's environment (#2525), a struct, tuple, optional or fixed-size
  * array that owns. A field widened to a pointer holds nothing of its own. */
 static void emit_actor_destroy_state(CodeGenerator* gen, ASTNode* actor) {
-    print_line(gen, "static void _aether_state_drop_%s(void* _p) {", actor->value);
+    print_line(gen, "static void _aether_state_drop_%s(void* _ae_p) {", actor->value);
     indent(gen);
-    print_line(gen, "%s* self = (%s*)_p;", actor->value, actor->value);
+    print_line(gen, "%s* self = (%s*)_ae_p;", actor->value, actor->value);
     print_line(gen, "(void)self;");
     for (int i = 0; i < actor->child_count; i++) {
         ASTNode* child = actor->children[i];
@@ -525,9 +525,9 @@ static void emit_timeout_rearm(CodeGenerator* gen, ASTNode* timeout_arm) {
  * it runs: a panic out of it skips the release after it, and the step
  * barrier drops the message from there instead (#3142). */
 static void emit_handler_on_payload(CodeGenerator* gen, const char* actor, const char* msg) {
-    print_line(gen, "self->_aether_base.step_payload = _msg_data;");
-    print_line(gen, "self->_aether_base.step_type = _msg_id;");
-    print_line(gen, "%s_handle_%s(self, _msg_data);", actor, msg);
+    print_line(gen, "self->_aether_base.step_payload = _ae_msg_data;");
+    print_line(gen, "self->_aether_base.step_type = _ae_msg_id;");
+    print_line(gen, "%s_handle_%s(self, _ae_msg_data);", actor, msg);
     print_line(gen, "self->_aether_base.step_payload = NULL;");
 }
 
@@ -671,7 +671,7 @@ void generate_actor_definition(CodeGenerator* gen, ASTNode* actor) {
                                                    : lookup_message(gen->message_registry, pattern->value);
                     const char* handler_msg = wildcard ? RECEIVE_ANY_HANDLER : pattern->value;
                     if (msg_def || wildcard) {
-                        print_line(gen, "static AETHER_HOT void %s_handle_%s(%s* self, void* _msg_data) {",
+                        print_line(gen, "static AETHER_HOT void %s_handle_%s(%s* self, void* _ae_msg_data) {",
                                   actor->value, handler_msg, actor->value);
                         indent(gen);
                         /* #2498: the handler is a defer scope, as a function
@@ -717,12 +717,12 @@ void generate_actor_definition(CodeGenerator* gen, ASTNode* actor) {
                             if (pattern->children[k] &&
                                 pattern->children[k]->type == AST_PATTERN_FIELD) binds_field = 1;
                         if (wildcard) {
-                            print_line(gen, "(void)_msg_data;");
+                            print_line(gen, "(void)_ae_msg_data;");
                         } else {
-                            print_line(gen, binds_field ? "%s* _pattern = (%s*)_msg_data;"
-                                                        : "%s* _pattern = (%s*)_msg_data; (void)_pattern;",
+                            print_line(gen, binds_field ? "%s* _ae_pattern = (%s*)_ae_msg_data;"
+                                                        : "%s* _ae_pattern = (%s*)_ae_msg_data; (void)_ae_pattern;",
                                        pattern->value, pattern->value);
-                            mark_var_declared(gen, "_pattern");
+                            mark_var_declared(gen, "_ae_pattern");
                         }
 
                         // This arm's Route 1 promoted names (published
@@ -795,7 +795,7 @@ void generate_actor_definition(CodeGenerator* gen, ASTNode* actor) {
                                 int box_slot = message_box_slot(
                                     find_message_definition(gen->program, pattern->value), field->value);
                                 if (box_slot >= 0 && field_read)
-                                    print_line(gen, "_pattern->_ae_boxed[%d] &= (unsigned char)~0x%xu;",
+                                    print_line(gen, "_ae_pattern->_ae_boxed[%d] &= (unsigned char)~0x%xu;",
                                                box_slot / 8, 1u << (box_slot % 8));
                                 int promoted = 0;
                                 for (int pp = 0; pp < arm_promoted_count; pp++) {
@@ -812,7 +812,7 @@ void generate_actor_definition(CodeGenerator* gen, ASTNode* actor) {
                                      * field's own type, which is what the
                                      * closures' envs point at; intptr_t is
                                      * only the payload width. */
-                                    const char* from = cg_internf("_pattern->%s", field->value);
+                                    const char* from = cg_internf("_ae_pattern->%s", field->value);
                                     print_indent(gen);
                                     /* #2755: the cell is the arm's, which
                                      * a closure cell's seed asks about. */
@@ -826,8 +826,8 @@ void generate_actor_definition(CodeGenerator* gen, ASTNode* actor) {
                                 }
                                 /* A binding a `try` body writes is volatile
                                  * (#2690). */
-                                print_line(gen, field_read ? "%s %s = _pattern->%s;"
-                                                           : "%s %s = _pattern->%s; (void)%s;",
+                                print_line(gen, field_read ? "%s %s = _ae_pattern->%s;"
+                                                           : "%s %s = _ae_pattern->%s; (void)%s;",
                                            volatile_decl_type(try_volatile_qual_for(gen, var_name),
                                                               c_type),
                                            var_name, field->value, var_name);
@@ -849,7 +849,7 @@ void generate_actor_definition(CodeGenerator* gen, ASTNode* actor) {
                                  * was moved on); the message, emptied,
                                  * releases nothing of it after the arm. */
                                 if (tc_type_is_owned(fsig)) {
-                                    print_line(gen, "_pattern->%s = NULL;", field->value);
+                                    print_line(gen, "_ae_pattern->%s = NULL;", field->value);
                                     /* Journaled too (#3406): a panic in the
                                      * arm skips its exits, and the message,
                                      * emptied, no longer holds it. */
@@ -1035,8 +1035,8 @@ void generate_actor_definition(CodeGenerator* gen, ASTNode* actor) {
         print_line(gen, "if (self->_aether_base.timeout_ns > 0 && self->_aether_base.last_activity_ns > 0 &&");
         print_line(gen, "    atomic_load_explicit(&self->_aether_base.mailbox.count, memory_order_relaxed) == 0) {");
         indent(gen);
-        print_line(gen, "uint64_t _now = (uint64_t)_aether_clock_ns();");
-        print_line(gen, "if ((_now - self->_aether_base.last_activity_ns) >= self->_aether_base.timeout_ns) {");
+        print_line(gen, "uint64_t _ae_now = (uint64_t)_aether_clock_ns();");
+        print_line(gen, "if ((_ae_now - self->_aether_base.last_activity_ns) >= self->_aether_base.timeout_ns) {");
         indent(gen);
         print_line(gen, "self->_aether_base.last_activity_ns = 0;  // fired: only a message arms it again");
         // Generate the timeout body
@@ -1104,9 +1104,9 @@ void generate_actor_definition(CodeGenerator* gen, ASTNode* actor) {
         /* #3534: a payload that travelled in the message is copied out to
          * the actor's _aether_step_inline, where the handler and a panic's
          * drop find it. */
-        print_line(gen, "void* _msg_data = aether_message_take_payload(&self->_aether_base, &msg, "
+        print_line(gen, "void* _ae_msg_data = aether_message_take_payload(&self->_aether_base, &msg, "
                         "&self->_aether_step_inline);");
-        print_line(gen, "int _msg_id = msg.type;");
+        print_line(gen, "int _ae_msg_id = msg.type;");
         print_line(gen, "");
         // Emscripten/wasm32 doesn't support label-address tables (GCC's
         // "labels as values") because they require relocations in code
@@ -1165,14 +1165,14 @@ void generate_actor_definition(CodeGenerator* gen, ASTNode* actor) {
 
         unindent(gen);
         print_line(gen, "};");
-        print_line(gen, "if (likely(_msg_id >= 0 && _msg_id < 256 && dispatch_table[_msg_id])) {");
+        print_line(gen, "if (likely(_ae_msg_id >= 0 && _ae_msg_id < 256 && dispatch_table[_ae_msg_id])) {");
         indent(gen);
-        print_line(gen, "goto *dispatch_table[_msg_id];");
+        print_line(gen, "goto *dispatch_table[_ae_msg_id];");
         unindent(gen);
         print_line(gen, "}");
         print_line(gen, "#else");
         print_line(gen, "// MSVC: switch-case dispatch fallback");
-        print_line(gen, "switch (_msg_id) {");
+        print_line(gen, "switch (_ae_msg_id) {");
 
         // Generate switch cases (MSVC path)
         for (int i = 0; i < actor->child_count; i++) {
@@ -1265,7 +1265,7 @@ void generate_actor_definition(CodeGenerator* gen, ASTNode* actor) {
                                 if (fk == TYPE_INT64 || fk == TYPE_DURATION) cast = "(int64_t)";
                                 else if (fk == TYPE_PTR || fk == TYPE_ACTOR_REF) cast = "(void*)";
                             }
-                            print_line(gen, "if (_msg_data) {");
+                            print_line(gen, "if (_ae_msg_data) {");
                             indent(gen);
                             emit_handler_on_payload(gen, actor->value, pattern->value);
                             /* Release heap-string fields the sender
@@ -1282,21 +1282,21 @@ void generate_actor_definition(CodeGenerator* gen, ASTNode* actor) {
                              * payload_int. */
                             if (msg_def) {
                                 if (message_owns_fields(gen, pattern->value)) {
-                                    print_line(gen, "_aether_msg_release_%s((%s*)_msg_data);",
+                                    print_line(gen, "_aether_msg_release_%s((%s*)_ae_msg_data);",
                                                pattern->value, pattern->value);
                                 }
                             }
-                            print_line(gen, "aether_message_payload_done(_msg_data, &self->_aether_step_inline);");
+                            print_line(gen, "aether_message_payload_done(_ae_msg_data, &self->_aether_step_inline);");
                             unindent(gen);
                             print_line(gen, "} else {");
                             indent(gen);
-                            print_line(gen, "%s _msg_val = { ._message_id = msg.type, .%s = %smsg.payload_int };",
+                            print_line(gen, "%s _ae_msg_val = { ._message_id = msg.type, .%s = %smsg.payload_int };",
                                       pattern->value, single_int, cast);
-                            print_line(gen, "%s_handle_%s(self, &_msg_val);", actor->value, pattern->value);
+                            print_line(gen, "%s_handle_%s(self, &_ae_msg_val);", actor->value, pattern->value);
                             unindent(gen);
                             print_line(gen, "}");
                         } else {
-                            // Every other message has its payload in _msg_data:
+                            // Every other message has its payload in _ae_msg_data:
                             // the actor's copy of one that travelled in the
                             // message (#3534), or its heap copy. A message with
                             // no fields travels with no payload unless an ask
@@ -1305,13 +1305,13 @@ void generate_actor_definition(CodeGenerator* gen, ASTNode* actor) {
                             if (msg_def && msg_def->fields) {
                                 emit_handler_on_payload(gen, actor->value, pattern->value);
                             } else {
-                                print_line(gen, "if (unlikely(_msg_data != NULL)) {");
+                                print_line(gen, "if (unlikely(_ae_msg_data != NULL)) {");
                                 indent(gen);
                                 emit_handler_on_payload(gen, actor->value, pattern->value);
                                 unindent(gen);
                                 print_line(gen, "} else {");
                                 indent(gen);
-                                print_line(gen, "%s_handle_%s(self, _msg_data);", actor->value, pattern->value);
+                                print_line(gen, "%s_handle_%s(self, _ae_msg_data);", actor->value, pattern->value);
                                 unindent(gen);
                                 print_line(gen, "}");
                             }
@@ -1319,11 +1319,11 @@ void generate_actor_definition(CodeGenerator* gen, ASTNode* actor) {
                              * int branch above (#466). */
                             if (msg_def) {
                                 if (message_owns_fields(gen, pattern->value)) {
-                                    print_line(gen, "_aether_msg_release_%s((%s*)_msg_data);",
+                                    print_line(gen, "_aether_msg_release_%s((%s*)_ae_msg_data);",
                                                pattern->value, pattern->value);
                                 }
                             }
-                            print_line(gen, "aether_message_payload_done(_msg_data, &self->_aether_step_inline);");
+                            print_line(gen, "aether_message_payload_done(_ae_msg_data, &self->_aether_step_inline);");
                         }
                         emit_timeout_rearm(gen, timeout_arm);
                         print_line(gen, "return;");
@@ -1350,13 +1350,13 @@ void generate_actor_definition(CodeGenerator* gen, ASTNode* actor) {
     /* Atomic, relaxed (#3712): spawns run on any thread, and two first
      * spawns would write a plain static at once. Every thread computes the
      * same value, so no ordering is needed. */
-    print_line(gen, "static _Atomic int _single_core_cached = -1;");
-    print_line(gen, "int _single_core = atomic_load_explicit(&_single_core_cached, memory_order_relaxed);");
-    print_line(gen, "if (_single_core < 0) {");
-    print_line(gen, "    _single_core = (getenv(\"AETHER_SINGLE_CORE\") != NULL);");
-    print_line(gen, "    atomic_store_explicit(&_single_core_cached, _single_core, memory_order_relaxed);");
+    print_line(gen, "static _Atomic int _ae_single_core_cached = -1;");
+    print_line(gen, "int _ae_single_core = atomic_load_explicit(&_ae_single_core_cached, memory_order_relaxed);");
+    print_line(gen, "if (_ae_single_core < 0) {");
+    print_line(gen, "    _ae_single_core = (getenv(\"AETHER_SINGLE_CORE\") != NULL);");
+    print_line(gen, "    atomic_store_explicit(&_ae_single_core_cached, _ae_single_core, memory_order_relaxed);");
     print_line(gen, "}");
-    print_line(gen, "int core = (preferred_core >= 0) ? preferred_core : (_single_core ? 0 : -1);");
+    print_line(gen, "int core = (preferred_core >= 0) ? preferred_core : (_ae_single_core ? 0 : -1);");
     print_line(gen, "%s* actor = (%s*)scheduler_spawn_actor(core, (void (*)(void*))_aether_step_%s, sizeof(%s));",
                actor->value, actor->value, actor->value, actor->value);
     /* NULL means the allocation failed: nothing pools actors any more. The

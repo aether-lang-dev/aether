@@ -521,7 +521,7 @@ static ASTNode* emit_bare_fn_adapter_signature(CodeGenerator* gen,
             ret_c, fname);
     for (int k = 0; k < pc; k++) {
         Type* pt = fn_param_type_at(gen, fdef, k);
-        fprintf(gen->output, ", %s _a%d", pt ? get_c_type(pt) : "int", k);
+        fprintf(gen->output, ", %s _ae_a%d", pt ? get_c_type(pt) : "int", k);
     }
     fprintf(gen->output, ")");
     return fdef;
@@ -692,7 +692,7 @@ void emit_bare_fn_adapters(CodeGenerator* gen) {
          * adapter passes the caller's argument as it is. */
         for (int k = 0; k < param_count; k++) {
             if (k > 0) fprintf(gen->output, ", ");
-            fprintf(gen->output, "_a%d", k);
+            fprintf(gen->output, "_ae_a%d", k);
         }
         fprintf(gen->output, ")");
         if (owned_string) {
@@ -1424,19 +1424,19 @@ static const MemAccessorBody MEM_ACCESSOR_BODIES[] = {
       "    return 1;\n" },
     { "mem_get_float32",
       "    if (!p) return 0.0;\n"
-      "    float _v;\n"
-      "    _AE_MEMCPY(&_v, (char*)p + offset, sizeof(_v));\n"
-      "    return (double)_v;\n" },
+      "    float _ae_g_v;\n"
+      "    _AE_MEMCPY(&_ae_g_v, (char*)p + offset, sizeof(_ae_g_v));\n"
+      "    return (double)_ae_g_v;\n" },
     { "mem_set_float32",
       "    if (!p) return 0;\n"
-      "    float _v = (float)value;\n"
-      "    _AE_MEMCPY((char*)p + offset, &_v, sizeof(_v));\n"
+      "    float _ae_g_v = (float)value;\n"
+      "    _AE_MEMCPY((char*)p + offset, &_ae_g_v, sizeof(_ae_g_v));\n"
       "    return 1;\n" },
     { "mem_get_float64",
       "    if (!p) return 0.0;\n"
-      "    double _v;\n"
-      "    _AE_MEMCPY(&_v, (char*)p + offset, sizeof(_v));\n"
-      "    return _v;\n" },
+      "    double _ae_g_v;\n"
+      "    _AE_MEMCPY(&_ae_g_v, (char*)p + offset, sizeof(_ae_g_v));\n"
+      "    return _ae_g_v;\n" },
     { "mem_set_float64",
       "    if (!p) return 0;\n"
       "    _AE_MEMCPY((char*)p + offset, &value, sizeof(value));\n"
@@ -1456,9 +1456,9 @@ static const MemAccessorBody MEM_ACCESSOR_BODIES[] = {
      * (type-based alias analysis) and crashed mquickjs-ae's Octane run. */
     { "mem_get_ptr",
       "    if (!p) return NULL;\n"
-      "    void* _v;\n"
-      "    _AE_MEMCPY(&_v, (char*)p + offset, sizeof(_v));\n"
-      "    return _v;\n" },
+      "    void* _ae_g_v;\n"
+      "    _AE_MEMCPY(&_ae_g_v, (char*)p + offset, sizeof(_ae_g_v));\n"
+      "    return _ae_g_v;\n" },
     { "mem_set_ptr",
       "    if (!p) return 0;\n"
       "    _AE_MEMCPY((char*)p + offset, &value, sizeof(value));\n"
@@ -1479,38 +1479,38 @@ static const MemAccessorBody MEM_ACCESSOR_BODIES[] = {
       "    return 1;\n" },
     { "mem_get_int16",
       "    if (!p) return 0;\n"
-      "    int16_t _v;\n"
-      "    _AE_MEMCPY(&_v, (char*)p + offset, sizeof(_v));\n"
-      "    return (int)_v;\n" },
+      "    int16_t _ae_g_v;\n"
+      "    _AE_MEMCPY(&_ae_g_v, (char*)p + offset, sizeof(_ae_g_v));\n"
+      "    return (int)_ae_g_v;\n" },
     { "mem_set_int16",
       "    if (!p) return 0;\n"
-      "    int16_t _v = (int16_t)(value & 0xffff);\n"
-      "    _AE_MEMCPY((char*)p + offset, &_v, sizeof(_v));\n"
+      "    int16_t _ae_g_v = (int16_t)(value & 0xffff);\n"
+      "    _AE_MEMCPY((char*)p + offset, &_ae_g_v, sizeof(_ae_g_v));\n"
       "    return 1;\n" },
     { "mem_get_uint16",
       "    if (!p) return 0;\n"
-      "    uint16_t _v;\n"
-      "    _AE_MEMCPY(&_v, (char*)p + offset, sizeof(_v));\n"
-      "    return (int)_v;\n" },
+      "    uint16_t _ae_g_v;\n"
+      "    _AE_MEMCPY(&_ae_g_v, (char*)p + offset, sizeof(_ae_g_v));\n"
+      "    return (int)_ae_g_v;\n" },
     { "mem_set_uint16",
       "    if (!p) return 0;\n"
-      "    uint16_t _v = (uint16_t)(value & 0xffff);\n"
-      "    _AE_MEMCPY((char*)p + offset, &_v, sizeof(_v));\n"
+      "    uint16_t _ae_g_v = (uint16_t)(value & 0xffff);\n"
+      "    _AE_MEMCPY((char*)p + offset, &_ae_g_v, sizeof(_ae_g_v));\n"
       "    return 1;\n" },
     { "mem_get_uint32",
       "    if (!p) return 0;\n"
-      "    uint32_t _v;\n"
-      "    _AE_MEMCPY(&_v, (char*)p + offset, sizeof(_v));\n"
-      "    return (int64_t)_v;\n" },
+      "    uint32_t _ae_g_v;\n"
+      "    _AE_MEMCPY(&_ae_g_v, (char*)p + offset, sizeof(_ae_g_v));\n"
+      "    return (int64_t)_ae_g_v;\n" },
     { "mem_set_uint32",
       "    if (!p) return 0;\n"
-      "    uint32_t _v = (uint32_t)(value & 0xFFFFFFFF);\n"
-      "    _AE_MEMCPY((char*)p + offset, &_v, sizeof(_v));\n"
+      "    uint32_t _ae_g_v = (uint32_t)(value & 0xFFFFFFFF);\n"
+      "    _AE_MEMCPY((char*)p + offset, &_ae_g_v, sizeof(_ae_g_v));\n"
       "    return 1;\n" },
     { "mem_bits_of_float",
-      "    int64_t _b; _AE_MEMCPY(&_b, &value, sizeof(_b)); return _b;\n" },
+      "    int64_t _ae_b; _AE_MEMCPY(&_ae_b, &value, sizeof(_ae_b)); return _ae_b;\n" },
     { "mem_float_from_bits",
-      "    double _d; _AE_MEMCPY(&_d, &bits, sizeof(_d)); return _d;\n" },
+      "    double _ae_d; _AE_MEMCPY(&_ae_d, &bits, sizeof(_ae_d)); return _ae_d;\n" },
     { "mem_clz32",
       "    return _AE_CLZ32((unsigned int)value);\n" },
     { "mem_clz64",
@@ -1995,7 +1995,7 @@ static void emit_function(CodeGenerator* gen, ASTNode* func, const char* clause_
                                  : (cb_sym ? cb_sym : safe_c_name(func->value)));
 
     // Generate parameters - handle pattern matching. A parameter's C name
-    // carries its position: `_pattern_<pos>` for a literal or struct
+    // carries its position: `_ae_pattern_<pos>` for a literal or struct
     // pattern, `_list_<pos>` (a slice) for a list pattern.
     int param_count = 0;
     ASTNode* body = NULL;
@@ -2082,8 +2082,8 @@ static void emit_function(CodeGenerator* gen, ASTNode* func, const char* clause_
             if (param_count > 0) fprintf(gen->output, ", ");
             generate_type(gen, as_clause ? fn_param_type_at(gen, func, param_count)
                                          : child->node_type);
-            fprintf(gen->output, " _pattern_%d", param_count);
-            last_param_cname = cg_internf("_pattern_%d", param_count);
+            fprintf(gen->output, " _ae_pattern_%d", param_count);
+            last_param_cname = cg_internf("_ae_pattern_%d", param_count);
             param_count++;
         } else if (child->type == AST_PATTERN_STRUCT) {
             /* The struct the checker resolved the pattern's name to, under
@@ -2092,16 +2092,16 @@ static void emit_function(CodeGenerator* gen, ASTNode* func, const char* clause_
             Type* st = as_clause ? fn_param_type_at(gen, func, param_count) : child->node_type;
             if (st && st->kind == TYPE_STRUCT) generate_type(gen, st);
             else fprintf(gen->output, "%s", child->value);
-            fprintf(gen->output, " _pattern_%d", param_count);
-            last_param_cname = cg_internf("_pattern_%d", param_count);
+            fprintf(gen->output, " _ae_pattern_%d", param_count);
+            last_param_cname = cg_internf("_ae_pattern_%d", param_count);
             param_count++;
         } else if (child->type == AST_PATTERN_LIST || child->type == AST_PATTERN_CONS) {
             /* #2898: a list pattern takes a slice, as a `T[]` parameter
              * does, so a call passes it the slice the checker made of its
              * argument. It was a pointer and a length no call site gave. */
             if (param_count > 0) fprintf(gen->output, ", ");
-            fprintf(gen->output, "AetherSlice _list_%d", param_count);
-            last_param_cname = cg_internf("_list_%d", param_count);
+            fprintf(gen->output, "AetherSlice _ae_list_%d", param_count);
+            last_param_cname = cg_internf("_ae_list_%d", param_count);
             param_count++;
         }
     }
@@ -2313,13 +2313,13 @@ static void emit_function(CodeGenerator* gen, ASTNode* func, const char* clause_
         if (!is_param_node(child) && child->type != AST_GUARD_CLAUSE) continue;
 
         if (child->type == AST_PATTERN_LITERAL && as_clause) {
-            print_line(gen, "(void)_pattern_%d;", pos);
+            print_line(gen, "(void)_ae_pattern_%d;", pos);
         } else if (child->type == AST_PATTERN_LITERAL &&
             strcmp(child->value, "_") != 0) {
             // Generate pattern match check (#2913: a string compares by
             // content, as in a clause set's dispatcher)
             char arg[32];
-            snprintf(arg, sizeof(arg), "_pattern_%d", pos);
+            snprintf(arg, sizeof(arg), "_ae_pattern_%d", pos);
             print_indent(gen);
             fprintf(gen->output, "if (!(");
             emit_pattern_literal_test(gen, arg, child);
@@ -2331,7 +2331,7 @@ static void emit_function(CodeGenerator* gen, ASTNode* func, const char* clause_
         /* A list pattern (#2898): a single definition tests its slice here,
          * a clause's dispatcher did; either binds the names its body reads. */
         if (is_list_param_node(child)) {
-            const char* slice = cg_internf("_list_%d", pos);
+            const char* slice = cg_internf("_ae_list_%d", pos);
             const char* et = fn_list_param_elem_ctype(gen, func, pos);
             if (!as_clause) {
                 print_indent(gen);
@@ -2347,7 +2347,7 @@ static void emit_function(CodeGenerator* gen, ASTNode* func, const char* clause_
         /* A struct pattern (#2988), the same way: its literal fields tested
          * here or by the dispatcher, its names bound. */
         if (child->type == AST_PATTERN_STRUCT) {
-            const char* val = cg_internf("_pattern_%d", pos);
+            const char* val = cg_internf("_ae_pattern_%d", pos);
             if (!as_clause && ast_struct_pattern_tests(child)) {
                 int first = 1;
                 print_indent(gen);
@@ -2582,18 +2582,18 @@ static void emit_symbol_definition(CodeGenerator* gen, ASTNode* func) {
         if (p > 0) fprintf(gen->output, ", ");
         Type* t = fn_param_type_at(gen, func, p);
         if (is_fnptr_type(t)) {
-            emit_fnptr_decl(gen, t, cg_internf("_arg%d", p));
+            emit_fnptr_decl(gen, t, cg_internf("_ae_arg%d", p));
         } else if (is_sized_array_param(t)) {
-            fprintf(gen->output, "%s _arg%d[%d]", get_c_type(t->element_type), p, t->array_size);
+            fprintf(gen->output, "%s _ae_arg%d[%d]", get_c_type(t->element_type), p, t->array_size);
         } else {
             generate_type(gen, t);
-            fprintf(gen->output, " _arg%d", p);
+            fprintf(gen->output, " _ae_arg%d", p);
         }
     }
     if (npos == 0) fprintf(gen->output, "void");
     fprintf(gen->output, ") {\n    %s%s(", fn_result_type(gen, func) ? "return " : "",
             own_body ? fn_own_body_name(func) : fn_inline_body_name(func));
-    for (int p = 0; p < npos; p++) fprintf(gen->output, "%s_arg%d", p ? ", " : "", p);
+    for (int p = 0; p < npos; p++) fprintf(gen->output, "%s_ae_arg%d", p ? ", " : "", p);
     fprintf(gen->output, own_body ? ");\n}\n#endif\n\n" : ");\n}\n\n");
 }
 
@@ -2677,7 +2677,7 @@ static void emit_clause_call(CodeGenerator* gen, ASTNode* clause, int returns_va
     int npos = fn_param_count(clause);
     for (int p = 0; p < npos; p++) {
         if (p > 0) fprintf(gen->output, ", ");
-        fprintf(gen->output, "_arg%d", p);
+        fprintf(gen->output, "_ae_arg%d", p);
     }
     if (clause->type == AST_BUILDER_FUNCTION)
         fprintf(gen->output, "%s_builder", npos > 0 ? ", " : "");
@@ -2716,18 +2716,18 @@ static int emit_clause_dispatch(CodeGenerator* gen, ASTNode* clause, int returns
             if (c->type == AST_PATTERN_LITERAL && strcmp(c->value, "_") != 0) {
                 if (!first_cond) fprintf(gen->output, " && ");
                 char arg[32];
-                snprintf(arg, sizeof(arg), "_arg%d", p);
+                snprintf(arg, sizeof(arg), "_ae_arg%d", p);
                 emit_pattern_literal_test(gen, arg, c);
                 first_cond = 0;
             } else if (is_list_param_node(c)) {
                 if (!first_cond) fprintf(gen->output, " && ");
                 fprintf(gen->output, "(");
-                emit_list_pattern_test(gen, cg_internf("_arg%d", p),
+                emit_list_pattern_test(gen, cg_internf("_ae_arg%d", p),
                                        fn_list_param_elem_ctype(gen, clause, p), c);
                 fprintf(gen->output, ")");
                 first_cond = 0;
             } else if (c->type == AST_PATTERN_STRUCT) {
-                emit_struct_pattern_test(gen, cg_internf("_arg%d", p), c, &first_cond);   /* #2988 */
+                emit_struct_pattern_test(gen, cg_internf("_ae_arg%d", p), c, &first_cond);   /* #2988 */
             }
         }
         fprintf(gen->output, ") {\n");
@@ -2747,14 +2747,14 @@ static int emit_clause_dispatch(CodeGenerator* gen, ASTNode* clause, int returns
             if ((c->type == AST_PATTERN_VARIABLE || c->type == AST_VARIABLE_DECLARATION) &&
                 c->value && expr_mentions(guard, c->value)) {
                 emit_guard_binding(gen, fn_param_type_at(gen, clause, p), c->value,
-                                   cg_internf("_arg%d", p));
+                                   cg_internf("_ae_arg%d", p));
                 if (is_fnptr_type(c->node_type)) register_fnptr_local(gen, c->value, c->node_type);
             } else if (is_list_param_node(c)) {
                 /* Plain copies, as the guard's other names are. */
-                emit_list_pattern_bindings(gen, cg_internf("_arg%d", p),
+                emit_list_pattern_bindings(gen, cg_internf("_ae_arg%d", p),
                                            fn_list_param_elem_ctype(gen, clause, p), c, guard, NULL);
             } else if (c->type == AST_PATTERN_STRUCT) {
-                emit_struct_pattern_bindings(gen, cg_internf("_arg%d", p), c, guard, NULL);   /* #2988 */
+                emit_struct_pattern_bindings(gen, cg_internf("_ae_arg%d", p), c, guard, NULL);   /* #2988 */
             }
         }
         print_indent(gen);
@@ -2778,7 +2778,7 @@ static int emit_clause_dispatch(CodeGenerator* gen, ASTNode* clause, int returns
  * fixed-size array parameters, trackers, defers, contracts and the
  * uniform-heap returns of its set's ownership. The set's name is the
  * dispatcher: it tests each clause's patterns and guard in order over its
- * `_argN` parameters and returns what the first matching clause's function
+ * `_ae_argN` parameters and returns what the first matching clause's function
  * returns, passed through as it came (a clause function marks a string
  * handed through a fn pointer itself, #2586), or the no-match default of
  * the set's type. The clause bodies used to be inlined into one C function,
@@ -2822,14 +2822,14 @@ void generate_combined_function(CodeGenerator* gen, ASTNode** clauses, int claus
          * (settle_list_param_types, #2898). */
         Type* t = fn_param_type_at(gen, first, p);
         if (is_fnptr_type(t)) {
-            emit_fnptr_decl(gen, t, cg_internf("_arg%d", p));
+            emit_fnptr_decl(gen, t, cg_internf("_ae_arg%d", p));
         } else if (is_sized_array_param(t)) {
             /* #2516: a fixed-size array is passed as its first element's
              * address; the clause function copies it. */
-            fprintf(gen->output, "%s _arg%d[%d]", get_c_type(t->element_type), p, t->array_size);
+            fprintf(gen->output, "%s _ae_arg%d[%d]", get_c_type(t->element_type), p, t->array_size);
         } else {
             generate_type(gen, t);
-            fprintf(gen->output, " _arg%d", p);
+            fprintf(gen->output, " _ae_arg%d", p);
         }
     }
     if (first->type == AST_BUILDER_FUNCTION)
@@ -3020,7 +3020,7 @@ static void emit_struct_ops(CodeGenerator* gen, ASTNode* sd) {
     print_line(gen, "}");
     print_line(gen, "static inline AETHER_MAYBE_UNUSED void _aether_dup_each_%s(%s* into, %s const volatile* src, int n) {",
                n, n, n);
-    print_line(gen, "    for (int _k = 0; _k < n; _k++) into[_k] = _aether_copy_%s(src[_k]);", n);
+    print_line(gen, "    for (int _ae_g_k = 0; _ae_g_k < n; _ae_g_k++) into[_ae_g_k] = _aether_copy_%s(src[_ae_g_k]);", n);
     print_line(gen, "}");
     print_line(gen, "static inline AETHER_MAYBE_UNUSED %s _aether_move_%s(%s* s) {", n, n, n);
     print_line(gen, "    %s v = *s;", n);

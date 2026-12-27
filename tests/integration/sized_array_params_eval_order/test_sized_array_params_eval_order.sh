@@ -152,9 +152,9 @@ AE
 if ! "$AETHERC" "$tmp/plain.ae" "$tmp/plain.c" >/dev/null 2>&1; then
     echo "  [FAIL] sized_array_params_eval_order: plain.ae did not compile"
     fail=1
-elif grep -q "_eo[0-9]" "$tmp/plain.c"; then
+elif grep -q "_ae_eo[0-9]" "$tmp/plain.c"; then
     echo "  [FAIL] sized_array_params_eval_order: operands with nothing to order were hoisted"
-    grep -n "_eo[0-9]" "$tmp/plain.c" | head -3 | sed 's/^/        /'
+    grep -n "_ae_eo[0-9]" "$tmp/plain.c" | head -3 | sed 's/^/        /'
     fail=1
 fi
 

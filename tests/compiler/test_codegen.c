@@ -309,7 +309,7 @@ TEST(codegen_builder_int_return_of_builder_casts_pointer) {
         "main() { println(\"${rec(2) {}}\") }");
     ASSERT_NOT_NULL(buf);
     /* #3811: held in the result, which the exit returns. */
-    ASSERT_TRUE(strstr(buf, "int _builder_ret = (int)(intptr_t)(_builder);") != NULL);
+    ASSERT_TRUE(strstr(buf, "int _ae_builder_ret = (int)(intptr_t)(_builder);") != NULL);
     ASSERT_TRUE(strstr(buf, "return _builder;") == NULL);
     free(buf);
 }
@@ -321,7 +321,7 @@ TEST(codegen_int_return_of_int_is_not_cast) {
     ASSERT_NOT_NULL(buf);
     /* The builder's exit releases its unused config (#2871), so the value
      * is held across it. */
-    ASSERT_TRUE(strstr(buf, "int _builder_ret = w;") != NULL);
+    ASSERT_TRUE(strstr(buf, "int _ae_builder_ret = w;") != NULL);
     ASSERT_TRUE(strstr(buf, "(intptr_t)(w)") == NULL);
     free(buf);
 }
@@ -332,7 +332,7 @@ TEST(codegen_ptr_return_of_int_casts_to_pointer) {
         "main() { }");
     ASSERT_NOT_NULL(buf);
     /* #3811: held in the result, which the exit returns. */
-    ASSERT_TRUE(strstr(buf, "void* _builder_ret = (void*)(intptr_t)(n);") != NULL);
+    ASSERT_TRUE(strstr(buf, "void* _ae_builder_ret = (void*)(intptr_t)(n);") != NULL);
     free(buf);
 }
 
@@ -387,12 +387,12 @@ TEST(codegen_closure_captures_same_trailing_block_local_it_mutates) {
 
 /* #2195: `${}` segments are printf varargs, whose evaluation order C leaves
  * unspecified (gcc goes right to left). Once any segment has a side effect,
- * every segment is evaluated into a `_ad_N` temp in source order before the
+ * every segment is evaluated into a `_ae_ad_N` temp in source order before the
  * call; an all-pure interpolation stays inline.
  *
  * The temp counter is process-global and the tests share one process, so
  * the assertions match the shape of each emission and the order of its
- * pieces, never a particular `_ad_N` number. */
+ * pieces, never a particular `_ae_ad_N` number. */
 static int emitted_in_order(const char* buf, const char* const* pieces, int n) {
     const char* at = buf;
     for (int i = 0; i < n; i++) {
@@ -409,8 +409,8 @@ TEST(codegen_interp_impure_segments_hoist_in_source_order) {
         "main() { println(\"${bump()} ${bump()} ${bump()}\") }");
     ASSERT_NOT_NULL(buf);
     const char* const pieces[] = {
-        "{ int _ad_", " = (int)(bump()); int _ad_", " = (int)(bump()); int _ad_",
-        " = (int)(bump()); _aether_interp_print(\"%d %d %d\\n\", (int)_ad_", ", (int)_ad_", ", (int)_ad_",
+        "{ int _ae_ad_", " = (int)(bump()); int _ae_ad_", " = (int)(bump()); int _ae_ad_",
+        " = (int)(bump()); _aether_interp_print(\"%d %d %d\\n\", (int)_ae_ad_", ", (int)_ae_ad_", ", (int)_ae_ad_",
         "); }",
     };
     ASSERT_TRUE(emitted_in_order(buf, pieces, 7));
@@ -426,9 +426,9 @@ TEST(codegen_interp_value_path_hoists_and_yields_result) {
     /* #2765: a comma expression, its temporaries declared ahead of the
      * statement, not a GNU statement expression. */
     const char* const pieces[] = {
-        "int _ad_", "; int _ad_", "; const char* _it_r", ";",
-        "(_ad_", " = (int)(bump()), _ad_", " = (int)(bump()), _it_r",
-        " = _aether_interp(\"%d/%d\", (int)_ad_", ", (int)_ad_", "), _it_r", ")",
+        "int _ae_ad_", "; int _ae_ad_", "; const char* _ae_it_r", ";",
+        "(_ae_ad_", " = (int)(bump()), _ae_ad_", " = (int)(bump()), _ae_it_r",
+        " = _aether_interp(\"%d/%d\", (int)_ae_ad_", ", (int)_ae_ad_", "), _ae_it_r", ")",
     };
     ASSERT_TRUE(emitted_in_order(buf, pieces, 11));
     free(buf);
@@ -442,8 +442,8 @@ TEST(codegen_interp_pure_segment_beside_impure_is_hoisted_too) {
         "main() { n = 10\n println(\"${n} ${bump()} ${n}\") }");
     ASSERT_NOT_NULL(buf);
     const char* const pieces[] = {
-        "{ int _ad_", " = (int)(n); int _ad_", " = (int)(bump()); int _ad_", " = (int)(n); ",
-        "_aether_interp_print(\"%d %d %d\\n\", (int)_ad_",
+        "{ int _ae_ad_", " = (int)(n); int _ae_ad_", " = (int)(bump()); int _ae_ad_", " = (int)(n); ",
+        "_aether_interp_print(\"%d %d %d\\n\", (int)_ae_ad_",
     };
     ASSERT_TRUE(emitted_in_order(buf, pieces, 5));
     ASSERT_TRUE(strstr(buf, "(int)n)") == NULL);
@@ -454,7 +454,7 @@ TEST(codegen_interp_all_pure_segments_stay_inline) {
     char* buf = generate_typechecked(
         "main() { name = \"x\"\n age = 3\n println(\"${name} is ${age}\") }");
     ASSERT_NOT_NULL(buf);
-    ASSERT_TRUE(strstr(buf, "_ad_") == NULL);
+    ASSERT_TRUE(strstr(buf, "_ae_ad_") == NULL);
     /* A string segment goes as held, for the formatter to write by its
      * length, and println's newline ends the format (#2521). */
     ASSERT_NOT_NULL(strstr(buf, "_aether_interp_print(\"%s is %d\\n\", (const void*)(name), (int)age)"));
@@ -466,7 +466,7 @@ TEST(codegen_interp_single_impure_segment_stays_inline) {
         "bump() -> int { return 1 }\n"
         "main() { println(\"got ${bump()}\") }");
     ASSERT_NOT_NULL(buf);
-    ASSERT_TRUE(strstr(buf, "_ad_") == NULL);
+    ASSERT_TRUE(strstr(buf, "_ae_ad_") == NULL);
     ASSERT_NOT_NULL(strstr(buf, "_aether_interp_print(\"got %d\\n\", (int)bump())"));
     free(buf);
 }
@@ -480,8 +480,8 @@ TEST(codegen_interp_hoisted_heap_segment_is_freed_after_call) {
         "main() { name = \"ab\"\n println(\"${string_concat(name, name)} ${bump()}\") }");
     ASSERT_NOT_NULL(buf);
     const char* const pieces[] = {
-        "{ const char* _ad_", " = (const char*)(aether_string_adopt(string_concat(name, name))); int _ad_", " = (int)(bump()); ",
-        "_aether_interp_print(\"%s %d\\n\", (const void*)(_ad_", "), (int)_ad_", "); aether_heap_str_free(_ad_", "); }",
+        "{ const char* _ae_ad_", " = (const char*)(aether_string_adopt(string_concat(name, name))); int _ae_ad_", " = (int)(bump()); ",
+        "_aether_interp_print(\"%s %d\\n\", (const void*)(_ae_ad_", "), (int)_ae_ad_", "); aether_heap_str_free(_ae_ad_", "); }",
     };
     ASSERT_TRUE(emitted_in_order(buf, pieces, 7));
     free(buf);
@@ -492,9 +492,9 @@ TEST(codegen_interp_nested_interp_segment_is_freed_after_call) {
         "main() { x = 3\n s = \"a ${\"${x}-${x}\"} b\"\n println(s) }");
     ASSERT_NOT_NULL(buf);
     const char* const pieces[] = {
-        "const char* _ad_", "; const char* _it_r", ";",
-        "(_ad_", " = (const char*)(_aether_interp(\"%d-%d\", (int)x, (int)x)), _it_r",
-        " = _aether_interp(\"a %s b\", (const void*)(_ad_", ")), aether_heap_str_free(_ad_", "), _it_r", ")",
+        "const char* _ae_ad_", "; const char* _ae_it_r", ";",
+        "(_ae_ad_", " = (const char*)(_aether_interp(\"%d-%d\", (int)x, (int)x)), _ae_it_r",
+        " = _aether_interp(\"a %s b\", (const void*)(_ae_ad_", ")), aether_heap_str_free(_ae_ad_", "), _ae_it_r", ")",
     };
     ASSERT_TRUE(emitted_in_order(buf, pieces, 9));
     free(buf);
