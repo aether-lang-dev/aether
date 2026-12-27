@@ -24961,6 +24961,18 @@ static int bind_named_arguments(ASTNode* call, Symbol* symbol) {
 
 static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table);
 
+/* Give `call` the default of a parameter it leaves out: after the arguments
+ * it gives, before its trailing block, which is none of them. After the
+ * block, `at(2.0) { ... }` for `at(_ctx, x, degrees = 0.0)` gave the block
+ * for `degrees`. */
+static void add_default_argument(ASTNode* call, ASTNode* value) {
+    add_child(call, value);
+    for (int i = call->child_count - 1; i > 0 && ast_is_trailing_block(call->children[i - 1]); i--) {
+        call->children[i] = call->children[i - 1];
+        call->children[i - 1] = value;
+    }
+}
+
 /* #2980: a closure literal given for a closure type whose parameters name a
  * mode (`tick: fn(@keep ptr, float)`) takes, for each parameter it leaves
  * untyped (`|el, t|`), that parameter's type and mode. Its body is then
@@ -25914,12 +25926,26 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                         return 0;
                     }
                     rewrite_caller_site_intrinsics(default_clone, call);
-                    add_child(call, default_clone);
+                    add_default_argument(call, default_clone);
                     filled++;
                     param_idx++;
                 }
                 ctx_injected = 1;
             }
+        }
+
+        /* A trailing block is no argument, after a call that leaves out
+         * defaulted parameters as after a full one. A builder outside any
+         * block that is not given its `_ctx` is left to the rule below: the
+         * block's place in the count is that of the `_ctx` codegen injects. */
+        if (!ctx_injected && call->child_count > 0 &&
+            ast_is_trailing_block(call->children[call->child_count - 1])) {
+            ASTNode* arg0 = call->children[0];
+            int gives_ctx = arg0->value &&
+                ((arg0->type == AST_IDENTIFIER && strcmp(arg0->value, "_ctx") == 0) ||
+                 (arg0->type == AST_FUNCTION_CALL &&
+                  strcmp(arg0->value, "builder_context") == 0));
+            if (!ctx_first || gives_ctx) got = call->child_count - 1;
         }
 
         // If mismatch, try excluding trailing closures (for functions that
@@ -25977,8 +26003,9 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
         // the trailing tail.
         if (!ctx_injected && got >= required && got < expected) {
             int param_idx = 0;
+            int full = call->child_count + expected - got;
             for (int i = 0; i < symbol->node->child_count - 1 &&
-                            call->child_count < expected; i++) {
+                            call->child_count < full; i++) {
                 ASTNode* p = symbol->node->children[i];
                 if (!is_param_node(p)) continue;
                 // Skip param indexes the caller already supplied.
@@ -26014,7 +26041,7 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                 free(default_clone->origin_module);
                 default_clone->origin_module = symbol->node->origin_module
                     ? strdup(symbol->node->origin_module) : NULL;
-                add_child(call, default_clone);
+                add_default_argument(call, default_clone);
                 param_idx++;
             }
         }
