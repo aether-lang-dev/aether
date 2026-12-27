@@ -4476,6 +4476,50 @@ static void compute_promoted_captures(CodeGenerator* gen) {
     }
 }
 
+static int capture_is_promoted(CodeGenerator* gen, const char* name, const char* parent_func);
+
+/* The closure whose scope is `scope` (its entry's index), when it captures
+ * `name`; -1 otherwise. */
+static int closure_capturing(CodeGenerator* gen, const char* scope, const char* name) {
+    if (!scope || !name || strncmp(scope, "__closure_", 10) != 0) return -1;
+    for (int ci = 0; ci < gen->closure_count; ci++) {
+        char nm[64];
+        closure_scope_name(gen->closures[ci].closure_node, nm, sizeof(nm));
+        if (strcmp(nm, scope) != 0) continue;
+        for (int k = 0; k < gen->closures[ci].capture_count; k++) {
+            if (gen->closures[ci].captures[k] && strcmp(gen->closures[ci].captures[k], name) == 0)
+                return ci;
+        }
+        return -1;
+    }
+    return -1;
+}
+
+/* A closure made inside another one captures from that closure's C frame,
+ * where a promoted capture is the cell's pointer. promote_up_from records a
+ * name from the closure that writes it outwards; one that only reads it,
+ * inside a closure that captured it, was told of no cell and copied the
+ * pointer into a slot of the variable's own type. So a name promoted where a
+ * closure is made is promoted in that closure's scope too, whenever it
+ * captures it, carried inwards until nothing changes. */
+static void promote_into_nested(CodeGenerator* gen) {
+    int changed = 1;
+    while (changed) {
+        changed = 0;
+        for (int ci = 0; ci < gen->closure_count; ci++) {
+            const char* scope = gen->closures[ci].parent_func;
+            for (int j = 0; j < gen->closures[ci].capture_count; j++) {
+                const char* cap = gen->closures[ci].captures[j];
+                int oi = closure_capturing(gen, scope, cap);
+                if (oi < 0 || capture_is_promoted(gen, cap, scope) ||
+                    !capture_is_promoted(gen, cap, gen->closures[oi].parent_func)) continue;
+                add_promoted_name(gen, scope, cap);
+                changed = 1;
+            }
+        }
+    }
+}
+
 // Lookup: are the promoted names for `func_name` non-empty? Returns the list
 // and count via out params; both may be NULL/0 when the function has none.
 void get_promoted_names_for_func(CodeGenerator* gen, const char* func_name,
@@ -4612,6 +4656,7 @@ void discover_closures(CodeGenerator* gen, ASTNode* node) {
     quote_promote_captures(gen);
     // Fourth pass: compute which captures need heap promotion per function.
     compute_promoted_captures(gen);
+    promote_into_nested(gen);
 }
 
 // Find the enclosing AST_ACTOR_DEFINITION that contains `arm_node`.
@@ -4904,6 +4949,14 @@ static Type* lookup_var_type(CodeGenerator* gen, const char* var_name, const cha
                     p->node_type && p->node_type->kind != TYPE_UNKNOWN) {
                     return p->node_type;
                 }
+            }
+            /* A name the closure captures is the outer variable: a store in
+             * its body is no declaration of another, and may give a value of
+             * another type (a string into a `ptr`). */
+            int ci = closure_capturing(gen, parent_func, var_name);
+            if (ci >= 0) {
+                Type* ot = lookup_var_type(gen, var_name, gen->closures[ci].parent_func);
+                if (ot) return ot;
             }
             Type* t = decl_type_in_scope(last_block_child(c), var_name);
             if (t) return t;

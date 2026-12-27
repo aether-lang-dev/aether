@@ -204,8 +204,9 @@ plays that role), no interfaces.
   error exit; a bare `return v` is always a success exit). Using either in a
   function that *can't* fail is a warning, not silence.
 - **Closures are `|x: int| -> expr` or `|x| { … }`, invoked with
-  `call(fn, args)`.** They capture enclosing variables by value and lower
-  to plain C functions (no VM). Distinct from the **trailing-block /
+  `call(fn, args)`.** An enclosing local that some closure sets is shared
+  by the function and its closures; one they only read is copied when the
+  closure is made. They lower to plain C functions (no VM). Distinct from the **trailing-block /
   `builder`** call shape (`f(x) { … }`, see below), which is the DSL lever
   a closure value is data you pass to `call`, a trailing block is sugar
   attached to a call site.

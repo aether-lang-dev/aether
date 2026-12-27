@@ -1,0 +1,104 @@
+// Regression: a closure made inside another closure, that only reads a local
+// the outer closure (or a sibling of it) sets, was given the address of the
+// shared cell in place of what is in it. An int printed a different number
+// each run, a bool was always true, a string crashed. The C compiler only
+// warned. The inner closure shares the cell now, as two closures side by
+// side do, however deep it is made.
+
+import std.heap
+import std.string
+
+extern exit(code: int)
+
+struct Held { set: fn, later: fn }
+
+fn check(got: string, want: string) {
+    if got != want {
+        println("FAIL: got '${got}', want '${want}'")
+        exit(1)
+    }
+}
+
+// Kept past the call that made them: the cell outlives the frame.
+fn nested(h: *Held) {
+    n = 1
+    h.set = | v: int | {
+        n = v
+        h.later = || -> "${n}"
+    }
+}
+
+main() {
+    h = heap.new(Held)
+    nested(h)
+    set = h.set
+    call(set, 7)
+    later = h.later
+    let got: string = call(later)
+    check(got, "7")
+    heap.free(h)
+
+    // Each kind of cell, two closures deep, read again after a change.
+    s = "a"
+    b = true
+    fl = 1.5
+    let p: ptr = null
+    out = ""
+    outer = | v: string | {
+        s = v
+        b = false
+        fl = 2.5
+        p = "x"
+        mid = || {
+            inner = || {
+                out = "${s} ${b} ${fl} ${p == null}"
+            }
+            inner()
+        }
+        mid()
+        check(out, "${v} false 2.5 false")
+        s = "${v}!"
+        mid()
+        check(out, "${v}! false 2.5 false")
+    }
+    outer("hello")
+    check(s, "hello!")
+
+    // A closure that passes the name through without naming it itself.
+    n = 1
+    bump = || { n = n + 1 }
+    seen = ""
+    read = || {
+        deep = || { seen = "${n}" }
+        deep()
+    }
+    bump()
+    read()
+    check(seen, "2")
+    bump()
+    read()
+    check(seen, "3")
+
+    // A push is a store as well.
+    ys = make([]int, 0)
+    add = | v: int | {
+        ys.push(v)
+        show = || { seen = "${ys.len}:${ys[ys.len - 1]}" }
+        show()
+    }
+    add(4)
+    add(5)
+    check(seen, "2:5")
+
+    // The outer closure's own local, which no closure sets, stays a copy.
+    own = | v: int | {
+        m = v
+        g = || -> m + 1
+        m = 10
+        seen = "${g()} ${m}"
+    }
+    own(4)
+    check(seen, "5 10")
+
+    println("PASS: a closure inside a closure shares the cell of a local another closure sets")
+}
