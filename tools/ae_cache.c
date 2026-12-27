@@ -912,12 +912,20 @@ void cache_depfile_path(const char* ae_file, char* out, size_t outsz) {
  * compiler finds through an `-I` directory instead is not followed. An
  * angle-bracket include is the system's. More headers than the scan holds
  * makes the manifest untrusted (`*overflow`), so the key falls back to the
- * tree walk rather than to a partial list. */
-#define HEADER_SCAN_MAX 128
-static int is_header_path(const char* path) {
+ * tree walk rather than to a partial list.
+ *
+ * The C files the build compiles are followed the same way: a module's
+ * `@source` file, which the manifest names, and an --extra one. Only their
+ * own contents were keyed, so one made of `#include "part.c"` lines, or a
+ * header beside it, could change and the old program be served. */
+#define HEADER_SCAN_MAX 512
+static int is_c_family_path(const char* path) {
+    static const char* const exts[] = { ".h", ".hh", ".hpp", ".c", ".m", ".cc",
+                                        ".cpp", ".cxx", ".mm", NULL };
     const char* dot = strrchr(path, '.');
-    return dot && (strcmp(dot, ".h") == 0 || strcmp(dot, ".hh") == 0 ||
-                   strcmp(dot, ".hpp") == 0);
+    for (int i = 0; dot && exts[i]; i++)
+        if (strcmp(dot, exts[i]) == 0) return 1;
+    return 0;
 }
 
 static void fold_header_includes(const char* header, unsigned long long* acc,
@@ -940,8 +948,9 @@ static void fold_header_includes(const char* header, unsigned long long* acc,
         if (*p != '#') continue;
         p++;
         while (*p == ' ' || *p == '\t') p++;
-        if (strncmp(p, "include", 7) != 0) continue;
-        p += 7;
+        if (strncmp(p, "include", 7) == 0) p += 7;
+        else if (strncmp(p, "import", 6) == 0) p += 6;   /* Objective-C */
+        else continue;
         while (*p == ' ' || *p == '\t') p++;
         if (*p != '"') continue;
         const char* name = p + 1;
@@ -1020,7 +1029,7 @@ static int fold_depfile(const char* depfile, unsigned long long* acc) {
         *acc ^= fnv64_str(path);
         if (strcmp(kind, "read") == 0) {
             *acc = (*acc * 1099511628211ULL) ^ file_hash(path);
-            if (is_header_path(path)) fold_header_includes(path, acc, seen, &nseen, 0, &overflow);
+            if (is_c_family_path(path)) fold_header_includes(path, acc, seen, &nseen, 0, &overflow);
             any = 1;
         } else if (strcmp(kind, "absent") == 0) {
             /* presence bit: 1 iff the once-missing path now exists */
@@ -2129,10 +2138,22 @@ unsigned long long compute_cache_key(const char* ae_file,
         char* tok = malloc(list_len);
         if (!tok) key.oom = 1;
         const char* cursor = extra_files;
+        char* seen[HEADER_SCAN_MAX];
+        int nseen = 0, overflow = 0;
+        unsigned long long inc_acc = 1469598103934665603ULL;
         while (tok && extras_next(&cursor, tok, list_len)) {
             unsigned long long fh = file_hash(tok);
             key_append(&key, ":%016llx", fh);
+            /* And what it includes from beside itself. */
+            if (is_c_family_path(tok))
+                fold_header_includes(tok, &inc_acc, seen, &nseen, 0, &overflow);
         }
+        if (nseen) key_append(&key, ":inc=%016llx", inc_acc);
+        if (overflow) {
+            if (tc.verbose) fprintf(stderr, "[cache] no key: the --extra files include too many files\n");
+            complete = 0;
+        }
+        for (int i = 0; i < nseen; i++) free(seen[i]);
         free(tok);
     }
 
