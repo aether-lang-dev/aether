@@ -14,8 +14,13 @@ for group in release-plan release; do
 done
 grep -q "success() && steps.latest.outputs.latest == 'true'" "$wf" ||
     fail 'a late build could roll back the website'
-[ "$(grep -c "needs.tag.result != 'cancelled' && needs.tag.outputs.tag != ''" "$wf")" = 5 ] ||
+[ "$(grep -c "needs.tag.result != 'cancelled' && needs.tag.outputs.tag != ''" "$wf")" = 4 ] ||
     fail 'a bump error after tagging would strand the pushed tag'
+# The FreeBSD leg is off. A job that waits for it would never run.
+if grep -A3 '^  build-freebsd:' "$wf" | grep -q '^    if: false$' &&
+    grep -E '^    needs: .*build-freebsd|needs\.build-freebsd' "$wf"; then
+    fail 'a release waits for the FreeBSD leg, which is off'
+fi
 
 # Intel reached the 45-minute limit in two consecutive releases. Allow
 # another 15 minutes for slow runners, including ABI checks and packaging.
