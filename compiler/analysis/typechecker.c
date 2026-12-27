@@ -1855,6 +1855,50 @@ static const char* missing_import_hint(const char* prefix, SymbolTable* table) {
     }
 }
 
+/* The alias the code being checked imports module `m` under (`import
+ * std.string as s`), or NULL when it imports it by its own name. The merge
+ * writes every use with the module's namespace, so a diagnostic has to ask. */
+static const char* import_alias_of_module(AetherModule* m, SymbolTable* table) {
+    AetherModule* self = table && table->merged_from
+        ? module_find_by_namespace(table->merged_from) : NULL;
+    ASTNode* file = self ? self->ast : g_typecheck_program;
+    const char* alias = NULL;
+    for (int i = 0; file && m->name && i < file->child_count; i++) {
+        ASTNode* im = file->children[i];
+        if (!im || im->type != AST_IMPORT_STATEMENT || !im->value ||
+            strcmp(im->value, m->name) != 0)
+            continue;
+        ASTNode* as = im->child_count > 0 ? im->children[0] : NULL;
+        if (!as || !as->value || !as->annotation || strcmp(as->annotation, "module_alias") != 0)
+            return NULL;
+        alias = as->value;
+    }
+    return alias;
+}
+
+/* Refuse `ns.name`, which module `ns` does not give: one it declares and
+ * keeps to itself is not exported, and any other is not there at all, which
+ * no `export` would mend. An aliased module is named as the source wrote it
+ * too. Returns 0, having reported nothing, when `ns` is no loaded module. */
+static int report_missing_member(const char* ns, const char* name, SymbolTable* table,
+                                 int is_call, int line, int column) {
+    AetherModule* m = global_module_registry ? module_find_by_namespace(ns) : NULL;
+    int own = entry_self_reference(ns, name);
+    if (!own && !m) return 0;
+    const char* alias = m && !own ? import_alias_of_module(m, table) : NULL;
+    const char* as = alias ? aether_internf(" (imported as '%s')", alias) : "";
+    if (own || module_declares_name(m, name)) {
+        type_error(aether_internf("'%s' is not exported from module '%s'%s", name, ns, as),
+                   line, column);
+    } else {
+        type_error_code_hint(
+            aether_internf("module '%s'%s has no %s'%s'", ns, as, is_call ? "function " : "", name),
+            "check the spelling: the module defines nothing by that name", line, column,
+            is_call ? AETHER_ERR_UNDEFINED_FUNC : AETHER_ERR_UNDEFINED_VAR);
+    }
+    return 1;
+}
+
 /* #3925: the hint for a call `prefix.name(...)` whose prefix is a std module
  * no file of the program imports, so it was never loaded and
  * missing_import_hint does not know it. Only for a call: a lone undefined
@@ -6390,10 +6434,8 @@ Type* infer_type(ASTNode* expr, SymbolTable* table) {
                 !value_hides_namespace(table, expr->children[0]->value) &&
                 is_visible_namespace(expr->children[0]->value, table) && expr->value &&
                 is_export_blocked(expr->children[0]->value, expr->value)) {
-                const char* msg = "";
-                msg = aether_internf("'%s' is not exported from module '%s'",
-                         expr->value, expr->children[0]->value);
-                type_error(msg, expr->line, expr->column);
+                report_missing_member(expr->children[0]->value, expr->value, table, 0,
+                                      expr->line, expr->column);
                 return create_type(TYPE_UNKNOWN);
             }
             Type* obj = (expr->child_count > 0 && expr->children[0])
@@ -21845,10 +21887,8 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                 }
                 // Enforce export visibility for constants
                 if (is_export_blocked(expr->children[0]->value, expr->value)) {
-                    const char* msg = "";
-                    msg = aether_internf("'%s' is not exported from module '%s'",
-                             expr->value, expr->children[0]->value);
-                    type_error(msg, expr->line, expr->column);
+                    report_missing_member(expr->children[0]->value, expr->value, table, 0,
+                                          expr->line, expr->column);
                     return 0;
                 }
                 /* The prefix passed hide / seal above, so its member is
@@ -25585,13 +25625,16 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                                      AETHER_ERR_UNDEFINED_FUNC);
                 return 0;
             }
-            if (is_export_blocked(tmp, dot + 1)) {
-                error_msg = aether_internf(
-                         "'%s' is not exported from module '%s'", dot + 1, tmp);
-            } else {
-                error_msg = aether_internf(
-                         "Undefined function '%s'", call->value);
+            AetherModule* named = is_visible_namespace(tmp, table) &&
+                                          !value_hides_namespace(table, tmp)
+                ? module_find_by_namespace(tmp) : NULL;
+            if ((is_export_blocked(tmp, dot + 1) ||
+                 (named && named->ast && !module_declares_name(named, dot + 1))) &&
+                report_missing_member(tmp, dot + 1, table, 1, call->line, call->column)) {
+                free(tmp);
+                return 0;
             }
+            error_msg = aether_internf("Undefined function '%s'", call->value);
             free(tmp);
         } else if (call->value && name_blocked_by_hide(table, call->value)) {
             /* A bare name the scope declined: a selective import's binding
