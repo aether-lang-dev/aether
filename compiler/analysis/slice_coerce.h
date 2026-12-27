@@ -45,4 +45,9 @@ int slice_empty_literal_to_null(ASTNode** slot);
  * set in `*nested` instead. */
 ASTNode** match_arm_value_slot(ASTNode* arm, ASTNode** nested);
 
+/* `value`, given to a slot of type `slot` that holds a pointer: a call
+ * through an erased `fn` in it, whose int is only a default, takes the
+ * slot's type (typechecker.c). */
+void erased_calls_take_slot(ASTNode* value, const Type* slot);
+
 #endif
