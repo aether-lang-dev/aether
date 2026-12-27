@@ -2241,7 +2241,9 @@ static int check_unconsumed_result(ASTNode* expr, SymbolTable* table) {
  * Pure here: names, literals, field and element reads, and unary and
  * binary operators over them, other than the writes (`++`, `--`, `=`).
  * None runs user code: Aether has no operator functions, getters or index
- * hooks. A call, a send, an assignment or anything else is not pure. */
+ * hooks. A call, a send, an assignment or anything else is not pure, but a
+ * statement that begins with a minus is refused with calls in it too
+ * (starts_with_minus). */
 static int discarded_is_pure(ASTNode* n) {
     if (!n) return 0;
     switch (n->type) {
@@ -2273,12 +2275,36 @@ static int discarded_is_pure(ASTNode* n) {
     return n->child_count > 0;
 }
 
+/* Does expression `n` as written begin with a unary minus? `- f(1) * f(i)` is
+ * a product whose left operand is the negation. A call made for its effect
+ * needs no minus, so such a statement is the rest of the line above, lost:
+ * a polygon's area was wrong for months by one (aether-ui). */
+static int starts_with_minus(ASTNode* n) {
+    while (n) {
+        switch (n->type) {
+            case AST_UNARY_EXPRESSION:
+                return n->value && strcmp(n->value, "-") == 0;
+            case AST_BINARY_EXPRESSION:
+                if (n->value && strcmp(n->value, "=") == 0) return 0;
+                break;
+            case AST_MEMBER_ACCESS: case AST_ARRAY_ACCESS:
+            case AST_NULL_COALESCE: case AST_VALUE_CAST:
+                break;
+            default:
+                return 0;
+        }
+        n = n->child_count > 0 ? n->children[0] : NULL;
+    }
+    return 0;
+}
+
 /* Statement `s` of a block is checked when its value goes nowhere: it is not
  * the block's last statement, or the block cannot yield a value (a
  * function's or a loop's body; a function's last expression is not its
- * result, and an arrow body's is made a `return` by the parser). The last
- * statement of any other block may be its value: an `or { }` handler's or a
- * value match arm's. */
+ * result, and an arrow body's is made a `return` by the parser; an `if`'s, a
+ * `try`'s, a `match` arm's or a bare block's yields none where the statement
+ * it belongs to is itself such a one). The last statement of any other block
+ * may be its value: an `or { }` handler's or a value match arm's. */
 static int check_discarded_block(ASTNode* block, int last_discarded) {
     int errors = 0;
     for (int i = 0; i < block->child_count; i++) {
@@ -2286,9 +2312,8 @@ static int check_discarded_block(ASTNode* block, int last_discarded) {
         if (!s || s->type != AST_EXPRESSION_STATEMENT || s->child_count < 1) continue;
         if (i == block->child_count - 1 && !last_discarded) continue;
         ASTNode* e = s->children[0];
-        if (!discarded_is_pure(e)) continue;
-        int negation = e->type == AST_UNARY_EXPRESSION && e->value &&
-                       strcmp(e->value, "-") == 0;
+        int negation = starts_with_minus(e);
+        if (!negation && !discarded_is_pure(e)) continue;
         AetherError err = {
             e->source_file ? e->source_file : s->source_file, NULL,
             s->line > 0 ? s->line : e->line, s->line > 0 ? s->column : e->column,
@@ -2309,18 +2334,24 @@ static int check_discarded_block(ASTNode* block, int last_discarded) {
     return errors;
 }
 
-static int check_discarded_values_in(ASTNode* n) {
+/* `discarded`: `n` is a statement whose value, if it has one, goes nowhere. */
+static int check_discarded_values_in(ASTNode* n, int discarded) {
     int errors = 0;
+    /* What passes `n`'s own place on to the blocks and arms under it. */
+    int carries = n && (n->type == AST_BLOCK || n->type == AST_IF_STATEMENT ||
+                        n->type == AST_TRY_STATEMENT || n->type == AST_CATCH_CLAUSE ||
+                        n->type == AST_MATCH_STATEMENT || n->type == AST_MATCH_ARM);
     for (int i = 0; n && i < n->child_count; i++) {
         ASTNode* c = n->children[i];
         if (!c) continue;
+        int lost = carries &&
+                   (discarded || (n->type == AST_BLOCK && i < n->child_count - 1));
         if (c->type == AST_BLOCK) {
-            int last_discarded = n->type == AST_FUNCTION_DEFINITION ||
-                                 n->type == AST_MAIN_FUNCTION ||
-                                 n->type == AST_WHILE_LOOP || n->type == AST_FOR_LOOP;
-            errors += check_discarded_block(c, last_discarded);
+            if (n->type == AST_FUNCTION_DEFINITION || n->type == AST_MAIN_FUNCTION ||
+                n->type == AST_WHILE_LOOP || n->type == AST_FOR_LOOP) lost = 1;
+            errors += check_discarded_block(c, lost);
         }
-        errors += check_discarded_values_in(c);
+        errors += check_discarded_values_in(c, lost);
     }
     return errors;
 }
@@ -10303,7 +10334,7 @@ static int typecheck_program_checked(ASTNode* program) {
      * depends on the type the checker gave the value it matches on. */
     if (error_count == 0) error_count += check_missing_returns(program);
     /* #4144: a statement that computes a value only to drop it. */
-    if (error_count == 0) error_count += check_discarded_values_in(program);
+    if (error_count == 0) error_count += check_discarded_values_in(program, 0);
     /* #1300: a value used or freed after it was freed, a view after its
      * storage went, and the `@frees` and `@moves` declarations. Asked of the
      * program as written, before slice ownership adds its intrinsics. */

@@ -30,6 +30,8 @@ bump(v: int) -> int {
     return v
 }
 
+nothing() -> int! { return 0, "none" }
+
 main() {
     // ---- Case 1: line-leading `*StructName name = ...` ---------------
     // (the original #527 fix; kept here so a future regression on the
@@ -68,12 +70,16 @@ main() {
     println("  PASS case 2: line-leading deref-store doesn't fold into previous expr")
 
     // ---- Case 3: line-leading unary expression statement -------------
-    a = 10
     b = 20
     // Pre-fix, this parsed as `a = 10 - bump(b)` because the newline-led
-    // `-` folded into the previous assignment expression.
-    -bump(b)
-    if a != 10 || seen != 1 {
+    // `-` folded into the previous assignment expression. The negation is
+    // the block's value here; one whose value goes nowhere is E0702.
+    a = 0
+    neg = nothing() or {
+        a = 10
+        -bump(b)
+    }
+    if a != 10 || seen != 1 || neg != 0 - bump(b) {
         println("FAIL case 3: line-led unary statement folded into previous expr; got ${a}, want 10")
         return 1
     }
