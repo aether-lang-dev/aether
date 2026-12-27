@@ -79,6 +79,10 @@ int tcp_reset_raw(TcpSocket* sock);
 //   tcp_reset_raw is, for the pure-Aether TLS client's send.
 int tcp_send_timed_out_raw(TcpSocket* sock);
 int tcp_close(TcpSocket* sock);
+// End this side's writing (a FIN) and keep reading; 0, or -1 on a null or
+// failed connection. The peer's own FIN likewise ends only the reads here:
+// a send after a receive has reached the end still goes.
+int tcp_shutdown_write_raw(TcpSocket* sock);
 // Close with a reset (RST, SO_LINGER 0) instead of a FIN; frees the handle.
 int tcp_close_reset_raw(TcpSocket* sock);
 
@@ -136,7 +140,8 @@ TcpSocket* tcp_socket_adopt_fd(int fd);
 // neither reads nor mutates the socket's connected flag.
 //
 // tcp_poll_raw:  1 = readable (data or EOF pending), 0 = timeout,
-//                -1 = null/closed handle or poll error. timeout_ms:
+//                -1 = null/closed handle, one read to its end, or poll
+//                error. timeout_ms:
 //                -1 blocks, 0 polls, >0 waits that many milliseconds.
 // tcp_poll2_raw: wait on two sockets at once; returns a bitmask
 //                (1 = a readable, 2 = b readable, 3 = both), 0 on

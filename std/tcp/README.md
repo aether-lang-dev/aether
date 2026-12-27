@@ -103,6 +103,11 @@ an address that drops the SYN (a firewalled port, a host that is down)
 returns `(null, "connect timeout")` after `timeout_ms` instead of after the
 kernel's own retry schedule, 75 s on macOS and about two minutes on Linux.
 The budget covers every address the host resolves to.
+`shutdown_write(sock)` ends this side's writing and keeps reading, for a
+request that ends where the writing does; the peer reads to the end and
+answers. The other way round, a read that reaches the end of what the peer
+sent (`"connection closed or receive failed"`) ends the reads only: a write
+after it still goes, and fails once the peer has closed for good.
 `close_drained(sock)` closes once what the peer already sent is read and
 dropped (at most 256 KiB, 5 ms for each more to arrive). A socket closed with
 bytes unread ends with a reset, and a peer that gets one may discard what it
@@ -245,4 +250,4 @@ address is the wholly bounded dial. The TLS client takes the same pair
 `connect_until`, `set_deadline`, `deadline`, `stopped`, `cancel_new`, `cancel`, `cancelled`, `cancel_retain`, `cancel_free`, `DEADLINE_EXCEEDED`, `CANCELLED`,
 `connect`, `connect_buffered`, `connect_timeout`, `connect_unix`, `listen`, `listen_on`, `listen_unix`, `accept`, `available`, `read`, `read_n`, `read_into`,
 `write`, `write_n`, `write_slice`, `write_all`, `write_some`, `poll`, `poll2`, `wait_writable`, `server_poll`, `server_port`, `set_nodelay`,
-`set_read_buffer`, `fd`, `server_fd`, `close_drained`, `close_reset`, `tcp_close`, `tcp_server_close`.
+`set_read_buffer`, `fd`, `server_fd`, `close_drained`, `close_reset`, `shutdown_write`, `tcp_close`, `tcp_server_close`.

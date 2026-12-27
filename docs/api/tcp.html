@@ -23,6 +23,7 @@
     <li><a href="#receive_n_raw">receive_n_raw</a></li>
     <li><a href="#close">close</a></li>
     <li><a href="#close_reset_raw">close_reset_raw</a></li>
+    <li><a href="#shutdown_write_raw">shutdown_write_raw</a></li>
     <li><a href="#listen_raw">listen_raw</a></li>
     <li><a href="#listen_on_raw">listen_on_raw</a></li>
     <li><a href="#accept_raw">accept_raw</a></li>
@@ -70,6 +71,7 @@
     <li><a href="#write_some">write_some</a></li>
     <li><a href="#close_drained">close_drained</a></li>
     <li><a href="#close_reset">close_reset</a></li>
+    <li><a href="#shutdown_write">shutdown_write</a></li>
     <li><a href="#connect_until_raw">connect_until_raw</a></li>
     <li><a href="#set_deadline_raw">set_deadline_raw</a></li>
     <li><a href="#deadline_raw">deadline_raw</a></li>
@@ -241,6 +243,11 @@
       <pre class="usage"><code>close_reset_raw(sock) <span class="arrow">-&gt;</span> int</code></pre>
       <p class="signature"><span class="sig-params">sock: ptr</span></p>
     </div>
+    <div class="function" id="shutdown_write_raw" data-name="shutdown_write_raw">
+      <h3 class="function-name">shutdown_write_raw <span class="kind">extern</span></h3>
+      <pre class="usage"><code>shutdown_write_raw(sock) <span class="arrow">-&gt;</span> int</code></pre>
+      <p class="signature"><span class="sig-params">sock: ptr</span></p>
+    </div>
     <div class="function" id="listen_raw" data-name="listen_raw">
       <h3 class="function-name">listen_raw <span class="kind">extern</span></h3>
       <pre class="usage"><code>listen_raw(port) <span class="arrow">-&gt;</span> ptr</code></pre>
@@ -394,7 +401,7 @@
       <h3 class="function-name">read <span class="kind">fn</span></h3>
       <pre class="usage"><code>read(sock, max_bytes) <span class="arrow">-&gt;</span> (string, _1)</code></pre>
       <p class="signature"><span class="sig-params">sock: ptr, max_bytes: int</span></p>
-      <p class="doc">Read up to max_bytes from a socket. Returns (data, &quot;&quot;) on success, (&quot;&quot;, error) on transport failure or connection close. The caller owns the data, which keeps the length received; read_n also returns it.</p>
+      <p class="doc">Read up to max_bytes from a socket. Returns (data, &quot;&quot;) on success, (&quot;&quot;, error) on transport failure or connection close. The caller owns the data, which keeps the length received; read_n also returns it. The end of what the peer sent is that error too, and ends the reads only: a peer that sent its request and then stopped writing (shutdown_write here, `nc -N`) can still be answered with any of the writes.</p>
     </div>
     <div class="function" id="read_n" data-name="read_n">
       <h3 class="function-name">read_n <span class="kind">fn</span></h3>
@@ -472,7 +479,7 @@
       <h3 class="function-name">poll <span class="kind">fn</span></h3>
       <pre class="usage"><code>poll(sock, timeout_ms) <span class="arrow">-&gt;</span> (_0, string)</code></pre>
       <p class="signature"><span class="sig-params">sock: ptr, timeout_ms: int</span></p>
-      <p class="doc">Wait until `sock` is readable, up to timeout_ms (-1 blocks, 0 polls, &gt;0 waits that many ms). Returns (true, &quot;&quot;) when a subsequent read_n will not block, (false, &quot;&quot;) on timeout, (false, error) if the handle is closed or poll failed. Neither reads nor closes the socket — pair it with read_n to build a nonblocking loop over a single direction.</p>
+      <p class="doc">Wait until `sock` is readable, up to timeout_ms (-1 blocks, 0 polls, &gt;0 waits that many ms). Returns (true, &quot;&quot;) when a subsequent read_n will not block, (false, &quot;&quot;) on timeout, (false, error) if the handle is closed, a read has already reached the end, or poll failed. Neither reads nor closes the socket — pair it with read_n to build a nonblocking loop over a single direction.</p>
     </div>
     <div class="function" id="poll2" data-name="poll2">
       <h3 class="function-name">poll2 <span class="kind">fn</span></h3>
@@ -503,6 +510,12 @@
       <pre class="usage"><code>close_reset(sock)</code></pre>
       <p class="signature"><span class="sig-params">sock: ptr</span></p>
       <p class="doc">Close `sock` with a reset instead of an orderly close: the peer's next read or write fails with &quot;connection reset&quot; rather than seeing the end of the stream, and anything still queued to send is dropped. Closing with bytes unread resets on Linux, macOS and Windows but not on FreeBSD; this resets everywhere. For a test peer that must fail a connection the hard way; a plain close is tcp.close.</p>
+    </div>
+    <div class="function" id="shutdown_write" data-name="shutdown_write">
+      <h3 class="function-name">shutdown_write <span class="kind">fn</span></h3>
+      <pre class="usage"><code>shutdown_write(sock) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">sock: ptr</span></p>
+      <p class="doc">Stop writing on `sock` and keep reading: the peer reads what was sent and then the end of it, and can still answer. For a protocol whose request ends where the writing does. Every write after it fails (&quot;send failed&quot;); the socket is still the caller's to close. &quot;&quot; on success, also when it was done already, else an error.</p>
     </div>
     <div class="function" id="connect_until_raw" data-name="connect_until_raw">
       <h3 class="function-name">connect_until_raw <span class="kind">extern</span></h3>

@@ -26,6 +26,7 @@ int tcp_receive_into_raw(TcpSocket* s, void* b, int c) { (void)s; (void)b; (void
 int tcp_reset_raw(TcpSocket* s) { (void)s; return 0; }
 int tcp_send_timed_out_raw(TcpSocket* s) { (void)s; return 0; }
 int tcp_close(TcpSocket* s) { (void)s; return 0; }
+int tcp_shutdown_write_raw(TcpSocket* s) { (void)s; return -1; }
 int tcp_close_reset_raw(TcpSocket* s) { (void)s; return 0; }
 TcpOpenResult tcp_connect_unix_raw(const char* p) {
     (void)p;
@@ -160,6 +161,7 @@ static int net_recv(int fd, void* buf, int len) {
 
 struct TcpSocket {
     int fd;
+    /* 0 once an error has ended the connection, both ways. */
     int connected;
     /* The deadline and cancel bound to this connection (tcp_set_deadline_raw,
      * tcp_connect_until_raw): due_ms on aether_now_ns's monotonic clock in
@@ -175,7 +177,28 @@ struct TcpSocket {
      * send on a bound socket) ended because the socket's send timeout
      * passed with nothing taken (tcp_send_timed_out_raw). */
     int send_timed_out;
+    /* The two halves of a live connection end apart: read_ended when a
+     * receive has reached the end of what the peer sent (its FIN),
+     * write_ended after tcp_shutdown_write_raw. A peer that sent its request
+     * and stopped writing still reads. */
+    int read_ended;
+    int write_ended;
 };
+
+/* Whether there is a half to receive from, and one to send to. */
+static int net_can_recv(const TcpSocket* sock) {
+    return sock && sock->connected && !sock->read_ended;
+}
+static int net_can_send(const TcpSocket* sock) {
+    return sock && sock->connected && !sock->write_ended;
+}
+
+/* A receive on `sock` that returned `received`, 0 or -1, and was no timeout:
+ * the peer's FIN ends the read half alone, an error the connection. */
+static void net_recv_ended(TcpSocket* sock, int received) {
+    if (received == 0) sock->read_ended = 1;
+    else sock->connected = 0;
+}
 
 /* After a receive on `sock` that returned `received`: whether it failed
  * because the peer reset or aborted the connection, read from the error it
@@ -218,6 +241,8 @@ static TcpSocket* net_sock_new(int fd) {
     if (!sock) { close(fd); return NULL; }
     sock->fd = fd;
     sock->connected = 1;
+    sock->read_ended = 0;
+    sock->write_ended = 0;
     sock->due_ms = 0;
     sock->cancel = NULL;
     sock->stop = TCP_STOP_NONE;
@@ -1114,7 +1139,7 @@ TcpOpenResult tcp_connect_until_raw(const char* host, int port, long long due_ms
 }
 
 int tcp_send_raw(TcpSocket* sock, const char* data) {
-    if (!sock || !sock->connected || !data) return -1;
+    if (!net_can_send(sock) || !data) return -1;
     if (net_bound(sock)) return net_send_bound(sock, data, (int)strlen(data), 0);
 
     int sent = send(sock->fd, data, strlen(data), AE_NET_NOSIGNAL);
@@ -1122,7 +1147,7 @@ int tcp_send_raw(TcpSocket* sock, const char* data) {
 }
 
 int tcp_send_n_raw(TcpSocket* sock, const char* data, int length) {
-    if (!sock || !sock->connected || !data || length < 0) return -1;
+    if (!net_can_send(sock) || !data || length < 0) return -1;
     if (length == 0) return 0;
     if (net_bound(sock)) return net_send_bound(sock, data, length, 0);
 
@@ -1131,7 +1156,7 @@ int tcp_send_n_raw(TcpSocket* sock, const char* data, int length) {
 }
 
 char* tcp_receive_raw(TcpSocket* sock, int max_bytes) {
-    if (!sock || !sock->connected || max_bytes <= 0) return NULL;
+    if (!net_can_recv(sock) || max_bytes <= 0) return NULL;
 
     /* Cap-aware (#343): max_bytes is caller-supplied (program-
      * controlled, but plugin-host paths surface it as untrusted).
@@ -1152,12 +1177,13 @@ char* tcp_receive_raw(TcpSocket* sock, int max_bytes) {
         aether_caps_free(buffer, (size_t)max_bytes + 1);
         /* Idle peer (recv-timeout / would-block) is not a close: leave the
          * socket connected so the caller can retry (#1092). Only a genuine
-         * FIN (received == 0) or hard error marks it dead. This text path
+         * FIN (received == 0), which ends the read half, or a hard error,
+         * which ends the connection, does. This text path
          * still collapses both to NULL — callers needing to tell idle from
          * closed must use tcp_receive_n_raw, whose "timeout" sentinel is
          * distinct. */
         if (!(received < 0 && aether_net_wouldblock())) {
-            sock->connected = 0;
+            net_recv_ended(sock, received);
         }
         return NULL;
     }
@@ -1173,7 +1199,7 @@ TcpReceiveResult tcp_receive_n_raw(TcpSocket* sock, int max_bytes) {
     out._1 = 0;
     out._2 = "connection closed or receive failed";
 
-    if (!sock || !sock->connected || max_bytes <= 0) {
+    if (!net_can_recv(sock) || max_bytes <= 0) {
         return out;
     }
 
@@ -1200,13 +1226,14 @@ TcpReceiveResult tcp_receive_n_raw(TcpSocket* sock, int max_bytes) {
         /* Split the failure branch (#1092): a would-block / recv-timeout means
          * "peer idle, try again" — return the distinct "timeout" sentinel and
          * KEEP the socket connected. Only an orderly FIN (received == 0) or a
-         * hard error is a real close that marks the socket dead. Collapsing
+         * hard error is a real close: the FIN ends the read half (the socket
+         * still sends), the error the connection. Collapsing
          * these (the old behaviour) tore down full-duplex tunnels the first
          * time either direction went quiet for 30 s. */
         if (received < 0 && aether_net_wouldblock()) {
             out._2 = "timeout";
         } else {
-            sock->connected = 0;
+            net_recv_ended(sock, received);
         }
         return out;
     }
@@ -1228,7 +1255,7 @@ TcpReceiveResult tcp_receive_n_raw(TcpSocket* sock, int max_bytes) {
  * the data is a `void*` the caller has already bounded, never a string.
  * Returns the send(2) count, which may be short, or -1. */
 int tcp_send_bytes_raw(TcpSocket* sock, const void* data, int length) {
-    if (!sock || !sock->connected || length < 0) return -1;
+    if (!net_can_send(sock) || length < 0) return -1;
     if (length == 0) return 0;
     if (!data) return -1;
     if (net_bound(sock)) return net_send_bound(sock, (const char*)data, length, 0);
@@ -1299,7 +1326,7 @@ static int net_wait_writable(int fd, NetSendWait* w) {
  * nothing for three seconds kept a send under a one second timeout going all
  * that time. The pure-Aether TLS server writes through here. */
 int tcp_send_all_raw(TcpSocket* sock, const void* data, int length) {
-    if (!sock || !sock->connected || length <= 0 || !data) return 0;
+    if (!net_can_send(sock) || length <= 0 || !data) return 0;
     sock->send_timed_out = 0;
     if (net_bound(sock)) {
         int n = net_send_bound(sock, (const char*)data, length, 1);
@@ -1367,24 +1394,40 @@ int tcp_send_all_raw(TcpSocket* sock, const void* data, int length) {
  * of at most `cap` bytes, nothing allocated. Returns the count (> 0),
  * TCP_RECV_TIMEOUT for an idle peer (recv-timeout / would-block: the
  * socket stays connected, as in tcp_receive_n_raw, #1092), or
- * TCP_RECV_CLOSED for an orderly FIN, a hard error (both mark the socket
- * dead), a null/closed handle or a bad buffer. */
+ * TCP_RECV_CLOSED for an orderly FIN (the read half is then ended), a
+ * hard error (the socket is then dead), a null/closed handle or a bad buffer. */
 int tcp_receive_into_raw(TcpSocket* sock, void* buf, int cap) {
-    if (!sock || !sock->connected || !buf || cap <= 0) return TCP_RECV_CLOSED;
+    if (!net_can_recv(sock) || !buf || cap <= 0) return TCP_RECV_CLOSED;
     int received = net_bound(sock) ? net_recv_bound(sock, buf, cap)
                                    : net_recv(sock->fd, buf, cap);
     net_note_recv(sock, received);
     if (received < -1) return received;   /* TIMEOUT, DEADLINE, CANCELLED */
     if (received > 0) return received;
     if (received < 0 && aether_net_wouldblock()) return TCP_RECV_TIMEOUT;
-    sock->connected = 0;
+    net_recv_ended(sock, received);
     return TCP_RECV_CLOSED;
+}
+
+/* Send the peer the end of what this side writes (a FIN) and keep reading:
+ * how a client says its request is whole when nothing in it does. Every send
+ * after it fails. 0, also when it was done already, else -1. */
+int tcp_shutdown_write_raw(TcpSocket* sock) {
+    if (!sock || !sock->connected) return -1;
+    if (sock->write_ended) return 0;
+#ifdef _WIN32
+    int rc = shutdown(sock->fd, SD_SEND);
+#else
+    int rc = shutdown(sock->fd, SHUT_WR);
+#endif
+    if (rc != 0) return -1;
+    sock->write_ended = 1;
+    return 0;
 }
 
 int tcp_close(TcpSocket* sock) {
     if (!sock) return -1;
 
-    /* A peer EOF/error clears connected, but the handle still owns fd. The
+    /* An error clears connected, but the handle still owns fd. The
      * one close of the descriptor is here, by the handle's owner: neither a
      * passed deadline nor a cancel closes it (see TcpCancel). */
     if (sock->fd >= 0) {
@@ -1529,7 +1572,7 @@ int tcp_set_read_buffer_raw(TcpSocket* sock, int bytes) {
 /* How many received bytes are waiting to be read on `sock` (FIONREAD), or
  * -1 on error. */
 int tcp_available_raw(TcpSocket* sock) {
-    if (!sock || !sock->connected) return -1;
+    if (!net_can_recv(sock)) return -1;
 #ifdef _WIN32
     u_long n = 0;
     if (ioctlsocket(sock->fd, FIONREAD, &n) != 0) return -1;
@@ -1788,7 +1831,7 @@ TcpSocket* tcp_socket_adopt_fd(int fd) {
 
 /* Wait until a single socket is readable. Returns 1 if readable (data or
  * EOF pending — a following recv distinguishes them), 0 on timeout, -1 on
- * a null/closed handle or poll error. Does NOT read and does NOT alter the
+ * a null/closed handle, one read to its end, or poll error. Does NOT read and does NOT alter the
  * socket's connected flag. */
 int tcp_server_poll_raw(TcpServer* server, int timeout_ms) {
     if (!server) return -1;
@@ -1806,7 +1849,7 @@ int tcp_server_poll_raw(TcpServer* server, int timeout_ms) {
 }
 
 int tcp_poll_raw(TcpSocket* sock, int timeout_ms) {
-    if (!sock || !sock->connected) return -1;
+    if (!net_can_recv(sock)) return -1;
     AE_POLLFD pfd;
     pfd.fd = sock->fd;
     pfd.events = POLLIN;
@@ -1829,11 +1872,11 @@ int tcp_poll2_raw(TcpSocket* a, TcpSocket* b, int timeout_ms) {
     AE_POLLFD pfds[2];
     int idx_a = -1, idx_b = -1;
     ae_nfds_t n = 0;
-    if (a && a->connected) {
+    if (net_can_recv(a)) {
         pfds[n].fd = a->fd; pfds[n].events = POLLIN; pfds[n].revents = 0;
         idx_a = (int)n; n++;
     }
-    if (b && b->connected) {
+    if (net_can_recv(b)) {
         pfds[n].fd = b->fd; pfds[n].events = POLLIN; pfds[n].revents = 0;
         idx_b = (int)n; n++;
     }
@@ -1857,7 +1900,7 @@ int tcp_poll2_raw(TcpSocket* a, TcpSocket* b, int timeout_ms) {
  * the socket has an error or hangup, which the send then reports), 0 on
  * timeout, -1 on a null/closed handle or a poll error. Sends nothing. */
 int tcp_wait_writable_raw(TcpSocket* sock, int timeout_ms) {
-    if (!sock || !sock->connected) return -1;
+    if (!net_can_send(sock)) return -1;
     AE_POLLFD pfd;
     pfd.fd = sock->fd;
     pfd.events = POLLOUT;
@@ -1887,7 +1930,7 @@ int tcp_wait_writable_raw(TcpSocket* sock, int timeout_ms) {
  * is put back blocking. Do not send on the socket from another thread at
  * the same time. */
 int tcp_send_some_raw(TcpSocket* sock, const void* data, int length) {
-    if (!sock || !sock->connected || length < 0) return -1;
+    if (!net_can_send(sock) || length < 0) return -1;
     if (length == 0) return 0;
     if (!data) return -1;
     int n;
