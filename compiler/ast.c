@@ -547,7 +547,7 @@ const char* type_to_string(Type* type) {
         case TYPE_SUM:
             return type->struct_name ? type->struct_name : "sum";
         case TYPE_ENUM:
-            return type->struct_name ? type->struct_name : "enum";
+            return type->struct_name ? ast_struct_display_name(type->struct_name) : "enum";
         case TYPE_BITSTRUCT:
             return type->struct_name ? type->struct_name : "bitstruct";
         case TYPE_ISOLATED:

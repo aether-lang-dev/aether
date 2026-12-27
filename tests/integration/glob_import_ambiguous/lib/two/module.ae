@@ -1,0 +1,6 @@
+exports(who, SIZE, only_two)
+const SIZE = 2
+who() -> string { return "two" }
+only_two() -> int { return 22 }
+// Not exported, so no rival to one's.
+area(n: int) -> int { return n * 2 }

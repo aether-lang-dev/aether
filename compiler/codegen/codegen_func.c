@@ -489,7 +489,7 @@ int register_bare_fn_adapter(CodeGenerator* gen, const char* bare_fn_name) {
 }
 
 /* Resolve a registered bare-fn name to its definition and emit the adapter
- * signature `static R _aether_bare_adapter_<name>(void* _env, P0 _a0, ...)`.
+ * signature `static R _aether_bare_adapter_<name>(void* _ae_env, P0 _a0, ...)`.
  * Returns the resolved fdef (and fills param_count/ret_c) so the
  * caller can either terminate with `;` (forward decl) or `{ ... }` (body).
  * Returns NULL when the bare fn can't be resolved (caller skips it). */
@@ -517,7 +517,7 @@ static ASTNode* emit_bare_fn_adapter_signature(CodeGenerator* gen,
     Type* rt = fn_result_type(gen, fdef);
     const char* ret_c = rt ? get_c_type(rt) : "void";
     *ret_c_out = ret_c;
-    fprintf(gen->output, "static AETHER_MAYBE_UNUSED %s _aether_bare_adapter_%s(void* _env",
+    fprintf(gen->output, "static AETHER_MAYBE_UNUSED %s _aether_bare_adapter_%s(void* _ae_env",
             ret_c, fname);
     for (int k = 0; k < pc; k++) {
         Type* pt = fn_param_type_at(gen, fdef, k);
@@ -680,7 +680,7 @@ void emit_bare_fn_adapters(CodeGenerator* gen) {
          * through when the function returns owned strings, copied when it
          * returns a literal or a borrow. */
         int owned_string = rt && rt->kind == TYPE_STRING;
-        fprintf(gen->output, " {\n    (void)_env;\n    ");
+        fprintf(gen->output, " {\n    (void)_ae_env;\n    ");
         if (rt) fprintf(gen->output, "return ");
         if (owned_string) fprintf(gen->output, "aether_uniform_heap_str((const char*)(");
         /* A @c_callback function is its bound symbol (#2664). */

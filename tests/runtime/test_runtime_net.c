@@ -65,6 +65,8 @@ struct TcpSocket {
     int stop;
     int reset;
     int send_timed_out;
+    int read_ended;
+    int write_ended;
 };
 
 TEST_CATEGORY(tcp_binary_nul_roundtrip, TEST_CATEGORY_NETWORK) {
@@ -143,11 +145,14 @@ TEST_CATEGORY(tcp_receive_timeout_is_not_fatal, TEST_CATEGORY_NETWORK) {
     ASSERT_STREQ("", got._2);
     string_release(got._0);
 
-    // A genuine peer close (FIN) IS fatal: connected goes to 0.
+    // The peer's FIN ends the reads for good, and only them: this side can
+    // still send (to a peer that is gone, the send reports it).
     close(fds[0]);
     TcpReceiveResult closed = tcp_receive_n_raw(&right, 16);
     ASSERT_NULL(closed._0);
-    ASSERT_EQ(0, right.connected);
+    ASSERT_EQ(1, right.read_ended);
+    ASSERT_EQ(1, right.connected);
+    ASSERT_EQ(-1, tcp_poll_raw(&right, 0));
 
     close(fds[1]);
 }

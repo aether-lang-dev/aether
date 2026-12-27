@@ -1,0 +1,19 @@
+// Regression: `two` has a `Frame` it does not export. A `Frame` in a file
+// that imports `one`, which exports one, stopped with "struct 'Frame' is
+// ambiguous here", though two's cannot be named from there. So with an enum.
+
+import one(*)
+import two
+
+extern exit(code: int)
+
+main() {
+    f = Frame { w: 2 }
+    side = Side.Right
+    got = "${f.w} ${wide(f)} ${two.count()} ${side as int} ${two.far()}"
+    if got != "2 4 3 1 2" {
+        println("FAIL: got '${got}'")
+        exit(1)
+    }
+    println("PASS: a type a module keeps to itself is no rival to one another module exports")
+}

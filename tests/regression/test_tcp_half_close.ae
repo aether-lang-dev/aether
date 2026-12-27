@@ -1,0 +1,84 @@
+// The two halves of a TCP connection end apart. A peer that sends its request
+// and then stops writing (`printf ping | nc -N host port`) still waits for
+// the answer, but once tcp.read had reached the end of what it sent, std.tcp
+// took the whole connection for closed and every write gave "send failed".
+// Nor was there a way for an Aether client to stop writing by:
+// tcp.shutdown_write is it.
+
+import std.string
+import std.tcp
+
+extern exit(code: int)
+
+fn check(ok: bool, what: string) {
+    if !ok {
+        println("FAIL: ${what}")
+        exit(1)
+    }
+}
+
+// Read `sock` to the end of what its peer sent, through `how`: read, read_n
+// or read_into, which each mark that end.
+fn read_all(sock: ptr, how: int) -> string {
+    text = ""
+    buf = make([]byte, 64)
+    while true {
+        if how == 0 {
+            data, err = tcp.read(sock, 64)
+            if err != "" { return text }
+            text = "${text}${data}"
+        } else if how == 1 {
+            data, _n, err = tcp.read_n(sock, 64)
+            if err != "" { return text }
+            text = "${text}${data}"
+        } else {
+            n, err = tcp.read_into(sock, buf)
+            if err != "" { return text }
+            text = "${text}${string.string_new_with_length(buf, n)}"
+        }
+    }
+}
+
+main() {
+    srv, lerr = tcp.listen_on("127.0.0.1", 0)
+    check(lerr == "", "listen: ${lerr}")
+    for how in 0..3 {
+        client, cerr = tcp.connect("127.0.0.1", tcp.server_port(srv))
+        check(cerr == "", "connect: ${cerr}")
+        peer, aerr = tcp.accept(srv)
+        check(aerr == "", "accept: ${aerr}")
+
+        _n, werr = tcp.write(client, "ping")
+        check(werr == "", "the request: ${werr}")
+        down = tcp.shutdown_write(client)
+        check(down == "", "shutdown_write: ${down}")
+        again = tcp.shutdown_write(client)
+        check(again == "", "a second shutdown_write: ${again}")
+        _m, late = tcp.write(client, "more")
+        check(late == "send failed", "a write after shutdown_write gave '${late}'")
+
+        got = read_all(peer, how)
+        check(got == "ping", "the server read '${got}' (${how})")
+        // At the end: not readable again, nothing to wait for.
+        _r, perr = tcp.poll(peer, 0)
+        check(perr != "", "poll after the end of the peer's writing found no end (${how})")
+
+        // Every write still goes.
+        _a, e1 = tcp.write(peer, "po")
+        check(e1 == "", "write after the end: ${e1} (${how})")
+        _b, e2 = tcp.write_all(peer, string.bytes("ng"))
+        check(e2 == "", "write_all after the end: ${e2} (${how})")
+        room, e3 = tcp.wait_writable(peer, 1000)
+        check(room && e3 == "", "wait_writable after the end: ${e3} (${how})")
+        _c, e4 = tcp.write_some(peer, string.bytes("!"))
+        check(e4 == "", "write_some after the end: ${e4} (${how})")
+        tcp.close(peer)
+
+        answer = read_all(client, how)
+        check(answer == "pong!", "the client read '${answer}' (${how})")
+        tcp.close(client)
+    }
+    tcp.server_close(srv)
+    check(tcp.shutdown_write(null) != "", "shutdown_write of no socket")
+    println("PASS: a socket read to its end can still answer, and shutdown_write ends the writing alone")
+}

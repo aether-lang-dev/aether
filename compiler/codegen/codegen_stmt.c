@@ -889,7 +889,7 @@ static int is_string_view_read(CodeGenerator* gen, ASTNode* e, int cells) {
 static int is_env_capture_name(CodeGenerator* gen, const char* name);
 
 /* Is `name` a capture the closure being emitted only reads, bound at its
- * entry from the env (`const char* s = _env->s;`)? */
+ * entry from the env (`const char* s = _ae_env->s;`)? */
 static int is_alias_capture_name(CodeGenerator* gen, const char* name) {
     for (int i = 0; name && i < gen->current_alias_capture_count; i++) {
         if (gen->current_alias_captures[i] &&
@@ -950,7 +950,7 @@ int string_take_is_view(CodeGenerator* gen, ASTNode* e) {
            string_take_kind(gen, e) != STR_TAKE_BORROW;
 }
 
-/* Is `name` a capture the closure being emitted reaches through `_env->`? */
+/* Is `name` a capture the closure being emitted reaches through `_ae_env->`? */
 static int is_env_capture_name(CodeGenerator* gen, const char* name) {
     for (int e = 0; name && e < gen->current_env_capture_count; e++) {
         if (gen->current_env_captures[e] &&
@@ -3821,6 +3821,7 @@ void emit_value_take(CodeGenerator* gen, ASTNode* e, Type* t) {
     else if (sname) emit_struct_take(gen, e, sname, NULL);
     else if (own_type_owns(gen, t)) emit_composite_take(gen, e, t);
     else if (t && t->kind == TYPE_SUM && needs_sum_coerce(e, t)) emit_sum_coerced(gen, e, t);
+    else if (t && t->kind == TYPE_OPTIONAL) emit_optional_coerced(gen, e, t);   /* `int?`: a bare value is wrapped */
     else generate_expression(gen, e);   /* #3071: a variant into a sum is wrapped above */
 }
 
@@ -4571,7 +4572,7 @@ static void collect_heap_string_var_names(CodeGenerator* gen, ASTNode* node,
 //   - actor state vars — accessed via `self->name`; a local
 //     `const char* name = NULL` would be unused (-Wunused-variable
 //     under -Werror) and shadow nothing useful.
-//   - env captures — closure body accesses via `_env->name`.
+//   - env captures — closure body accesses via `_ae_env->name`.
 //   - promoted captures — declared as `int* name = malloc(...)` by
 //     the closure-promotion path; declaring `const char*` here
 //     would create a conflicting pre-decl.
@@ -9688,8 +9689,8 @@ static void defer_caps_walk(CodeGenerator* gen, ASTNode* n, DeferCaps* caps) {
                 continue;
             for (int ci = 0; ci < gen->closure_count; ci++)
                 if (gen->closures[ci].closure_node == gen->current_function)
-                    defer_cap_add(caps, "_env",
-                                  cg_internf("_closure_env_%d* _env", gen->closures[ci].id));
+                    defer_cap_add(caps, "_ae_env",
+                                  cg_internf("_closure_env_%d* _ae_env", gen->closures[ci].id));
         }
     }
     for (int i = 0; i < n->child_count; i++) defer_caps_walk(gen, n->children[i], caps);
@@ -11738,7 +11739,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         }
                     }
                     if (destruct_is_env_cap) {
-                        fprintf(gen->output, "_env->%s = _tup%d._%d;\n", var->value, tmp_id, j);
+                        fprintf(gen->output, "_ae_env->%s = _tup%d._%d;\n", var->value, tmp_id, j);
                         continue;
                     }
                     /* #2751: a `string?` local is replaced as a binding
@@ -12304,7 +12305,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 // `int* name = malloc(...); *name = <init>;` and queues a
                 // defer for free(). Subsequent writes emit `*name = <expr>;`.
                 // In a closure body, the name is never newly declared (it's
-                // aliased from _env->name in the prologue), so all writes
+                // aliased from _ae_env->name in the prologue), so all writes
                 // are dereferences.
                 if (is_promoted_capture(gen, stmt->value)) {
                     if (!is_var_declared(gen, stmt->value)) {
@@ -12331,7 +12332,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 }
 
                 // If we're in a closure body and this name is a mutated capture,
-                // route the write through _env-> so mutations persist on the env
+                // route the write through _ae_env-> so mutations persist on the env
                 // struct rather than dying with a stack-local alias.
                 // NOTE: with Route 1, this path is bypassed for promoted names
                 // (handled above). It remains as a fallback for the pre-Route-1
@@ -12345,7 +12346,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     }
                 }
                 if (is_env_cap) {
-                    fprintf(gen->output, "_env->%s", stmt->value);
+                    fprintf(gen->output, "_ae_env->%s", stmt->value);
                     if (stmt->child_count > 0) {
                         fprintf(gen->output, " = ");
                         generate_expression(gen, stmt->children[0]);

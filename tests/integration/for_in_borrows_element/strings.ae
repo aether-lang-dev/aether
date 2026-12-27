@@ -63,8 +63,8 @@ own_called() -> int {
     return t
 }
 
-// Keeps its own: another string of the function has the loop's name.
-own_shared_name(all: string[]) -> string {
+// Borrows: the function's other `w` is a variable of its own.
+borrow_shared_name(all: string[]) -> string {
     t = 0
     for w in all { t = t + string.length(w) }
     if t > 0 { w = string.concat("n", "${t}") return w }
@@ -86,7 +86,7 @@ own_second() -> int {
 main() {
     all = words()
     println("${borrow_reads(all)} ${borrow_longest(all)} ${borrow_nested(all)}")
-    println("${own_replaced()} ${own_called()} ${own_shared_name(all)} ${own_second()}")
+    println("${own_replaced()} ${own_called()} ${borrow_shared_name(all)} ${own_second()}")
     r = Row { name: string.concat("ro", "w") }
     n = string.length(all[2]) + string.length(r.name) + string.index_of(all[1], "t")
     println("${n} ${replaces(all, all[0])} ${all[0]}")

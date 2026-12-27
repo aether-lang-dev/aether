@@ -1,0 +1,109 @@
+// Regression: `call(g)` through a `fn` with no signature is an int unless
+// its place says otherwise. A typed binding and a return did; a cast
+// (`call(g) as *P`), a branch of an `if` or an arm of a `match`, an argument,
+// a field and a store did not, so the pointer the closure returned was cut to
+// 32 bits and the program crashed, with a warning of the C compiler's alone.
+// Each of them gives the call the type of what it goes into.
+
+import std.string
+
+extern exit(code: int)
+extern malloc(n: size_t) -> ptr
+extern free(p: ptr)
+
+struct P { a: int }
+struct H { p: ptr, q: *P }
+
+fn check(ok: bool, what: string) {
+    if !ok {
+        println("FAIL: ${what}")
+        exit(1)
+    }
+}
+
+fn via_ptr(p: ptr) -> int {
+    q = p as *P
+    return q.a
+}
+fn via_struct(p: *P) -> int { return p.a }
+fn length(s: string) -> int { return string.length(s) }
+
+fn cast_struct(f: fn) -> int {
+    q = call(f) as *P
+    return q.a
+}
+fn cast_in_place(f: fn) -> int { return (call(f) as *P).a }
+fn cast_ptr(f: fn) -> int { return via_ptr(call(f) as ptr) }
+fn cast_string(f: fn) -> int { return length(call(f) as string) }
+fn cast_array(f: fn) -> int { return (call(f) as int[])[0] }
+fn cast_if(f: fn, g: fn, one: bool) -> int {
+    q = (if one { call(f) } else { call(g) }) as *P
+    return q.a
+}
+fn direct(f: fn) -> int {
+    q = f() as *P
+    return q.a
+}
+
+fn if_binding(f: fn, g: fn, one: bool) -> int {
+    let q: ptr = if one { call(f) } else { call(g) }
+    return via_ptr(q)
+}
+fn if_one_known(f: fn, known: ptr, one: bool) -> int {
+    q = if one { call(f) } else { known }
+    return via_ptr(q)
+}
+fn if_return(f: fn, g: fn, one: bool) -> *P { return if one { call(f) } else { call(g) } }
+fn match_binding(f: fn, g: fn, n: int) -> int {
+    let q: *P = match n {
+        1 -> call(f)
+        _ -> call(g)
+    }
+    return q.a
+}
+
+fn args(f: fn) -> int { return via_ptr(call(f)) + via_struct(call(f)) }
+fn arg_if(f: fn, g: fn, one: bool) -> int { return via_struct(if one { call(f) } else { call(g) }) }
+fn fields(f: fn) -> int {
+    h = H { p: call(f), q: call(f) }
+    was = via_ptr(h.p) + h.q.a
+    h.p = null
+    h.p = call(f)
+    return was + via_ptr(h.p)
+}
+
+// An int is still an int.
+fn number(f: fn) -> int {
+    let n: int = if true { call(f) } else { 0 }
+    return n + call(f)
+}
+
+main() {
+    p = malloc(sizeof(P)) as *P
+    q = malloc(sizeof(P)) as *P
+    p.a = 5
+    q.a = 6
+    f = || -> p
+    g = || -> q
+
+    check(cast_struct(f) == 5, "call(f) as *P")
+    check(cast_in_place(f) == 5, "(call(f) as *P).a")
+    check(cast_ptr(f) == 5, "call(f) as ptr")
+    word = "wo"
+    check(cast_string(|| -> "${word}rd") == 4, "call(f) as string")
+    check(cast_array(f) == 5, "call(f) as int[]")
+    check(cast_if(f, g, true) + cast_if(f, g, false) == 11, "(if ...) as *P")
+    check(direct(f) == 5, "f() as *P")
+    check(if_binding(f, g, true) + if_binding(f, g, false) == 11, "an if into a ptr local")
+    check(if_one_known(f, q, true) + if_one_known(f, q, false) == 11, "an if beside a known ptr")
+    check(if_return(f, g, true).a + if_return(f, g, false).a == 11, "an if returned")
+    check(match_binding(f, g, 1) + match_binding(f, g, 2) == 11, "a match into a *P local")
+    check(args(f) == 10, "arguments")
+    check(arg_if(f, g, true) + arg_if(f, g, false) == 11, "an if as an argument")
+    check(fields(f) == 15, "fields")
+    check(number(|| -> 21) == 42, "an int")
+
+    free(p)
+    free(q)
+    println("PASS: a call through an erased fn takes the type of the pointer slot it goes into")
+}

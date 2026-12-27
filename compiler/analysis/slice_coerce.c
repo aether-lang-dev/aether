@@ -176,6 +176,12 @@ static int holds_closure(const Type* t) {
 
 int slice_coerce_slot(ASTNode** slot, const Type* target, int target_is_c_view) {
     if (!slot || !*slot || !target) return 0;
+    if (target_is_c_view && target->kind == TYPE_ARRAY) {
+        Type raw = { .kind = TYPE_PTR };
+        erased_calls_take_slot(*slot, &raw);
+    } else {
+        erased_calls_take_slot(*slot, target);
+    }
     ASTNode* e = *slot;
     if (slice_is_coercion_node(e)) return 0;
     if (is_closure_type(target)) return closure_null_slot(slot, target);

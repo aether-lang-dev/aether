@@ -1,0 +1,17 @@
+exports(Kind, Row, ROWS, name)
+
+enum Kind { A, B }
+
+struct Row {
+    k: Kind
+}
+
+const ROWS[] = [Row { k: Kind.B }, Row { k: Kind.A }]
+
+name(k: Kind) -> string {
+    match k {
+        Kind.A -> { return "table A" }
+        Kind.B -> { return "table B" }
+    }
+    return "?"
+}

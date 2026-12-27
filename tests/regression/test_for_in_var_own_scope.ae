@@ -1,0 +1,146 @@
+// Regression: an element loop's variable was the function's variable of its
+// name. Two loops of one function over different things reached the C
+// compiler as one variable of two types ("request for member 'file' in
+// something not a structure or union"), a name bound before the loop was
+// overwritten by it, and a loop in a closure took the type, and the storage,
+// of an unrelated variable of the function the closure is written in. It is
+// the loop's own, a new one of the element's type, as a range-for's is.
+
+import std.heap
+import std.string
+
+struct R { file: string }
+struct P { a: int }
+struct Tree { kids: Tree2[] }
+struct Tree2 { kids: string[] }
+
+extern exit(code: int)
+
+var shared = "module"
+
+message Go { xs: string[] }
+message Ask {}
+message Held { text: string }
+
+actor Keeper {
+    state last = "state"
+    receive {
+        Go(xs) -> {
+            for last in xs { if string.length(last) != 1 { exit(3) } }
+        }
+        Ask() -> { reply Held { text: last } }
+    }
+}
+
+fn check(what: string, got: string, want: string) {
+    if got != want {
+        println("FAIL ${what}: got '${got}', want '${want}'")
+        exit(1)
+    }
+}
+
+fn rows() -> R[] {
+    R[] rs = []
+    rs.push(R { file: string.concat("a", "1") })
+    rs.push(R { file: string.concat("b", "2") })
+    return rs
+}
+
+// Two loops, either order, and a range between them.
+fn siblings() -> string {
+    out = ""
+    for one in ["x", "y"] { out = "${out}${one}" }
+    for one in rows() { out = "${out}${one.file}" }
+    for one in 0..2 { out = "${out}${one}" }
+    for one in [1.5] { out = "${out}${one}" }
+    for one in ["z"] { out = "${out}${one}" }
+    return out
+}
+
+// Bound before the loop, as another type and as the same one, and after it.
+fn around(p: *P) -> string {
+    q = R { file: string.concat("out", "er") }
+    s = string.concat("ke", "pt")
+    out = ""
+    for q in ["x", "y"] { out = "${out}${q}" }
+    for s in ["i", "j"] { out = "${out}${s}" }
+    ps = make([]ptr, 0)
+    ps.push(p as ptr)
+    for n in ps { if n == null { exit(2) } }
+    n = ps[0] as *P
+    return "${out} ${q.file} ${s} ${n.a}"
+}
+
+// The parameter is not the loop's variable, and what a loop goes over is
+// read before its variable is there.
+fn nested(kids: Tree) -> string {
+    out = ""
+    for kids in kids.kids {
+        for kids in kids.kids {
+            if kids == "skip" { continue }
+            out = "${out}${kids}"
+        }
+        out = "${out}${kids.kids.len}"
+    }
+    return out
+}
+
+// In a closure, whose function has a variable of the name; captured by one
+// made in the loop; assigned in the body, which changes the copy alone.
+fn closures() -> string {
+    q = R { file: "outer" }
+    w = "w"
+    names = ["x", "y"]
+    out = ""
+    f = || {
+        for q in names { out = "${out}${q}" }
+        for w in [1, 2] { out = "${out}${w}" }
+    }
+    f()
+    fn[] made = []
+    for w in names { made.push(|| { println("closure ${w}") }) }
+    for w in names {
+        w = string.concat(w, "!")
+        out = "${out}${w}"
+    }
+    call(made[0])
+    return "${out} ${q.file} ${w} ${names[0]}"
+}
+
+fn module_var() -> string {
+    out = ""
+    for shared in ["l"] { out = "${out}${shared}" }
+    return "${out} ${shared}"
+}
+
+// In a while body, whose locals are declared before it.
+fn in_while() -> string {
+    out = ""
+    i = 0
+    while i < 2 {
+        for x in ["a", "b"] { out = "${out}${x}" }
+        for x in rows() { out = "${out}${x.file}" }
+        x = i * 10
+        out = "${out}${x}"
+        i = i + 1
+    }
+    return out
+}
+
+main() {
+    check("two loops", siblings(), "xya1b2011.5z")
+    p = heap.new(P)
+    p.a = 4
+    check("a name bound around the loop", around(p), "xyij outer kept 4")
+    heap.free(p)
+    t = Tree { kids: [Tree2 { kids: ["a", "skip", "b"] }, Tree2 { kids: [] }] }
+    check("nested loops of one name", nested(t), "ab30")
+    check("a loop in a closure", closures(), "xy12x!y! outer w x")
+    check("a module's var", module_var(), "l module")
+    check("loops in a while", in_while(), "aba1b20aba1b210")
+    k = spawn(Keeper())
+    k ! Go { xs: ["a", "b"] }
+    string held = k ? Ask {}
+    check("an actor's state", held, "state")
+    println("PASS")
+}

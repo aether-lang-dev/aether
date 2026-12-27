@@ -1,0 +1,35 @@
+// Regression: an enum was merged under its bare name, one per build, so of
+// two modules' enums of one name the second was dropped and its members were
+// looked for in the first: "'B' is not a member of enum 'Kind'", at a line
+// that was in neither file. An enum is its module's own, as a struct is, and
+// the program may have a third.
+
+import uses
+import table
+
+extern exit(code: int)
+
+enum Kind { X, Y, Z }
+
+fn expect(what: string, got: string, want: string) {
+    if got != want {
+        println("FAIL: ${what}: got '${got}', want '${want}'")
+        exit(1)
+    }
+}
+
+mine(k: Kind) -> int { return k as int }
+
+theirs(k: table.Kind) -> string { return table.name(k) }
+
+main() {
+    expect("a module that reads another's rows", "${uses.many()}", "2")
+    expect("values and bit sets", uses.all(), "7 true false")
+    expect("the program's own", "${mine(Kind.Z)}", "2")
+    expect("one module's, by its name", "${uses.weigh(uses.Kind.E)}", "3")
+    expect("the other's", theirs(table.Kind.A), "table A")
+    expect("a member of the other's inside a module", uses.first_row(), "table B")
+    let slots: [Kind]int = [10, 20, 30]
+    expect("an array with a slot for each member", "${slots[Kind.Y]}", "20")
+    println("PASS: two modules' enums of one name, and the program's, are three types")
+}

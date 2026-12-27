@@ -1,0 +1,5 @@
+// A module's own file is held to the same rule.
+import one(*)
+import two(*)
+exports(name)
+name() -> string { return who() }

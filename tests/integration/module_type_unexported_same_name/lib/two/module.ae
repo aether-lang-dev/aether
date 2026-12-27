@@ -1,0 +1,12 @@
+exports(count, far)
+
+struct Frame {
+    n: int
+    label: string
+}
+
+enum Side { Near, Middle, Far }
+
+count() -> int { return Frame { n: 3, label: "x" }.n }
+
+far() -> int { return Side.Far as int }

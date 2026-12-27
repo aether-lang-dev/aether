@@ -39,7 +39,7 @@ Two **independent** axes describe every trailing-block usage:
 | Form | Syntax | Runs | Captures |
 |------|--------|------|----------|
 | **Immediate** | `func() { body }` | Inline, as DSL structure | Sees enclosing scope directly (it's just inline code) |
-| **Closure (parameterised)** | `func() \|x\| { body }` or `\|x\| -> expr` | Later, when invoked via `call(...)` | Explicit parameters; captures enclosing locals by value |
+| **Closure (parameterised)** | `func() \|x\| { body }` or `\|x\| -> expr` | Later, when invoked via `call(...)` | Explicit parameters; captures enclosing locals: shared when a closure sets one, copied when they are only read |
 | **Callback** | `func() callback { body }` (optionally `callback \|x\|` or `callback \|x\| -> expr`) | Later, when invoked via `call(...)` | Implicit capture of enclosing-scope locals (closure with no required params) |
 | **Quote** | `func() quote \| x: T \| { body }` (or `quote -> expr`, `quote { body }`) | Never: the function receives a tree describing the body ([quote.md](quote.md)) | Each enclosing variable read is a capture whose cell is the variable itself |
 
@@ -62,7 +62,7 @@ reads it as a tree instead ([Quote blocks](#quote-blocks-code-as-data), [quote.m
 - **Builder context stack** (`_ctx: ptr` auto-injection, `builder_context()`, `_aether_ctx_push/pop`)
   wires parents to children automatically inside Immediate trailing blocks.
 - **Block-receiver scoping**, `receiver.method(...) { body }` falls back through `<receiver>_<name>` for bare-name calls inside `body`.
-- **Ref cells** (`ref(v)` / `ref_get` / `ref_set`), shared mutable state for closures (which otherwise capture by value).
+- **Ref cells** (`ref(v)` / `ref_get` / `ref_set`), shared mutable state for what isn't a captured local (a captured local that a closure sets is shared already).
 - **Boxed closures** (`box_closure` / `unbox_closure`), heap-allocate a closure so it can be stored in `std.list` / struct fields.
 - **`fn` type**, the parameter type for "this function takes a closure"; invoked with `call(fn_var, args...)`.
 
@@ -136,6 +136,39 @@ adder = | x: int | -> x + base    // captures 'base'
 result = call(adder, 42)         // 142
 ```
 
+What a capture is depends on what the closures do with it:
+
+- **A local that some closure sets is shared.** The function and every closure
+  that captures it, those made inside other closures too, read and write one
+  variable, whoever sets it and whenever. Setting is `n = ...`, `n += 1`, a
+  `push` into a slice, or a store into a field of a struct or an element of a
+  `T[N]` array that the variable holds by value.
+- **A local that closures only read is copied** when the closure is made. The
+  function may set it afterwards, and the closure keeps what it had. A handle or a
+  pointer is copied too, so both still reach the one thing it points at.
+
+```aether
+main() {
+    copied = 1
+    show = || { println("copied ${copied}") }
+    copied = 2
+    show()
+
+    shared = 1
+    add = || { shared = shared + 1 }
+    tell = || { println("shared ${shared}") }
+    shared = 5
+    add()
+    tell()
+    println("and here ${shared}")
+}
+```
+```output
+copied 1
+shared 6
+and here 6
+```
+
 ## Invoking Closures
 
 Use the `call()` builtin:
@@ -144,6 +177,13 @@ Use the `call()` builtin:
 doubler = | x: int | -> x * 2
 result = call(doubler, 21)    // 42
 ```
+
+A `fn` with no signature, a parameter `f: fn` or a struct's field, says nothing of
+what the closure takes and returns. The place the result goes into says it: a typed
+binding (`let s: string = call(f)`), a cast (`call(f) as *P`), a `return`, an argument,
+a field, each also through the branches of an `if` or a `match`. With nothing to say it,
+as in `s = call(f)`, the result is an `int`, and the compiler warns. An array given to
+such a closure reaches a slice parameter (`names: string[]`) with its length.
 
 A closure-typed local is called directly too, `doubler(21)`, and so is a closure kept in a struct field (`cb: fn`): `h.cb(21)` is the same call as `call(h.cb, 21)`, on a struct value or through a pointer to one.
 
@@ -751,7 +791,7 @@ call(inc, count)
 println(ref_get(count))  // 2
 ```
 
-Ref cells work because closures capture the pointer by value, all closures
+Ref cells work because the pointer is copied into each closure: all closures
 holding the same pointer see the same heap location.
 
 **API:**
@@ -1131,7 +1171,7 @@ Smalltalk, Rust, and Zig, see
 
 Closures compile to C as:
 - A `_AeClosure` struct: `{ void (*fn)(void); void* env; }`
-- Hoisted static functions: `_closure_fn_N(_closure_env_N* _env, params...)`
+- Hoisted static functions: `_closure_fn_N(_closure_env_N* _ae_env, params...)`
 - Heap-allocated environment structs for captured variables
 - NULL environment for zero-capture closures
 

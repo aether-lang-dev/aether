@@ -1,0 +1,9 @@
+exports(Row, ROWS, SCALES)
+
+struct Row {
+    id: string
+    n: int
+}
+
+const ROWS[] = [Row { id: "one", n: 1 }, Row { id: "two", n: 2 }]
+const SCALES[] = [0.5, 2.5]

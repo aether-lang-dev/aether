@@ -45,14 +45,15 @@ to a read-only C local.
 
 **Fix:** keep the alias pattern for read-only captures (zero cost), but
 detect captures that are assigned to in the body and route their reads
-and writes through `_env->name` directly. Scope analysis distinguishes
+and writes through `_ae_env->name` directly. Scope analysis distinguishes
 captures from fresh body-locals while honouring Python-style `x = expr`
 shadowing: if the RHS does not read `x`, treat `x` as a fresh local.
 
 **Resulting semantics:** a read-only capture stays an aliased copy (zero
 cost). A capture the closure *assigns to*, or pushes into when it is a slice
 (#3568), is heap-promoted, so the enclosing
-binding and the closure env share one heap cell and writes are visible in both
+binding and every closure that captures it, one made inside another closure
+included, share one heap cell and writes are visible in both
 directions (the Ruby/Groovy model, verified by
 `tests/syntax/test_closure_mutable_capture_probe.ae`). A simple named local
 therefore needs no ref cell to share mutable state; ref cells remain useful for
@@ -159,7 +160,7 @@ Nearly all changes are in the codegen layer. The typechecker is unchanged.
 | Concern | File |
 |---------|------|
 | Capture discovery, type resolution, return-type inference, `call()` node_type propagation | `compiler/codegen/codegen_expr.c` |
-| Mutated-capture write path (routes through `_env->`) | `compiler/codegen/codegen_stmt.c` |
+| Mutated-capture write path (routes through `_ae_env->`) | `compiler/codegen/codegen_stmt.c` |
 | Closure takes and releases at stores, scope exits and calls | `codegen_stmt.c`, `codegen_expr.c` |
 | Small additions to `CodeGenerator` state | `compiler/codegen/codegen.h` |
 | New helpers on the public header | `compiler/codegen/codegen_internal.h` |

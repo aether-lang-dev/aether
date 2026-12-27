@@ -443,7 +443,7 @@ TEST(slices_codegen_publishes_captured_struct) {
     ASSERT_NOT_NULL(ast);
     ASSERT_EQ(1, typecheck_program(ast));
     char* c = generate_c(ast);
-    ASSERT_NOT_NULL(strstr(c, "_e->cv = _aether_copy_Canvas(cv); Canvas_publish(&_e->cv);"));
+    ASSERT_NOT_NULL(strstr(c, "_ae_ce->cv = _aether_copy_Canvas(cv); Canvas_publish(&_ae_ce->cv);"));
     free(c);
     free_ast_node(ast);
 }

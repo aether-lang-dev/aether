@@ -1,0 +1,21 @@
+// Regression: a const array whose elements the parser cannot type (struct
+// literals, floats) had elements of no type until the checker reached its
+// declaration, which for an imported one comes after the functions of a
+// module that reads it. So `table.ROWS[1].id == s` compared two addresses,
+// and `x = table.SCALES[1]` cut a float to an int. Importing `table` here
+// first hid it, so this file does not.
+
+import uses
+import std.string
+
+extern exit(code: int)
+
+main() {
+    s = string.substring("xtwox", 1, 4) // no literal the C compiler could share
+    got = "${uses.is_second(s)} ${uses.find(s)} ${uses.scale()}"
+    if got != "true 2 2.5" {
+        println("FAIL: got '${got}', want 'true 2 2.5'")
+        exit(1)
+    }
+    println("PASS: another module's const table has its elements' type in every function that reads it")
+}

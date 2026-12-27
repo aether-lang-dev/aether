@@ -2696,6 +2696,8 @@ static ASTNode* unwrap_export(ASTNode* node) {
  * set; an exported constant was undeclared in the C and an exported actor
  * could not be spawned. The merge unwraps what it takes from a module the
  * same way. */
+static int prune_binds_name(const ASTNode* node);   /* below */
+
 void module_unwrap_entry_exports(ASTNode* program) {
     if (!program) return;
     for (int i = 0; i < program->child_count; i++) {
@@ -3449,7 +3451,17 @@ static void rename_intra_module_refs(ASTNode* node, const char* prefix,
             int own_free = strcmp(node->value, "free") == 0 &&
                            node->child_count == 1 && !node->annotation;
             char* prefixed = merged_function_name_ns(prefix, node->value);
-            free(node->value);
+            /* `recv.push(v)` on a receiver that is no name (the parser's
+             * "ufcs" call) is this function only when it takes the
+             * receiver's type, which the checker decides: the method as
+             * written stays beside the merged name, for a slice's own
+             * `push`, another module's function or a field holding one. */
+            if (node->annotation && strcmp(node->annotation, "ufcs") == 0) {
+                free(node->source_name);
+                node->source_name = node->value;
+            } else {
+                free(node->value);
+            }
             node->value = prefixed;
             if (own_free) node->annotation = strdup("own_free");
             renamed = 1;
@@ -4507,7 +4519,13 @@ static void inject_synthetic_bare_imports_from(ASTNode* program,
  * modules may each have a `Weather`; its catalog records each struct's
  * module and source name, and an importer declares it in that module.
  *
- * `extern struct`s name C's own types and are never renamed. */
+ * `extern struct`s name C's own types and are never renamed.
+ *
+ * An enum belongs to its module in the same way, and is resolved where its
+ * name is written by the same rules, in a type and in `Kind.A`. It keeps its
+ * plain C name unless another type of the build has it: then each module's
+ * is `<ns>_<Name>`. The second of two was dropped before, and its members
+ * looked for in the first. */
 
 typedef struct {
     AetherModule* mod;     /* NULL: the program's own */
@@ -4515,7 +4533,12 @@ typedef struct {
     const char* cname;     /* the merged and C name, interned */
     ASTNode* decl;         /* the definition as parsed */
     int shared;            /* takes an earlier identical definition's name */
+    int is_enum;
 } ScopedStruct;
+
+/* The enum names some module's enum does not keep: only these need looking
+ * for in expressions (`Kind.A`). */
+static StrMap g_ss_enum_names = {0};
 
 static ScopedStruct* g_ss = NULL;
 static int g_ss_count = 0, g_ss_cap = 0;
@@ -4539,6 +4562,7 @@ static void ss_reset(void) {
     g_ss_reach = NULL;
     g_ss_reach_count = g_ss_reach_cap = 0;
     g_ss_reach_known = 0;
+    strmap_free(&g_ss_enum_names);
 }
 
 static int ss_is_scoped_struct(const ASTNode* d) {
@@ -4557,6 +4581,11 @@ static void ss_add(AetherModule* m, ASTNode* decl, const char* cname) {
     s->cname = aether_intern(cname);
     s->decl = decl;
     s->shared = 0;
+    s->is_enum = decl->type == AST_ENUM_DEFINITION;
+}
+
+static int ss_is_scoped_type(const ASTNode* d) {
+    return ss_is_scoped_struct(d) || (d && d->type == AST_ENUM_DEFINITION && d->value);
 }
 
 static ScopedStruct* ss_find(const AetherModule* m, const char* name) {
@@ -4652,7 +4681,8 @@ static void ss_report_ambiguous(const SsScope* sc, const char* name, ScopedStruc
     char hint[600];
     const char* msg = "";
     msg = aether_internf(
-             "struct '%s' is ambiguous here: %s modules %s each define one",
+             "%s '%s' is ambiguous here: %s modules %s each define one",
+             !cands[0]->is_enum ? "struct" : "enum",
              name, via_imports ? "the imported" : "the", where);
     off = 0;
     hint[0] = '\0';
@@ -4668,8 +4698,19 @@ static void ss_report_ambiguous(const SsScope* sc, const char* name, ScopedStruc
     aether_error_report(&e);
 }
 
-/* `s` added to the candidate list `*v` (a struct reached twice is one). */
-static void ss_cand_add(ScopedStruct*** v, int* n, int* cap, ScopedStruct* s) {
+/* `s` added to the candidate list `*v` (a struct reached twice is one).
+ * `exported`: the module it is reached through exports it. What a module
+ * keeps to itself is no rival to what another exports, so an exported
+ * definition drops the private ones found so far (`*pub` then says that all
+ * of the list are exported). With no exported one a private one is still
+ * found, as it always was. */
+static void ss_cand_add(ScopedStruct*** v, int* n, int* cap, int* pub, ScopedStruct* s,
+                        int exported) {
+    if (*pub && !exported) return;
+    if (exported && !*pub) {
+        *pub = 1;
+        *n = 0;
+    }
     for (int k = 0; k < *n; k++)
         if ((*v)[k]->cname == s->cname) return;
     if (*n == *cap) {
@@ -4685,6 +4726,11 @@ static void ss_cand_add(ScopedStruct*** v, int* n, int* cap, ScopedStruct* s) {
  * build, so an importer's modules cannot make a library's name ambiguous or
  * change what it names. Consecutive asks come from the same file, so the
  * last file's set is kept (g_ss_reach*, beside g_ss). */
+
+/* Does `m` export its type `name` (everything, when it lists no exports)? */
+static int ss_exports(AetherModule* m, const char* name) {
+    return m->export_count == 0 || module_exports_symbol(m, name);
+}
 
 static void ss_reach_add(AetherModule* m) {
     if (!m) return;
@@ -4723,10 +4769,25 @@ static int ss_reaches(const AetherModule* m) {
     return 0;
 }
 
-/* The struct a name written in `sc` resolves to, or NULL when it is no
- * module-scoped struct (then the name is left as written). */
-static ScopedStruct* ss_resolve(const SsScope* sc, const char* name, const char* qualifier,
-                                int line, int column) {
+/* A struct and an enum of one name, from two modules: a type name is the
+ * struct's, as it was before enums were scoped, and `Name.Member` the
+ * enum's. Keeps the candidates of the kind asked for, if there are any. */
+static int ss_cands_of_kind(ScopedStruct** cands, int n, int is_enum) {
+    int kept = 0;
+    for (int i = 0; i < n; i++)
+        if (cands[i]->is_enum == is_enum) kept++;
+    if (kept == 0) return n;
+    kept = 0;
+    for (int i = 0; i < n; i++)
+        if (cands[i]->is_enum == is_enum) cands[kept++] = cands[i];
+    return kept;
+}
+
+/* The struct or enum a name written in `sc` resolves to, or NULL when it is
+ * no module-scoped type (then the name is left as written). `member_of`:
+ * the name is the `Kind` of `Kind.A`, an enum's. */
+static ScopedStruct* ss_resolve_as(const SsScope* sc, const char* name, const char* qualifier,
+                                   int line, int column, int member_of) {
     if (!name || g_ss_count == 0) return NULL;
     if (qualifier) {
         AetherModule* m = ss_qualifier_module(sc->self, sc->scope_ast, qualifier);
@@ -4741,8 +4802,8 @@ static ScopedStruct* ss_resolve(const SsScope* sc, const char* name, const char*
     /* The candidates, as many as there are (#3545: 16 were kept, and the
      * ambiguity report named only those). */
     ScopedStruct** cands = NULL;
-    int ncand = 0, cand_cap = 0;
-    int other = 0;   /* an import defines an enum, sum, ... of that name */
+    int ncand = 0, cand_cap = 0, cand_pub = 0;
+    int other = 0;   /* an import defines a sum, bitstruct, ... of that name */
     for (int i = 0; sc->scope_ast && i < sc->scope_ast->child_count; i++) {
         ASTNode* imp = sc->scope_ast->children[i];
         if (!imp || imp->type != AST_IMPORT_STATEMENT || !imp->value) continue;
@@ -4762,8 +4823,9 @@ static ScopedStruct* ss_resolve(const SsScope* sc, const char* name, const char*
                 return s;
             }
         }
-        ss_cand_add(&cands, &ncand, &cand_cap, s);
+        ss_cand_add(&cands, &ncand, &cand_cap, &cand_pub, s, ss_exports(im, name));
     }
+    ncand = ss_cands_of_kind(cands, ncand, member_of);
     ScopedStruct* found = NULL;
     if (ncand == 1) {
         found = cands[0];
@@ -4780,13 +4842,20 @@ static ScopedStruct* ss_resolve(const SsScope* sc, const char* name, const char*
             ScopedStruct* s = &g_ss[i];
             if (strcmp(s->name, name) != 0 || !s->mod) continue;
             if (!reach_known) { ss_reach_compute(sc); reach_known = 1; }
-            if (ss_reaches(s->mod)) ss_cand_add(&cands, &ncand, &cand_cap, s);
+            if (ss_reaches(s->mod))
+                ss_cand_add(&cands, &ncand, &cand_cap, &cand_pub, s, ss_exports(s->mod, name));
         }
+        ncand = ss_cands_of_kind(cands, ncand, member_of);
         if (ncand == 1) found = cands[0];
         else if (ncand > 1) ss_report_ambiguous(sc, name, cands, ncand, line, column, 0);
     }
     free(cands);
     return found;
+}
+
+static ScopedStruct* ss_resolve(const SsScope* sc, const char* name, const char* qualifier,
+                                int line, int column) {
+    return ss_resolve_as(sc, name, qualifier, line, column, 0);
 }
 
 static void ss_rename(char** slot, const ScopedStruct* s) {
@@ -4802,6 +4871,11 @@ static void ss_rewrite_type(const SsScope* sc, Type* t, const ASTNode* at) {
                                      at ? at->line : 0, at ? at->column : 0);
         ss_rename(&t->struct_name, s);
     }
+    /* `[Kind]T`, an array with a slot for each member. */
+    if (t->index_enum_name)
+        ss_rename(&t->index_enum_name,
+                  ss_resolve_as(sc, t->index_enum_name, NULL, at ? at->line : 0,
+                                at ? at->column : 0, 1));
     ss_rewrite_type(sc, t->element_type, at);
     ss_rewrite_type(sc, t->return_type, at);
     for (int i = 0; t->tuple_types && i < t->tuple_count; i++)
@@ -4831,9 +4905,32 @@ static int ss_build_has_message(const char* name) {
     return 0;
 }
 
+/* `Kind.A`, and `mod.Kind.A`: the enum the name resolves to where it is
+ * written. A qualified one becomes the enum's own name, `mod` resolved. */
+static void ss_rewrite_enum_member(const SsScope* sc, ASTNode* n) {
+    ASTNode* base = n->child_count > 0 ? n->children[0] : NULL;
+    if (!base || !base->value) return;
+    if (base->type == AST_IDENTIFIER) {
+        if (strmap_has(&g_ss_enum_names, base->value))
+            ss_rename(&base->value,
+                      ss_resolve_as(sc, base->value, NULL, base->line, base->column, 1));
+        return;
+    }
+    ASTNode* q = base->type == AST_MEMBER_ACCESS && base->child_count == 1 ? base->children[0] : NULL;
+    if (!q || q->type != AST_IDENTIFIER || !q->value) return;
+    AetherModule* m = ss_qualifier_module(sc->self, sc->scope_ast, q->value);
+    ScopedStruct* s = m ? ss_of_module(m, base->value) : NULL;
+    /* One the module keeps to itself is left for the checker to refuse. */
+    if (!s || !s->is_enum || (m != sc->self && !ss_exports(m, base->value))) return;
+    ASTNode* name = create_ast_node(AST_IDENTIFIER, s->cname, base->line, base->column);
+    n->children[0] = name;
+    free_ast_node(base);
+}
+
 static void ss_rewrite_node(const SsScope* sc, ASTNode* n) {
     if (!n) return;
     ss_rewrite_type(sc, n->node_type, n);
+    if (n->type == AST_MEMBER_ACCESS) ss_rewrite_enum_member(sc, n);
     /* #3963: `reply Name { ... }` written bare is the message form, and the
      * struct Name's value when no message has that name (the checker's
      * drop_actor_form_qualifiers turns it into the struct literal). Then
@@ -4952,7 +5049,7 @@ char* module_qualified_cname(const char* path, const char* name) {
 const char* module_struct_owner(const char* cname) {
     if (!cname) return NULL;
     for (int i = 0; i < g_ss_count; i++)
-        if (!g_ss[i].shared && strcmp(g_ss[i].cname, cname) == 0)
+        if (!g_ss[i].shared && !g_ss[i].is_enum && strcmp(g_ss[i].cname, cname) == 0)
             return g_ss[i].mod ? g_ss[i].mod->name : NULL;
     return NULL;
 }
@@ -4966,7 +5063,7 @@ static void ss_build_table(ASTNode* program) {
     g_ss_program = program;
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* d = unwrap_export(program->children[i]);
-        if (ss_is_scoped_struct(d) && !d->is_imported && !ss_find(NULL, d->value))
+        if (ss_is_scoped_type(d) && !d->is_imported && !ss_find(NULL, d->value))
             ss_add(NULL, d, d->value);
     }
     if (!global_module_registry) return;
@@ -4977,7 +5074,7 @@ static void ss_build_table(ASTNode* program) {
         const char* ns = module_namespace_of(m->name);
         for (int j = 0; j < m->ast->child_count; j++) {
             ASTNode* d = unwrap_export(m->ast->children[j]);
-            if (!ss_is_scoped_struct(d) || ss_find(m, d->value)) continue;
+            if (!ss_is_scoped_type(d) || ss_find(m, d->value)) continue;
             /* A package library (#2297) names each struct of its modules by
              * the module's whole path, `<pkg>_<mod>__<Name>`, as it names
              * their functions (aether_<pkg>_<mod>__<name>): stable whatever
@@ -4985,7 +5082,7 @@ static void ss_build_table(ASTNode* program) {
              * single-module library keeps an exported struct's plain name,
              * which a C host's header may spell. */
             int in_package = g_ss_emit_lib && module_in_lib_package(m);
-            int keep_plain = g_ss_emit_lib && !in_package &&
+            int keep_plain = g_ss_emit_lib && !in_package && d->type != AST_ENUM_DEFINITION &&
                              (m->export_count == 0 || module_exports_symbol(m, d->value));
             if (in_package) {
                 char* cname = module_qualified_cname(m->name, d->value);
@@ -5010,7 +5107,8 @@ static void ss_build_table(ASTNode* program) {
             ScopedStruct* s = &g_ss[i];
             for (int k = 0; k < i; k++) {
                 ScopedStruct* p = &g_ss[k];
-                if (p->mod == s->mod || strcmp(p->name, s->name) != 0) continue;
+                if (p->mod == s->mod || p->is_enum != s->is_enum ||
+                    strcmp(p->name, s->name) != 0) continue;
                 if (p->cname == s->cname) break;
                 if (ss_same_definition(p, s)) {
                     s->cname = p->cname;
@@ -5021,9 +5119,28 @@ static void ss_build_table(ASTNode* program) {
             }
         }
     }
+    /* An enum whose name is no other type's of the build keeps it. */
     for (int i = first_module; i < g_ss_count; i++) {
         ScopedStruct* s = &g_ss[i];
-        if (s->shared) continue;
+        if (!s->is_enum || s->shared) continue;
+        const char* own = s->cname;
+        int alone = 1;
+        for (int k = 0; alone && k < g_ss_count; k++) {
+            ScopedStruct* p = &g_ss[k];
+            if (p->cname != own && strcmp(p->name, s->name) == 0 &&
+                (p->is_enum || p->cname == p->name))
+                alone = 0;
+        }
+        if (!alone) {
+            strmap_put(&g_ss_enum_names, s->name, (void*)1);
+            continue;
+        }
+        for (int k = first_module; k < g_ss_count; k++)
+            if (g_ss[k].is_enum && g_ss[k].cname == own) g_ss[k].cname = s->name;
+    }
+    for (int i = first_module; i < g_ss_count; i++) {
+        ScopedStruct* s = &g_ss[i];
+        if (s->shared || s->cname == s->name) continue;
         ast_struct_name_register(s->cname, s->name,
                                  aether_internf("%s.%s", module_namespace_of(s->mod->name), s->name));
     }
@@ -5299,9 +5416,18 @@ static void merge_module_decls(ASTNode* program, AetherModule* mod, const char* 
             // emitted C. Bypasses the selective-import filter (same as
             // structs): a merged body over the enum can't type-check without
             // the def in scope. Dedup by name.
-            if (program_has_enum(program, decl->value)) continue;
+            // Under the name ss_build_table gave it: its own, or
+            // `<ns>_<Name>` where another type of the build has that.
+            ScopedStruct* es = ss_find(mod, decl->value);
+            const char* ename = es ? es->cname : decl->value;
+            if (program_has_enum(program, ename)) continue;
             ASTNode* clone = clone_ast_node(decl);
             clone->is_imported = 1;
+            if (strcmp(ename, decl->value) != 0) {
+                free(clone->source_name);
+                clone->source_name = clone->value;
+                clone->value = strdup(ename);
+            }
             insert_child_at(program, clone, (*insert_idx)++);
         } else if (decl->type == AST_SUM_TYPE_DEF && decl->value) {
             // A `type X = A | B | C` sum type from an imported module enters
@@ -5364,9 +5490,179 @@ static void merge_module_decls(ASTNode* program, AetherModule* mod, const char* 
     merge_pass_free(&pass);
 }
 
+/* ---- Names two glob imports bring in ---------------------------------------
+ *
+ * `import one (*)` and `import two (*)`, both exporting `who`: a bare `who`
+ * was the first import's, so swapping two lines changed what the file did.
+ * A use of such a name is refused. Unused it does no harm, and it is not
+ * ambiguous where something nearer names it: the file's own definition, a
+ * selective import, or a local. Asked of every file as written, before the
+ * merge renames anything. Types are ss_resolve's. */
+
+typedef struct {
+    ASTNode* scope_ast;    /* the file */
+    AetherModule* self;    /* its module; NULL: the program */
+    const char* file;
+    StrMap names;          /* name -> the ASTNode* of the first glob that binds it */
+    StrMap clashes;        /* name -> the ASTNode* of the second */
+    ModuleNames locals;    /* what the declaration being walked binds */
+} GlobClash;
+
+static void glob_clash_note(GlobClash* g, ASTNode* imp, AetherModule* m, const char* name) {
+    if (!module_glob_binds(m, name) || module_defines_own_name(g->scope_ast, name)) return;
+    ASTNode* first = strmap_get(&g->names, name);
+    if (!first) {
+        strmap_put(&g->names, name, imp);
+    } else if (module_find(first->value) != m && !strmap_has(&g->clashes, name)) {
+        strmap_put(&g->clashes, name, imp);
+    }
+}
+
+/* Is `name` the local name of one of the file's selective imports? */
+static int file_selects_name(const ASTNode* scope_ast, const char* name) {
+    for (int i = 0; i < scope_ast->child_count; i++) {
+        const ASTNode* imp = scope_ast->children[i];
+        if (!imp || imp->type != AST_IMPORT_STATEMENT) continue;
+        for (int k = 0; k < imp->child_count; k++) {
+            const ASTNode* sel = imp->children[k];
+            if (!sel || sel->type != AST_IDENTIFIER || !sel->value) continue;
+            const char* local = sel->value;
+            if (sel->annotation && strcmp(sel->annotation, "module_alias") == 0) continue;
+            if (sel->annotation && strncmp(sel->annotation, "select_alias:", 13) == 0)
+                local = sel->annotation + 13;
+            if (strcmp(local, name) == 0) return 1;
+        }
+    }
+    return 0;
+}
+
+static void glob_clash_locals(const ASTNode* n, ModuleNames* out) {
+    if (!n) return;
+    if ((prune_binds_name(n) || n->type == AST_CONST_DECLARATION ||
+         n->type == AST_STATE_DECLARATION) && n->value && !names_has(out, n->value))
+        names_add(out, n->value);
+    for (int i = 0; i < n->child_count; i++) glob_clash_locals(n->children[i], out);
+}
+
+static void glob_clash_report(const GlobClash* g, const ASTNode* n) {
+    const ASTNode* a = strmap_get(&g->names, n->value);
+    const ASTNode* b = strmap_get(&g->clashes, n->value);
+    const char* msg = aether_internf(
+        "'%s' is ambiguous here: `import %s (*)` and `import %s (*)` both bring one in",
+        n->value, a->value, b->value);
+    const char* hint = aether_internf(
+        "write %s.%s or %s.%s, or import the one you mean by its name: `import %s (%s)`",
+        import_written_prefix((ASTNode*)a), n->value, import_written_prefix((ASTNode*)b), n->value,
+        a->value, n->value);
+    AetherError e = { g->file, NULL, n->line, n->column, msg, hint, NULL,
+                      n->type == AST_FUNCTION_CALL ? AETHER_ERR_UNDEFINED_FUNC
+                                                   : AETHER_ERR_UNDEFINED_VAR };
+    aether_error_report(&e);
+}
+
+/* `recv`: in the program's code, the trailing block of `recv.f() { ... }`,
+ * where a bare call is `recv`'s own function first (#333). */
+typedef struct GlobRecv {
+    const char* prefix;
+    const struct GlobRecv* outer;
+} GlobRecv;
+
+static int glob_receiver_has(const GlobClash* g, const GlobRecv* recv, const char* name) {
+    for (; recv; recv = recv->outer) {
+        AetherModule* m = ss_qualifier_module(g->self, g->scope_ast, recv->prefix);
+        /* A value's methods depend on its type, not known yet. */
+        if (!m || module_defines_own_name(m->ast, name) ||
+            module_extern_short_name(m->ast, module_namespace_of(m->name), name))
+            return 1;
+    }
+    return 0;
+}
+
+static void glob_clash_walk(const GlobClash* g, ASTNode* n, const GlobRecv* recv) {
+    if (!n) return;
+    /* A name in these is a field's, or a name the block may not reach. */
+    if (n->type == AST_OFFSETOF || n->type == AST_HIDE_DIRECTIVE ||
+        n->type == AST_SEAL_DIRECTIVE) return;
+    if ((n->type == AST_IDENTIFIER || n->type == AST_FUNCTION_CALL) && n->value &&
+        strmap_has(&g->clashes, n->value) && !names_has(&g->locals, n->value) &&
+        !file_selects_name(g->scope_ast, n->value) &&
+        !(n->annotation && strcmp(n->annotation, "ufcs") == 0)) {
+        /* `free(xs)` of a slice is the builtin's in a module's own body
+         * (#3116), which its argument's type tells and nothing here can. */
+        int builtin_free = g->self && n->type == AST_FUNCTION_CALL && n->child_count == 1 &&
+                           strcmp(n->value, "free") == 0;
+        int receivers = n->type == AST_FUNCTION_CALL && !g->self &&
+                        glob_receiver_has(g, recv, n->value);
+        if (!builtin_free && !receivers) glob_clash_report(g, n);
+    }
+    for (int i = 0; i < n->child_count; i++) {
+        ASTNode* c = n->children[i];
+        if (!c) continue;
+        /* `one.who`: the module `one`, whatever a glob binds as `one`. */
+        if (n->type == AST_MEMBER_ACCESS && i == 0 && c->type == AST_IDENTIFIER && c->value &&
+            ss_qualifier_module(g->self, g->scope_ast, c->value))
+            continue;
+        const char* dot = n->type == AST_FUNCTION_CALL && n->value ? strchr(n->value, '.') : NULL;
+        if (dot && ast_is_trailing_block(c)) {
+            GlobRecv inner = { aether_intern_n(n->value, (size_t)(dot - n->value)), recv };
+            glob_clash_walk(g, c, &inner);
+        } else {
+            glob_clash_walk(g, c, recv);
+        }
+    }
+}
+
+static void check_glob_clashes(ASTNode* scope_ast, AetherModule* self) {
+    GlobClash g = { scope_ast, self, self ? self->file_path : NULL, {0}, {0}, {0} };
+    int globs = 0;
+    for (int i = 0; i < scope_ast->child_count; i++) {
+        ASTNode* imp = scope_ast->children[i];
+        if (imp && imp->type == AST_IMPORT_STATEMENT && imp->annotation &&
+            strcmp(imp->annotation, "glob_import") == 0) globs++;
+    }
+    if (globs < 2) return;
+    for (int i = 0; i < scope_ast->child_count; i++) {
+        ASTNode* imp = scope_ast->children[i];
+        if (!imp || imp->type != AST_IMPORT_STATEMENT || !imp->value || !imp->annotation ||
+            strcmp(imp->annotation, "glob_import") != 0) continue;
+        AetherModule* m = module_find(imp->value);
+        if (!m || !m->ast) continue;
+        const ModuleNames* fns = module_func_names(m);
+        for (int k = 0; k < fns->count; k++) glob_clash_note(&g, imp, m, fns->names[k]);
+        const ModuleNames* consts = module_const_names(m);
+        for (int k = 0; k < consts->count; k++) glob_clash_note(&g, imp, m, consts->names[k]);
+        /* An extern `<ns>_<name>` is the glob's `<name>` (#2637). */
+        const char* ns = module_get_namespace(imp->value);
+        size_t len = strlen(ns);
+        for (int k = 0; k < m->ast->child_count; k++) {
+            ASTNode* d = unwrap_export(m->ast->children[k]);
+            if (d && d->type == AST_EXTERN_FUNCTION && d->value &&
+                strncmp(d->value, ns, len) == 0 && d->value[len] == '_')
+                glob_clash_note(&g, imp, m, d->value + len + 1);
+        }
+    }
+    for (int i = 0; strmap_count(&g.clashes) > 0 && i < scope_ast->child_count; i++) {
+        ASTNode* top = scope_ast->children[i];
+        if (!top || top->type == AST_IMPORT_STATEMENT || top->is_imported) continue;
+        if (!g.self && top->source_file) g.file = top->source_file;
+        glob_clash_locals(top, &g.locals);
+        glob_clash_walk(&g, top, NULL);
+        names_free(&g.locals);
+        memset(&g.locals, 0, sizeof(g.locals));
+    }
+    strmap_free(&g.names);
+    strmap_free(&g.clashes);
+}
+
 void module_merge_into_program(ASTNode* program) {
     if (!program || !global_module_registry) return;
     decl_index_drop(program);   /* #3546: indexed afresh for this merge */
+
+    check_glob_clashes(program, NULL);
+    for (int mi = 0; mi < global_module_registry->module_count; mi++) {
+        AetherModule* m = global_module_registry->modules[mi];
+        if (m && m->ast && m->ast != program) check_glob_clashes(m->ast, m);
+    }
 
     /* Module-scoped structs: name each struct of each module, then resolve
      * the struct names the program's own code writes, and those of the
@@ -6132,6 +6428,8 @@ static void prune_collect_calls_in(ASTNode* node, NameSet* seen, NameStack* work
         if (node->annotation && strcmp(node->annotation, "ufcs") == 0 &&
             !strchr(node->value, '.')) {
             prune_seed_ufcs_method(node->value, seen, worklist);
+            if (node->source_name)   /* renamed to its module's function */
+                prune_seed_ufcs_method(node->source_name, seen, worklist);
         }
     }
     // Bare identifiers can name a function passed as a callback, taken

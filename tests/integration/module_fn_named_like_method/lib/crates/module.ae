@@ -1,0 +1,9 @@
+exports(Crate, same, box)
+
+struct Crate {
+    n: int
+}
+
+same(c: *Crate) -> *Crate { return c }
+
+box(c: *Crate) -> int { return c.n * 2 }

@@ -5,6 +5,7 @@
 #include "typechecker.h"
 #include "slice_coerce.h"
 #include "sandbox_trust.h"
+#include "loop_scope.h"
 #include "hoist.h"
 #include "type_inference.h"
 #include "../aether_strmap.h"
@@ -2341,7 +2342,7 @@ static const char* base_type_name(Type* t) {
         case TYPE_SUM:      return t->struct_name ? t->struct_name : "sum";
         /* Named nominal types report their own name — "expected uint8_t, got B"
          * is actionable where "got unknown" is not. */
-        case TYPE_ENUM:     return t->struct_name ? t->struct_name : "enum";
+        case TYPE_ENUM:     return t->struct_name ? ast_struct_display_name(t->struct_name) : "enum";
         case TYPE_BITSTRUCT: return t->struct_name ? t->struct_name : "bitstruct";
         case TYPE_BITSET:   return "bit_set";
         case TYPE_UNKNOWN:  return "unknown";
@@ -3230,6 +3231,10 @@ static ASTNode* closure_rebind(Symbol* sym, ASTNode* lit) {
 static Type* call_builtin_result_type(ASTNode* call, SymbolTable* table) {
     if (call->child_count < 1 || !call->children[0]) return create_type(TYPE_UNKNOWN);
     function_value_annotate(call->children[0], table);   /* call(add_fn, ...) */
+    /* Its context gave it a type (type_erased_call): that is its type. */
+    if (call->annotation && strcmp(call->annotation, "erased_call_typed") == 0 &&
+        call->node_type && call->node_type->kind != TYPE_UNKNOWN)
+        return clone_type(call->node_type);
     Type* callee = infer_type(call->children[0], table);
     Type* out;
     /* #2460: an erased `fn` known to hold a closure literal (or the literal
@@ -3295,6 +3300,55 @@ static void type_erased_call(ASTNode* call, Type* t, SymbolTable* table, int dep
     ASTNode* first_stmt = closure_first_return_stmt(body);
     if (!is_erased_call(first) || first_stmt->child_count != 1) return;   /* its result is its own */
     type_erased_call(first, t, NULL, depth + 1);
+}
+
+/* A type an int cannot stand for: what holds or is a pointer. */
+static int erased_int_wants_pointer(const Type* t) {
+    if (!t) return 0;
+    switch (t->kind) {
+        case TYPE_STRING: case TYPE_ARRAY: case TYPE_STRUCT: case TYPE_PTR:
+        case TYPE_FUNCTION: case TYPE_OPTIONAL: case TYPE_TUPLE: case TYPE_ACTOR_REF:
+        case TYPE_SUM:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+/* The value of `e`, through the branches of an `if` and the arms of a
+ * `match`: each erased call in it takes the type `t` (type_erased_call).
+ * With no `t`, only whether there is one. Returns the first. */
+static ASTNode* erased_calls_in_value(ASTNode* e, Type* t, SymbolTable* table) {
+    if (!e) return NULL;
+    if (is_erased_call(e)) {
+        if (t) type_erased_call(e, t, table, 0);
+        return e;
+    }
+    ASTNode* first = NULL;
+    if (e->type == AST_IF_EXPRESSION) {
+        for (int i = 1; i < e->child_count && i < 3; i++) {
+            ASTNode* got = erased_calls_in_value(e->children[i], t, table);
+            if (!first) first = got;
+        }
+    } else if (e->type == AST_MATCH_STATEMENT) {
+        for (int i = 1; i < e->child_count; i++) {
+            ASTNode* nested = NULL;
+            ASTNode** slot = match_arm_value_slot(e->children[i], &nested);
+            ASTNode* got = erased_calls_in_value(slot ? *slot : nested, t, table);
+            if (!first) first = got;
+        }
+    }
+    if (first && t) set_node_type(e, clone_type(t));
+    return first;
+}
+
+/* An erased call given to a slot that holds a pointer (an argument, a
+ * field, a store, an element, a cast's operand) takes the slot's type, as
+ * one given to a typed binding does: read as an int, the pointer it returned
+ * was cut to 32 bits. A slot of a number keeps the int, which converts. */
+void erased_calls_take_slot(ASTNode* value, const Type* slot) {
+    if (!value || !erased_int_wants_pointer(slot)) return;
+    erased_calls_in_value(value, (Type*)slot, NULL);
 }
 
 /* #2484: closure literals whose result comes from an erased call, checked
@@ -7901,6 +7955,18 @@ static ASTNode* aether_typecheck_program_node(void) { return g_typecheck_program
  * member access that carried a node_type would skip the second pass's
  * rewrite to the prefixed identifier. TYPE_UNKNOWN when a leaf is not
  * resolved yet; the caller retries until nothing changes. */
+static int untyped_literal(const ASTNode* e);
+
+/* An array literal's element type so far is `have`: does a number of kind
+ * `next` widen it? Among integers only the 64-bit kinds do; a uint32-,
+ * uint16- or byte-led literal keeps its kind (the `uint32 x = 4000000000;
+ * [x, 0]` array stays uint32). */
+static int numeric_join_takes(TypeKind have, TypeKind next) {
+    if (next == TYPE_FLOAT || next == TYPE_LONGDOUBLE) return have != TYPE_LONGDOUBLE;
+    if (!is_integer_scalar(have)) return 0;
+    return next == TYPE_UINT64 || (next == TYPE_INT64 && have != TYPE_UINT64);
+}
+
 static Type* const_initializer_type(ASTNode* e, SymbolTable* table) {
     if (!e) return create_type(TYPE_UNKNOWN);
     switch (e->type) {
@@ -7940,9 +8006,51 @@ static Type* const_initializer_type(ASTNode* e, SymbolTable* table) {
             free_type(o.node_type);
             return t;
         }
+        case AST_STRUCT_LITERAL: {
+            Symbol* s = e->value ? lookup_symbol(table, e->value) : NULL;
+            return s && s->type && s->type->kind == TYPE_STRUCT ? clone_type(s->type)
+                                                                : create_type(TYPE_UNKNOWN);
+        }
+        case AST_ARRAY_LITERAL: {
+            /* As the checker types one: the join of numbers, else the one
+             * type its elements agree on, `null` and `none` aside. */
+            Type* join = NULL;
+            for (int i = 0; i < e->child_count; i++) {
+                if (untyped_literal(e->children[i])) continue;
+                Type* et = const_initializer_type(e->children[i], table);
+                int fits = et && et->kind != TYPE_UNKNOWN;
+                if (fits && !join) {
+                    join = et;
+                    continue;
+                }
+                if (fits && is_numeric_scalar(et->kind) && is_numeric_scalar(join->kind)) {
+                    if (numeric_join_takes(join->kind, et->kind)) {
+                        free_type(join);
+                        join = et;
+                        et = NULL;
+                    }
+                } else {
+                    fits = fits && types_equal(et, join);
+                }
+                if (et) free_type(et);
+                if (!fits) {
+                    if (join) free_type(join);
+                    return create_type(TYPE_UNKNOWN);
+                }
+            }
+            return join ? create_array_type(join, e->child_count) : create_type(TYPE_UNKNOWN);
+        }
         default:
             return e->node_type ? clone_type(e->node_type) : create_type(TYPE_UNKNOWN);
     }
+}
+
+/* A `const NAME[] = [...]` the parser could not type (its elements are
+ * struct literals, floats, expressions): an array of unknowns, which took
+ * the literal's type only when the second pass reached the declaration. */
+static int untyped_const_array(const ASTNode* c, const Type* t) {
+    return c->type_inferred && c->annotation && strcmp(c->annotation, "array_const") == 0 &&
+           t->kind == TYPE_ARRAY && (!t->element_type || t->element_type->kind == TYPE_UNKNOWN);
 }
 
 /* #2475: a const whose initializer is an expression (`const MOVED = 1 << 30`)
@@ -7953,7 +8061,9 @@ static Type* const_initializer_type(ASTNode* e, SymbolTable* table) {
  * to an untyped local and codegen guessed int. Type each such const from its
  * initializer once every const is registered, repeating while a pass makes
  * progress so a const defined through another (`B = A | 4`, in either order)
- * resolves too. */
+ * resolves too. A const array is typed here as well: a function read before
+ * it had elements of no type, so `ROWS[1].id == s` compared two addresses
+ * and `x = SCALES[1]` cut a float to an int. */
 static void resolve_const_initializer_types(ASTNode* program, SymbolTable* table) {
     int progress = 1;
     while (progress) {
@@ -7964,7 +8074,8 @@ static void resolve_const_initializer_types(ASTNode* program, SymbolTable* table
                 c->child_count < 1)
                 continue;
             Symbol* s = lookup_symbol_local(table, c->value);
-            if (!s || (s->type && s->type->kind != TYPE_UNKNOWN)) continue;
+            if (!s || (s->type && s->type->kind != TYPE_UNKNOWN &&
+                       !untyped_const_array(c, s->type))) continue;
             /* #2614: a merged constant names the modules its own module
              * imports, as the second pass checks it. */
             table->merged_from = c->origin_module;
@@ -9116,6 +9227,8 @@ static int typecheck_program_checked(ASTNode* program) {
             break;
         }
     }
+
+    loop_scope_pass(program);   /* an element loop's variable is its own */
 
     error_count = 0;
     warning_count = 0;
@@ -12772,19 +12885,6 @@ static int erased_int_flagged(ASTNode* decl) {
     for (int i = 0; i < g_erased_int_count; i++)
         if (g_erased_int_decls[i] == decl) return 1;
     return 0;
-}
-
-/* A type an int cannot stand for: what holds or is a pointer. */
-static int erased_int_wants_pointer(Type* t) {
-    if (!t) return 0;
-    switch (t->kind) {
-        case TYPE_STRING: case TYPE_ARRAY: case TYPE_STRUCT: case TYPE_PTR:
-        case TYPE_FUNCTION: case TYPE_OPTIONAL: case TYPE_TUPLE: case TYPE_ACTOR_REF:
-        case TYPE_SUM:
-            return 1;
-        default:
-            return 0;
-    }
 }
 
 typedef struct { const char* name; ASTNode* decl; } ErasedIntLocal;
@@ -17911,6 +18011,28 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                         hoisted = lookup_symbol_local(t, stmt->value);
                         if (hoisted) hoisted_in = t;
                     }
+                    /* `for s in names { int s = 5 }`, `s = "x"` then `int s =
+                     * 5`: one variable, which the C declared once, as the
+                     * first type, and read as the other. */
+                    if (hoisted && hoisted_in == table && !hoisted->is_state &&
+                        !hoisted->is_function && !hoisted->is_actor &&
+                        !hoisted->is_module_alias && !symbol_is_type_decl(hoisted) &&
+                        !hoisted->hoist_pending && strcmp(stmt->value, "_") != 0 &&
+                        hoisted->type && hoisted->type->kind != TYPE_UNKNOWN &&
+                        stmt->node_type->kind != TYPE_UNKNOWN &&
+                        !is_assignable(stmt->node_type, hoisted->type) &&
+                        !is_assignable(hoisted->type, stmt->node_type)) {
+                        type_error_hint(
+                            aether_internf("cannot declare '%s' as %s: it is bound as %s earlier "
+                                           "in this block, and a local keeps that type",
+                                           stmt->value, type_name(stmt->node_type),
+                                           type_name(hoisted->type)),
+                            aether_internf("use a new name for the %s value",
+                                           type_name(stmt->node_type)),
+                            stmt->line, stmt->column);
+                        free_type(init_type);
+                        return 0;
+                    }
                     if (hoisted && hoisted->branch_hoisted && hoisted->hoist_written &&
                         hoisted_in != table && hoisted->type &&
                         !types_equal(stmt->node_type, hoisted->type)) {
@@ -18129,9 +18251,12 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                  * the `int` the language has always defaulted to, and hears
                  * about it: for any other result that default is a truncated
                  * pointer, not a wrong type. */
-                if (is_erased_call(init)) {
-                    if (stmt->node_type && stmt->node_type->kind != TYPE_UNKNOWN) {
-                        type_erased_call(init, stmt->node_type, table, 0);
+                if (erased_calls_in_value(init, NULL, table)) {
+                    /* Through the branches of an `if` or a `match` as well:
+                     * an inferred type there is the early pass's int. */
+                    if (stmt->node_type && stmt->node_type->kind != TYPE_UNKNOWN &&
+                        (is_erased_call(init) || !stmt->type_inferred)) {
+                        erased_calls_in_value(init, stmt->node_type, table);
                         if (init_type) free_type(init_type);
                         init_type = clone_type(stmt->node_type);
                     } else {
@@ -19845,12 +19970,12 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
             /* #2054: `return call(f, ...)` through an erased fn takes the
              * function's declared result type, as a typed binding would;
              * the declaration is the annotation. */
-            if (stmt->child_count == 1 && is_erased_call(stmt->children[0]) &&
+            if (stmt->child_count == 1 && erased_calls_in_value(stmt->children[0], NULL, table) &&
                 g_tc_return_type && !g_tc_return_type->is_result &&
                 g_tc_return_type->kind != TYPE_VOID &&
                 g_tc_return_type->kind != TYPE_UNKNOWN &&
                 g_tc_return_type->kind != TYPE_TUPLE) {
-                type_erased_call(stmt->children[0], g_tc_return_type, table, 0);
+                erased_calls_in_value(stmt->children[0], g_tc_return_type, table);
             }
             /* #2782: what is returned fits the result type, as a typed
              * binding's value fits its annotation. Unchecked, every
@@ -19982,6 +20107,15 @@ static int resolve_purity_query_name(ASTNode* q, SymbolTable* table) {
  * `(xs as float[])[1]` never asks for its base's, so a slice reached the C
  * compiler as "cannot convert to a pointer type", and a string's header was
  * read as its first bytes. */
+/* The operand of an address cast is a pointer: `call(g) as *P` of an erased
+ * `fn` says what the call gives, as `let q: *P = call(g)` does. */
+static void erased_call_is_address(ASTNode* operand, SymbolTable* table) {
+    if (!erased_calls_in_value(operand, NULL, table)) return;
+    Type* ptr = create_type(TYPE_PTR);
+    erased_calls_in_value(operand, ptr, table);
+    free_type(ptr);
+}
+
 static void check_address_cast(ASTNode* cast, SymbolTable* table) {
     if (cast->child_count == 0 || !cast->children[0]) return;
     const char* form = cast->type == AST_PTR_AS_STRUCT_CAST ? "*T"
@@ -20561,6 +20695,19 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
             for (int i = 1; i < expr->child_count && i < 3; i++) {
                 function_value_annotate(expr->children[i], table);
             }
+            /* An erased call beside a branch that gives a pointer gives one
+             * of its type: the other branch is the annotation. */
+            for (int i = 1; expr->child_count >= 3 && i < 3; i++) {
+                ASTNode* other = expr->children[3 - i];
+                if (!erased_calls_in_value(expr->children[i], NULL, table) ||
+                    erased_calls_in_value(other, NULL, table)) continue;
+                Type* ot = infer_type(other, table);
+                if (erased_int_wants_pointer(ot)) {
+                    erased_calls_in_value(expr->children[i], ot, table);
+                    set_node_type(expr, clone_type(ot));
+                }
+                if (ot) free_type(ot);
+            }
             if (expr->child_count >= 2) {
                 /* #2854: the common type of the branches. One the early
                  * pass gave from a branch it knew alone widens to it. */
@@ -20699,6 +20846,7 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
              * `->field` for downstream member access. */
             if (expr->child_count > 0) {
                 typecheck_expression(expr->children[0], table);
+                erased_call_is_address(expr->children[0], table);
             }
             check_address_cast(expr, table);
             if (expr->node_type) free_type(expr->node_type);
@@ -20736,6 +20884,7 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
              * correct C element-pointer cast `((T*)(expr))`. */
             if (expr->child_count > 0) {
                 typecheck_expression(expr->children[0], table);
+                erased_call_is_address(expr->children[0], table);
             }
             check_address_cast(expr, table);
             return 1;
@@ -20746,7 +20895,10 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
              * target share a machine `kind` (distinct (un)wrap) or are both
              * numeric (a numeric conversion). The target carries the result
              * type (distinct-resolved). */
-            if (expr->child_count > 0) typecheck_expression(expr->children[0], table);
+            if (expr->child_count > 0) {
+                typecheck_expression(expr->children[0], table);
+                if (expr->node_type) erased_calls_take_slot(expr->children[0], expr->node_type);
+            }
             /* #2304: `s as ptr` on a slice is its element pointer, the
              * coercion a slice gets in any raw-pointer slot. */
             if (expr->child_count > 0 && expr->node_type &&
@@ -20863,6 +21015,7 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
              * can read the param/return types off it. */
             if (expr->child_count > 0) {
                 typecheck_expression(expr->children[0], table);
+                erased_call_is_address(expr->children[0], table);
             }
             check_address_cast(expr, table);
             /* #2980: the cast makes a C function pointer, whose parameters
@@ -20955,15 +21108,7 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                 Type* et = expr->children[i] ? expr->children[i]->node_type : NULL;
                 if (!et || !is_numeric_scalar(et->kind)) { join = NULL; break; }
                 if (!join) { join = et; continue; }
-                if (et->kind == TYPE_FLOAT || et->kind == TYPE_LONGDOUBLE) {
-                    if (join->kind != TYPE_LONGDOUBLE) join = et;
-                } else if (is_integer_scalar(join->kind)) {
-                    /* Among integers only the 64-bit kinds widen; a
-                     * uint32/uint16/byte-led literal keeps its kind (the
-                     * `uint32 x = 4000000000; [x, 0]` array stays uint32). */
-                    if (et->kind == TYPE_UINT64 ||
-                        (et->kind == TYPE_INT64 && join->kind != TYPE_UINT64)) join = et;
-                }
+                if (numeric_join_takes(join->kind, et->kind)) join = et;
             }
             if (join) {
                 Type* have = expr->node_type;
@@ -23260,6 +23405,14 @@ static int try_ufcs_rewrite(ASTNode* call, SymbolTable* table) {
     Type* rtype = infer_type(recv, table);
 
     char* resolved = ufcs_resolve(method, rtype, table);  /* the name to put on the call */
+    /* A module's own function of the method's name, which the merge put on
+     * the call, does not take this receiver: the method as written is
+     * something else's (rename_intra_module_refs). */
+    if (!resolved && parser_tagged && call->source_name) {
+        free(method);
+        method = strdup(call->source_name);
+        resolved = ufcs_resolve(method, rtype, table);
+    }
     /* `xs.push(v)`: grows the slice `xs` names in place, one element longer
      * with `v` at its end (the slice method no function of the program's
      * own claims). The checks are __slice_push's. */
@@ -23798,6 +23951,9 @@ static int tc_call_yields(ASTNode* call, SymbolTable* table, StrMap* locals, int
     if (call->annotation && strcmp(call->annotation, "ufcs") == 0) {
         if (!table || call->child_count < 1 || !call->children[0]) return 1;
         int y = tc_method_call_yields(NULL, call->value, call->children[0]->node_type,
+                                      table, depth);
+        if (y < 0 && call->source_name)
+            y = tc_method_call_yields(NULL, call->source_name, call->children[0]->node_type,
                                       table, depth);
         return y < 0 ? 1 : y;
     }
@@ -24865,7 +25021,8 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
              * a named receiver's field is (#2653): `call(recv.cb, ...)`. */
             ASTNode* recv = call->child_count > 0 ? call->children[0] : NULL;
             if (recv && call->value && !strchr(call->value, '.')) {
-                ASTNode* fn_ref = create_ast_node(AST_MEMBER_ACCESS, call->value, call->line, call->column);
+                const char* field = call->source_name ? call->source_name : call->value;
+                ASTNode* fn_ref = create_ast_node(AST_MEMBER_ACCESS, field, call->line, call->column);
                 add_child(fn_ref, recv);
                 Type* ft = infer_type(fn_ref, table);
                 int is_fn = ft && ft->kind == TYPE_FUNCTION;

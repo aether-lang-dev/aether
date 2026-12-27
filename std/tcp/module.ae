@@ -6,7 +6,7 @@
 
 exports(
     tcp_connect_raw, tcp_connect_buffered_raw, tcp_connect_timeout_raw, tcp_send_raw,
-    tcp_receive_raw, tcp_receive_n_raw, tcp_close, tcp_close_reset_raw,
+    tcp_receive_raw, tcp_receive_n_raw, tcp_close, tcp_close_reset_raw, tcp_shutdown_write_raw,
     tcp_listen_raw, tcp_listen_on_raw, tcp_accept_raw, tcp_server_close,
     tcp_server_port_raw, tcp_server_poll_raw, tcp_set_nodelay_raw, tcp_set_read_buffer_raw,
     tcp_available_raw, tcp_connect_unix_raw, tcp_listen_unix_raw,
@@ -16,7 +16,7 @@ exports(
     listen, listen_on, accept, fd, server_fd,
     server_port, server_poll, set_nodelay, set_read_buffer, available, poll, poll2,
     wait_writable, write_some,
-    close_drained, close_reset,
+    close_drained, close_reset, shutdown_write,
     // Deadlines and cancellation (docs/design/tcp-tls-deadlines-and-cancellation.md)
     tcp_connect_until_raw, tcp_set_deadline_raw, tcp_deadline_raw, tcp_stop_raw,
     tcp_cancel_new_raw, tcp_cancel_raw, tcp_cancel_tripped_raw, tcp_cancel_retain_raw, tcp_cancel_free_raw,
@@ -47,6 +47,7 @@ extern tcp_send_all_raw(sock: ptr, data: ptr, length: int) -> int
 extern tcp_receive_into_raw(sock: ptr, buf: ptr, cap: int) -> int
 extern tcp_close(sock: ptr) -> int
 extern tcp_close_reset_raw(sock: ptr) -> int
+extern tcp_shutdown_write_raw(sock: ptr) -> int
 extern tcp_listen_raw(port: int) -> ptr
 extern tcp_listen_on_raw(address: string, port: int) -> ptr
 extern tcp_server_port_raw(server: ptr) -> int
@@ -213,6 +214,10 @@ write_n(sock: ptr, data: byte[]) -> {
 // Read up to max_bytes from a socket. Returns (data, "") on success,
 // ("", error) on transport failure or connection close. The caller owns
 // the data, which keeps the length received; read_n also returns it.
+//
+// The end of what the peer sent is that error too, and ends the reads only:
+// a peer that sent its request and then stopped writing (shutdown_write
+// here, `nc -N`) can still be answered with any of the writes.
 read(sock: ptr, max_bytes: int) -> {
     data = tcp_receive_raw(sock, max_bytes)
     if data == null {
@@ -315,7 +320,7 @@ read_into(sock: ptr, buf: byte[]) -> {
 // Wait until `sock` is readable, up to timeout_ms (-1 blocks, 0 polls,
 // >0 waits that many ms). Returns (true, "") when a subsequent read_n
 // will not block, (false, "") on timeout, (false, error) if the handle
-// is closed or poll failed. Neither reads nor closes the socket — pair
+// is closed, a read has already reached the end, or poll failed. Neither reads nor closes the socket — pair
 // it with read_n to build a nonblocking loop over a single direction.
 poll(sock: ptr, timeout_ms: int) -> {
     rc = tcp_poll_raw(sock, timeout_ms)
@@ -376,6 +381,18 @@ poll2(a: ptr, b: ptr, timeout_ms: int) -> {
     a_ready = (rc & 1) != 0
     b_ready = (rc & 2) != 0
     return a_ready, b_ready, ""
+}
+
+// Stop writing on `sock` and keep reading: the peer reads what was sent and
+// then the end of it, and can still answer. For a protocol whose request ends
+// where the writing does. Every write after it fails ("send failed"); the
+// socket is still the caller's to close. "" on success, also when it was
+// done already, else an error.
+shutdown_write(sock: ptr) -> string {
+    if tcp_shutdown_write_raw(sock) != 0 {
+        return "shutdown failed"
+    }
+    return ""
 }
 
 // Close `sock` with a reset instead of an orderly close: the peer's next

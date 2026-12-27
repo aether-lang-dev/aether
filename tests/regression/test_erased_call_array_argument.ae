@@ -1,0 +1,67 @@
+// Regression: an array given to a closure whose type the call can't see (a
+// `fn` read out of a struct's field) went as its address alone where the
+// closure takes a slice, so the closure read a length from whatever was next
+// to it: "a length past 2^31 elements", or an empty slice. Written out in the
+// call, `call(g, ["a", "b"])`, it did not compile. The array goes as a slice
+// of it, with its length.
+
+import std.string
+
+extern exit(code: int)
+
+struct Host { find: fn, sum: fn, fixed: fn }
+
+fn check(got: string, want: string) {
+    if got != want {
+        println("FAIL: got '${got}', want '${want}'")
+        exit(1)
+    }
+}
+
+fn run(g: fn) {
+    a = ["x", "y", "z"]
+    call(g, a)
+    call(g, a[1..])
+}
+
+main() {
+    seen = ""
+    h = Host {
+        find: | names: string[] | { seen = "${names.len} ${names[0]}" },
+        sum: | by: int, xs: int[] | -> by * (xs[0] + xs[xs.len - 1]),
+        fixed: | xs: int[3] | { seen = "fixed ${xs[2]}" }
+    }
+    g = h.find
+    w = ["a", "b"]
+    call(g, w)
+    check(seen, "2 a")
+    call(g, ["c", "d", "e"])
+    check(seen, "3 c")
+    name = "made"
+    call(g, ["${name} here"])
+    check(seen, "1 made here")
+    h.find(w)
+    check(seen, "2 a")
+
+    // Its result is read, and an argument stands before it.
+    s = h.sum
+    check("${call(s, 10, [1, 2, 3])}", "40")
+
+    // Reached through an index: the callee is held for its own call.
+    fs = [h.find]
+    call(fs[0], w)
+    check(seen, "2 a")
+
+    // A closure that takes a `T[N]` still gets the array itself.
+    x = h.fixed
+    v = [7, 8, 9]
+    call(x, v)
+    check(seen, "fixed 9")
+
+    // Through a parameter; a slice goes as it did.
+    counts = ""
+    run(| names: string[] | { counts = "${counts}${names.len}${names[0]} " })
+    check(counts, "3x 2y ")
+
+    println("PASS: an array reaches an erased closure's slice parameter with its length")
+}

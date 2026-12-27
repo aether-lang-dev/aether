@@ -1,0 +1,9 @@
+exports(Frame, Side, wide)
+
+struct Frame {
+    w: int
+}
+
+enum Side { Left, Right }
+
+wide(f: Frame) -> int { return f.w * 2 }
