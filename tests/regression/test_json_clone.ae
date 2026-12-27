@@ -1,0 +1,91 @@
+// json.clone: a copy that shares nothing with what it was made from, of a
+// whole document, of a part of one and of a built value.
+import std.json
+import std.string
+
+extern exit(code: int)
+
+expect(what: string, got: string, want: string) {
+    if got != want {
+        println("FAIL: ${what}: got ${got}, want ${want}")
+        exit(1)
+    }
+}
+
+text_of(v: ptr) -> string {
+    s, err = json.encode(v)
+    if err != "" { return "error: ${err}" }
+    return s
+}
+
+// `depth` arrays, one in another.
+nested(depth: int) -> ptr {
+    v = json.arr()
+    for (i = 1; i < depth; i++) {
+        outer = json.arr()
+        _ = json.push(outer, v)
+        v = outer
+    }
+    return v
+}
+
+main() {
+    src = "{\"a\":[1,2.5,\"x\\u0000y\",null,true,{}],\"big\":9223372036854775807,\"o\":{\"k\\u0000\":[]}}"
+    doc, err = json.parse(src)
+    expect("parse", err, "")
+
+    // The whole document, after its source is gone.
+    copy, cerr = json.clone(doc)
+    expect("clone", cerr, "")
+    part_src, _ = json.object_get(doc, "a")
+    part, perr = json.clone(part_src)
+    expect("clone of a part", perr, "")
+
+    // Changing the copy leaves the original alone, and the other way round.
+    expect("set in the copy", json.set(copy, "new", json.from_int(1)), "")
+    expect("the original", text_of(doc), src)
+    expect("push to the original", json.push(part_src, json.from_int(3)), "")
+    json.json_free(doc)
+    expect("the part", text_of(part), "[1,2.5,\"x\\u0000y\",null,true,{}]")
+
+    big, _ = json.object_get(copy, "big")
+    if json.json_is_integer(big) != 1 { expect("an integer", "a float", "an integer") }
+    a, _ = json.object_get(copy, "a")
+    s, _ = json.array_get(a, 2)
+    str, _ = json.get_string(s)
+    if string.length(str) != 3 { expect("a string's length", "${string.length(str)}", "3") }
+
+    // A part set into the document it was cloned beside: the copy's to give.
+    expect("set a clone", json.set(copy, "part", part), "")
+    json.json_free(copy)
+
+    // Built values: a scalar with no document, a tree of them.
+    n = json.from_int(-7)
+    n2, _ = json.clone(n)
+    json.json_free(n)
+    expect("a scalar", text_of(n2), "-7")
+    json.json_free(n2)
+    t = json.obj()
+    inner = json.arr()
+    _ = json.push(inner, json.str("s"))
+    _ = json.set(t, "i", inner)
+    t2, _ = json.clone(t)
+    json.json_free(t)
+    expect("a built tree", text_of(t2), "{\"i\":[\"s\"]}")
+    json.json_free(t2)
+
+    // Refused, and the original as it was.
+    none_, nerr = json.clone(null)
+    if none_ != null || nerr == "" { expect("null", "cloned", "refused") }
+    deep = nested(256)
+    ok, derr = json.clone(deep)
+    expect("as deep as the parser takes", derr, "")
+    json.json_free(ok)
+    json.json_free(deep)
+    deeper = nested(257)
+    no, d2 = json.clone(deeper)
+    if no != null || d2 == "" { expect("deeper than the parser takes", "cloned", "refused") }
+    if json.json_array_size(deeper) != 1 { expect("the refused original", "changed", "whole") }
+    json.json_free(deeper)
+    println("PASS: a clone shares nothing")
+}

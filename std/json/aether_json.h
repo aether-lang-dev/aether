@@ -52,6 +52,12 @@ char* json_stringify_raw(JsonValue* value);
 // (from json_create_*) it recurses and frees each node.
 void json_free(JsonValue* value);
 
+// A copy of `value` and all it holds, which shares nothing with it: the
+// caller's own, to free with json_free. `value` may be a root, a built value
+// or a node inside a document. NULL, with `value` untouched, when it is NULL,
+// nests past the depth the parser takes, or memory runs out.
+JsonValue* json_clone_raw(JsonValue* value);
+
 JsonType json_type(JsonValue* value);
 int json_is_null(JsonValue* value);
 // 1 for a number written as an integer (`42`, `-7`) within int64, or built

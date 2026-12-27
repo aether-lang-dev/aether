@@ -93,6 +93,14 @@ main() {
 0.1
 ```
 
+## Copying
+
+`json.clone(value)` returns `(copy, err)`: a copy of a document, or of a part
+of one, that shares nothing with it. The copy is the caller's to
+`json.json_free`, change, or set into another document, and outlives the
+original. Numbers written as integers stay integers, over the whole 64-bit
+range, and strings keep an embedded `U+0000`.
+
 ## Pretty-printing
 
 `pretty(src, indent)` re-indents a JSON document for reading or recording,
@@ -134,6 +142,6 @@ unexpected character '}' at 1:7
 `get_string`, `object_get`, `object_size`, `object_entry`,
 `json_object_has`, `json_object_key_at`, `json_object_value_at`, `array_get`,
 `json_array_size`, `obj`, `arr`, `str`, `num`, `from_int`,
-`boolean`, `null_value`, `set`, `push`, `encode`, `pretty`, `last_error`,
+`boolean`, `null_value`, `set`, `push`, `encode`, `pretty`, `clone`, `last_error`,
 `last_error_kind`, `last_error_line`, `last_error_col`, the `KIND_*`
 constants, and the kinds `json_type` returns, `JSON_NULL` to `JSON_OBJECT`.

@@ -2155,6 +2155,31 @@ JsonValue* json_create_object(void) {
     return heap_new(JSON_OBJECT);
 }
 
+/* Is `v` nested at most `left` deep? The copy recurses once a level, and a
+ * built document may nest past what the parser takes (JSON_MAX_DEPTH). */
+static int nests_within(const JsonValue* v, int left) {
+    if (!v || (v->type != JSON_ARRAY && v->type != JSON_OBJECT)) return 1;
+    if (left <= 0) return 0;
+    int is_arr = v->type == JSON_ARRAY;
+    uint32_t n = is_arr ? v->data.arr.count : v->data.obj.count;
+    for (uint32_t i = 0; i < n; i++) {
+        const JsonValue* c = is_arr ? v->data.arr.items[i] : v->data.obj.blk->values[i];
+        if (!nests_within(c, left - 1)) return 0;
+    }
+    return 1;
+}
+
+JsonValue* json_clone_raw(JsonValue* value) {
+    if (!value || !nests_within(value, JSON_MAX_DEPTH)) return NULL;
+    Arena* a = arena_create(ARENA_BUILT_INITIAL_CHUNK);
+    if (!a) return NULL;
+    JsonValue* copy = deep_copy_into_arena(value, a);
+    if (!copy) { arena_destroy(a); return NULL; }
+    copy->flags |= JV_FLAG_ROOT;
+    copy->arena = a;
+    return copy;
+}
+
 // ---------------------------------------------------------------------------
 // json_free — works for both arena-backed (root) and heap-allocated trees.
 // ---------------------------------------------------------------------------

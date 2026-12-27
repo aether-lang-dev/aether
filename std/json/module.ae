@@ -24,7 +24,7 @@ exports(
     parse, get_string,
     object_get, object_size, object_entry,
     array_get,
-    obj, arr, str, num, from_int, boolean, null_value, set, push, encode, pretty,
+    obj, arr, str, num, from_int, boolean, null_value, set, push, encode, pretty, clone,
     parse_strict, last_error_kind, last_error_line, last_error_col,
     KIND_OK, KIND_PARSE_ERROR, KIND_OUT_OF_MEMORY, KIND_INVALID_INPUT,
     JSON_NULL, JSON_BOOL, JSON_NUMBER, JSON_STRING, JSON_ARRAY, JSON_OBJECT
@@ -63,6 +63,7 @@ extern json_last_error_line() -> int
 extern json_last_error_col() -> int
 extern json_stringify_raw(value: ptr) -> string @heap
 extern json_free(value: @frees ptr)
+extern json_clone_raw(value: ptr) -> ptr
 
 extern json_pretty_tuple(json_str: @aether string, indent: int) -> (string @heap, string @heap)
 
@@ -342,6 +343,19 @@ set(obj: ptr, key: string, value: @frees ptr) -> string {
 }
 push(arr: ptr, value: @frees ptr) -> string {
     return array_add(arr, value)
+}
+
+// A copy of `value` and all it holds, sharing nothing with it: a whole
+// document, or a part of one that object_get or array_get gave. The copy is
+// the caller's, to json.free, to set into another document, or to change,
+// and outlives the original. Integers stay integers and a string keeps its
+// U+0000, as encode and parse again would, without the text between.
+// Returns (copy, "") or (null, error), `value` untouched either way.
+clone(value: ptr) -> ptr! {
+    if value == null { return null, "nothing to clone" }
+    copy = json_clone_raw(value)
+    if copy == null { return null, "nested too deeply, or out of memory" }
+    return copy, ""
 }
 
 // Encode a JSON value tree to a compact string with all escaping

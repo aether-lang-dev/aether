@@ -53,6 +53,7 @@
     <li><a href="#push">push</a></li>
     <li><a href="#encode">encode</a></li>
     <li><a href="#pretty">pretty</a></li>
+    <li><a href="#clone">clone</a></li>
     <li><a href="#parse_strict">parse_strict</a></li>
     <li><a href="#last_error_kind">last_error_kind</a></li>
     <li><a href="#last_error_line">last_error_line</a></li>
@@ -378,6 +379,12 @@
       <pre class="usage"><code>pretty(src, indent) <span class="arrow">-&gt;</span> (string, string)</code></pre>
       <p class="signature"><span class="sig-params">src: string, indent: int</span></p>
       <p class="doc">Re-indent a JSON document for reading or recording: formatted, err = json.pretty(src, 2) if err != &quot;&quot; { println(&quot;Malformed JSON: ${err}&quot;) } indent 1..16 lays it out the way JSON.stringify(v, null, indent) does: one member or element per line, `&quot;key&quot;: value`, an empty {} or [] on one line, no trailing newline. indent 0 makes it compact (every insignificant space removed). The text itself is re-indented, not re-serialised, so key order, number spellings (1.0, 1e3, integers past 2^53), string escapes and duplicate keys come out exactly as they went in. A malformed document returns (&quot;&quot;, the parser's message with its line:col); an indent outside 0..16 is an error too.</p>
+    </div>
+    <div class="function" id="clone" data-name="clone">
+      <h3 class="function-name">clone <span class="kind">fn</span></h3>
+      <pre class="usage"><code>clone(value) <span class="arrow">-&gt;</span> ptr!</code></pre>
+      <p class="signature"><span class="sig-params">value: ptr</span></p>
+      <p class="doc">A copy of `value` and all it holds, sharing nothing with it: a whole document, or a part of one that object_get or array_get gave. The copy is the caller's, to json.free, to set into another document, or to change, and outlives the original. Integers stay integers and a string keeps its U+0000, as encode and parse again would, without the text between. Returns (copy, &quot;&quot;) or (null, error), `value` untouched either way.</p>
     </div>
     <div class="function" id="parse_strict" data-name="parse_strict">
       <h3 class="function-name">parse_strict <span class="kind">fn</span></h3>
