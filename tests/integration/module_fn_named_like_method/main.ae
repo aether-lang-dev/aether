@@ -23,15 +23,18 @@ tenfold(n: int) -> int { return n * 10 }
 
 main() {
     s = heap.new(Stack)
+    defer heap.free(s)
     grow(s)
     expect("a slice's push beside the module's", "${s.xs.len} ${s.xs[1]} ${s.top}", "2 5 5")
     expect("the module's own, called as a method", tally(s), "5 on top")
 
     c = heap.new(crates.Crate)
+    defer heap.free(c)
     c.n = 21
     expect("another module's method of the name", "${boxed(c)}", "42")
 
     h = heap.new(Host)
+    defer heap.free(h)
     h.count = tenfold
     expect("a function in a field of the name", "${held(h)}", "40")
     println("PASS: a module's function takes a method call only when the receiver is its type")
