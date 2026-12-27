@@ -14,6 +14,12 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1039.0]
+
+### Fixed
+
+- **An operand evaluated ahead of a later one is run once, and what it made is released once.** Where two arguments of a call, or two elements or fields of a literal, both call something, the first is evaluated ahead to keep their order. A tuple there, an `f()!` over a struct, or an `f() ?? d` was then run again where it was read: `g((next(), 1), (next(), 2))` called `next` three times, and `g` was given the second result. A struct literal holding a struct a call returns (`both(b, Add { data: mk(1) }, Add { data: mk(2) })`, `[Add { data: mk(i) }, Del { at: i }]`) was released twice, the form 0.1038.0's fix of the kind left, and an `if` giving an owning optional or tuple leaked it.
+
 ## [0.1038.0]
 
 ### Changed
