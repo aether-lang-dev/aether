@@ -7602,7 +7602,11 @@ static int struct_optional_take(CodeGenerator* gen, ASTNode* e, const char* snam
     const char* ov = seq_let(gen, &s, get_c_type(x->node_type), "_ae_so");
     generate_expression(gen, x);
     seq_next(gen, &s);
-    const char* payload = struct_value_handed_over(x)
+    /* Handed over, but held by a temporary of the statement too: moved out of
+     * that, which is left empty (emit_struct_take). */
+    const char* temp = struct_value_handed_over(x) ? stmt_struct_temp_of(x) : NULL;
+    const char* payload = temp ? cg_internf("(%s.has = 0, %s.val)", temp, ov)
+                        : struct_value_handed_over(x)
                           ? cg_internf("%s.val", ov)
                           : cg_internf("_aether_copy_%s(%s.val)", sname, ov);
     if (unwrap) {
@@ -7652,6 +7656,22 @@ void emit_struct_take(CodeGenerator* gen, ASTNode* e, const char* sname,
         fprintf(gen->output, " : ");
         emit_struct_take(gen, e->children[2], sname, target);
         fprintf(gen->output, ")");
+        return;
+    }
+    /* A call's result is moved in, unless a temporary of the statement holds
+     * it as well (collect_stmt_struct_temps) and destroys it when the
+     * statement is done: wrapped as a sum, an optional or a tuple's part
+     * where it is passed, it was released twice. The slot then moves it out
+     * of the temporary, which is left empty and destroys nothing. */
+    const char* temp = struct_value_handed_over(e) ? stmt_struct_temp_of(e) : NULL;
+    if (temp) {
+        fprintf(gen->output, "((void)(");
+        generate_expression(gen, e);
+        fprintf(gen->output, "), _aether_move_%s(&%s))", sname, temp);
+        return;
+    }
+    if (e->type == AST_STRUCT_LITERAL) {
+        generate_owned_struct_literal(gen, e);
         return;
     }
     if (!struct_take_shape(e) ||
