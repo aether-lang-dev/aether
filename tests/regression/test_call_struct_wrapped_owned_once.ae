@@ -1,0 +1,113 @@
+// Regression: a struct a call returns, wrapped where it is used, was released
+// twice: by the statement, which held it in a temporary, and by the sum,
+// optional, tuple or literal it had been moved into. What the callee had kept
+// of it was then freed memory. Each shape here keeps what it is given, so a
+// slice freed too soon is written over by the ones after it; the sanitizer
+// sweeps see the rest.
+import std.heap
+
+extern exit(code: int)
+
+struct Leaf { v: int }
+struct Many { label: string parts: int[] }
+type Cmd = Leaf | Many
+struct Hold { m: Many }
+struct Deep { h: Hold }
+struct Opt { o: Many? }
+struct Pair { t: (Many, int) }
+type Big = Hold | Deep | Opt | Pair
+struct Keep { all: Many[] }
+
+many(n: int) -> Many {
+    int[] ps = []
+    for (i = 0; i < 40; i++) { ps.push(n) }
+    return Many { label: "x${n}", parts: ps }
+}
+maybe(n: int) -> Many? {
+    if n < 0 { return none }
+    return many(n)
+}
+same(m: Many) -> Many { return m }
+
+sum(k: *Keep, c: Cmd) -> int {
+    match c {
+        Leaf -> { return 0 }
+        Many -> { k.all.push(c) }
+    }
+    return 1
+}
+optional(k: *Keep, m: Many?) -> int {
+    if m == none { return 0 }
+    k.all.push(m!)
+    return 1
+}
+tuple(k: *Keep, t: (Many, int)) -> int {
+    a, b = t
+    k.all.push(a)
+    return b
+}
+big(k: *Keep, b: Big) -> int {
+    match b {
+        Hold -> { k.all.push(b.m) }
+        Deep -> { k.all.push(b.h.m) }
+        Opt -> { return optional(k, b.o) }
+        Pair -> { return tuple(k, b.t) }
+    }
+    return 1
+}
+borrow(k: *Keep, h: Hold) -> int { k.all.push(h.m) return 1 }
+fails(c: Cmd) { panic("on purpose") }
+
+// Every shape once, each keeping one Many of `n`. Returns how many.
+round(k: *Keep, n: int) -> int {
+    kept = sum(k, many(n))
+    sum(k, many(n)) // as a statement
+    kept = kept + optional(k, many(n))
+    kept = kept + tuple(k, (many(n), 1))
+    kept = kept + sum(k, same(many(n)))
+    kept = kept + sum(k, if n >= 0 { many(n) } else { many(1) })
+    kept = kept + sum(k, maybe(n)!)
+    kept = kept + sum(k, maybe(-1) ?? many(n))
+    kept = kept + big(k, Hold { m: many(n) })
+    kept = kept + big(k, Deep { h: Hold { m: many(n) } })
+    kept = kept + big(k, Hold { m: maybe(n)! })
+    kept = kept + big(k, Opt { o: many(n) })
+    kept = kept + big(k, Pair { t: (many(n), 1) })
+    if sum(k, many(n)) != 1 { return -1 } // in a condition
+    by_value = | c: Cmd | -> sum(k, c)
+    kept = kept + call(by_value, many(n))
+    // Not arguments: a tuple, a literal's tuple and a slice of a sum.
+    t = (many(n), 1)
+    kept = kept + tuple(k, t)
+    p = Pair { t: (many(n), 1) }
+    kept = kept + tuple(k, p.t)
+    let cs: Cmd[] = [many(n), Leaf { v: 1 }]
+    kept = kept + sum(k, cs[0])
+    // One only borrowed is still the statement's.
+    kept = kept + borrow(k, Hold { m: many(n) })
+    // A callee that panics leaves it released once too.
+    try { fails(many(n)) } catch why { kept = kept + 0 }
+    return kept + 2
+}
+
+main() {
+    k = heap.new(Keep)
+    each = 0
+    for (n = 0; n < 30; n++) { each = round(k, n) }
+    if each != 19 || k.all.len != 30 * each {
+        println("FAIL: ${each} kept a round, ${k.all.len} in all")
+        exit(1)
+    }
+    for (i = 0; i < k.all.len; i++) {
+        want = i / each
+        m = k.all[i]
+        for v in m.parts {
+            if v != want || m.label != "x${want}" {
+                println("FAIL: shape ${i % each} of round ${want} holds ${v}")
+                exit(1)
+            }
+        }
+    }
+    heap.free(k)
+    println("PASS: a struct a call returns is released once, whatever it is wrapped in")
+}

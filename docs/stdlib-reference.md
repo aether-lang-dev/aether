@@ -46,7 +46,7 @@ header comment is the authoritative description.
 | `std.intmap` | Hash map from `long` keys to `long` values, for integer-keyed counting and lookup. | 12 | [guide](../std/intmap/README.md) · [source](../std/intmap/module.ae) |
 | `std.io` | Console output, whole-file reads and writes, file descriptors, environment variables. | 48 | [full section](#io-stdio) |
 | `std.ipc` | The channel to a parent process started by `std.os`: a report pipe, or a two-way socket that passes descriptors and shared memory. | 55 | [guide](../std/ipc/README.md) · [source](../std/ipc/module.ae) |
-| `std.json` | JSON parsing, building and serialisation. | 52 | [full section](#json-stdjson) |
+| `std.json` | JSON parsing, building and serialisation. | 53 | [full section](#json-stdjson) |
 | `std.jsonpath` | RFC 9535 JSONPath queries over parsed JSON, with a reusable compiled path. | 10 | [guide](../std/jsonpath/README.md) · [source](../std/jsonpath/module.ae) |
 | `std.ksuid` | KSUID: 160-bit lexicographically sortable identifier. | 1 | [guide](../std/ksuid/README.md) · [source](../std/ksuid/module.ae) |
 | `std.language` | BCP 47 language tags and matching (RFC 5646, RFC 4647). | 11 | [guide](../std/language/README.md) · [source](../std/language/module.ae) |
@@ -75,7 +75,7 @@ header comment is the authoritative description.
 | `std.recoverable` | A small text file kept with the copy before it: written atomically, read back from the copy when the file is damaged. | 14 | [guide](../std/recoverable/README.md) · [source](../std/recoverable/module.ae) |
 | `std.regex` | Perl-compatible regular expressions, backed by PCRE2. | 27 | [guide](../std/regex/README.md) · [source](../std/regex/module.ae) |
 | `std.resp` | RESP codec (Redis Serialization Protocol): RESP3-native, RESP2-compatible, resumable decoder. | 42 | [guide](../std/resp/README.md) · [source](../std/resp/module.ae) |
-| `std.sandbox` | Grant lists, and blocks that run with only those grants in force. | 22 | [guide](../std/sandbox/README.md) · [source](../std/sandbox/module.ae) |
+| `std.sandbox` | Grant lists, and blocks that run with only those grants in force. | 23 | [guide](../std/sandbox/README.md) · [source](../std/sandbox/module.ae) |
 | `std.schema` | Declarative typed validation and coercion. | 35 | [guide](../std/schema/README.md) · [source](../std/schema/module.ae) |
 | `std.sed` | FreeBSD's sed as a library: compile a script once, run it over strings, streams or granted files. | 23 | [guide](../std/sed/README.md) · [source](../std/sed/module.ae) |
 | `std.set` | Unordered set of unique strings. | 14 | [guide](../std/set/README.md) · [source](../std/set/module.ae) |
@@ -99,7 +99,7 @@ header comment is the authoritative description.
 | `std.tsid` | TSID: 64-bit time-sortable identifier, Crockford base32. | 1 | [guide](../std/tsid/README.md) · [source](../std/tsid/module.ae) |
 | `std.ulid` | ULID: 128-bit lexicographically sortable identifier. | 1 | [guide](../std/ulid/README.md) · [source](../std/ulid/module.ae) |
 | `std.unicode` | Unicode normalization, lowercasing, case/accent folding and grapheme-aware length/substring (utf8proc). | 9 | [guide](../std/unicode/README.md) · [source](../std/unicode/module.ae) |
-| `std.url` | Percent-encoding and query-string parsing (RFC 3986). | 8 | [guide](../std/url/README.md) · [source](../std/url/module.ae) |
+| `std.url` | Percent-encoding, query strings, and whole URLs parsed and resolved (RFC 3986). | 12 | [guide](../std/url/README.md) · [source](../std/url/module.ae) |
 | `std.uuid` | UUID v4 and v7 (RFC 9562). | 2 | [guide](../std/uuid/README.md) · [source](../std/uuid/module.ae) |
 | `std.verify` | A checked reader for untrusted byte images: bounds-checked reads, declared lengths, shortest-encoding varints, internal links, one verdict. Experimental. | 30 | [guide](../std/verify/README.md) · [source](../std/verify/module.ae) |
 | `std.worker` | Run blocking work off the loop thread, deliver the result back on it. | 11 | [guide](../std/worker/README.md) · [source](../std/worker/module.ae) |
@@ -2668,6 +2668,9 @@ the signature:
 `url.decode` reverses any of them and reads `+` as a space. `parse_query`
 returns a `string_list` of decoded `key=value` entries that supports
 repeated keys, which `query_get_all` reads back.
+
+`url.parse` reads a whole URL into its parts and `url.resolve` gives the URL a
+relative reference names; see the [guide](../std/url/README.md).
 
 ```aether,run
 import std.url

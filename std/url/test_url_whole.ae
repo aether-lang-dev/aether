@@ -1,0 +1,124 @@
+// url.parse and url.resolve: whole URLs, RFC 3986. The first table is the
+// RFC's own (5.4, normal and abnormal examples).
+import std.url
+
+extern exit(code: int)
+
+names(base: string, ref: string, want: string) {
+    got, err = url.resolve(base, ref)
+    if err != "" || got != want {
+        println("FAIL: '${ref}' on ${base}: got '${got}' ${err}, want '${want}'")
+        exit(1)
+    }
+}
+
+// Every part of `s`, in one line.
+reads(s: string, want: string) {
+    u, err = url.parse(s)
+    got = "${u.scheme}|${u.userinfo}|${u.host}|${u.port}|${u.path}|${u.query}|${u.fragment}"
+    if err != "" || got != want {
+        println("FAIL: ${s}: got ${got} ${err}, want ${want}")
+        exit(1)
+    }
+}
+
+refused(s: string) {
+    u, err = url.parse(s)
+    if err == "" || u.host != "" {
+        println("FAIL: '${s}' was read as host '${u.host}'")
+        exit(1)
+    }
+}
+
+no_reference(base: string, ref: string) {
+    got, err = url.resolve(base, ref)
+    if err == "" || got != "" {
+        println("FAIL: '${ref}' on '${base}' was resolved to '${got}'")
+        exit(1)
+    }
+}
+
+main() {
+    names("http://a/b/c/d;p?q", "g:h", "g:h")
+    names("http://a/b/c/d;p?q", "g", "http://a/b/c/g")
+    names("http://a/b/c/d;p?q", "./g", "http://a/b/c/g")
+    names("http://a/b/c/d;p?q", "g/", "http://a/b/c/g/")
+    names("http://a/b/c/d;p?q", "/g", "http://a/g")
+    names("http://a/b/c/d;p?q", "//g", "http://g")
+    names("http://a/b/c/d;p?q", "?y", "http://a/b/c/d;p?y")
+    names("http://a/b/c/d;p?q", "g?y", "http://a/b/c/g?y")
+    names("http://a/b/c/d;p?q", "#s", "http://a/b/c/d;p?q#s")
+    names("http://a/b/c/d;p?q", "g#s", "http://a/b/c/g#s")
+    names("http://a/b/c/d;p?q", "g?y#s", "http://a/b/c/g?y#s")
+    names("http://a/b/c/d;p?q", ";x", "http://a/b/c/;x")
+    names("http://a/b/c/d;p?q", "g;x", "http://a/b/c/g;x")
+    names("http://a/b/c/d;p?q", "g;x?y#s", "http://a/b/c/g;x?y#s")
+    names("http://a/b/c/d;p?q", "", "http://a/b/c/d;p?q")
+    names("http://a/b/c/d;p?q", ".", "http://a/b/c/")
+    names("http://a/b/c/d;p?q", "./", "http://a/b/c/")
+    names("http://a/b/c/d;p?q", "..", "http://a/b/")
+    names("http://a/b/c/d;p?q", "../", "http://a/b/")
+    names("http://a/b/c/d;p?q", "../g", "http://a/b/g")
+    names("http://a/b/c/d;p?q", "../..", "http://a/")
+    names("http://a/b/c/d;p?q", "../../", "http://a/")
+    names("http://a/b/c/d;p?q", "../../g", "http://a/g")
+    names("http://a/b/c/d;p?q", "../../../g", "http://a/g")
+    names("http://a/b/c/d;p?q", "../../../../g", "http://a/g")
+    names("http://a/b/c/d;p?q", "/./g", "http://a/g")
+    names("http://a/b/c/d;p?q", "/../g", "http://a/g")
+    names("http://a/b/c/d;p?q", "g.", "http://a/b/c/g.")
+    names("http://a/b/c/d;p?q", ".g", "http://a/b/c/.g")
+    names("http://a/b/c/d;p?q", "g..", "http://a/b/c/g..")
+    names("http://a/b/c/d;p?q", "..g", "http://a/b/c/..g")
+    names("http://a/b/c/d;p?q", "./../g", "http://a/b/g")
+    names("http://a/b/c/d;p?q", "./g/.", "http://a/b/c/g/")
+    names("http://a/b/c/d;p?q", "g/./h", "http://a/b/c/g/h")
+    names("http://a/b/c/d;p?q", "g/../h", "http://a/b/c/h")
+    names("http://a/b/c/d;p?q", "g;x=1/./y", "http://a/b/c/g;x=1/y")
+    names("http://a/b/c/d;p?q", "g;x=1/../y", "http://a/b/c/y")
+    names("http://a/b/c/d;p?q", "g?y/./x", "http://a/b/c/g?y/./x")
+    names("http://a/b/c/d;p?q", "g?y/../x", "http://a/b/c/g?y/../x")
+    names("http://a/b/c/d;p?q", "g#s/./x", "http://a/b/c/g#s/./x")
+    names("http://a/b/c/d;p?q", "g#s/../x", "http://a/b/c/g#s/../x")
+    names("http://a/b/c/d;p?q", "http:g", "http:g")
+
+    names("http://h", "g", "http://h/g")
+    names("http://h?x=/y", "g", "http://h/g")
+    names("http://u:p@[::1]:8/a", "/b", "http://u:p@[::1]:8/b")
+    names("HTTP://h/a", "b", "http://h/b")
+    names("mailto:a@b", "#f", "mailto:a@b#f")
+    names("x:a/b", "../../c", "x:/c")
+    // With no authority to keep it apart, `//b` would make `b` a host.
+    names("file:/a", "/.//b", "file:/.//b")
+
+    reads("HTTPS://User:Pw@Ex.COM:8443/A%20b?Q=1#F", "https|User:Pw|ex.com|8443|/A%20b|Q=1|F")
+    reads("http://h", "http||h|80|||")
+    reads("wss://h/", "wss||h|443|/||")
+    reads("http://h?x@y", "http||h|80||x@y|")
+    reads("http://h#@e", "http||h|80|||@e")
+    reads("http://[::FFFF:1.2.3.4]:81/", "http||::ffff:1.2.3.4|81|/||")
+    reads("http://[1:2:3:4:5:6:7::]/", "http||1:2:3:4:5:6:7::|80|/||")
+    reads("file:///etc/x", "file|||0|/etc/x||")
+    reads("mailto:a@b", "mailto|||0|a@b||")
+    u, _ = url.parse("http://@h/?#")
+    if !u.has_userinfo || !u.has_query || !u.has_fragment || u.has_port {
+        println("FAIL: an empty part is there, an absent one is not")
+        exit(1)
+    }
+
+    for s in ["", "h/x", "//h/x", "1a:x", "http:g", "http:///x", "http://:80/", "http://a@b@c/",
+        "http://h:/", "http://h:0/", "http://h:65536/", "http://h:4294967376/", "http://h:8a/",
+        "http://h:-1/", "http://[::1/", "http://[::1]x/", "http://[1:2:3]/",
+        "http://[1:2:3:4:5:6:7:8::]/", "http://[::1::]/", "http://[::12345]/",
+        "http://[::1.2.3.256]/", "http://[::01.2.3.4]/", "http://[fe80::1%25eth0]/",
+        "http://ex%61mple.com/", "http://h\\@e/", "http://h/a b", "http://h/\t", "http://h/\n",
+        "http://h/%zz", "http://h/%4", "http://\xc3\xa9/", "http://h/\x00", "x://u@/"] {
+        refused(s)
+    }
+    no_reference("a/b", "c")
+    no_reference("http://h/", "//a@b@c/")
+    no_reference("http://h/", "//h:99999/")
+    no_reference("http://h/", "///x")
+    no_reference("http://h/", "\\\\e/x")
+    println("PASS: whole URLs, read and resolved")
+}

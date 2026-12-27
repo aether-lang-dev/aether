@@ -81,6 +81,42 @@ private copy, and the block's parameter is `null`, not the list. Adding a
 grant to the list from inside the block, by code it was passed to, changes
 what the next `enforce` of that list allows, never the running block.
 
+## Asking first
+
+`sandbox.check(category, resource)` is the question std's own operations ask
+before they act: would the sandbox this code runs under allow it? It is for
+code that reaches a resource some other way, such as a C library that makes
+its own connections, and has to keep to the same grants.
+
+```aether,run
+import std.sandbox
+
+main() {
+    println("no sandbox: ${sandbox.check("tcp", "db.example:5432")}")
+    perms = sandbox.new("one host") {
+        grant_tcp("db.example", 5432)
+    }
+    sandbox.enforce(perms) callback {
+        println("granted:    ${sandbox.check("tcp", "db.example:5432")}")
+        println("other port: ${sandbox.check("tcp", "db.example:80")}")
+    }
+    sandbox.free(perms)
+}
+```
+```output
+no sandbox: true
+granted:    true
+other port: false
+```
+
+Every level in force has to allow it, a path is judged where it leads, and
+the answer is recorded in `std.audit` as an operation's is, so contained code
+learns nothing from asking that it would not from trying. A category no grant
+has is refused, with a sandbox or without. For files, call `std.fs` and let
+it check: a path can lead elsewhere between a `check` and its use. The
+policy of `libaether_sandbox.so` is not consulted; it applies to the call
+itself.
+
 ## enter and leave
 
 `sandbox.enter(perms)` and `sandbox.leave()` are `enforce`'s two halves, for a
@@ -206,4 +242,4 @@ with other sandboxes, is in `docs/containment-sandbox.md`.
 `spawn_socket`, `spawn_socket_uncontained`, and the grants
 `grant_all`, `grant_fs_read`, `grant_fs_write`, `grant_fs`, `grant_exec`,
 `grant_shell`, `grant_env`, `grant_tcp`, `grant_tcp_listen`, `grant_udp`,
-`grant_native`, `grant_fork`, `grant_without_landlock`, `grant_runtime`.
+`grant_native`, `grant_fork`, `grant_without_landlock`, `grant_runtime`; `check`.

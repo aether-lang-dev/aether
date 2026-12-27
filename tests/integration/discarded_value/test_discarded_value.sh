@@ -103,6 +103,56 @@ else
     fail=1
 fi
 
+# A statement that begins with a minus is refused with calls in it too
+# (aether-ui's polygon area, which read 6 for 3), whatever the minus is the
+# left end of, and as the last line of a block that is itself a statement.
+cat > "$TMP/calls.ae" <<'AEOF'
+struct P { x: int }
+f(i: int) -> int { return i }
+g(i: int) -> P { return P { x: i } }
+main() {
+    s = 0
+    for (i = 0; i < 3; i++) {
+        s = s + f(i) * f(2)
+            - f(1) * f(i)
+    }
+    s = f(5)
+        - f(1)
+    s = f(5)
+        - g(1).x + 2
+    if s > 0 {
+        s = f(5)
+            - f(1)
+    } else {
+        s = f(5)
+            - s
+    }
+    match s {
+        1 -> {
+            s = f(5)
+                - f(1)
+        }
+        _ -> {}
+    }
+    try {
+        s = f(5)
+            - f(1)
+    } catch e {
+        println("${e}")
+    }
+    println("${s}")
+}
+AEOF
+out="$("$AE" check "$TMP/calls.ae" 2>&1)"
+lines=$(printf '%s\n' "$out" | grep -a -A1 'error\[E0702\]: this line is a negation' | grep -a -- '-->' | sed 's/.*\.ae://; s/:.*//' | sort -n | tr '\n' ' ')
+if [ "$lines" = "8 11 13 16 19 24 30 " ]; then
+    echo "  [PASS] calls: E0702 at lines 8 11 13 16 19 24 30"
+else
+    echo "  [FAIL] calls: expected E0702 at lines 8 11 13 16 19 24 30, got: '$lines'"
+    printf '%s\n' "$out" | grep -a '^error' | sed 's/^/        /' | head -8
+    fail=1
+fi
+
 # Not discarded, or not pure: a call, `x++`, and a yielding block's value.
 cat > "$TMP/kept.ae" <<'AEOF'
 f() -> int {
@@ -115,7 +165,7 @@ num(fail: bool) -> int! {
 }
 main() {
     x = 1
-    -f()
+    f()
     x++
     v = num(true) or {
         x = x + 1
@@ -124,7 +174,8 @@ main() {
     k = match x {
         3 -> {
             x = 9
-            -1
+            if x > 9 { x = 8 }
+            -f() + 2
         }
         _ -> 0
     }
@@ -132,11 +183,11 @@ main() {
 }
 AEOF
 out="$("$AE" run "$TMP/kept.ae" 2>&1 | tr -d '\r')"
-want="$(printf 'side\n-2 -1 9')"
+want="$(printf 'side\nside\n-2 -1 9')"
 if [ "$out" = "$want" ]; then
     echo "  [PASS] kept: calls, x++ and block values compile and run"
 else
-    echo "  [FAIL] kept: expected 'side / -2 -1 9', got:"
+    echo "  [FAIL] kept: expected 'side / side / -2 -1 9', got:"
     printf '%s\n' "$out" | sed 's/^/        /' | head -8
     fail=1
 fi

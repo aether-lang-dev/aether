@@ -70,6 +70,8 @@ typedef struct Symbol {
     // (the builtin `free`, which std.string's glob also names) is not the
     // import's, and stays visible to every module.
     int import_bound;
+    // The spawner the compiler makes for an actor (`spawn_W` for `W`).
+    int is_actor_spawner;
     // #4022: a local whose first binding is the `null` literal. Such a local
     // is a `ptr` until a string binding follows, which may then take it as a
     // string (`s = null` then `s = "x"`); one first bound to a real pointer
@@ -234,6 +236,8 @@ void typecheck_warn_short_names(void);
 
 // Type inference functions
 Type* infer_type(ASTNode* expr, SymbolTable* table);
+/* The function a parser-tagged method call will be rewritten to, or NULL. */
+char* ufcs_callee(ASTNode* call, SymbolTable* symbols, SymbolTable* table);
 Type* infer_binary_type(ASTNode* left, ASTNode* right, AeTokenType operator);
 Type* infer_unary_type(ASTNode* operand, AeTokenType operator);
 

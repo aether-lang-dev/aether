@@ -37,6 +37,7 @@
     <li><a href="#grant_fork">grant_fork</a></li>
     <li><a href="#grant_without_landlock">grant_without_landlock</a></li>
     <li><a href="#grant_runtime">grant_runtime</a></li>
+    <li><a href="#check">check</a></li>
   </ul>
   <hr>
   <h2>Modules</h2>
@@ -274,6 +275,12 @@
       <pre class="usage"><code>grant_runtime(_ctx, name) <span class="arrow">-&gt;</span> string</code></pre>
       <p class="signature"><span class="sig-params">_ctx: Grants, name: string</span></p>
       <p class="doc">The runtime's library, readable, or the reason it is not: see above.</p>
+    </div>
+    <div class="function" id="check" data-name="check">
+      <h3 class="function-name">check <span class="kind">fn</span></h3>
+      <pre class="usage"><code>check(category, resource) <span class="arrow">-&gt;</span> bool</code></pre>
+      <p class="signature"><span class="sig-params">category: string, resource: string</span></p>
+      <p class="doc">Would the sandbox this code runs under allow `category` on `resource`? The question std's own operations ask before they act, for code that reaches a resource some other way (a C library's own connect, say) and has to keep to the same grants. True when no sandbox is in force. `category` and `resource` are what the grants name: &quot;fs_read&quot; and &quot;fs_write&quot; with a path, &quot;fs&quot; with a directory to change to, &quot;exec&quot; with a command, &quot;env&quot; with a variable, &quot;tcp&quot; and &quot;udp&quot; with &quot;host:port&quot; (&quot;[::1]:80&quot; for IPv6), &quot;tcp_listen&quot; with &quot;*&quot;, &quot;native&quot; with a library's path, &quot;fork&quot; with &quot;*&quot;. Any other category is refused, sandbox or none: a misspelt one is not a permission. It is the check itself, not a view of the grants: every level in force must allow it, a path is taken where it leads, and the answer goes in the audit log as an operation's does, so asking tells contained code nothing that trying would not and is seen as trying is. It opens nothing and changes nothing. An answer holds for the moment it is given: a path can lead elsewhere by the time it is used, so for files call std.fs, which checks and opens in one step. It speaks for this process's grants; under libaether_sandbox.so that library's own policy is applied as well, to each call.</p>
     </div>
   </div>
 </main>

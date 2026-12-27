@@ -55,6 +55,8 @@ extern aether_sandbox_grant_pattern(category: string, pattern: string) -> ptr
 // The shell a command string runs through (runtime/aether_sandbox_match.h):
 // /bin/sh, or on Windows what COMSPEC names (cmd.exe when unset).
 extern aether_sandbox_shell_path() -> string
+// The check std's own operations make (runtime/aether_sandbox.c).
+extern aether_sandbox_check_slow(category: string, resource: string) -> int
 // grant_runtime asks an interpreter for its paths (os.run_capture's C half).
 extern os_run_capture_status_raw(prog: string, argv: ptr, env: ptr) -> (string @heap, int, string)
 // For freezing a grant list: an element's characters (a plain C string or an
@@ -71,7 +73,7 @@ exports(
     Grants, new, enforce, enter, leave, free, spawn_socket, spawn_socket_uncontained,
     grant_all, grant_fs_read, grant_fs_write, grant_fs, grant_exec, grant_shell,
     grant_env, grant_tcp, grant_tcp_listen, grant_udp, grant_native, grant_fork,
-    grant_without_landlock, grant_runtime
+    grant_without_landlock, grant_runtime, check
 )
 
 // A grant list. Opaque: made by new(), filled by the grant_* calls in its
@@ -382,6 +384,50 @@ fn runtime_query(name: string) -> string {
         return "import os, sys, sysconfig\nfor p in sys.path:\n    if not p or '\\n' in p: continue\n    r = os.path.realpath(p)\n    if os.path.isdir(r): print('D ' + r)\n    elif os.path.isfile(r): print('F ' + r)\nd = sysconfig.get_config_var('LIBDIR')\nl = sysconfig.get_config_var('LDLIBRARY')\nif d and l and os.path.isfile(os.path.join(d, l)):\n    print('P ' + os.path.join(os.path.realpath(d), l))\n"
     }
     return ""
+}
+
+// Would the sandbox this code runs under allow `category` on `resource`?
+// The question std's own operations ask before they act, for code that
+// reaches a resource some other way (a C library's own connect, say) and
+// has to keep to the same grants. True when no sandbox is in force.
+//
+// `category` and `resource` are what the grants name: "fs_read" and
+// "fs_write" with a path, "fs" with a directory to change to, "exec" with a
+// command, "env" with a variable,
+// "tcp" and "udp" with "host:port" ("[::1]:80" for IPv6), "tcp_listen" with
+// "*", "native" with a library's path, "fork" with "*". Any other category
+// is refused, sandbox or none: a misspelt one is not a permission.
+//
+// It is the check itself, not a view of the grants: every level in force
+// must allow it, a path is taken where it leads, and the answer goes in the
+// audit log as an operation's does, so asking tells contained code nothing
+// that trying would not and is seen as trying is. It opens nothing and
+// changes nothing. An answer holds for the moment it is given: a path can
+// lead elsewhere by the time it is used, so for files call std.fs, which
+// checks and opens in one step. It speaks for this process's grants; under
+// libaether_sandbox.so that library's own policy is applied as well, to
+// each call.
+check(category: string, resource: string) -> bool {
+    known = match category {
+        "fs_read" -> { true }
+        "fs_write" -> { true }
+        "fs" -> { true }
+        "exec" -> { true }
+        "env" -> { true }
+        "tcp" -> { true }
+        "udp" -> { true }
+        "tcp_listen" -> { true }
+        "native" -> { true }
+        "fork" -> { true }
+        _ -> { false }
+    }
+    if !known { return false }
+    // The check reads C text: past a NUL it would judge half the name.
+    n = string.length(resource)
+    for (i = 0; i < n; i++) {
+        if string.char_at_n(resource, n, i) == 0 { return false }
+    }
+    return aether_sandbox_check_slow(category, resource) != 0
 }
 
 // The runtime's library, readable, or the reason it is not: see above.

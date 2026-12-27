@@ -1,0 +1,55 @@
+// Defaults a call leaves out are filled when a block follows it. The block
+// was taken for the next argument (`at(2.0) { ... }`: "expected float, got
+// fn"), or the call was sent on one short.
+extern exit(code: int)
+
+var seen = ""
+
+note(s: string) { seen = "${seen}${s};" }
+
+root() -> ptr { return null }
+at(_ctx: ptr, x: float, degrees: float = 0.0, name: string = "n") -> ptr {
+    note("at ${x} ${degrees} ${name}")
+    return null
+}
+gap(_ctx: ptr, w: int = 4) -> ptr {
+    note("gap ${w}")
+    return null
+}
+plain(a: int, d: int = 1, e: string = "e") { note("plain ${a} ${d} ${e}") }
+all_default(d: int = 9) { note("all ${d}") }
+
+expect(what: string, want: string) {
+    if seen != want {
+        println("FAIL: ${what}: got ${seen}, want ${want}")
+        exit(1)
+    }
+    seen = ""
+}
+
+main() {
+    root() {
+        at(1.0)
+        at(2.0) { note("in") at(2.5) { note("deep") } }
+        at(3.0, 4.0) { note("in") }
+        at(3.0, 4.0, "m") { note("in") }
+        at(5.0, name: "k") { note("in") }
+        at(builder_context(), 6.0) { note("in") }
+        gap() { note("in") }
+        gap(5) { note("in") }
+    }
+    expect("in a builder's block",
+        "at 1 0 n;at 2 0 n;in;at 2.5 0 n;deep;at 3 4 n;in;at 3 4 m;in;at 5 0 k;in;at 6 0 n;in;gap 4;in;gap 5;in;")
+    at(7.0) { note("top") }
+    gap() { note("top") }
+    expect("a builder outside any", "at 7 0 n;top;gap 4;top;")
+    plain(1) { note("b") }
+    plain(1, 2) { note("b") }
+    plain(1, 2, "x") { note("b") }
+    plain(1, e: "x") { note("b") }
+    all_default() { note("b") }
+    all_default(3) { note("b") }
+    expect("a plain function",
+        "plain 1 1 e;b;plain 1 2 e;b;plain 1 2 x;b;plain 1 1 x;b;all 9;b;all 3;b;")
+    println("PASS: defaults are filled before a block")
+}

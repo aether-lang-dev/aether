@@ -1,0 +1,1 @@
+- **Defaulted parameters a call leaves out are filled when a block follows the call.** `at(2.0) { ... }` for `at(_ctx, x, degrees = 0.0)` took the block for `degrees` ("expected float, got fn"), so a builder word with optional settings could not have a block of its own.

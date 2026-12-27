@@ -1,0 +1,4 @@
+exports(MW, MGo, Hue)
+message MGo { n: int }
+enum Hue { Warm, Cool }
+actor MW { receive { MGo(n) -> { println("got ${n}") } } }

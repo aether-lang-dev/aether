@@ -1,0 +1,1 @@
+- **`sandbox.check(category, resource)` asks whether the sandbox in force allows an access.** For code that reaches a resource without going through std and has to keep to the same grants. It is the check std's own operations make: every level has to allow it, a path is judged where it leads, and the answer is in the audit log. A category no grant has is always refused.

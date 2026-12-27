@@ -42,6 +42,10 @@ there, from about 1000). `lgamma` is log |Gamma(x)| without the sign, and
 does not touch the C library's shared sign word where the platform has the
 reentrant lgamma_r, so several threads may call it at once.
 
+`pow` of 10.0 to a whole power n is exact: the double nearest 10^n, on every
+platform, where a C library's own `pow` can be an ulp or more off (glibc's at
+10^23, MinGW's at most powers past 10^33). Any other `pow` is libm's.
+
 `fma(a, b, c)` is `a * b + c` rounded once. Aether rounds each operation on
 its own, so a written `a * b + c` is never fused, by any compiler at any -O
 level (#4092): `math.fma(0.1, 10.0, -1.0)` is 5.55e-17, where

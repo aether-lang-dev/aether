@@ -8900,6 +8900,20 @@ const char* stmt_struct_temp_of(const ASTNode* expr) {
     return NULL;
 }
 
+/* The struct literal being emitted that a slot takes, which destroys what
+ * its fields hold with it. A literal a call only borrows is not destroyed so,
+ * and a struct a call gives a field of it stays the statement's. */
+static const ASTNode* g_owned_literal = NULL;
+
+/* Struct literal `e` as the value of a slot that owns it (emit_struct_take):
+ * a struct a call gives one of its fields is taken by the field. */
+void generate_owned_struct_literal(CodeGenerator* gen, ASTNode* e) {
+    const ASTNode* saved = g_owned_literal;
+    g_owned_literal = e;
+    generate_expression(gen, e);
+    g_owned_literal = saved;
+}
+
 /* #2369: is `call` a call of C's malloc, under any Aether name bound to it
  * (`extern malloc(n)`, `@extern("malloc") m(n)`)? */
 static int call_is_c_malloc(CodeGenerator* gen, ASTNode* call) {
@@ -14844,6 +14858,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
              * char*`, the payload, and its literal is spelled `(struct
              * Name){...}` because the header need not typedef the tag. */
             int c_imported = aether_is_c_import_struct(expr->value);
+            int owned_literal = g_owned_literal == expr;
             /* #2688: a fixed-size array field given another array is filled
              * once the literal is built (emit_struct_literal_array_field). */
             int any_array_field = 0;
@@ -14917,7 +14932,8 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                     /* #2528: a `string[N]` / `fn[N]` field owns every element:
                      * a literal's elements are copied or taken. */
                     emit_owned_array_literal(gen, fv, fdecl->element_type->kind == TYPE_STRING ? 1 : 2);
-                } else if (struct_owning_strings(gen, fv ? fv->node_type : NULL) && struct_take_shape(fv)) {
+                } else if (struct_owning_strings(gen, fv ? fv->node_type : NULL) &&
+                           (struct_take_shape(fv) || owned_literal)) {
                     /* #2497: a struct field held by value takes the struct. */
                     emit_struct_take(gen, fv, struct_owning_strings(gen, fv->node_type), NULL);
                 } else if ((fdecl && fdecl->kind == TYPE_FUNCTION && !fdecl->is_fnptr) ||

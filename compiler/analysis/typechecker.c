@@ -271,6 +271,28 @@ static int qualified_prefix_blocked(SymbolTable* table, const char* prefix) {
     return 0;
 }
 
+// The generated spawner `name` names (`spawn_W`), or NULL: a function of the
+// program's own that begins `spawn_` is not one.
+static Symbol* actor_spawner_symbol(SymbolTable* table, const char* name) {
+    while (table && table->parent) table = table->parent;
+    Symbol* s = table && name ? lookup_symbol_local(table, name) : NULL;
+    return s && s->is_actor_spawner ? s : NULL;
+}
+
+// Returns 1 if a `hide` or `seal except` blocks actor `actor`, which a
+// `spawn(actor())` names. A directive may also give the spawner's own name,
+// `spawn_W`: it was the only one that worked, and still does.
+static int actor_name_blocked(SymbolTable* table, const char* actor) {
+    const char* spawner = aether_internf("spawn_%s", actor);
+    for (SymbolTable* t = table; t; t = t->parent) {
+        if (scope_name_is_hidden(t, actor) || scope_name_is_hidden(t, spawner)) return 1;
+        if (t->is_sealed && !scope_name_in_whitelist(t, actor) &&
+            !scope_name_in_whitelist(t, spawner))
+            return 1;
+    }
+    return 0;
+}
+
 // Returns 1 if a `hide ns.member` between `table` and the root blocks
 // `member` of namespace `ns` (`hide ui.open_url` against `ui.open_url`),
 // leaving the rest of `ns` visible. As for a hidden prefix, a value bound
@@ -300,6 +322,7 @@ static int qualified_member_blocked(SymbolTable* table, const char* ns, const ch
 // members are at file scope: a parameter `geo_top` is not `geo.top` (#4200).
 // Type inference keeps the locals of the function it walks in that scope too,
 // marked with its walk_id.
+static ASTNode* enum_def_lookup(const char* name);
 static const char* enum_member_source_prefix(const ASTNode* nd);
 
 static Symbol* lookup_member_symbol(SymbolTable* table, const char* name) {
@@ -419,6 +442,7 @@ void add_symbol(SymbolTable* table, const char* name, Type* type, int is_actor, 
     symbol->inferred_closure = NULL;
     symbol->global_write = 0;
     symbol->import_bound = 0;
+    symbol->is_actor_spawner = 0;
     symbol->null_bound = 0;
     symtab_link(table, symbol);
 }
@@ -797,11 +821,17 @@ static Symbol* lookup_symbol_in(SymbolTable* table, const char* name, const char
 
     // Leaving this scope, whether through a DSL receiver or the parent chain:
     // enforce hide / seal directives before resolving an outward name.
-    if (obey_directives && scope_name_is_hidden(table, name)) {
-        return NULL;
-    }
-    if (obey_directives && table->is_sealed && !scope_name_in_whitelist(table, name)) {
-        return seal_admits_own(table, name);
+    // An actor's spawner is a name the compiler made (`spawn_W` for `W`), so
+    // no directive decides it: the call does, by the name it wrote
+    // (reject_hidden_actor).
+    if (obey_directives && (table->hidden_names || table->is_sealed) &&
+        !(strncmp(name, "spawn_", 6) == 0 && actor_spawner_symbol(table, name))) {
+        if (scope_name_is_hidden(table, name)) {
+            return NULL;
+        }
+        if (table->is_sealed && !scope_name_in_whitelist(table, name)) {
+            return seal_admits_own(table, name);
+        }
     }
 
     // Issue #333 DSL block receiver fallback: when this scope is the
@@ -906,6 +936,7 @@ void add_module_alias(SymbolTable* table, const char* alias, const char* module_
     symbol->inferred_closure = NULL;
     symbol->global_write = 0;
     symbol->import_bound = 0;
+    symbol->is_actor_spawner = 0;
     symbol->null_bound = 0;
     symtab_link(table, symbol);
 }
@@ -1855,6 +1886,75 @@ static const char* missing_import_hint(const char* prefix, SymbolTable* table) {
     }
 }
 
+/* The alias the code being checked imports module `m` under (`import
+ * std.string as s`), or NULL when it imports it by its own name. The merge
+ * writes every use with the module's namespace, so a diagnostic has to ask. */
+static const char* import_alias_of_module(AetherModule* m, SymbolTable* table) {
+    AetherModule* self = table && table->merged_from
+        ? module_find_by_namespace(table->merged_from) : NULL;
+    ASTNode* file = self ? self->ast : g_typecheck_program;
+    const char* alias = NULL;
+    for (int i = 0; file && m->name && i < file->child_count; i++) {
+        ASTNode* im = file->children[i];
+        if (!im || im->type != AST_IMPORT_STATEMENT || !im->value ||
+            strcmp(im->value, m->name) != 0)
+            continue;
+        ASTNode* as = im->child_count > 0 ? im->children[0] : NULL;
+        if (!as || !as->value || !as->annotation || strcmp(as->annotation, "module_alias") != 0)
+            return NULL;
+        alias = as->value;
+    }
+    return alias;
+}
+
+/* What a hide / seal blocks of `prefix`, which `prefix.member` was written
+ * under, or NULL. An enum of an imported module is written `mod.Hue`, and
+ * the merge leaves `Hue`: hiding either name, or `mod.Hue`, hides it, and a
+ * seal that lists either admits it. */
+static const char* enum_prefix_blocked(SymbolTable* table, const char* prefix) {
+    ASTNode* def = enum_def_lookup(prefix);
+    AetherModule* m = def && def->origin_module && global_module_registry
+        ? module_find(def->origin_module) : NULL;
+    if (!m) return qualified_prefix_blocked(table, prefix) ? prefix : NULL;
+    if (def->source_name) prefix = def->source_name;
+    const char* ns = module_namespace_of(m->name);
+    const char* as = import_alias_of_module(m, table);
+    if (!as) as = ns;
+    for (SymbolTable* t = table; t; t = t->parent) {
+        if (scope_name_is_hidden(t, prefix)) return prefix;
+        if (scope_name_is_hidden(t, as)) return as;
+        const char* whole = aether_internf("%s.%s", as, prefix);
+        if (scope_name_is_hidden(t, whole)) return whole;
+        if (t->is_sealed && !scope_name_in_whitelist(t, prefix) &&
+            !scope_name_in_whitelist(t, as))
+            return whole;
+    }
+    return NULL;
+}
+
+/* Refuse `ns.name`, which module `ns` does not give: one it declares and
+ * keeps to itself is not exported, and any other is not there at all, which
+ * no `export` would mend. An aliased module is named as the source wrote it
+ * too. Returns 0, having reported nothing, when `ns` is no loaded module. */
+static int report_missing_member(const char* ns, const char* name, SymbolTable* table,
+                                 int is_call, int line, int column) {
+    AetherModule* m = global_module_registry ? module_find_by_namespace(ns) : NULL;
+    int own = entry_self_reference(ns, name);
+    if (!own && !m) return 0;
+    const char* alias = m && !own ? import_alias_of_module(m, table) : NULL;
+    const char* as = alias ? aether_internf(" (imported as '%s')", alias) : "";
+    if (own || module_declares_name(m, name)) {
+        type_error(aether_internf("'%s' is not exported from module '%s'%s", name, ns, as),
+                   line, column);
+    } else {
+        type_error_code_hint(
+            aether_internf("module '%s'%s has no %s'%s'", ns, as, is_call ? "function " : "", name),
+            "check the spelling: the module defines nothing by that name", line, column,
+            is_call ? AETHER_ERR_UNDEFINED_FUNC : AETHER_ERR_UNDEFINED_VAR);
+    }
+    return 1;
+}
+
 /* #3925: the hint for a call `prefix.name(...)` whose prefix is a std module
  * no file of the program imports, so it was never loaded and
  * missing_import_hint does not know it. Only for a call: a lone undefined
@@ -2141,7 +2241,9 @@ static int check_unconsumed_result(ASTNode* expr, SymbolTable* table) {
  * Pure here: names, literals, field and element reads, and unary and
  * binary operators over them, other than the writes (`++`, `--`, `=`).
  * None runs user code: Aether has no operator functions, getters or index
- * hooks. A call, a send, an assignment or anything else is not pure. */
+ * hooks. A call, a send, an assignment or anything else is not pure, but a
+ * statement that begins with a minus is refused with calls in it too
+ * (starts_with_minus). */
 static int discarded_is_pure(ASTNode* n) {
     if (!n) return 0;
     switch (n->type) {
@@ -2173,12 +2275,36 @@ static int discarded_is_pure(ASTNode* n) {
     return n->child_count > 0;
 }
 
+/* Does expression `n` as written begin with a unary minus? `- f(1) * f(i)` is
+ * a product whose left operand is the negation. A call made for its effect
+ * needs no minus, so such a statement is the rest of the line above, lost:
+ * a polygon's area was wrong for months by one (aether-ui). */
+static int starts_with_minus(ASTNode* n) {
+    while (n) {
+        switch (n->type) {
+            case AST_UNARY_EXPRESSION:
+                return n->value && strcmp(n->value, "-") == 0;
+            case AST_BINARY_EXPRESSION:
+                if (n->value && strcmp(n->value, "=") == 0) return 0;
+                break;
+            case AST_MEMBER_ACCESS: case AST_ARRAY_ACCESS:
+            case AST_NULL_COALESCE: case AST_VALUE_CAST:
+                break;
+            default:
+                return 0;
+        }
+        n = n->child_count > 0 ? n->children[0] : NULL;
+    }
+    return 0;
+}
+
 /* Statement `s` of a block is checked when its value goes nowhere: it is not
  * the block's last statement, or the block cannot yield a value (a
  * function's or a loop's body; a function's last expression is not its
- * result, and an arrow body's is made a `return` by the parser). The last
- * statement of any other block may be its value: an `or { }` handler's or a
- * value match arm's. */
+ * result, and an arrow body's is made a `return` by the parser; an `if`'s, a
+ * `try`'s, a `match` arm's or a bare block's yields none where the statement
+ * it belongs to is itself such a one). The last statement of any other block
+ * may be its value: an `or { }` handler's or a value match arm's. */
 static int check_discarded_block(ASTNode* block, int last_discarded) {
     int errors = 0;
     for (int i = 0; i < block->child_count; i++) {
@@ -2186,9 +2312,8 @@ static int check_discarded_block(ASTNode* block, int last_discarded) {
         if (!s || s->type != AST_EXPRESSION_STATEMENT || s->child_count < 1) continue;
         if (i == block->child_count - 1 && !last_discarded) continue;
         ASTNode* e = s->children[0];
-        if (!discarded_is_pure(e)) continue;
-        int negation = e->type == AST_UNARY_EXPRESSION && e->value &&
-                       strcmp(e->value, "-") == 0;
+        int negation = starts_with_minus(e);
+        if (!negation && !discarded_is_pure(e)) continue;
         AetherError err = {
             e->source_file ? e->source_file : s->source_file, NULL,
             s->line > 0 ? s->line : e->line, s->line > 0 ? s->column : e->column,
@@ -2209,18 +2334,24 @@ static int check_discarded_block(ASTNode* block, int last_discarded) {
     return errors;
 }
 
-static int check_discarded_values_in(ASTNode* n) {
+/* `discarded`: `n` is a statement whose value, if it has one, goes nowhere. */
+static int check_discarded_values_in(ASTNode* n, int discarded) {
     int errors = 0;
+    /* What passes `n`'s own place on to the blocks and arms under it. */
+    int carries = n && (n->type == AST_BLOCK || n->type == AST_IF_STATEMENT ||
+                        n->type == AST_TRY_STATEMENT || n->type == AST_CATCH_CLAUSE ||
+                        n->type == AST_MATCH_STATEMENT || n->type == AST_MATCH_ARM);
     for (int i = 0; n && i < n->child_count; i++) {
         ASTNode* c = n->children[i];
         if (!c) continue;
+        int lost = carries &&
+                   (discarded || (n->type == AST_BLOCK && i < n->child_count - 1));
         if (c->type == AST_BLOCK) {
-            int last_discarded = n->type == AST_FUNCTION_DEFINITION ||
-                                 n->type == AST_MAIN_FUNCTION ||
-                                 n->type == AST_WHILE_LOOP || n->type == AST_FOR_LOOP;
-            errors += check_discarded_block(c, last_discarded);
+            if (n->type == AST_FUNCTION_DEFINITION || n->type == AST_MAIN_FUNCTION ||
+                n->type == AST_WHILE_LOOP || n->type == AST_FOR_LOOP) lost = 1;
+            errors += check_discarded_block(c, lost);
         }
-        errors += check_discarded_values_in(c);
+        errors += check_discarded_values_in(c, lost);
     }
     return errors;
 }
@@ -6325,7 +6456,14 @@ Type* infer_type(ASTNode* expr, SymbolTable* table) {
             if (expr->value && strcmp(expr->value, "call") == 0) {
                 return call_builtin_result_type(expr, table);
             }
-            Symbol* symbol = lookup_qualified_symbol(table, expr->value);
+            Symbol* symbol = NULL;
+            if (expr->annotation && strcmp(expr->annotation, "ufcs") == 0) {
+                char* callee = ufcs_callee(expr, table, table);
+                if (callee) symbol = lookup_qualified_symbol(table, callee);
+                free(callee);
+            } else {
+                symbol = lookup_qualified_symbol(table, expr->value);
+            }
             if (symbol && symbol->is_function && symbol->type
                 && symbol->type->kind != TYPE_VOID
                 && symbol->type->kind != TYPE_UNKNOWN) {
@@ -6390,10 +6528,8 @@ Type* infer_type(ASTNode* expr, SymbolTable* table) {
                 !value_hides_namespace(table, expr->children[0]->value) &&
                 is_visible_namespace(expr->children[0]->value, table) && expr->value &&
                 is_export_blocked(expr->children[0]->value, expr->value)) {
-                const char* msg = "";
-                msg = aether_internf("'%s' is not exported from module '%s'",
-                         expr->value, expr->children[0]->value);
-                type_error(msg, expr->line, expr->column);
+                report_missing_member(expr->children[0]->value, expr->value, table, 0,
+                                      expr->line, expr->column);
                 return create_type(TYPE_UNKNOWN);
             }
             Type* obj = (expr->child_count > 0 && expr->children[0])
@@ -7855,6 +7991,10 @@ static int coerce_bare_enum_member(ASTNode* expr, Type* expected, SymbolTable* t
     if (!enum_has_member(expected->struct_name, expr->value)) return 0;
     if (table && lookup_symbol(table, expr->value)) return 0;  // a real binding wins
     const char* qualified = aether_internf("%s_%s", expected->struct_name, expr->value);
+    /* As for the qualified form: hide / seal decide it by the enum's name,
+     * not by `Color_Blue`, which no source wrote. */
+    expr->annotation = annotation_add_marker(
+        expr->annotation, aether_internf("member_of:%s", expected->struct_name));
     free(expr->value);
     expr->value = strdup(qualified);
     if (expr->node_type) free_type(expr->node_type);
@@ -8612,6 +8752,10 @@ static void drop_actor_form_qualifiers(ASTNode* program, ASTNode* n) {
                       strncmp(n->value, "spawn_", 6) == 0);
     if (actor_form && n->node_type && n->node_type->kind == TYPE_STRUCT &&
         n->node_type->qualifier) {
+        /* hide / seal decide `spawn(mod.W())` by `mod` (reject_hidden_actor). */
+        if (n->type == AST_FUNCTION_CALL)
+            n->annotation = annotation_add_marker(
+                n->annotation, aether_internf("member_of:%s", n->node_type->qualifier));
         free_type(n->node_type);
         n->node_type = NULL;
     }
@@ -9460,8 +9604,10 @@ static int typecheck_program_checked(ASTNode* program) {
                 // Use TYPE_ACTOR_REF to represent pointer type
                 Type* spawn_return_type = create_type(TYPE_ACTOR_REF);
                 spawn_return_type->element_type = clone_type(actor_type);
-                add_symbol(global_table, aether_internf("spawn_%s", child->value),
-                           spawn_return_type, 0, 1, 0);
+                const char* spawner = aether_internf("spawn_%s", child->value);
+                add_symbol(global_table, spawner, spawn_return_type, 0, 1, 0);
+                Symbol* spawner_sym = lookup_symbol_local(global_table, spawner);
+                if (spawner_sym) spawner_sym->is_actor_spawner = 1;
 
                 // Add generated send_ActorName() function - returns void
                 Type* send_type = create_type(TYPE_VOID);
@@ -10188,7 +10334,7 @@ static int typecheck_program_checked(ASTNode* program) {
      * depends on the type the checker gave the value it matches on. */
     if (error_count == 0) error_count += check_missing_returns(program);
     /* #4144: a statement that computes a value only to drop it. */
-    if (error_count == 0) error_count += check_discarded_values_in(program);
+    if (error_count == 0) error_count += check_discarded_values_in(program, 0);
     /* #1300: a value used or freed after it was freed, a view after its
      * storage went, and the `@frees` and `@moves` declarations. Asked of the
      * program as written, before slice ownership adds its intrinsics. */
@@ -20518,7 +20664,10 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
         case AST_IDENTIFIER: {
             const char* enum_prefix = enum_member_source_prefix(expr);
             int qualified_enum = enum_prefix != NULL;
-            if (qualified_enum && qualified_prefix_blocked(table, enum_prefix)) {
+            const char* hidden_by = qualified_enum
+                ? enum_prefix_blocked(table, enum_prefix) : NULL;
+            if (hidden_by) {
+                enum_prefix = hidden_by;
                 const char* error_msg = "";
                 error_msg = aether_internf(
                          "'%s' is hidden in this scope by `hide` or `seal except`",
@@ -21845,10 +21994,8 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                 }
                 // Enforce export visibility for constants
                 if (is_export_blocked(expr->children[0]->value, expr->value)) {
-                    const char* msg = "";
-                    msg = aether_internf("'%s' is not exported from module '%s'",
-                             expr->value, expr->children[0]->value);
-                    type_error(msg, expr->line, expr->column);
+                    report_missing_member(expr->children[0]->value, expr->value, table, 0,
+                                          expr->line, expr->column);
                     return 0;
                 }
                 /* The prefix passed hide / seal above, so its member is
@@ -23341,6 +23488,63 @@ static char* ufcs_resolve(const char* method, Type* rtype, SymbolTable* table) {
     return NULL;
 }
 
+/* The type of a method call's receiver, as far as inference has read it: the
+ * type on the node, or for `r!` and `r ?? d`, which inference does not type,
+ * what `r` holds. NULL when not known. Borrowed. */
+static Type* ufcs_receiver_type(ASTNode* recv) {
+    if (!recv) return NULL;
+    if (recv->node_type && recv->node_type->kind != TYPE_UNKNOWN) return recv->node_type;
+    if (recv->type != AST_TUPLE_UNWRAP && recv->type != AST_NULL_COALESCE) return NULL;
+    Type* held = recv->child_count > 0 ? ufcs_receiver_type(recv->children[0]) : NULL;
+    if (!held) return NULL;
+    if (held->kind == TYPE_OPTIONAL) held = held->element_type;
+    else if (held->kind == TYPE_TUPLE && held->tuple_count > 0) held = held->tuple_types[0];
+    else return NULL;
+    return held && held->kind != TYPE_UNKNOWN ? held : NULL;
+}
+
+/* The function a call the parser tagged "ufcs" will be rewritten to, asked
+ * before the rewrite (a heap string, or NULL when none is known to be it).
+ * The method's name alone does not say: the file's own function of that name
+ * takes the call only when the receiver is its first parameter's type, and
+ * read by name `b = r!.box()` was typed, or refused, by the wrong `box`. A
+ * receiver of no known type names a function only when there is one to name.
+ * `table` is not NULL in the checker, which can work the receiver out. */
+char* ufcs_callee(ASTNode* call, SymbolTable* symbols, SymbolTable* table) {
+    if (!call || !call->value || call->child_count < 1) return NULL;
+    Type* worked_out = NULL;
+    Type* rtype = ufcs_receiver_type(call->children[0]);
+    if (!rtype && table) {
+        worked_out = infer_type(call->children[0], table);
+        if (worked_out && worked_out->kind != TYPE_UNKNOWN) rtype = worked_out;
+    }
+    char* target = NULL;
+    if (rtype) {
+        target = ufcs_resolve(call->value, rtype, symbols);
+        if (!target && call->source_name) target = ufcs_resolve(call->source_name, rtype, symbols);
+    } else {
+        const char* method = call->source_name ? call->source_name : call->value;
+        Type* unknown = create_type(TYPE_UNKNOWN);
+        target = ufcs_resolve(call->value, unknown, symbols);
+        for (int i = 0; target && global_module_registry && i < global_module_registry->module_count; i++) {
+            AetherModule* m = global_module_registry->modules[i];
+            if (!m || !m->name || !is_visible_namespace(m->name, symbols) ||
+                !module_is_exported(m, method)) continue;
+            const char* qualified = aether_internf("%s.%s", m->name, method);
+            Symbol* other = lookup_qualified_symbol(symbols, qualified);
+            Symbol* first = lookup_qualified_symbol(symbols, target);
+            if (other && other->is_function && first && other->node != first->node &&
+                ufcs_first_param_matches(other->node, unknown)) {
+                free(target);
+                target = NULL;
+            }
+        }
+        free_type(unknown);
+    }
+    if (worked_out) free_type(worked_out);
+    return target;
+}
+
 /* #928 method-call-on-value (UFCS): rewrite `recv.method(args)` into the
  * free-function call `method(recv, args)` when `method` is a free function
  * whose FIRST parameter type unifies with typeof(recv). Strictly a
@@ -23949,13 +24153,15 @@ static int tc_call_yields(ASTNode* call, SymbolTable* table, StrMap* locals, int
      * inference gave the receiver (read, not computed: nothing is checked,
      * and nothing reported, before the checker runs). */
     if (call->annotation && strcmp(call->annotation, "ufcs") == 0) {
-        if (!table || call->child_count < 1 || !call->children[0]) return 1;
-        int y = tc_method_call_yields(NULL, call->value, call->children[0]->node_type,
-                                      table, depth);
-        if (y < 0 && call->source_name)
-            y = tc_method_call_yields(NULL, call->source_name, call->children[0]->node_type,
-                                      table, depth);
-        return y < 0 ? 1 : y;
+        if (!table) return 1;
+        ASTNode as_call;
+        memset(&as_call, 0, sizeof(as_call));
+        as_call.type = AST_FUNCTION_CALL;
+        as_call.value = ufcs_callee(call, table, locals ? NULL : table);
+        if (!as_call.value) return 1;
+        int y = tc_call_yields(&as_call, table, NULL, depth + 1);
+        free(as_call.value);
+        return y;
     }
     /* `call(k, x)`, which a checked `k(x)` of a closure binding becomes: the
      * closure literal it is known to call gives what its body returns, as
@@ -24852,6 +25058,18 @@ static int bind_named_arguments(ASTNode* call, Symbol* symbol) {
 
 static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table);
 
+/* Give `call` the default of a parameter it leaves out: after the arguments
+ * it gives, before its trailing block, which is none of them. After the
+ * block, `at(2.0) { ... }` for `at(_ctx, x, degrees = 0.0)` gave the block
+ * for `degrees`. */
+static void add_default_argument(ASTNode* call, ASTNode* value) {
+    add_child(call, value);
+    for (int i = call->child_count - 1; i > 0 && ast_is_trailing_block(call->children[i - 1]); i--) {
+        call->children[i] = call->children[i - 1];
+        call->children[i - 1] = value;
+    }
+}
+
 /* #2980: a closure literal given for a closure type whose parameters name a
  * mode (`tick: fn(@keep ptr, float)`) takes, for each parameter it leaves
  * untyped (`|el, t|`), that parameter's type and mode. Its body is then
@@ -24978,8 +25196,30 @@ int typecheck_function_call(ASTNode* call, SymbolTable* table) {
     return ok;
 }
 
+/* `spawn(W())` or `spawn(mod.W())` where a `hide` or `seal except` blocks the
+ * name it wrote. The call is of the generated `spawn_W`, which hide never
+ * matched (`hide W` left the actor within reach) and a seal always did
+ * (`seal except W` refused it). Returns 1 after reporting. */
+static int reject_hidden_actor(ASTNode* call, SymbolTable* table) {
+    if (!call->value || strncmp(call->value, "spawn_", 6) != 0 ||
+        !actor_spawner_symbol(table, call->value))
+        return 0;
+    const char* actor = call->value + 6;
+    const char* mod = enum_member_source_prefix(call);
+    const char* blocked = NULL;
+    if (mod && qualified_prefix_blocked(table, mod)) blocked = mod;
+    else if (mod && qualified_member_blocked(table, mod, actor))
+        blocked = aether_internf("%s.%s", mod, actor);
+    else if (!mod && actor_name_blocked(table, actor)) blocked = actor;
+    if (!blocked) return 0;
+    type_error(aether_internf("'%s' is hidden in this scope by `hide` or `seal except`", blocked),
+               call->line, call->column);
+    return 1;
+}
+
 static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
     if (!call || call->type != AST_FUNCTION_CALL) return 0;
+    if (reject_hidden_actor(call, table)) return 0;
     note_short_name(call, table);   /* #2976: as written, before any rewrite */
 
     /* #3116: `free(x)` in a module that defines its own `free`, which the
@@ -25585,13 +25825,16 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                                      AETHER_ERR_UNDEFINED_FUNC);
                 return 0;
             }
-            if (is_export_blocked(tmp, dot + 1)) {
-                error_msg = aether_internf(
-                         "'%s' is not exported from module '%s'", dot + 1, tmp);
-            } else {
-                error_msg = aether_internf(
-                         "Undefined function '%s'", call->value);
+            AetherModule* named = is_visible_namespace(tmp, table) &&
+                                          !value_hides_namespace(table, tmp)
+                ? module_find_by_namespace(tmp) : NULL;
+            if ((is_export_blocked(tmp, dot + 1) ||
+                 (named && named->ast && !module_declares_name(named, dot + 1))) &&
+                report_missing_member(tmp, dot + 1, table, 1, call->line, call->column)) {
+                free(tmp);
+                return 0;
             }
+            error_msg = aether_internf("Undefined function '%s'", call->value);
             free(tmp);
         } else if (call->value && name_blocked_by_hide(table, call->value)) {
             /* A bare name the scope declined: a selective import's binding
@@ -25780,12 +26023,26 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                         return 0;
                     }
                     rewrite_caller_site_intrinsics(default_clone, call);
-                    add_child(call, default_clone);
+                    add_default_argument(call, default_clone);
                     filled++;
                     param_idx++;
                 }
                 ctx_injected = 1;
             }
+        }
+
+        /* A trailing block is no argument, after a call that leaves out
+         * defaulted parameters as after a full one. A builder outside any
+         * block that is not given its `_ctx` is left to the rule below: the
+         * block's place in the count is that of the `_ctx` codegen injects. */
+        if (!ctx_injected && call->child_count > 0 &&
+            ast_is_trailing_block(call->children[call->child_count - 1])) {
+            ASTNode* arg0 = call->children[0];
+            int gives_ctx = arg0->value &&
+                ((arg0->type == AST_IDENTIFIER && strcmp(arg0->value, "_ctx") == 0) ||
+                 (arg0->type == AST_FUNCTION_CALL &&
+                  strcmp(arg0->value, "builder_context") == 0));
+            if (!ctx_first || gives_ctx) got = call->child_count - 1;
         }
 
         // If mismatch, try excluding trailing closures (for functions that
@@ -25843,8 +26100,9 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
         // the trailing tail.
         if (!ctx_injected && got >= required && got < expected) {
             int param_idx = 0;
+            int full = call->child_count + expected - got;
             for (int i = 0; i < symbol->node->child_count - 1 &&
-                            call->child_count < expected; i++) {
+                            call->child_count < full; i++) {
                 ASTNode* p = symbol->node->children[i];
                 if (!is_param_node(p)) continue;
                 // Skip param indexes the caller already supplied.
@@ -25880,7 +26138,7 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                 free(default_clone->origin_module);
                 default_clone->origin_module = symbol->node->origin_module
                     ? strdup(symbol->node->origin_module) : NULL;
-                add_child(call, default_clone);
+                add_default_argument(call, default_clone);
                 param_idx++;
             }
         }

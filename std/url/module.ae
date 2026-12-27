@@ -32,7 +32,8 @@ import std.collections
 
 exports(
     encode, encode_path, encode_strict, decode,
-    parse_query, query_get, query_get_all, query_free
+    parse_query, query_get, query_get_all, query_free,
+    Url, parse, resolve, default_port
 )
 
 // ---------- encoders ----------
@@ -309,4 +310,386 @@ query_get_all(list: ptr, name: string) -> ptr {
 // Null (a failed parse) is a no-op.
 query_free(list: @frees ptr) {
     string_list_free(list)
+}
+
+// ---------- whole URLs (RFC 3986) ----------
+//
+// parse() reads an absolute URL into its parts; resolve() gives the URL a
+// reference names from a base. They state facts: which destinations a
+// program allows is the program's to decide, on `scheme`, `host` and `port`.
+//
+// Strict, so that no other reader of the same text can see another host in
+// it: a URL is ASCII, with every `%` followed by two hex digits, and holds
+// no space, control character or backslash. A host is letters, digits and
+// `-._~`, or an IPv6 address in brackets; a second `@`, an empty port and
+// one outside 1..65535 are refused, as std.http's client refuses them.
+
+// The parts of a URL. Text is as written, percent-encoding included, except
+// that `scheme` and `host` are in lower case and an IPv6 `host` has no
+// brackets. A `has_` field tells a part that is there and empty (`http://h/?`)
+// from one that is not.
+struct Url {
+    scheme: string
+    has_authority: bool // `//` follows the scheme: false for `mailto:a@b`
+    has_userinfo: bool
+    userinfo: string // before the `@`; `user:password` where it has both
+    host: string
+    port: int // the one written, else the scheme's own; 0: neither
+    has_port: bool // the URL writes a port
+    path: string // "" for `http://h`
+    has_query: bool
+    query: string // without the `?`
+    has_fragment: bool
+    fragment: string // without the `#`
+}
+
+// A reference taken apart (RFC 3986 appendix B): nothing in it is checked.
+struct RefParts {
+    scheme: string
+    has_authority: bool
+    authority: string
+    path: string
+    has_query: bool
+    query: string
+    has_fragment: bool
+    fragment: string
+}
+
+fn no_url() -> Url {
+    return Url { scheme: "", has_authority: false, has_userinfo: false, userinfo: "", host: "",
+        port: 0, has_port: false, path: "", has_query: false, query: "", has_fragment: false,
+        fragment: "" }
+}
+
+fn byte_at(s: string, i: int) -> int { return string.char_at_n(s, string_length(s), i) & 255 }
+
+fn is_alpha(c: int) -> bool { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+fn is_digit(c: int) -> bool { return c >= 48 && c <= 57 }
+
+// The first index in [from, n) holding one of `a`, `b`, `c`, else n.
+fn index_of_any(s: string, from: int, a: int, b: int, c: int) -> int {
+    n = string_length(s)
+    i = from
+    while i < n {
+        ch = byte_at(s, i)
+        if ch == a || ch == b || ch == c { return i }
+        i = i + 1
+    }
+    return n
+}
+
+// The length of the scheme `s` starts with, or 0: letters, digits, `+-.`
+// after a letter, up to a `:`.
+fn scheme_length(s: string) -> int {
+    n = string_length(s)
+    i = 0
+    while i < n {
+        c = byte_at(s, i)
+        if c == 58 { return i }
+        if !is_alpha(c) && (i == 0 || !(is_digit(c) || c == 43 || c == 45 || c == 46)) { return 0 }
+        i = i + 1
+    }
+    return 0
+}
+
+// "" when every character of `s` may be in a URL, else what is wrong.
+fn bad_characters(s: string) -> string {
+    n = string_length(s)
+    i = 0
+    while i < n {
+        c = byte_at(s, i)
+        if c <= 32 || c == 127 { return "a space or control character at ${i}" }
+        if c > 127 { return "a character that is not ASCII at ${i}: percent-encode it" }
+        if c == 92 { return "a backslash at ${i}" }
+        if c == 37 {
+            if i + 2 >= n || hex_value(byte_at(s, i + 1)) < 0 || hex_value(byte_at(s, i + 2)) < 0 {
+                return "malformed percent-encoding at ${i}"
+            }
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fn split_reference(s: string) -> RefParts {
+    n = string_length(s)
+    scheme = ""
+    at = 0
+    k = scheme_length(s)
+    if k > 0 {
+        scheme = string.to_lower(string.substring_n(s, n, 0, k))
+        at = k + 1
+    }
+    has_authority = false
+    authority = ""
+    if at + 1 < n && byte_at(s, at) == 47 && byte_at(s, at + 1) == 47 {
+        has_authority = true
+        end = index_of_any(s, at + 2, 47, 63, 35)
+        authority = string.substring_n(s, n, at + 2, end)
+        at = end
+    }
+    end = index_of_any(s, at, 63, 35, 35)
+    path = string.substring_n(s, n, at, end)
+    at = end
+    has_query = false
+    query = ""
+    if at < n && byte_at(s, at) == 63 {
+        has_query = true
+        end = index_of_any(s, at, 35, 35, 35)
+        query = string.substring_n(s, n, at + 1, end)
+        at = end
+    }
+    has_fragment = false
+    fragment = ""
+    if at < n {
+        has_fragment = true
+        fragment = string.substring_n(s, n, at + 1, n)
+    }
+    return RefParts { scheme: scheme, has_authority: has_authority, authority: authority,
+        path: path, has_query: has_query, query: query, has_fragment: has_fragment,
+        fragment: fragment }
+}
+
+// The port a scheme has when a URL writes none, or 0.
+default_port(scheme: string) -> int {
+    match scheme {
+        "http" -> { return 80 }
+        "https" -> { return 443 }
+        "ws" -> { return 80 }
+        "wss" -> { return 443 }
+        "ftp" -> { return 21 }
+        _ -> { return 0 }
+    }
+}
+
+// Is `s` an IPv6 address (RFC 4291 2.2): eight groups of one to four hex
+// digits, one `::` for a run of zero groups, the last two as an IPv4 address?
+fn is_ipv6(s: string) -> bool {
+    n = string_length(s)
+    groups = 0
+    gap = false
+    i = 0
+    if n >= 2 && byte_at(s, 0) == 58 && byte_at(s, 1) == 58 {
+        gap = true
+        i = 2
+    }
+    while i < n {
+        start = i
+        while i < n && hex_value(byte_at(s, i)) >= 0 { i = i + 1 }
+        if i < n && byte_at(s, i) == 46 {
+            if !is_ipv4(string.substring_n(s, n, start, n)) { return false }
+            groups = groups + 2
+            break
+        }
+        if i == start || i - start > 4 { return false }
+        groups = groups + 1
+        if i == n { break }
+        if byte_at(s, i) != 58 { return false }
+        i = i + 1
+        if i == n { return false }
+        if byte_at(s, i) == 58 {
+            if gap { return false }
+            gap = true
+            i = i + 1
+        }
+    }
+    if gap { return groups < 8 }
+    return groups == 8
+}
+
+// Four numbers of 0 to 255, none with a leading zero.
+fn is_ipv4(s: string) -> bool {
+    n = string_length(s)
+    parts = 0
+    i = 0
+    while true {
+        start = i
+        value = 0
+        while i < n && is_digit(byte_at(s, i)) && i - start < 4 {
+            value = value * 10 + byte_at(s, i) - 48
+            i = i + 1
+        }
+        if i == start || value > 255 || (i - start > 1 && byte_at(s, start) == 48) { return false }
+        parts = parts + 1
+        if i == n { return parts == 4 }
+        if byte_at(s, i) != 46 || parts == 4 { return false }
+        i = i + 1
+    }
+}
+
+// An authority taken apart: (has_userinfo, userinfo, host, has_port, port, error).
+fn split_authority(s: string) -> (bool, string, string, bool, int, string) {
+    n = string_length(s)
+    has_userinfo = false
+    userinfo = ""
+    at = index_of_any(s, 0, 64, 64, 64)
+    start = 0
+    if at < n {
+        if index_of_any(s, at + 1, 64, 64, 64) < n {
+            return false, "", "", false, 0, "two `@` in the authority"
+        }
+        has_userinfo = true
+        userinfo = string.substring_n(s, n, 0, at)
+        start = at + 1
+    }
+    host = ""
+    end = start
+    if start < n && byte_at(s, start) == 91 {
+        close = index_of_any(s, start, 93, 93, 93)
+        if close == n { return false, "", "", false, 0, "`[` without `]` in the host" }
+        host = string.to_lower(string.substring_n(s, n, start + 1, close))
+        if !is_ipv6(host) {
+            return false, "", "", false, 0, "the host in brackets is not an IPv6 address"
+        }
+        end = close + 1
+        if end < n && byte_at(s, end) != 58 {
+            return false, "", "", false, 0, "text after the `]` of the host"
+        }
+    } else {
+        end = index_of_any(s, start, 58, 58, 58)
+        i = start
+        while i < end {
+            if is_unreserved(byte_at(s, i)) != 1 {
+                return false, "", "", false, 0, "a character no host name has at ${i} of the authority"
+            }
+            i = i + 1
+        }
+        host = string.to_lower(string.substring_n(s, n, start, end))
+    }
+    if end == n { return has_userinfo, userinfo, host, false, 0, "" }
+    port = 0
+    i = end + 1
+    while i < n {
+        c = byte_at(s, i)
+        if !is_digit(c) { return false, "", "", false, 0, "the port is not a number" }
+        port = port * 10 + c - 48
+        if port > 65535 { return false, "", "", false, 0, "the port is above 65535" }
+        i = i + 1
+    }
+    if port == 0 { return false, "", "", false, 0, "the port is empty or 0" }
+    return has_userinfo, userinfo, host, true, port, ""
+}
+
+// Read an absolute URL. Returns (url, "") or (an empty Url, why it is not
+// one). A relative reference is not a URL by itself: see resolve().
+parse(s: string) -> (Url, string) {
+    why = bad_characters(s)
+    if why != "" { return no_url(), why }
+    p = split_reference(s)
+    if p.scheme == "" { return no_url(), "no scheme" }
+    has_userinfo, userinfo, host, has_port, port, err = split_authority(p.authority)
+    if err != "" { return no_url(), err }
+    // The schemes with a port of their own are the ones of a host.
+    if host == "" && (default_port(p.scheme) != 0 || has_port || has_userinfo) {
+        return no_url(), "no host"
+    }
+    if !has_port { port = default_port(p.scheme) }
+    return Url { scheme: p.scheme, has_authority: p.has_authority, has_userinfo: has_userinfo,
+        userinfo: userinfo, host: host, port: port, has_port: has_port, path: p.path,
+        has_query: p.has_query, query: p.query, has_fragment: p.has_fragment,
+        fragment: p.fragment }, ""
+}
+
+// RFC 3986 5.2.4: `.` and `..` segments resolved away.
+fn remove_dot_segments(path: string) -> string {
+    n = string_length(path)
+    // Leading "../" and "./", which have no segment before them to act on.
+    i = 0
+    while true {
+        dots = 0
+        while i + dots < n && dots < 3 && byte_at(path, i + dots) == 46 { dots = dots + 1 }
+        if dots == 0 || dots == 3 { break }
+        if i + dots == n { return "" }
+        if byte_at(path, i + dots) != 47 { break }
+        i = i + dots + 1
+    }
+    buf = bytes.new(n + 1)
+    out = 0
+    while i < n {
+        // A segment, with the `/` before it (the first may have none).
+        start = i
+        if byte_at(path, i) == 47 { i = i + 1 }
+        name = i
+        while i < n && byte_at(path, i) != 47 { i = i + 1 }
+        dot = name > start && i - name == 1 && byte_at(path, name) == 46
+        up = name > start && i - name == 2 && byte_at(path, name) == 46 &&
+        byte_at(path, name + 1) == 46
+        if !dot && !up {
+            for (k = start; k < i; k++) {
+                bytes.set(buf, out, byte_at(path, k))
+                out = out + 1
+            }
+            continue
+        }
+        if up {
+            while out > 0 {
+                out = out - 1
+                if bytes.get(buf, out) == 47 { break }
+            }
+        }
+        if i == n {
+            bytes.set(buf, out, 47)
+            out = out + 1
+        }
+    }
+    return bytes.finish(buf, out)
+}
+
+// RFC 3986 5.2.3: `ref` in place of what follows the last `/` of the base.
+fn merge_paths(base: RefParts, ref: string) -> string {
+    if base.has_authority && base.path == "" { return "/${ref}" }
+    n = string_length(base.path)
+    cut = n
+    while cut > 0 && byte_at(base.path, cut - 1) != 47 { cut = cut - 1 }
+    dir = string.substring_n(base.path, n, 0, cut)
+    return "${dir}${ref}"
+}
+
+// The URL `ref` names, read in a document whose URL is `base` (RFC 3986
+// 5.2): `resolve("http://a/b/c?x", "../d")` is `http://a/d`. `base` is
+// absolute; `ref` may be a whole URL, which is the answer. Returns
+// (url, "") or ("", error).
+resolve(base: string, ref: string) -> (string, string) {
+    _, base_err = parse(base)
+    if base_err != "" { return "", "the base: ${base_err}" }
+    why = bad_characters(ref)
+    if why != "" { return "", why }
+    b = split_reference(base)
+    r = split_reference(ref)
+    scheme = b.scheme
+    has_authority = b.has_authority
+    authority = b.authority
+    path = ""
+    has_query = r.has_query
+    query = r.query
+    if r.scheme != "" || r.has_authority {
+        if r.scheme != "" { scheme = r.scheme }
+        has_authority = r.has_authority
+        authority = r.authority
+        _, _, host, _, _, err = split_authority(authority)
+        if err != "" { return "", err }
+        if has_authority && host == "" && default_port(scheme) != 0 { return "", "no host" }
+        path = remove_dot_segments(r.path)
+    } else if r.path == "" {
+        path = b.path
+        if !r.has_query {
+            has_query = b.has_query
+            query = b.query
+        }
+    } else if byte_at(r.path, 0) == 47 {
+        path = remove_dot_segments(r.path)
+    } else {
+        path = remove_dot_segments(merge_paths(b, r.path))
+    }
+    out = "${scheme}:"
+    if has_authority {
+        out = "${out}//${authority}"
+    } else if string.starts_with(path, "//") == 1 {
+        // `file:/a` with `/.//b`: written `file://b`, `b` would be a host.
+        out = "${out}/."
+    }
+    out = "${out}${path}"
+    if has_query { out = "${out}?${query}" }
+    if r.has_fragment { out = "${out}#${r.fragment}" }
+    return out, ""
 }

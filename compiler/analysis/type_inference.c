@@ -1029,7 +1029,14 @@ void collect_expression_constraints(ASTNode* node, InferenceContext* ctx) {
             // Look up function definition to get return type
             if (node->value) {
                 Symbol* func_sym = dsl_block_callee(ctx, node->value);
-                if (!func_sym) func_sym = lookup_qualified_symbol(ctx->symbols, node->value);
+                if (node->annotation && strcmp(node->annotation, "ufcs") == 0) {
+                    /* `r!.box()`: whose `box` it is depends on what `r` holds. */
+                    char* callee = ufcs_callee(node, ctx->symbols, NULL);
+                    func_sym = callee ? lookup_qualified_symbol(ctx->symbols, callee) : NULL;
+                    free(callee);
+                } else if (!func_sym) {
+                    func_sym = lookup_qualified_symbol(ctx->symbols, node->value);
+                }
                 if (func_sym && func_sym->type) {
                     if (!node->node_type || node->node_type->kind == TYPE_UNKNOWN) {
                         /* Calling an fn-typed local (is_fnptr=1): the

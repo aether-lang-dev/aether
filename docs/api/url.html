@@ -23,6 +23,10 @@
     <li><a href="#query_get">query_get</a></li>
     <li><a href="#query_get_all">query_get_all</a></li>
     <li><a href="#query_free">query_free</a></li>
+    <li><a href="#Url">Url</a></li>
+    <li><a href="#parse">parse</a></li>
+    <li><a href="#resolve">resolve</a></li>
+    <li><a href="#default_port">default_port</a></li>
   </ul>
   <hr>
   <h2>Modules</h2>
@@ -179,6 +183,29 @@
       <pre class="usage"><code>query_free(list)</code></pre>
       <p class="signature"><span class="sig-params">list: ptr</span></p>
       <p class="doc">Release a list parse_query or query_get_all returned, with its entries. Null (a failed parse) is a no-op.</p>
+    </div>
+    <div class="function" id="Url" data-name="Url">
+      <h3 class="function-name">Url <span class="kind">struct</span></h3>
+      <pre class="usage"><code>struct Url</code></pre>
+      <p class="doc">The parts of a URL. Text is as written, percent-encoding included, except that `scheme` and `host` are in lower case and an IPv6 `host` has no brackets. A `has_` field tells a part that is there and empty (`http://h/?`) from one that is not.</p>
+    </div>
+    <div class="function" id="parse" data-name="parse">
+      <h3 class="function-name">parse <span class="kind">fn</span></h3>
+      <pre class="usage"><code>parse(s) <span class="arrow">-&gt;</span> (Url, string)</code></pre>
+      <p class="signature"><span class="sig-params">s: string</span></p>
+      <p class="doc">Read an absolute URL. Returns (url, &quot;&quot;) or (an empty Url, why it is not one). A relative reference is not a URL by itself: see resolve().</p>
+    </div>
+    <div class="function" id="resolve" data-name="resolve">
+      <h3 class="function-name">resolve <span class="kind">fn</span></h3>
+      <pre class="usage"><code>resolve(base, ref) <span class="arrow">-&gt;</span> (string, string)</code></pre>
+      <p class="signature"><span class="sig-params">base: string, ref: string</span></p>
+      <p class="doc">The URL `ref` names, read in a document whose URL is `base` (RFC 3986 5.2): `resolve(&quot;http://a/b/c?x&quot;, &quot;../d&quot;)` is `http://a/d`. `base` is absolute; `ref` may be a whole URL, which is the answer. Returns (url, &quot;&quot;) or (&quot;&quot;, error).</p>
+    </div>
+    <div class="function" id="default_port" data-name="default_port">
+      <h3 class="function-name">default_port <span class="kind">fn</span></h3>
+      <pre class="usage"><code>default_port(scheme) <span class="arrow">-&gt;</span> int</code></pre>
+      <p class="signature"><span class="sig-params">scheme: string</span></p>
+      <p class="doc">The port a scheme has when a URL writes none, or 0.</p>
     </div>
   </div>
 </main>

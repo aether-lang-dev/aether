@@ -792,6 +792,19 @@ static int module_defines_symbol(AetherModule* module, const char* symbol) {
     return 0;
 }
 
+int module_declares_name(AetherModule* module, const char* name) {
+    if (!module || !module->ast || !name) return 0;
+    char* prefixed = mod_strf("%s_%s", module_last_segment(module->name), name);
+    int found = 0;
+    for (int j = 0; j < module->ast->child_count && !found; j++) {
+        ASTNode* d = unwrap_export(module->ast->children[j]);
+        if (!d || !d->value || d->type == AST_IMPORT_STATEMENT) continue;
+        found = strcmp(d->value, name) == 0 || strcmp(d->value, prefixed) == 0;
+    }
+    free(prefixed);
+    return found;
+}
+
 static AetherModule* resolve_reexport_rec(AetherModule* module,
                                           const char* symbol, int depth) {
     if (!module || depth > 64) return NULL;
@@ -1983,8 +1996,12 @@ static int check_selective_import_exports(ASTNode* import_child,
          * exported name in value; the alias is only the local spelling. */
         if (module_exports_symbol(mod, sel->value)) continue;
         const char* msg = "";
-        msg = aether_internf("'%s' is not exported from module '%s'",
-                 sel->value, import_child->value);
+        if (module_declares_name(mod, sel->value) || is_builtin_function_name(sel->value))
+            msg = aether_internf("'%s' is not exported from module '%s'",
+                     sel->value, import_child->value);
+        else
+            msg = aether_internf("module '%s' has no '%s' to export",
+                     import_child->value, sel->value);
         /* `import std.io (println)`: the name is a builtin, which no
          * module exports and nothing needs to import. Say that, rather
          * than send the reader to std.io's export list. */
@@ -5423,6 +5440,7 @@ static void merge_module_decls(ASTNode* program, AetherModule* mod, const char* 
             if (program_has_enum(program, ename)) continue;
             ASTNode* clone = clone_ast_node(decl);
             clone->is_imported = 1;
+            stamp_origin(clone, mod);   /* hide / seal of the module holds for it */
             if (strcmp(ename, decl->value) != 0) {
                 free(clone->source_name);
                 clone->source_name = clone->value;

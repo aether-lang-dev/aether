@@ -38,6 +38,8 @@ exports(
 
 // Advanced math
 @extern("aether_math_sqrt_inline") math_sqrt(x: float) -> float @c_import
+// base to the power exp, libm's, which may be an ulp off; 10.0 to a whole
+// power is exact on every platform: the double nearest 10^n.
 extern math_pow(base: float, exp: float) -> float
 extern math_sin(x: float) -> float
 extern math_cos(x: float) -> float

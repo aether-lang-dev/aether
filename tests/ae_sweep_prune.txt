@@ -466,6 +466,7 @@ tests/integration/recursive_bodies/
 tests/integration/binary_import_across_modules/
 # main.ae imports modules of its own lib/ that import each other; the .sh runs it from its directory.
 tests/integration/module_fn_named_like_method/
+tests/integration/method_call_on_unwrapped/
 # main.ae imports modules of its own lib/ that import each other; the .sh runs it from its directory.
 tests/integration/module_enums_same_name/
 # main.ae imports modules of its own lib/ that import each other; the .sh runs it from its directory.
