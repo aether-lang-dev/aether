@@ -5,6 +5,7 @@
 #include "typechecker.h"
 #include "slice_coerce.h"
 #include "sandbox_trust.h"
+#include "loop_scope.h"
 #include "hoist.h"
 #include "type_inference.h"
 #include "../aether_strmap.h"
@@ -9117,6 +9118,8 @@ static int typecheck_program_checked(ASTNode* program) {
         }
     }
 
+    loop_scope_pass(program);   /* an element loop's variable is its own */
+
     error_count = 0;
     warning_count = 0;
     namespace_count = 0;  // Reset imported namespaces
@@ -17910,6 +17913,28 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                     for (SymbolTable* t = table; t && t->parent && !hoisted; t = t->parent) {
                         hoisted = lookup_symbol_local(t, stmt->value);
                         if (hoisted) hoisted_in = t;
+                    }
+                    /* `for s in names { int s = 5 }`, `s = "x"` then `int s =
+                     * 5`: one variable, which the C declared once, as the
+                     * first type, and read as the other. */
+                    if (hoisted && hoisted_in == table && !hoisted->is_state &&
+                        !hoisted->is_function && !hoisted->is_actor &&
+                        !hoisted->is_module_alias && !symbol_is_type_decl(hoisted) &&
+                        !hoisted->hoist_pending && strcmp(stmt->value, "_") != 0 &&
+                        hoisted->type && hoisted->type->kind != TYPE_UNKNOWN &&
+                        stmt->node_type->kind != TYPE_UNKNOWN &&
+                        !is_assignable(stmt->node_type, hoisted->type) &&
+                        !is_assignable(hoisted->type, stmt->node_type)) {
+                        type_error_hint(
+                            aether_internf("cannot declare '%s' as %s: it is bound as %s earlier "
+                                           "in this block, and a local keeps that type",
+                                           stmt->value, type_name(stmt->node_type),
+                                           type_name(hoisted->type)),
+                            aether_internf("use a new name for the %s value",
+                                           type_name(stmt->node_type)),
+                            stmt->line, stmt->column);
+                        free_type(init_type);
+                        return 0;
                     }
                     if (hoisted && hoisted->branch_hoisted && hoisted->hoist_written &&
                         hoisted_in != table && hoisted->type &&

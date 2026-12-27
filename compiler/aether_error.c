@@ -6,6 +6,7 @@
 
 #include "aether_error.h"
 #include "aether_source_text.h"
+#include "analysis/loop_scope.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -362,8 +363,48 @@ static const char* get_line(const char* source, int line_num, int* line_length) 
     return line_start;
 }
 
+char* loop_scope_written(const char* text) {
+    const size_t mark = sizeof(LOOP_SCOPE_MARK) - 1;
+    if (!text || !strstr(text, LOOP_SCOPE_MARK)) return NULL;
+    char* out = strdup(text);
+    if (!out) return NULL;
+    for (char* at = out; (at = strstr(at, LOOP_SCOPE_MARK)) != NULL;) {
+        size_t digits = strspn(at + mark, "0123456789");
+        if (digits == 0) {
+            at += mark;
+            continue;
+        }
+        const char* rest = at + mark + digits;
+        memmove(at, rest, strlen(rest) + 1);
+    }
+    return out;
+}
+
+/* A diagnostic's texts, with the names they give as the source has them. */
+typedef struct {
+    AetherError shown;
+    char* owned[3];
+} WrittenError;
+
+static AetherError* written_error(WrittenError* w, const AetherError* e) {
+    w->shown = *e;
+    w->owned[0] = loop_scope_written(e->message);
+    w->owned[1] = loop_scope_written(e->suggestion);
+    w->owned[2] = loop_scope_written(e->context);
+    if (w->owned[0]) w->shown.message = w->owned[0];
+    if (w->owned[1]) w->shown.suggestion = w->owned[1];
+    if (w->owned[2]) w->shown.context = w->owned[2];
+    return &w->shown;
+}
+
+static void written_error_free(WrittenError* w) {
+    for (int i = 0; i < 3; i++) free(w->owned[i]);
+}
+
 void aether_error_report(AetherError* error) {
     if (!error || diagnostics_muted) return;
+    WrittenError written;
+    error = written_error(&written, error);
 
     error_count_global++;
 
@@ -482,10 +523,13 @@ void aether_error_report(AetherError* error) {
     
     fprintf(stderr, "\n");
     free(e_owned);
+    written_error_free(&written);
 }
 
 void aether_warning_report(AetherError* warning) {
     if (!warning || diagnostics_muted) return;
+    WrittenError written;
+    warning = written_error(&written, warning);
     
     warning_count_global++;
 
@@ -556,6 +600,7 @@ void aether_warning_report(AetherError* warning) {
     
     fprintf(stderr, "\n");
     free(w_owned);
+    written_error_free(&written);
 }
 
 // Helper functions

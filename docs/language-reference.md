@@ -1696,7 +1696,7 @@ for name in names {         // names: string[]
 }
 ```
 
-`VAR` is bound by value, a new variable of the element's type, for each pass. `XS` is any slice or array expression (a name, a field, a call, `a[1..3]`); a call or other expression is evaluated once, and the length is read once, before the first pass. `break` and `continue` work as in any loop. It lowers to the index loop `for i in 0..xs.len { x = xs[i] ... }`, so each element read is bounds-checked, and a write to `x` changes the copy, not the element: write `xs[i] = v` in an index loop for that.
+`VAR` is bound by value, a new variable of the element's type, for each pass. It is the loop's own, as a range-for's is, even where the name is bound outside the loop: that variable keeps its type and its value, and another loop may use the name for elements of another type. `XS` is any slice or array expression (a name, a field, a call, `a[1..3]`); a call or other expression is evaluated once, and the length is read once, before the first pass. `break` and `continue` work as in any loop. It lowers to the index loop `for i in 0..xs.len { x = xs[i] ... }`, so each element read is bounds-checked, and a write to `x` changes the copy, not the element: write `xs[i] = v` in an index loop for that.
 
 ### Loop Control
 

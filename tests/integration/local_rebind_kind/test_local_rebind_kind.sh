@@ -92,6 +92,37 @@ main() {
 AE
 expect_error "$tmp/ptr.ae" "cannot re-bind 'p' as int: it was bound as ptr" "ptr local re-bound to an int was not refused"
 
+# A binding that writes its type, in the block the name is bound in: the C
+# declared one variable, as the first type, and the read of it as the second
+# crashed. An element loop's variable is bound in the loop's body, and is
+# named in the message as it is written, whatever the C calls it.
+cat > "$tmp/typed.ae" <<'AE'
+main() {
+    s = "x"
+    int s = 5
+    println("${s}")
+}
+AE
+expect_error "$tmp/typed.ae" "cannot declare 's' as int: it is bound as string earlier in this block" "a string local declared again as an int was not refused"
+
+cat > "$tmp/typed_loop.ae" <<'AE'
+main() {
+    s = 1
+    for s in ["x"] { int s = 5 println("${s}") }
+    println("${s}")
+}
+AE
+expect_error "$tmp/typed_loop.ae" "cannot declare 's' as int: it is bound as string earlier in this block" "a loop's variable declared again as an int was not refused"
+
+cat > "$tmp/loop.ae" <<'AE'
+main() {
+    s = 1
+    for s in ["x"] { s = 5 println("${s}") }
+    println("${s}")
+}
+AE
+expect_error "$tmp/loop.ae" "cannot re-bind 's' as int: it was bound as string" "a loop's variable re-bound to an int was not refused"
+
 cat > "$tmp/u32.ae" <<'AE'
 main() {
     uint32 u = 4000000000
