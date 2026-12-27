@@ -1,1 +1,0 @@
-- **`json.clone(value)` copies a document, or a part of one, into a value of its own.** It outlives its source, keeps integers over the whole 64-bit range and strings with an embedded `U+0000`, and replaces an encode and a parse.

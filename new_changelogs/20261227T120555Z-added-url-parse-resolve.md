@@ -1,1 +1,0 @@
-- **`url.parse` reads a whole URL and `url.resolve` a relative reference (RFC 3986).** The scheme, user information, host (lower case, IPv6 without its brackets), port or the scheme's default, path, query and fragment. Text two readers could take for different hosts is refused: a second `@`, a backslash, a percent-encoded host, an empty port.
