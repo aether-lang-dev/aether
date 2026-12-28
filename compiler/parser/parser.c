@@ -2089,8 +2089,11 @@ static ASTNode* parse_primary_expression_inner(Parser* parser) {
                             free_ast_node(node);
                             return NULL;
                         }
+                        /* A field's name, not a value (#4245): as an
+                         * identifier it was a local slice of its name to
+                         * the ownership pass, which lent it. */
                         ASTNode* field_node = create_ast_node(
-                            AST_IDENTIFIER, field->value, field->line, field->column);
+                            AST_STRUCT_FIELD, field->value, field->line, field->column);
                         add_child(node, field_node);
                     }
                     if (!expect_token(parser, TOKEN_RIGHT_PAREN)) {

@@ -13447,6 +13447,14 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
             // node->value = variable name, children[0] = operator literal, children[1] = RHS
             if (stmt->child_count >= 2 && stmt->value && stmt->children[0] && stmt->children[0]->value) {
                 const char* op = stmt->children[0]->value;  // "+=", "-=", etc.
+                if (refuse_float_held(gen, stmt, op, stmt->children[1])) break;
+                {
+                    ASTNode lhs = { 0 };
+                    lhs.type = AST_IDENTIFIER;
+                    lhs.value = stmt->value;
+                    lhs.node_type = stmt->node_type;
+                    if (refuse_float_held(gen, stmt, op, &lhs)) break;
+                }
 
                 // Check if this is a state variable in an actor
                 int is_state_var = 0;
@@ -14552,6 +14560,8 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
             break;
 
         case AST_SWITCH_STATEMENT: {
+            if (stmt->child_count > 0 &&
+                refuse_float_held(gen, stmt, "switch", stmt->children[0])) break;
             // #1047: a C `switch` can't express a ranged case (`case 1..=5:`).
             // Aether's switch has no fall-through (each case auto-breaks), so it
             // is semantically identical to an if-else chain. When any case is
