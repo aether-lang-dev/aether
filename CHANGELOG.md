@@ -14,6 +14,12 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1042.0]
+
+### Fixed
+
+- **An imported module's local is its own when the program has a `var` of that name.** With `var own: K[] = []` in the program, a module's `own = n * 2` was checked as a store to the program's slice and refused (E0200, then E0300). And a module's quote that captured such a local, whatever the `var`'s type, took it for the program's variable and kept no hold on it, so a quote returned from the function read freed stack memory: wrong values, with no error.
+
 ## [0.1041.0]
 
 ### Fixed
