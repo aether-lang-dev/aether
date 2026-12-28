@@ -1,0 +1,50 @@
+// A parameter with no written type takes its default's: it was an int, so
+// `scale(4)` read 2.5 as 2 and a string default did not compile. A type the
+// calls give comes first, and is widened by the default as by another call.
+import std.string
+
+made() -> string {
+    return string.concat("a", "b")
+}
+
+scale(a, by = 2.5) -> by
+
+both(a, by = 2.5) -> by
+
+wide(a, n = 3000000000) -> n
+
+text(a, s = "x") -> s
+
+late(a, s = null) -> s
+
+has(a, p = null) -> {
+    if p == null {
+        return 0
+    }
+    return a
+}
+
+items(i, xs = [1, 2, 3]) -> xs[i]
+
+sum(n, acc = 0) -> {
+    if n == 0 {
+        return acc
+    }
+    return sum(n - 1, acc + n)
+}
+
+clause(0, b = 1.5) -> b
+clause(a, b) -> b
+
+main() {
+    got = "${scale(4)} ${both(1, 2)} ${both(1)} ${wide(1)} ${text(1)} ${late(1, made())}"
+    println(got)
+    if got != "2.5 2 2.5 3000000000 x ab" {
+        exit(1)
+    }
+    rest = "${has(5)} ${items(1)} ${sum(4)} ${clause(0)} ${clause(3)}"
+    println(rest)
+    if rest != "0 2 10 1.5 1.5" {
+        exit(2)
+    }
+}

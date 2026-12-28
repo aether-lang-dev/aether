@@ -63,6 +63,11 @@ input to a test rather than a test, and some are meant to fail so that another
 test can assert on the failure. Naming one as the target still runs what is in
 it (`ae test path/to/fixtures`).
 
+A test imports a [compiled package](emit-lib.md) as a program does, found next
+to it or in a `--lib` directory. Each test links the libraries it imports and
+no other test's. A library `ae` refuses fails the tests that import it, and
+the reason is printed above their lines.
+
 Each test file is a standalone program with its own `main()`. `ae test`
 compiles and runs each one and reads its **process exit code**: `0` means
 all assertions passed, non-zero means at least one failed.

@@ -3737,27 +3737,6 @@ static ASTNode* program_find_def(ASTNode* program, ASTNodeType node_type, const 
     return def;
 }
 
-/* Structural equality of two definitions: node kind, name, annotation,
- * bit width, type and children, one for one — what the program's text
- * says, not where it says it. Struct-typed fields compare by name, as
- * the language does; a differing nested struct is reported when IT is
- * merged. */
-static int ast_defs_equal(ASTNode* a, ASTNode* b) {
-    if (!a || !b) return a == b;
-    if (a->type != b->type) return 0;
-    if ((a->value == NULL) != (b->value == NULL)) return 0;
-    if (a->value && strcmp(a->value, b->value) != 0) return 0;
-    if ((a->annotation == NULL) != (b->annotation == NULL)) return 0;
-    if (a->annotation && strcmp(a->annotation, b->annotation) != 0) return 0;
-    if (a->bit_width != b->bit_width) return 0;
-    if (!types_equal(a->node_type, b->node_type)) return 0;
-    if (a->child_count != b->child_count) return 0;
-    for (int i = 0; i < a->child_count; i++) {
-        if (!ast_defs_equal(a->children[i], b->children[i])) return 0;
-    }
-    return 1;
-}
-
 /* Render a definition's field list for a diagnostic: `{v: Vec3, s: float}`. */
 static void struct_fields_summary(ASTNode* def, char* out, size_t size) {
     size_t off = 0;

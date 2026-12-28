@@ -2762,14 +2762,7 @@ static void propagate_int_width_64(ASTNode* node, TypeKind wide) {
  * clause `f([h|t])` took no argument and `f([h|t], b)` one (#2898); codegen
  * counts the same nodes (fn_param_count). */
 static int is_param_node(const ASTNode* p) {
-    if (!p) return 0;
-    switch (p->type) {
-        case AST_VARIABLE_DECLARATION: case AST_PATTERN_VARIABLE: case AST_PATTERN_LITERAL:
-        case AST_PATTERN_STRUCT: case AST_PATTERN_LIST: case AST_PATTERN_CONS:
-            return 1;
-        default:
-            return 0;
-    }
+    return ast_is_param_node(p);
 }
 
 static int is_list_param_node(const ASTNode* p) {
@@ -2838,23 +2831,9 @@ static void rewrite_caller_site_intrinsics(ASTNode* node, const ASTNode* call) {
     }
 }
 
-// Counts required (non-defaulted) parameters. Defaults trail required
-// (Python rule: once a default appears, every subsequent parameter
-// must also have one). The rule is enforced separately at function-
-// declaration time; this helper just counts.
-static int count_required_params(ASTNode* func) {
-    if (!func || func->child_count == 0) return 0;
-    int count = 0;
-    for (int i = 0; i < func->child_count - 1; i++) {
-        ASTNode* child = func->children[i];
-        if (!is_param_node(child)) continue;
-        if (param_has_default(child)) {
-            return count;  // first defaulted param ends the required prefix
-        }
-        count++;
-    }
-    return count;
-}
+/* The number of parameters before the first one that has a default (a call
+ * by position may leave out that one and those after it). */
+static int count_required_params(ASTNode* func);
 
 // Returns 1 if the function's first parameter is _ctx: ptr. Such functions
 // can be called either with _ctx passed explicitly (got == expected) or with
@@ -9111,6 +9090,7 @@ static void typecheck_pending_calls(ASTNode* n, PendingResults* p, SymbolTable* 
                                     int postpone);
 static void clause_set_settle(ASTNode* fn, SymbolTable* table);
 static int clause_set_first(ASTNode* fn);
+static void warn_clause_defaults_differ(ASTNode* first);
 
 /* #3056 review: the first `return` of a value in `n`, in source order (not
  * one of a closure or a nested function), or NULL. */
@@ -10279,8 +10259,10 @@ static int typecheck_program_checked(ASTNode* program) {
     /* #3061: a clause set whose every clause's result is known by now is
      * one function of their join, before any body or call is checked. */
     for (int i = 0; i < program->child_count; i++)
-        if (clause_set_first(program->children[i]))
+        if (clause_set_first(program->children[i])) {
             clause_set_settle(program->children[i], global_table);
+            warn_clause_defaults_differ(program->children[i]);
+        }
     PendingResults pending = { 0 };
     pending_results_find(program, &pending);
     for (int i = 0; i < program->child_count; i++) {
@@ -23844,6 +23826,54 @@ static const TcClauses* tc_clauses_of(ASTNode* fn) {
     return NULL;
 }
 
+/* #4262: the parameter whose default a call of `fn` takes for position
+ * `pos`, and the clause it is of, or NULL for one the call must give.
+ * `set` is tc_clauses_of(fn). A call read the last clause alone, the node
+ * of the set's symbol, so a default another clause gave was no default. */
+static ASTNode* call_default_param(ASTNode* fn, const TcClauses* set, int pos, ASTNode** owner) {
+    return set ? clause_set_default_param(set->nodes, set->count, pos, owner)
+               : clause_set_default_param(&fn, 1, pos, owner);
+}
+
+static int count_required_params(ASTNode* func) {
+    const TcClauses* set = tc_clauses_of(func);
+    int n = count_function_params(func), pos = 0;
+    while (pos < n && !call_default_param(func, set, pos, NULL)) pos++;
+    return pos;
+}
+
+/* #4262: warn (W1009) where a clause gives a parameter another default than
+ * the one the function's calls take. A warning and not an error: such a set
+ * compiled, and its calls keep the default they had. Read before anything is
+ * checked, while both are as written. */
+static void warn_clause_defaults_differ(ASTNode* first) {
+    const TcClauses* set = tc_clauses_of(first);
+    int n = set ? count_function_params(first) : 0;
+    for (int pos = 0; pos < n; pos++) {
+        ASTNode* used = call_default_param(first, set, pos, NULL);
+        for (int c = 0; used && c < set->count; c++) {
+            ASTNode* p = ast_param_at(set->nodes[c], pos);
+            if (p == used || !param_has_default(p) ||
+                ast_defs_equal(p->children[0], used->children[0])) continue;
+            char shown[160];
+            const char* msg = aether_internf(
+                "the clauses of '%s' give its parameter '%s' two defaults: a call that leaves "
+                "it out takes the one at line %d, whichever clause it runs",
+                ast_source_name(first, shown, sizeof(shown)), p->value ? p->value : "?",
+                used->children[0]->line);
+            AetherError w = {
+                .filename = p->source_file ? p->source_file : set->nodes[c]->source_file,
+                .source_code = NULL,
+                .line = p->children[0]->line, .column = p->children[0]->column, .message = msg,
+                .suggestion = "give the parameter one default: on one clause, or the same on each",
+                .context = NULL, .code = AETHER_WARN_CLAUSE_DEFAULTS
+            };
+            aether_warning_report(&w);
+            warning_count++;
+        }
+    }
+}
+
 /* Is `fn` the first clause of a clause set? */
 static int clause_set_first(ASTNode* fn) {
     const TcClauses* set = tc_clauses_of(fn);
@@ -24933,6 +24963,21 @@ static int reject_named_arguments(ASTNode* call, const char* what) {
 static ASTNode* default_argument_copy(ASTNode* fn, ASTNode* p, const ASTNode* call) {
     ASTNode* decl = p->children[0];
     ASTNode* d;
+    /* `none` is an optional of no type of its own, so it gives a parameter
+     * with none written no type either, and no call gave it one. */
+    if (decl->type == AST_NONE_LITERAL && decl->default_arg != DEFAULT_ARG_REFUSED &&
+        (!p->node_type || p->node_type->kind == TYPE_UNKNOWN)) {
+        const char* name = p->value ? p->value : "?";
+        const char* saved_file = g_tc_file;
+        if (fn->source_file) g_tc_file = fn->source_file;
+        type_error_hint(aether_internf("the type of parameter '%s' is not known: its default `none` "
+                                       "is an optional of no type", name),
+                        aether_internf("write it, `%s: int? = none` for an optional int", name),
+                        decl->line, decl->column);
+        g_tc_file = saved_file;
+        /* Said once, by the pass that is heard. */
+        if (!aether_diagnostics_muted()) decl->default_arg = DEFAULT_ARG_REFUSED;
+    }
     if (decl->default_arg == DEFAULT_ARG_REFUSED) {
         d = create_ast_node(AST_LITERAL, "0", decl->line, decl->column);
         if (d->node_type) free_type(d->node_type);
@@ -25199,9 +25244,11 @@ static int bind_named_arguments(ASTNode* call, Symbol* symbol, SymbolTable* tabl
             trailing = NULL;
             continue;
         }
-        if (is_def && param_has_default(params[j])) {
-            check_param_defaults(fn, table);
-            slot[j] = default_argument_copy(fn, params[j], call);
+        ASTNode* owner = fn;
+        ASTNode* dp = is_def ? call_default_param(fn, tc_clauses_of(fn), j, &owner) : NULL;
+        if (dp) {
+            check_param_defaults(owner, table);
+            slot[j] = default_argument_copy(owner, dp, call);
             src[j] = argc + defaults++;
             continue;
         }
@@ -26207,6 +26254,7 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                 }
                 int filled = user;
                 int param_idx = 0;
+                const TcClauses* set = tc_clauses_of(symbol->node);
                 for (int i = 0; i < symbol->node->child_count - 1 && filled < expected - 1; i++) {
                     ASTNode* p = symbol->node->children[i];
                     if (!is_param_node(p)) continue;
@@ -26215,7 +26263,9 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                         param_idx++;
                         continue;
                     }
-                    if (!param_has_default(p)) {
+                    ASTNode* owner = symbol->node;
+                    p = call_default_param(owner, set, param_idx, &owner);
+                    if (!p) {
                         const char* err = "";
                         err = aether_internf(
                                  "Function '%s' parameter %d has no default, caller must supply it",
@@ -26223,8 +26273,8 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                         type_error(err, call->line, call->column);
                         return 0;
                     }
-                    check_param_defaults(symbol->node, table);
-                    add_default_argument(call, default_argument_copy(symbol->node, p, call));
+                    check_param_defaults(owner, table);
+                    add_default_argument(call, default_argument_copy(owner, p, call));
                     filled++;
                     param_idx++;
                 }
@@ -26300,7 +26350,7 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
         // Defaults trail required, so the missing slots are always
         // the trailing tail.
         if (!ctx_injected && got >= required && got < expected) {
-            check_param_defaults(symbol->node, table);
+            const TcClauses* set = tc_clauses_of(symbol->node);
             int param_idx = 0;
             int full = call->child_count + expected - got;
             for (int i = 0; i < symbol->node->child_count - 1 &&
@@ -26312,7 +26362,9 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                     param_idx++;
                     continue;
                 }
-                if (!param_has_default(p)) {
+                ASTNode* owner = symbol->node;
+                p = call_default_param(owner, set, param_idx, &owner);
+                if (!p) {
                     // Should be unreachable given the trailing-default
                     // rule, but defensively: error instead of silently
                     // filling with an undefined value.
@@ -26323,7 +26375,8 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                     type_error(err, call->line, call->column);
                     return 0;
                 }
-                add_default_argument(call, default_argument_copy(symbol->node, p, call));
+                check_param_defaults(owner, table);
+                add_default_argument(call, default_argument_copy(owner, p, call));
                 param_idx++;
             }
         }

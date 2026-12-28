@@ -1583,14 +1583,10 @@ void emit_fn_result_c_type(CodeGenerator* gen, ASTNode* fn) {
     else fprintf(gen->output, "void");
 }
 
-/* A child of a function definition that is one of its parameters, in the
- * order the C signature takes them: a variable, a literal or struct pattern
- * (one C parameter each), a list pattern (a pointer and a length). Guards
- * and contracts sit among them and are not. */
+/* ast_is_param_node, by the C signature: a variable, a literal or struct
+ * pattern (one C parameter each), a list pattern (a pointer and a length). */
 static int is_param_node(const ASTNode* c) {
-    return c && (c->type == AST_PATTERN_VARIABLE || c->type == AST_VARIABLE_DECLARATION ||
-                 c->type == AST_PATTERN_LITERAL || c->type == AST_PATTERN_STRUCT ||
-                 c->type == AST_PATTERN_LIST || c->type == AST_PATTERN_CONS);
+    return ast_is_param_node(c);
 }
 
 static int is_list_param_node(const ASTNode* c) {
@@ -1606,11 +1602,7 @@ int fn_param_count(ASTNode* fn) {
 
 /* Parameter position `pos` of `fn`, or NULL. */
 ASTNode* fn_param_at(ASTNode* fn, int pos) {
-    for (int i = 0, p = 0; fn && i < fn->child_count; i++) {
-        if (!is_param_node(fn->children[i])) continue;
-        if (p++ == pos) return fn->children[i];
-    }
-    return NULL;
+    return ast_param_at(fn, pos);
 }
 
 /* #2644: the type at parameter position `pos` of the clause set `fn` is one

@@ -8902,6 +8902,11 @@ static int g_binimport_static_rt = 0;
 static char g_binimport_static_names[1024] = "";
 /* Those of them that run actors (catalog >= 1.7). */
 static char g_binimport_static_actor_names[1024] = "";
+/* An import, and not --shared-runtime, chose the shared runtime. */
+static bool g_binimport_chose_shared = false;
+/* A library this build imports was refused, and said why: the build stops
+ * there, and under `ae test` that test alone does (#4261). */
+static bool g_binimport_refused = false;
 
 // The argument list ("a, b") that forwards a parameter list ("a: A, b: B").
 /* `params` (`name: T, ...`, `len` bytes of it) with each name written as a
@@ -9619,6 +9624,7 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
         g_binimport_shared_rt++;
         if (!g_shared_runtime && tc.verbose)
             fprintf(stderr, "ae: %s links the shared runtime; so will this build\n", so_path);
+        if (!g_shared_runtime) g_binimport_chose_shared = true;
         g_shared_runtime = true;
     } else {
         g_binimport_static_rt++;
@@ -10140,7 +10146,9 @@ static void ae_remove_binimport_stubdirs(void) {
 }
 
 static void ae_note_binimport_stubdir(const char* stubdir) {
-    if (g_binimport_stubdir_count == 0) atexit(ae_remove_binimport_stubdirs);
+    static bool at_exit = false;
+    if (!at_exit) atexit(ae_remove_binimport_stubdirs);
+    at_exit = true;
     char** grown = realloc(g_binimport_stubdirs,
                            sizeof(char*) * (size_t)(g_binimport_stubdir_count + 1));
     if (!grown) { fprintf(stderr, "Error: out of memory.\n"); exit(1); }
@@ -10286,7 +10294,10 @@ static int ae_emit_binimport_stub(const char* mod, const char* so_path,
         remove(stub_path);
         for (int i = 0; i < needed_count; i++) free(needed[i]);
     }
-    if (rc == 2) exit(1);   /* refused, and said why; atexit removes the stub dir */
+    if (rc == 2) {   /* refused, and said why */
+        g_binimport_refused = true;
+        return -1;
+    }
     if (rc != 0) return 0;
     /* The stubs of the modules this one's structs come from, when the
      * program does not import them itself. Each exists before its own
@@ -10296,11 +10307,13 @@ static int ae_emit_binimport_stub(const char* mod, const char* so_path,
         for (char* p = rel; *p; p++) if (*p == '.') *p = '/';
         char* other = ae_path_printf("%s/%s/module.ae", stubdir, rel);
         struct stat ost;
-        if (stat(other, &ost) != 0) ae_emit_binimport_stub(needed[i], so_path, stubdir, stubdir_cap);
+        if (!g_binimport_refused && stat(other, &ost) != 0)
+            ae_emit_binimport_stub(needed[i], so_path, stubdir, stubdir_cap);
         free(other);
         free(rel);
         free(needed[i]);
     }
+    if (g_binimport_refused) return -1;
 
     // Make the stub resolvable and link the artifact (absolute path +
     // rpath so the produced binary finds it at run time). The .so runs on
@@ -10411,7 +10424,7 @@ static void ae_scan_binary_imports(const char* file, char* stubdir,
     char* names = NULL;
     size_t names_cap = 0;
     int first_line = 1;
-    while (ae_read_line(f, &line, &line_cap) > 0) {
+    while (!g_binimport_refused && ae_read_line(f, &line, &line_cap) > 0) {
         /* #2999: a byte order mark starting the file is no part of it. */
         size_t bom = first_line ? aether_source_bom_length(line) : 0;
         first_line = 0;
@@ -10516,19 +10529,66 @@ static void ae_scan_binary_imports(const char* file, char* stubdir,
     fclose(f);
 }
 
-static void prepare_binary_imports(const char* main_file) {
+/* Forget the libraries of the build before this one in the process: `ae
+ * test` builds one program per test, and one that imports a compiled package
+ * must not link it into the next (#4261). */
+static void ae_forget_binary_imports(void) {
+    for (int i = 0; i < g_binimport_stubdir_count; i++) {
+        char* dir = aether_lib_path_normalize(g_binimport_stubdirs[i]);
+        for (int k = 0; dir && k < tc.lib_dir_count; k++) {
+            if (strcmp(tc.lib_dirs[k], dir) != 0) continue;
+            free(tc.lib_dirs[k]);
+            tc.lib_dir_count--;
+            memmove(&tc.lib_dirs[k], &tc.lib_dirs[k + 1],
+                    sizeof(tc.lib_dirs[0]) * (size_t)(tc.lib_dir_count - k));
+            break;
+        }
+        free(dir);
+    }
+    ae_remove_binimport_stubdirs();
+    free(g_binimport_link);
+    g_binimport_link = NULL;
+    free(g_binimport_dirs);
+    g_binimport_dirs = NULL;
+    g_binimport_shared_rt = 0;
+    g_binimport_static_rt = 0;
+    g_binimport_static_names[0] = '\0';
+    g_binimport_static_actor_names[0] = '\0';
+    g_binimport_actors = false;
+    g_binimport_refused = false;
+    if (g_binimport_chose_shared) g_shared_runtime = false;
+    g_binimport_chose_shared = false;
+    while (g_bound_lib_count > 0) free(g_bound_libs[--g_bound_lib_count]);
+    while (g_unbound_mod_count > 0) free(g_unbound_mods[--g_unbound_mod_count]);
+    while (g_embedded_count > 0) {
+        g_embedded_count--;
+        free(g_embedded[g_embedded_count].module);
+        free(g_embedded[g_embedded_count].so_path);
+    }
+}
+
+/* Find the compiled packages the program `main_file` imports, write their
+ * interface stubs and record what the build links for them. Returns false
+ * when one was refused, which has said why. */
+static bool prepare_binary_imports(const char* main_file) {
+    ae_forget_binary_imports();
     char stubdir[256] = "";
     BinimportVisited visited = { NULL, 0, 0 };
     ae_scan_binary_imports(main_file, stubdir, sizeof(stubdir), &visited);
     /* #4097: a dotted import neither source nor a library of its own name
      * provides, from a library the build links (`--package host,shared`
      * exports shared.counter from libhost). Its stub may import more. */
-    for (int u = 0; u < g_unbound_mod_count; u++) {
+    for (int u = 0; !g_binimport_refused && u < g_unbound_mod_count; u++) {
         for (int b = 0; b < g_bound_lib_count; b++) {
             if (!ae_lib_provides_module(g_bound_libs[b], g_unbound_mods[u])) continue;
             ae_emit_binimport_stub(g_unbound_mods[u], g_bound_libs[b], stubdir, sizeof(stubdir));
             break;
         }
+    }
+    if (g_binimport_refused) {
+        for (int i = 0; i < visited.count; i++) free(visited.paths[i]);
+        free(visited.paths);
+        return false;
     }
     /* #4097: one module's state twice. A library compiled it in, and the
      * program compiles it from source as well, or another library also
@@ -10593,6 +10653,7 @@ static void prepare_binary_imports(const char* main_file) {
             "         `ae build --emit=lib --shared-runtime` to run them on the program's.\n",
             g_binimport_static_actor_names);
     }
+    return true;
 }
 
 /* #2297: Windows has no rpath. After a link that names DLLs (binary imports,
@@ -10673,16 +10734,16 @@ static void ae_windows_dll_path_for_run(void) {
         if (ae_shared_runtime(dir, sizeof(dir)))
             ae_path_appendf(&dirs, "%s%s", dirs[0] ? ";" : "", dir);
     }
-    if (!dirs[0]) { free(dirs); return; }
-    const char* old = getenv("PATH");
-    size_t need = strlen(dirs) + (old ? strlen(old) : 0) + 8;
-    char* env = malloc(need);
-    if (!env) { free(dirs); return; }
-    snprintf(env, need, "PATH=%s%s%s", dirs, old ? ";" : "", old ? old : "");
+    if (dirs[0]) {
+        const char* old = getenv("PATH");
+        char* path = ae_path_printf("%s%s%s", dirs, old ? ";" : "", old ? old : "");
+        ae_set_env("PATH", path);
+        free(path);
+    }
     free(dirs);
-    _putenv(env);   /* the CRT keeps the string: it is not freed */
 #endif
 }
+
 /* ---- #2297: a package's modules ----
  *
  * A package `<pkg>` lives in `<root>/<pkg as path>/`, where root is `.`,
@@ -10941,9 +11002,12 @@ static bool host_bridge_a_path(const char* lang, char* out, size_t outsz) {
     return false;
 }
 
-static void prepare_host_bridge_imports(const char* main_file) {
+/* Returns false when a bridge the program imports is not there, which has
+ * said so. */
+static bool prepare_host_bridge_imports(const char* main_file) {
+    g_host_bridge_link[0] = '\0';   /* of this build alone (#4261) */
     FILE* f = fopen(main_file, "r");
-    if (!f) return;
+    if (!f) return true;
 
     // Track which languages we've already queued so the same import
     // appearing twice doesn't double-link the .a (gcc would tolerate
@@ -10990,7 +11054,7 @@ static void prepare_host_bridge_imports(const char* main_file) {
                 "  or `make install-contrib` (installed layout); the .a is\n"
                 "  expected next to libaether.a or in a sibling contrib/ dir.\n",
                 lang, lang, main_file);
-            exit(1);
+            return false;
         }
 
         // Append the .a as a direct file path (more deterministic than
@@ -11008,6 +11072,7 @@ static void prepare_host_bridge_imports(const char* main_file) {
         }
     }
     fclose(f);
+    return true;
 }
 
 // --------------------------------------------------------------------------
@@ -11411,7 +11476,7 @@ static int cmd_run(int argc, char** argv) {
     // it on the link line. No-op for all-source programs. Before the cache
     // check (#2297): the libraries it finds, and whether one of them links
     // the shared runtime, are part of the cache key.
-    prepare_binary_imports(file);
+    if (!prepare_binary_imports(file)) return 1;
 
     // --- Cache check ---
     // ae run uses -O0 (fast dev builds). Check if we have a cached exe for
@@ -11494,7 +11559,7 @@ static int cmd_run(int argc, char** argv) {
     // libaether_host_<lang>.a onto the link line. Import-driven so a
     // pure-Aether program doesn't gain libtcl et al. as runtime
     // dependencies it doesn't use.
-    prepare_host_bridge_imports(file);
+    if (!prepare_host_bridge_imports(file)) return 1;
 
     // Step 1: Compile .ae to .c
     if (tc.verbose) printf("Compiling %s...\n", file);
@@ -11668,7 +11733,7 @@ static int cmd_check(int argc, char** argv) {
     /* A binary import resolves to the stub its library's catalog gives, as
      * for `ae build` and `ae run` (#3013): without it the check refused the
      * import as unresolved. */
-    prepare_binary_imports(file);
+    if (!prepare_binary_imports(file)) return 1;
     /* Named as such, as a build names them (#4112): what a stub declares of
      * a type the program has not got is settled only there. */
     char* stub_flags = ae_binimport_stub_flags();
@@ -11724,7 +11789,7 @@ static int cmd_inspect(int argc, char** argv) {
      * resolution consistent so the reported imports resolve the way a
      * build would. Issue #413. A compiled package's resolves to its stub
      * (#4112), as cmd_check's does. */
-    prepare_binary_imports(file);
+    if (!prepare_binary_imports(file)) return 1;
     char* stub_flags = ae_binimport_stub_flags();
     char* lib_flags = tc_lib_flags();
     char* cmd = ae_strdup_printf("\"%s\" --emit=inspect%s%s \"%s\"",
@@ -14570,7 +14635,7 @@ static int cmd_build(int argc, char** argv) {
     // `import foo` resolving to a precompiled libfoo.so, link it in. Before
     // the cache check (#2297): the libraries it finds, and whether one of
     // them links the shared runtime, are part of the cache key.
-    prepare_binary_imports(file);
+    if (!prepare_binary_imports(file)) return 1;
 
     bool cache_eligible = !is_wasm && !is_cross && g_emit_exe && !g_emit_lib &&
                           !g_coverage && !g_bce_lines && !g_contract_lines;
@@ -14652,7 +14717,7 @@ static int cmd_build(int argc, char** argv) {
 
     // Host-bridge prepass: queue libaether_host_<lang>.a for any
     // `import contrib.host.<lang>` in the entry file. See cmd_run.
-    prepare_host_bridge_imports(file);
+    if (!prepare_host_bridge_imports(file)) return 1;
 
     // Step 1: .ae to .c
     build_aetherc_cmd(cmd, sizeof(cmd), file, c_file);
@@ -15070,9 +15135,10 @@ static int cmd_init(int argc, char** argv) {
 // Mirrors the AETHER_HOME pattern above; overrides any existing value.
 static void ae_set_env(const char* name, const char* value) {
 #ifdef _WIN32
-    char buf[2200];
-    snprintf(buf, sizeof(buf), "%s=%s", name, value);
-    _putenv(buf);
+    /* Whole, however long: PATH goes through here (#4261). */
+    char* set = ae_path_printf("%s=%s", name, value);
+    _putenv(set);   /* the CRT copies it */
+    free(set);
 #else
     setenv(name, value, 1);
 #endif
@@ -15415,6 +15481,13 @@ static int cmd_test(int argc, char** argv) {
 
     for (int i = 0; i < test_count; i++) {
         const char* test = test_files[i];
+        /* What the test imports in compiled form is linked into it alone, as
+         * `ae run` links it (#4261). A library refused fails this test and
+         * says why above its line; a host bridge that is not there is left
+         * to the link, which the project's own link flags may satisfy. */
+        fflush(stdout);
+        bool imports_ok = prepare_binary_imports(test);
+        (void)prepare_host_bridge_imports(test);
         if (!report_format) {
             printf("  %-45s ", test);
             fflush(stdout);
@@ -15461,7 +15534,7 @@ static int cmd_test(int argc, char** argv) {
 #if defined(__GNUC__) && !defined(__clang__)
 #  pragma GCC diagnostic pop
 #endif
-        if (run_cmd_quiet(cmd) != 0) {
+        if (!imports_ok || run_cmd_quiet(cmd) != 0) {
             if (!report_format) printf("FAIL (compile)\n");
             child_rc[i] = -1;
             failed++;
@@ -15494,7 +15567,17 @@ static int cmd_test(int argc, char** argv) {
             snprintf(cmd, sizeof(cmd), "%s%s\"%s\"",
                      runner, *runner ? " " : "", exe_file);
         }
+#ifdef _WIN32
+        /* The libraries' directories, for this test's run alone. */
+        const char* path_was = getenv("PATH");
+        char* saved_path = path_was ? ae_path_printf("%s", path_was) : NULL;
+        ae_windows_dll_path_for_run();
+#endif
         int rc = run_cmd_quiet(cmd);
+#ifdef _WIN32
+        if (saved_path) ae_set_env("PATH", saved_path);
+        free(saved_path);
+#endif
         child_rc[i] = rc;
         if (rc == 0) {
             if (!report_format) printf("PASS\n");

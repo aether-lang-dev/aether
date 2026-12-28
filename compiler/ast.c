@@ -1513,6 +1513,52 @@ static void clause_join_fail(ClauseJoin* out, ClauseJoinStatus st, ASTNode* at, 
     out->other = other;
 }
 
+int ast_is_param_node(const ASTNode* n) {
+    if (!n) return 0;
+    switch (n->type) {
+        case AST_VARIABLE_DECLARATION: case AST_PATTERN_VARIABLE: case AST_PATTERN_LITERAL:
+        case AST_PATTERN_STRUCT: case AST_PATTERN_LIST: case AST_PATTERN_CONS:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+ASTNode* ast_param_at(const ASTNode* fn, int pos) {
+    for (int i = 0, p = 0; fn && i < fn->child_count; i++) {
+        if (!ast_is_param_node(fn->children[i])) continue;
+        if (p++ == pos) return fn->children[i];
+    }
+    return NULL;
+}
+
+int ast_defs_equal(const ASTNode* a, const ASTNode* b) {
+    if (!a || !b) return a == b;
+    if (a->type != b->type) return 0;
+    if ((a->value == NULL) != (b->value == NULL)) return 0;
+    if (a->value && strcmp(a->value, b->value) != 0) return 0;
+    if ((a->annotation == NULL) != (b->annotation == NULL)) return 0;
+    if (a->annotation && strcmp(a->annotation, b->annotation) != 0) return 0;
+    if (a->bit_width != b->bit_width) return 0;
+    if (!types_equal(a->node_type, b->node_type)) return 0;
+    if (a->child_count != b->child_count) return 0;
+    for (int i = 0; i < a->child_count; i++) {
+        if (!ast_defs_equal(a->children[i], b->children[i])) return 0;
+    }
+    return 1;
+}
+
+ASTNode* clause_set_default_param(ASTNode* const* nodes, int count, int pos, ASTNode** owner) {
+    for (int c = count - 1; c >= 0; c--) {
+        ASTNode* p = ast_param_at(nodes[c], pos);
+        if (!p || !annotation_has_marker(p->annotation, "has_default") || p->child_count < 1 ||
+            !p->children[0]) continue;
+        if (owner) *owner = nodes[c];
+        return p;
+    }
+    return NULL;
+}
+
 void clause_set_join(ASTNode* const* nodes, int count, ClauseJoin* out) {
     memset(out, 0, sizeof(*out));
     ASTNode* none_at = NULL;

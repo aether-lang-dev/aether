@@ -5103,10 +5103,19 @@ static int lib_default_call_put(CodeGenerator* gen, ASTNode* fn, ASTNode* e, CgT
     return 1;
 }
 
-static char* lib_param_default_source(CodeGenerator* gen, ASTNode* fn, ASTNode* param) {
-    if (!param || !annotation_has_marker(param->annotation, "has_default") ||
-        param->child_count < 1 || !param->children[0])
-        return NULL;
+/* The parameter whose default position `pos` of the export `fn` takes, and
+ * its clause (#4262): the one a call in the source is given. */
+static ASTNode* lib_default_param_at(CodeGenerator* gen, ASTNode* fn, int pos, ASTNode** owner) {
+    const DefClauses* dc = fn_def_clause_set(gen->program, fn);
+    return dc ? clause_set_default_param(dc->nodes, dc->count, pos, owner)
+              : clause_set_default_param(&fn, 1, pos, owner);
+}
+
+static char* lib_param_default_source(CodeGenerator* gen, ASTNode* export_fn, int pos) {
+    ASTNode* fn = export_fn;
+    ASTNode* param = lib_default_param_at(gen, export_fn, pos, &fn);
+    if (!param) return NULL;
+    Type* pt = fn_param_type_at(gen, export_fn, pos);
     if (param->children[0]->type == AST_FUNCTION_CALL) {
         CgText cb = {NULL, 0, 0};
         if (lib_default_call_put(gen, fn, param->children[0], &cb, 0)) return cb.s;
@@ -5126,7 +5135,7 @@ static char* lib_param_default_source(CodeGenerator* gen, ASTNode* fn, ASTNode* 
     if (lit && lit->type == AST_LITERAL && lit->value) {
         /* The parameter's declared type: the default's own node may not
          * have been given one yet. */
-        Type* t = param->node_type ? param->node_type : lit->node_type;
+        Type* t = pt ? pt : lit->node_type;
         if (t && t->kind == TYPE_STRING && !negative) {
             CgText b = {NULL, 0, 0};
             cg_text_put(&b, "\"");
@@ -5156,7 +5165,6 @@ static char* lib_param_default_source(CodeGenerator* gen, ASTNode* fn, ASTNode* 
             else strcpy(r, v);
         }
     }
-    Type* pt = param->node_type;
     if (!r && folded && folded->type == AST_NULL_LITERAL && pt &&
         (pt->kind == TYPE_PTR || pt->kind == TYPE_FUNCTION || pt->kind == TYPE_ACTOR_REF)) {
         r = (char*)aether_xrealloc(NULL, 5);
@@ -5217,7 +5225,7 @@ static char* fn_source_signature_string(CodeGenerator* gen, ASTNode* fn) {
          * parameter (`density: float = 1.0`), so a call that leaves it out
          * reads as it does against the source: Ae3D's
          * physics.box_collider(o, half, m) was refused as 3 arguments of 5. */
-        char* dflt = lib_param_default_source(gen, fn, fn_param_at(fn, pos));
+        char* dflt = lib_param_default_source(gen, fn, pos);
         if (dflt) {
             cg_text_put(&b, " = ");
             cg_text_put(&b, dflt);
@@ -5537,8 +5545,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
                     src_sig_needed = 1;
                 if (fn_param_mode_at(gen, fn, pos)[0]) src_sig_needed = 1;
                 /* A default only the source signature carries. */
-                ASTNode* pn = fn_param_at(fn, pos);
-                if (pn && annotation_has_marker(pn->annotation, "has_default")) src_sig_needed = 1;
+                if (lib_default_param_at(gen, fn, pos, NULL)) src_sig_needed = 1;
             }
         }
     }
