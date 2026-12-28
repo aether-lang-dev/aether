@@ -11627,14 +11627,18 @@ static int cmd_check(int argc, char** argv) {
      * for `ae build` and `ae run` (#3013): without it the check refused the
      * import as unresolved. */
     prepare_binary_imports(file);
+    /* Named as such, as a build names them (#4112): what a stub declares of
+     * a type the program has not got is settled only there. */
+    char stub_flags[1600] = "";
+    ae_binimport_stub_flags(stub_flags, sizeof(stub_flags));
 
     /* Build the same `--lib X --lib Y …` flag sequence the compile
      * path uses (cc_command_build); one flag per entry sidesteps
      * shell quoting on cmd.exe + MSYS2. Issue #413. */
     char* lib_flags = tc_lib_flags();
-    char* cmd = ae_strdup_printf("\"%s\"%s%s --check%s \"%s\"",
+    char* cmd = ae_strdup_printf("\"%s\"%s%s --check%s%s \"%s\"",
                                  tc.compiler, defines_flags(), lib_flags,
-                                 report_flags(), file);
+                                 stub_flags, report_flags(), file);
     free(lib_flags);
     if (!cmd) {
         fprintf(stderr, "Error: out of memory building the compiler command.\n");
@@ -11676,10 +11680,14 @@ static int cmd_inspect(int argc, char** argv) {
 
     /* One `--lib X` per entry, same as cmd_check — keeps import
      * resolution consistent so the reported imports resolve the way a
-     * build would. Issue #413. */
+     * build would. Issue #413. A compiled package's resolves to its stub
+     * (#4112), as cmd_check's does. */
+    prepare_binary_imports(file);
+    char stub_flags[1600] = "";
+    ae_binimport_stub_flags(stub_flags, sizeof(stub_flags));
     char* lib_flags = tc_lib_flags();
-    char* cmd = ae_strdup_printf("\"%s\" --emit=inspect%s \"%s\"",
-                                 tc.compiler, lib_flags, file);
+    char* cmd = ae_strdup_printf("\"%s\" --emit=inspect%s%s \"%s\"",
+                                 tc.compiler, lib_flags, stub_flags, file);
     free(lib_flags);
     if (!cmd) {
         fprintf(stderr, "Error: out of memory building the compiler command.\n");

@@ -1955,6 +1955,44 @@ static int report_missing_member(const char* ns, const char* name, SymbolTable* 
     return 1;
 }
 
+/* #4112: a stub's declarations that were taken out (typechecker.h). */
+typedef struct { ASTNode* decl; const char* module; const char* missing; } UnavailableDecl;
+static UnavailableDecl* s_unavailable = NULL;
+static int s_unavailable_count = 0;
+
+void typecheck_note_unavailable(ASTNode* decl, const char* module, const char* missing) {
+    s_unavailable = (UnavailableDecl*)aether_xrealloc(
+        s_unavailable, sizeof(*s_unavailable) * (size_t)(s_unavailable_count + 1));
+    s_unavailable[s_unavailable_count++] = (UnavailableDecl){decl, module, missing};
+}
+
+/* Refuse the call `name(...)` of such a function, `module.f` or the merged
+ * `module_f` that a selective import's bare `f` is by now. Returns 0, having reported nothing, for any other. */
+static int report_unavailable_function(const char* name, int line, int column) {
+    const char* dot = name ? strrchr(name, '.') : NULL;
+    const char* base = dot ? dot + 1 : name;
+    for (int i = 0; name && i < s_unavailable_count; i++) {
+        const UnavailableDecl* u = &s_unavailable[i];
+        const char* f = u->decl->value;
+        if (!u->module || u->decl->type == AST_STRUCT_DEFINITION || !f) continue;
+        if (dot) {
+            AetherModule* m = module_find_by_namespace(aether_internf("%.*s", (int)(dot - name), name));
+            if (strcmp(f, base) != 0 || !m || !m->name || strcmp(m->name, u->module) != 0) continue;
+        } else if (strcmp(aether_internf("%s_%s", module_namespace_of(u->module), f), name) != 0) {
+            continue;
+        }
+        type_error_code_hint(
+            aether_internf("'%s' passes a '%s' by value, a type this program does not define",
+                           dot ? name : f, u->missing),
+            aether_internf("import the module that declares '%s': '%s' is a compiled package, and "
+                           "its catalog has no layout for a type a C header defines",
+                           u->missing, u->module),
+            line, column, AETHER_ERR_UNDEFINED_TYPE);
+        return 1;
+    }
+    return 0;
+}
+
 /* #3925: the hint for a call `prefix.name(...)` whose prefix is a std module
  * no file of the program imports, so it was never loaded and
  * missing_import_hint does not know it. Only for a call: a lone undefined
@@ -25759,6 +25797,7 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
 
     if (!symbol || !symbol->is_function) {
         const char* error_msg = "";
+        if (!symbol && report_unavailable_function(call->value, call->line, call->column)) return 0;
         /* #2683: a local bound earlier in the body hides the function of
          * its name from that binding on. "Undefined function", with its
          * spelling hint, pointed away from the function defined above. */

@@ -1317,6 +1317,12 @@ Scope of the current implementation:
   reaches its fields (`m.position.x`), and a struct with a
   function-pointer field keeps its layout. The importer declares each
   struct from the catalog, so its layout is the library's.
+- **A struct a C header defines** (`extern struct T @c_import`) has no
+  layout in the catalog. An importer that also imports the module declaring
+  it uses it as from source. In one that does not, a `*T` in a signature is
+  a plain `ptr` (#4196), and an export that passes a `T` by value, or a
+  library struct holding one, is not there: a call of it says which type is
+  missing, and every other export works (#4112).
 - **Tuples and slices** cross (#4100): an export returning a tuple
   (`-> (string, int)`) is called and destructured as from source, and one
   taking a slice (`xs: int[]`) is passed the slice itself, a view
