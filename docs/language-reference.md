@@ -1067,6 +1067,9 @@ Rules:
   and unexported functions, whatever the caller imports. A default cannot
   read the function's other parameters or the caller's locals; naming one
   is an error at the default, in the file that declares it.
+- A default is checked where it is declared, whether or not a call takes
+  it: a name that does not exist, or a value of another type than the
+  parameter's, is an error there.
 - The default is filled in at type-check time, so code generation sees a
   call with every argument.
 

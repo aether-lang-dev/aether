@@ -4,7 +4,7 @@ import defarg.unit
 import defarg.other as o
 
 exports(
-    scaled, aliased, private_default, extern_default, const_default
+    scaled, aliased, private_default, extern_default, const_default, several
 )
 
 @extern("abs") c_abs(n: int) -> int
@@ -39,4 +39,8 @@ extern_default(x: int, m: int = c_abs(-5)) -> int {
 // The module's constant, which the caller has a local of the same name.
 const_default(x: int, b: int = BASE) -> int {
     return x + b
+}
+
+several(x: int, b: int = BASE, c: int = half(4), d: int = o.seven()) -> string {
+    return "${x}/${b}/${c}/${d}"
 }

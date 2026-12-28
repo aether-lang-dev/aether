@@ -1665,6 +1665,14 @@ void collect_function_constraints(ASTNode* node, InferenceContext* ctx) {
 
     // Add parameters to symbol table so identifiers in function body can look them up
     int body_index = node->child_count - 1;
+    /* A default argument's literals are typed here, before the parameters are
+     * in scope (it cannot read them), for every call it is copied into: left
+     * untyped, `1.5 as *Q` passed the check of what `as *Q` takes. */
+    for (int i = 0; i < body_index; i++) {
+        ASTNode* p = node->children[i];
+        if (p && p->child_count > 0 && annotation_has_marker(p->annotation, "has_default"))
+            collect_constraints(p->children[0], ctx);
+    }
     for (int i = 0; i < body_index; i++) {
         ASTNode* param = node->children[i];
         if (param && param->value && param->node_type &&

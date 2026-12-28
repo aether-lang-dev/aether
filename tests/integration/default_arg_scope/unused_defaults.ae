@@ -1,0 +1,25 @@
+struct Point {
+    y: float
+}
+
+from_ptr(p: *Point = 1.5 as *Point) -> int {
+    return 1
+}
+
+undefined_name(n: int = no_such_name) -> int {
+    return n
+}
+
+undefined_call(n: int, m: int = no_such_function(3)) -> int {
+    return n + m
+}
+
+wrong_type(n: int = "text") -> int {
+    return n
+}
+
+main() {
+    println(undefined_name(1))
+    println(undefined_name())
+    println(undefined_name())
+}

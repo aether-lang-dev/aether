@@ -569,6 +569,9 @@ const char* aether_internf(const char* fmt, ...)
 #endif
     ;
 
+/* What ASTNode.default_arg says. */
+enum { DEFAULT_ARG_FILLED = 1, DEFAULT_ARG_CHECKED = 2, DEFAULT_ARG_REFUSED = 3 };
+
 typedef struct ASTNode {
     ASTNodeType type;
     char* value;                // For literals, identifiers, etc.
@@ -701,8 +704,9 @@ typedef struct ASTNode {
      * file), as that function's body resolves them, never in the caller's.
      * The caller's locals are not the function's, and the modules it
      * imports are not the caller's. Evaluated at the call site all the
-     * same. Check state, not parse state: the artifact codec never sees
-     * it. */
+     * same. On the default a parameter declares, whether it has been
+     * checked (DEFAULT_ARG_CHECKED) and refused (DEFAULT_ARG_REFUSED).
+     * Check state, not parse state: the artifact codec never sees it. */
     int default_arg;
 
     /* #3086: on a call the checker typed against an extern, that extern's
