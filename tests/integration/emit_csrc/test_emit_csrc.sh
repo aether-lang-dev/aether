@@ -50,7 +50,8 @@ grep -q 'double aether_pick(double at\[4\], int32_t i);' "$OUT.h" \
     || { echo "  [FAIL] out.h does not declare aether_pick with its fixed array (#4247)"; cat "$OUT.h"; exit 1; }
 # By itself: it named size_t and AetherValue and declared neither, so a host
 # whose own includes did not happen to could not compile it.
-printf '#include "out.h"\ndouble at_two(double v[4]) { return aether_pick(v, 2); }\n' > "$TMPDIR/host.c"
+# The struct an array result is returned in comes with it (#4258).
+printf '#include "out.h"\ndouble at_two(double v[4]) { return aether_pick(v, 2); }\nint32_t third(void) { return aether_triple(4).a[2]; }\n' > "$TMPDIR/host.c"
 $CC -Wall -Werror -I"$TMPDIR" -c "$TMPDIR/host.c" -o "$TMPDIR/host.o" >"$TMPDIR/host.log" 2>&1 \
     || { echo "  [FAIL] out.h does not compile by itself:"; head -15 "$TMPDIR/host.log"; exit 1; }
 

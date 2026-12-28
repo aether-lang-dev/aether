@@ -9113,11 +9113,11 @@ static void ae_emit_string_export(FILE* out, const char* kind, const char* with,
 static const char* ae_result_attr(const char* ret) {
     if (!ret) return "";
     if (strcmp(ret, "fn") == 0) return " @heap";
+    if (strncmp(ret, "fn(", 3) == 0) return strchr(ret, '@') ? " @heap" : "";
     /* #4158: a slice result is the AetherSlice the export returns, its
-     * length with it, not C's bare element pointer. */
-    size_t n = strlen(ret);
-    if (n > 2 && strcmp(ret + n - 2, "[]") == 0) return " @aether";
-    if (strncmp(ret, "fn(", 3) == 0 && strchr(ret, '@')) return " @heap";
+     * length with it, not C's bare element pointer. #4258: and a fixed
+     * array, alone or in a tuple, is in the struct the export returns. */
+    if (strchr(ret, '[')) return " @aether";
     return "";
 }
 

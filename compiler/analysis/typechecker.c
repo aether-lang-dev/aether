@@ -10461,7 +10461,10 @@ int typecheck_node(ASTNode* node, SymbolTable* table) {
             // Extern functions have no body to check - just a declaration.
             // #2886: a C function returns no array either, nor does a
             // function type given to or returned by one.
-            Type* arr = result_array_type(node->node_type);
+            // #4258: `@aether` says an Aether library's export returns it,
+            // in the struct an Aether function does.
+            Type* arr = annotation_has_marker(node->annotation, "aether_return")
+                            ? NULL : result_array_type(node->node_type);
             if (arr) {
                 char who[256];
                 snprintf(who, sizeof(who), "extern '%s' returns", node->value ? node->value : "?");

@@ -2,9 +2,10 @@
 // stub used to lose: a struct by name and very long signatures (#4107; the
 // two long exports are appended by the test), tuple results and slice
 // parameters (#4100), slice results (#4158) and fixed array parameters
-// (#4247).
+// (#4247) and results (#4258).
 exports(Value, add, label, named, total, join, at, scaled, squares, middle,
-    Named, Meters, pick, span, first_set, last_byte, second, tidy, farthest, corner)
+    Named, Meters, pick, span, first_set, last_byte, second, tidy, farthest, corner,
+    counted, labels, ends, halves, steps, tagged)
 
 struct Value {
     x: int
@@ -82,3 +83,20 @@ farthest(ds: Meters[2]) -> Meters {
 }
 
 corner(ps: ptr[2], k: int) -> bool { return ps[k] == null }
+
+// Fixed array results, of each kind of element, and in a tuple (#4258).
+counted(n: int = 5) -> int[3] { return [n, n + 1, n + 2] }
+
+labels(n: int) -> string[2] { return ["l${n}", "m${n}"] }
+
+ends(vs: Value[3]) -> Value[2] { return [vs[0], vs[2]] }
+
+halves(n: byte) -> byte[2] { return [n / 2, n - n / 2] }
+
+steps(m: Meters) -> Meters[2] { return [m, ((m as float) * 2.0) as Meters] }
+
+tagged(n: int) -> (string[2], int, float[2]) {
+    string[2] t = ["t${n}", "u${n}"]
+    float[2] f = [n / 2.0, n * 2.0]
+    return (t, n, f)
+}

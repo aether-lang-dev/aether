@@ -6905,7 +6905,10 @@ static void parse_extern_param_attrs_and_type(Parser* parser, ASTNode* param) {
  *             bare element pointer the call wraps into an unbounded view.
  *             The result side of a parameter's `@aether T[]` (#4100): the
  *             interface `ae` writes for a compiled package declares an
- *             export returning a slice so. Recorded as "aether_return".
+ *             export returning a slice so. On `-> T[N]`, or a tuple that
+ *             holds one, it is the struct an Aether function returns the
+ *             array in (#4258), which no C function does. Recorded as
+ *             "aether_return".
  *   @c_import a C header owns the prototype, so codegen emits no declaration
  *             of its own (#1239). The header's exact typedef spelling ends up
  *             being the only one in the translation unit, so the two cannot
@@ -6961,8 +6964,10 @@ static void parse_extern_trailing_attrs(Parser* parser, ASTNode* ext) {
             advance_token(parser);  /* consume 'borrow' */
         } else if (strcmp(tag->value, "aether") == 0) {
             advance_token(parser);  /* consume '@' */
-            if (!ext->node_type || !type_is_slice(ext->node_type)) {
-                parser_error(parser, "@aether on extern return is only valid on `-> T[]`");
+            if (!ext->node_type || (ext->node_type->kind != TYPE_ARRAY &&
+                                    ext->node_type->kind != TYPE_TUPLE)) {
+                parser_error(parser, "@aether on extern return is only valid on `-> T[]`, "
+                                     "`-> T[N]` or a tuple");
             } else {
                 ext->annotation = annotation_add_marker(ext->annotation, "aether_return");
             }

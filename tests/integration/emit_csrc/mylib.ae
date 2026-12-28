@@ -1,5 +1,5 @@
 // Source for the --emit=csrc regression (aether#996).
-exports(add, greet, pick, none_set, widen, VERSION)
+exports(add, greet, pick, none_set, widen, triple, VERSION)
 
 const VERSION = "1.0"
 
@@ -22,4 +22,9 @@ none_set(ps: ptr[2], p: ptr) -> bool {
 
 widen(v: f64x4) -> f64x4 {
     return v
+}
+
+// Returned in a struct the header declares (#4258).
+triple(n: int) -> int[3] {
+    return [n, n + 1, n + 2]
 }

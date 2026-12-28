@@ -34,4 +34,12 @@ main() {
     println("${sample.farthest(ds) as float}")
     ptr[2] ps = [null, null]
     println("${sample.corner(ps, 1)}")
+    c = sample.counted(7)
+    println("${c[0]} ${c[2]} ${sample.counted()[1]}")
+    l = sample.labels(3)
+    println("${l[0]} ${l[1]} ${sample.second(sample.labels(d), who)}")
+    e = sample.ends(vs)
+    println("${e[0].x} ${e[1].x} ${sample.halves(9)[1]} ${sample.steps(2.5 as sample.Meters)[1] as float}")
+    t, k, h = sample.tagged(3)
+    println("${t[0]} ${t[1]} ${k} ${h[0]} ${h[1]}")
 }

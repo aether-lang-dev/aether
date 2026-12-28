@@ -1150,6 +1150,8 @@ void generate_extern_declaration(CodeGenerator* gen, ASTNode* ext) {
                     fprintf(gen->output, "AetherSlice");
                 else if (type_is_slice(ext->node_type) && ext->node_type->element_type)
                     fprintf(gen->output, "%s*", get_c_type(ext->node_type->element_type));
+                else if (type_is_sized_array(ext->node_type))   /* #4258 */
+                    fprintf(gen->output, "%s", c_result_type(ext->node_type));
                 else
                     generate_type(gen, ext->node_type);
                 break;

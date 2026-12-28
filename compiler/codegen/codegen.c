@@ -3365,10 +3365,13 @@ static const char* get_abi_type(Type* type) {
  * AetherSlice itself, which an Aether importer's `@aether T[]` passes, and
  * a slice result too (#4158), which its `-> T[] @aether` takes. Only an
  * Aether importer declares either (abi_is_struct_value). */
+static int abi_fixed_array_crosses(Type* t);
+
 static int abi_tuple_crosses(Type* t) {
     if (!t || t->c_alias || t->kind != TYPE_TUPLE || t->tuple_count <= 0) return 0;
     for (int i = 0; i < t->tuple_count; i++) {
         Type* e = t->tuple_types[i];
+        if (abi_fixed_array_crosses(e)) continue;   /* #4258 */
         const char* abi = e && !type_is_slice(e) && e->kind != TYPE_TUPLE ? get_abi_type(e) : NULL;
         if (!abi || strcmp(abi, "void") == 0) return 0;
     }
@@ -3387,8 +3390,9 @@ static const char* cg_type_source(const Type* t);
 /* #4247: a fixed array parameter (`at: float[4]`) crosses as every C array
  * parameter does, by a pointer to the caller's elements: the generated
  * function takes it that way and copies the elements on entry, so the
- * library's writes stay its own. Its elements cross when each would on its
- * own. One with no source spelling (indexed by an enum, or of enums) has no
+ * library's writes stay its own. #4258: a result crosses in the struct the
+ * generated function returns it in (c_result_type). Its elements cross when
+ * each would on its own. One with no source spelling (indexed by an enum, or of enums) has no
  * declaration an importer could be given. */
 static int abi_fixed_array_crosses(Type* t) {
     if (!t || t->c_alias || t->kind != TYPE_ARRAY || t->array_size <= 0 || !t->element_type) return 0;
@@ -3522,7 +3526,7 @@ static int lib_fn_signature(CodeGenerator* gen, ASTNode* fn, LibSig* sig, const 
      * An untyped result keeps the int32_t fallback. */
     if (sig->result && sig->result->kind != TYPE_UNKNOWN && sig->result->kind != TYPE_VOID &&
         sig->result->kind != TYPE_TUPLE && !abi_slice_crosses(sig->result) &&
-        !get_abi_type(sig->result)) {
+        !abi_fixed_array_crosses(sig->result) && !get_abi_type(sig->result)) {
         *why = "result";
         return 0;
     }
@@ -3841,7 +3845,8 @@ static void emit_lib_stub_return(CodeGenerator* gen, Type* result, const char* r
             fprintf(o, "        string_seq_free((StringSeq*)(void*)_aether_r);\n");
     } else if (result && !result->c_alias && own_part_owns(gen, result)) {
         fprintf(o, "    ");
-        own_emit_part(gen, result, "_aether_r", OWN_DROP);
+        own_emit_part(gen, result, type_is_sized_array(result) ? "_aether_r.a" : "_aether_r",
+                      OWN_DROP);
     }
     fprintf(o, "        return (%s){0};\n    }\n    return _aether_r;\n}\n", ret_abi);
 }
@@ -4099,6 +4104,7 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
         const char* ret_abi = result && result->kind == TYPE_STRING ? "const void*"
                               : abi_tuple_crosses(result) ? get_c_type(result)
                               : abi_slice_crosses(result) ? "AetherSlice"   /* #4158 */
+                              : abi_fixed_array_crosses(result) ? c_result_type(result)   /* #4258 */
                                                           : get_abi_type(result);
         int returns_value = result != NULL;
         if (!ok && strcmp(why, "result") == 0) {
@@ -4108,7 +4114,8 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
                      "skipping alias stub", fn->value);
             AetherError w = {NULL, NULL, fn->line, fn->column, msg,
                              "return int, long, uint64, float, bool, byte, string, ptr, a *Struct, a "
-                             "struct by value, a tuple, a slice, or a fn(...) -> R function pointer "
+                             "struct by value, a tuple, a slice, a fixed array, or a fn(...) -> R "
+                             "function pointer "
                              "from public API functions",
                              NULL, AETHER_ERR_NONE};
             aether_warning_report(&w);
@@ -4151,6 +4158,14 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
                     " * Aether importer declares (struct layouts are in the catalog's\n"
                     " * struct records); it is not in this header. */\n", alias);
         } else if (gen->csrc_header_file) {
+            /* #4258: the struct an array result is returned in, once for
+             * all the headers a C file includes. */
+            if (abi_fixed_array_crosses(result))
+                fprintf(gen->csrc_header_file,
+                        "#ifndef AETHER_RESULT%s\n#define AETHER_RESULT%s\n"
+                        "typedef struct { %s a[%d]; } %s;\n#endif\n",
+                        ret_abi, ret_abi, get_abi_type(result->element_type), result->array_size,
+                        ret_abi);
             fprintf(gen->csrc_header_file, "%s %s(", ret_abi, alias);
             if (param_count == 0) {
                 fprintf(gen->csrc_header_file, "void");
@@ -5409,7 +5424,8 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
             Type* rt = fn_result_type(gen, fn);
             if (rt && ((rt->kind == TYPE_PTR && rt->element_type) || rt->kind == TYPE_STRUCT ||
                        rt->kind == TYPE_FUNCTION || rt->kind == TYPE_TUPLE ||
-                       type_is_slice(rt))) src_sig_needed = 1;   /* #4158 */
+                       rt->kind == TYPE_ARRAY))   /* #4158, #4258 */
+                src_sig_needed = 1;
             for (int pos = 0; pos < fn_param_count(fn) && !src_sig_needed; pos++) {
                 Type* t = fn_param_type_at(gen, fn, pos);
                 if (t && ((t->kind == TYPE_PTR && t->element_type) ||
@@ -6853,12 +6869,19 @@ static void ensure_result_typedef(CodeGenerator* gen, Type* t) {
 }
 
 /* Every array a function returns (closures and function types return
- * none: the type checker refuses them). */
+ * none: the type checker refuses them), and an extern declared `-> T[N]
+ * @aether` (#4258). */
 void collect_result_typedefs(CodeGenerator* gen, ASTNode* node) {
     if (!node) return;
-    if ((node->type == AST_FUNCTION_DEFINITION || node->type == AST_BUILDER_FUNCTION) &&
-        node->node_type)
+    if ((node->type == AST_FUNCTION_DEFINITION || node->type == AST_BUILDER_FUNCTION ||
+         node->type == AST_EXTERN_FUNCTION) && node->node_type)
         ensure_result_typedef(gen, node->node_type);
+    if (node->type == AST_IMPORT_STATEMENT && node->value) {
+        AetherModule* m = module_find(node->value);
+        for (int i = 0; m && m->ast && i < m->ast->child_count; i++)
+            if (m->ast->children[i] && m->ast->children[i]->type == AST_EXTERN_FUNCTION)
+                ensure_result_typedef(gen, m->ast->children[i]->node_type);
+    }
     for (int i = 0; i < node->child_count; i++) collect_result_typedefs(gen, node->children[i]);
 }
 
