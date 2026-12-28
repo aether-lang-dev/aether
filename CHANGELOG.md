@@ -14,6 +14,14 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1040.0]
+
+### Fixed
+
+- **A variable may have any name the generated C used for its own locals.** `_p = made(3)` with a slice, `_c` read by a `defer`, `_msg` or `_reply` beside an ask, `_tup0` beside a destructure, `_eo0` beside two calls in one argument list, a captured `_dtor` or `_refs` and others did not compile. `_tmp_old`, `_builder_ret`, `_match_val` and `_ask_to` could compile and read the compiler's local in place of the variable: an empty string, the wrong arm of a `match`, a garbage value in a message, a crash in a closure. The compiler's locals start with `_ae_` now, and a test refuses a new one that does not. Found by Schevana.
+
+- **`ae` on Windows no longer downloads a gcc when the one on PATH fails to start.** It ran `gcc --version` through `cmd.exe` and took any failure for a missing gcc, so a build whose console went away at that moment (an ssh session closing) began a 250 MB download. It looks for the program on PATH now, as it does for `$CC`. Found by RexxAE and M6-ae.
+
 ## [0.1039.0]
 
 ### Fixed
