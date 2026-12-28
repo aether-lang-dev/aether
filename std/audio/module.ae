@@ -47,7 +47,8 @@ exports(
     render, rendered_peak, rendered_sample,
     set_limiter, limiter_off, limiter_latency_frames,
     RESAMPLER_LINEAR, RESAMPLER_SINC, set_resampler, resampler, set_period, period,
-    FILTER_OFF, FILTER_LOW_PASS, FILTER_HIGH_SHELF,
+    FILTER_OFF, FILTER_LOW_PASS, FILTER_HIGH_SHELF, FILTER_HIGH_PASS,
+    group_filter, twin,
     filter, tap, tap_filter, is_sounding,
     unload
 )
@@ -118,6 +119,8 @@ extern aether_audio_filter(sound: ptr, stage: int, kind: int, hz: float, q: floa
 extern aether_audio_tap(sound: ptr, index: int, delay_ms: float, gain: float, pan: float) -> int
 extern aether_audio_tap_filter(sound: ptr, index: int, kind: int, hz: float, q: float, gain_db: float) -> int
 extern aether_audio_is_sounding(sound: ptr) -> int
+extern aether_audio_group_filter(group: ptr, stage: int, kind: int, hz: float, q: float, gain_db: float) -> int
+extern aether_audio_twin(sound: ptr) -> ptr
 
 // ---- engine lifecycle ----
 
@@ -442,6 +445,42 @@ generator_open(sample_rate: int, channels: int, fill: @keep fn, `state`: ptr) ->
 // True when `src` is a generator.
 is_generator(src: ptr) -> bool { return aether_audio_is_generator(src) == 1 }
 
+// Make a TWIN of a source (#4220): a second source that plays what `src` is
+// playing, from the same sample on, with a volume, fade, pan, pitch, filter,
+// taps and group of its own. It is how one source is heard from two places
+// at once: a cut between two cameras mixed over half a second, two players
+// on one screen.
+//
+// The twin is made stopped. When played, it takes `src`'s place at the next
+// mix, to the sample: with both at volume 0.5 the mix is what `src` alone at
+// 1.0 gives. So set it up, then `play` it. It starts with `src`'s pitch and
+// looping, and all else as a new source has it (volume 1.0, pan 0, no filter,
+// no group). Until it is played, `position_ms` and `stream_queued` say where
+// `src` is; a `seek_ms` or `stop` gives it a place of its own instead.
+//
+// From there the two are apart: each has its own pitch, pause and end, and
+// either can be unloaded, in any order.
+//   * Loaded sources share their bytes, freed with the last of them.
+//   * Streams share their queue. A frame is let go once every one of them
+//     has played it, so `stream_push`, to any of them, takes what the
+//     furthest behind has room for, and `stream_queued` is each one's own.
+//   * Generators share the frames `fill` makes, kept while the two are up to
+//     10 seconds apart.
+// So a paused twin of a stream or a generator holds the frames it has yet to
+// play, and the other runs dry after a queue's length (10 seconds for a
+// generator): unload the one you are done with.
+//
+// Returns (src, "") on success, (null, reason) on failure.
+twin(src: ptr) -> ptr! {
+    s = aether_audio_twin(src)
+    if s == null {
+        e = aether_audio_last_error()
+        if e == null { return null, "audio: twin failed" }
+        return null, e
+    }
+    return s
+}
+
 // Release a source. After this the pointer is invalid.
 unload(src: ptr) {
     aether_audio_unload(src)
@@ -553,16 +592,17 @@ played_frames(src: ptr) -> long { return aether_audio_played_frames(src) }
 // All off by default: a source never given a filter or a tap mixes
 // exactly as it did. See std/audio/README.md for the forms and the numbers.
 
-// The kinds of a filter stage: off, and the RBJ cookbook's low-pass and
-// high-shelf (Robert Bristow-Johnson's "Audio EQ Cookbook").
+// The kinds of a filter stage: off, and the RBJ cookbook's low-pass,
+// high-shelf and high-pass (Robert Bristow-Johnson's "Audio EQ Cookbook").
 const FILTER_OFF = 0
 const FILTER_LOW_PASS = 1
 const FILTER_HIGH_SHELF = 2
+const FILTER_HIGH_PASS = 3
 
 // Set stage 0 or 1 of the source's own filter. `hz` is the cutoff or the
 // shelf's corner, in (0, sample_rate / 2); `q` is above 0 (0.7071 is a
 // Butterworth low-pass and a shelf with no bump); `gain_db` is the shelf's
-// gain above `hz`, in [-96, 24] (a low-pass ignores it). FILTER_OFF turns
+// gain above `hz`, in [-96, 24] (the passes ignore it). FILTER_OFF turns
 // the stage off. Returns false (with `last_error`) on a refused setting.
 filter(src: ptr, stage: int, kind: int, hz: float, q: float, gain_db: float) -> bool {
     return aether_audio_filter(src, stage, kind, hz, q, gain_db) == 1
@@ -611,6 +651,16 @@ group_free(group: @frees ptr) { aether_audio_group_free(group) }
 // member's own volume. Returns true on success.
 group_volume(group: ptr, v: float) -> bool {
     return aether_audio_group_set_volume(group, v) == 1
+}
+
+// Set stage 0 or 1 of the group's filter, as `filter` sets a source's: it
+// works on everything routed through the group, after the group's volume
+// (#3816). A low-pass at 600 Hz is the world heard from under water or
+// through a wall; FILTER_OFF takes it off. It glides to a new setting over
+// 50 ms, so a cutoff can move while sources play. Returns false (with
+// `last_error`) on a refused setting.
+group_filter(group: ptr, stage: int, kind: int, hz: float, q: float, gain_db: float) -> bool {
+    return aether_audio_group_filter(group, stage, kind, hz, q, gain_db) == 1
 }
 
 // The group's current volume, 0.0 or more.

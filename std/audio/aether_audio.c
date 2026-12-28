@@ -124,6 +124,10 @@ int aether_audio_tap_filter(void* s, int i, int k, double hz, double q, double g
     (void)s; (void)i; (void)k; (void)hz; (void)q; (void)g; return 0;
 }
 int aether_audio_is_sounding(void* s) { (void)s; return 0; }
+void* aether_audio_twin(void* s) { (void)s; return NULL; }
+int aether_audio_group_filter(void* g, int st, int k, double hz, double q, double gain) {
+    (void)g; (void)st; (void)k; (void)hz; (void)q; (void)gain; return 0;
+}
 
 #else
 
@@ -219,6 +223,7 @@ static size_t  g_render_frames = 0;       /* frames in the last render */
 static aether_once_t   g_engine_lock_once = AETHER_ONCE_INIT;
 static pthread_mutex_t g_engine_lock;
 static pthread_cond_t  g_engine_idle;     /* signalled when users reach 0, and at a close's end */
+static pthread_mutex_t g_twin_lock;       /* the program's side of the twins ("twins", below) */
 static int g_engine_ready = 0;
 static int g_engine_closing = 0;
 static int g_engine_users = 0;
@@ -227,6 +232,7 @@ static void engine_lock(void) {
     if (aether_once_begin(&g_engine_lock_once)) {
         pthread_mutex_init(&g_engine_lock, NULL);
         pthread_cond_init(&g_engine_idle, NULL);
+        pthread_mutex_init(&g_twin_lock, NULL);
         aether_once_done(&g_engine_lock_once);
     }
     pthread_mutex_lock(&g_engine_lock);
@@ -269,6 +275,10 @@ static void gen_render_end(void);
 static void gen_engine_closing(void);
 static void gen_unregister(struct AudioGen* g);
 static void gen_free(struct AudioGen* g);
+
+/* The twins waiting for their place take it, before a pass of the mix
+ * (#4220; "twins", below). */
+static void twins_join(int wait);
 
 /* ---- master limiter (#4020) ---------------------------------------------
  *
@@ -780,8 +790,17 @@ int aether_audio_period(void) {
     return ms;
 }
 
+/* The device's pass: miniaudio's own, after the waiting twins have taken
+ * their place (#4220). It never waits for the program: when the program
+ * holds the twins, they join at the next pass. */
+static void engine_device_pass(ma_device* dev, void* out, const void* in, ma_uint32 frames) {
+    twins_join(0);
+    ma_engine_data_callback_internal(dev, out, in, frames);
+}
+
 static ma_engine_config engine_config_with_limiter(void) {
     ma_engine_config cfg = ma_engine_config_init();
+    cfg.dataCallback = engine_device_pass;
     cfg.periodSizeInMilliseconds = (ma_uint32)g_period_ms;
     cfg.onProcess = limiter_process;
     cfg.pProcessUserData = &g_lim;
@@ -1021,6 +1040,7 @@ static int audio_render_locked(int frames) {
         engine_lock();
         if (g_engine_closing) break;
         ma_uint64 read = 0;
+        twins_join(1);
         ma_engine_read_pcm_frames(&g_engine, g_render + (size_t)done * ch, want, &read);
         done += read;
         if (read < want || done >= (ma_uint64)frames) break;
@@ -1066,29 +1086,149 @@ const char* aether_audio_last_error(void) {
 
 /* ---- queue (stream) data source ---------------------------------------- */
 
-/* A bounded ring of PCM the program pushes into while the sound plays. The
- * ring is miniaudio's lock-free single-producer/single-consumer ma_pcm_rb:
- * the program is the producer (stream_push, main thread), the mixer the
- * consumer (onRead, mixer thread or render()). Data crosses on a ring, not a
- * call — rule 3 of the realtime-callback contract in
- * docs/cross-references/audio.md §6. An empty ring plays silence and counts
- * the shortfall as underruns rather than ending the sound: a procedural
- * source that falls behind should recover, not stop. The sound pulls from
- * the ring a block (512 frames) ahead of the output, so `queued` and the
- * underrun count lead what has been heard by up to a block. */
-typedef struct {
-    ma_data_source_base base;
-    ma_pcm_rb           rb;
-    ma_format           format;
-    ma_uint32           channels;
-    ma_uint32           rate;
-    ma_uint32           capacity;
-    ma_atomic_uint64    frames_read;   /* real frames delivered to the mixer */
-    ma_atomic_uint64    underruns;     /* silent frames substituted */
-    struct AudioGen*    gen;           /* a generator's filler (#4074), else NULL */
-    ma_atomic_uint64    pass_base;     /* frames_read as the device's last pass began */
-    ma_atomic_uint64    pass_ns;       /* and when that was; 0 before the first */
+/* PCM the program pushes in while the sound plays: a bounded ring with one
+ * writer (stream_push on the program's thread, or a generator's filler) and
+ * one reader for each sound that plays it, all on the mixer's thread (or
+ * render()'s). Data crosses on a ring, not a call: rule 3 of the
+ * realtime-callback contract in docs/cross-references/audio.md §6. An empty
+ * ring plays silence and counts the shortfall as underruns rather than
+ * ending the sound: a procedural source that falls behind should recover,
+ * not stop. The sound pulls from the ring a block (512 frames) ahead of the
+ * output, so `queued` and the underrun count lead what has been heard by up
+ * to a block.
+ *
+ * Places are counts of frames since the queue was made, 64 bits, never
+ * wrapped: frame f is in the ring at f modulo its capacity. `written` is
+ * the writer's; each reader has a place of its own (#4220: a sound and its
+ * twins read one queue at their own rates), and a frame's room is free once
+ * the reader furthest behind has passed it.
+ *
+ * The writer finds that reader by walking the queue's list, in the order
+ * the readers were made, under the queue's lock, which the mixer never
+ * takes. A twin waiting for its place (`waits`) holds none. It takes the
+ * place of a reader made before it, on the mixer's thread, before that
+ * reader moves on: so a walk that sees the older reader moved on, and comes
+ * to the twin after, sees the twin's place too, and never frees a frame the
+ * twin has yet to play. */
+typedef struct StreamRing {
+    struct StreamRing* older;    /* the ring this one replaced */
+    ma_uint8*          data;     /* on MA_SIMD_ALIGNMENT, as miniaudio's rings */
+    ma_uint32          capacity; /* frames */
+    size_t             bytes;    /* the one allocation, for the caps free */
+} StreamRing;
+
+struct StreamSource;
+
+typedef struct StreamQueue {
+    ma_format            format;
+    ma_uint32            channels;
+    ma_uint32            rate;
+    ma_uint32            bpf;       /* bytes a frame */
+    ma_uint32            capacity;  /* frames the writer may be ahead */
+    /* The ring now. A generator's grows when its readers drift apart
+     * (queue_grow); a ring replaced stays until the queue goes, as the mixer
+     * may be reading it: they double, so together they are less than one
+     * more of the last. */
+    _Atomic(StreamRing*) ring;
+    ma_atomic_uint64     written;
+    pthread_mutex_t      lock;      /* the list, and the writer's walk of it */
+    struct StreamSource* readers;   /* oldest first */
+    struct AudioGen*     gen;       /* a generator's filler (#4074), else NULL */
+} StreamQueue;
+
+typedef struct StreamSource {
+    ma_data_source_base  base;
+    StreamQueue*         q;
+    struct StreamSource* next;      /* the queue's next reader */
+    atomic_int           waits;     /* a twin with no place yet */
+    ma_atomic_uint64     frames_read;   /* its place: real frames delivered to the mixer */
+    ma_atomic_uint64     underruns;     /* silent frames substituted */
+    ma_atomic_uint64     pass_base;     /* frames_read as the device's last pass began */
+    ma_atomic_uint64     pass_ns;       /* and when that was; 0 before the first */
 } StreamSource;
+
+static StreamRing* ring_new(ma_uint32 capacity, ma_uint32 bpf) {
+    size_t bytes = sizeof(StreamRing) + MA_SIMD_ALIGNMENT + (size_t)capacity * bpf;
+    StreamRing* r = (StreamRing*)aether_caps_malloc(bytes);
+    if (!r) return NULL;
+    uintptr_t at = ((uintptr_t)(r + 1) + MA_SIMD_ALIGNMENT - 1) & ~(uintptr_t)(MA_SIMD_ALIGNMENT - 1);
+    r->older = NULL;
+    r->data = (ma_uint8*)at;
+    r->capacity = capacity;
+    r->bytes = bytes;
+    return r;
+}
+
+static StreamQueue* queue_new(int sample_rate, int channels, int format, ma_uint32 capacity) {
+    StreamQueue* q = (StreamQueue*)aether_caps_malloc(sizeof(StreamQueue));
+    if (!q) return NULL;
+    memset(q, 0, sizeof(*q));
+    q->format   = (ma_format)format;
+    q->channels = (ma_uint32)channels;
+    q->rate     = (ma_uint32)sample_rate;
+    q->bpf      = ma_get_bytes_per_frame(q->format, q->channels);
+    q->capacity = capacity;
+    StreamRing* r = ring_new(capacity, q->bpf);
+    if (!r) { aether_caps_free(q, sizeof(StreamQueue)); return NULL; }
+    atomic_init(&q->ring, r);
+    ma_atomic_uint64_set(&q->written, 0);
+    pthread_mutex_init(&q->lock, NULL);
+    return q;
+}
+
+static void queue_free(StreamQueue* q) {
+    StreamRing* r = atomic_load(&q->ring);
+    while (r) {
+        StreamRing* older = r->older;
+        aether_caps_free(r, r->bytes);
+        r = older;
+    }
+    pthread_mutex_destroy(&q->lock);
+    aether_caps_free(q, sizeof(StreamQueue));
+}
+
+static void queue_join(StreamQueue* q, StreamSource* st) {
+    pthread_mutex_lock(&q->lock);
+    StreamSource** p = &q->readers;
+    while (*p) p = &(*p)->next;
+    st->q = q;
+    st->next = NULL;
+    *p = st;
+    pthread_mutex_unlock(&q->lock);
+}
+
+/* Takes `st` off the queue's readers, once no pass reads it; 1 when it was
+ * the last, and the queue is the caller's to free. */
+static int queue_leave(StreamSource* st) {
+    StreamQueue* q = st->q;
+    pthread_mutex_lock(&q->lock);
+    StreamSource** p = &q->readers;
+    while (*p && *p != st) p = &(*p)->next;
+    if (*p) *p = st->next;
+    int last = q->readers == NULL;
+    pthread_mutex_unlock(&q->lock);
+    return last;
+}
+
+/* The places of the readers furthest behind and furthest ahead, the lock
+ * held; 0 when none has a place. */
+static int queue_places(StreamQueue* q, ma_uint64* least, ma_uint64* most) {
+    int any = 0;
+    for (StreamSource* r = q->readers; r; r = r->next) {
+        if (atomic_load(&r->waits)) continue;
+        ma_uint64 at = ma_atomic_uint64_get(&r->frames_read);
+        if (!any || at < *least) *least = at;
+        if (!any || at > *most) *most = at;
+        any = 1;
+    }
+    return any;
+}
+
+/* Frames pushed that a reader at `at` has yet to play. */
+static ma_uint32 queue_ahead_of(StreamQueue* q, ma_uint64 at) {
+    ma_uint64 w = ma_atomic_uint64_get(&q->written);
+    return w > at ? (ma_uint32)(w - at) : 0;
+}
 
 /* The clock std.os.now_monotonic_ns reads. */
 int64_t os_now_monotonic_ns_raw(void);
@@ -1098,34 +1238,38 @@ int64_t os_now_monotonic_ns_raw(void);
 #define PASS_GAP_NS 1000000
 
 /* After the mixer's read of a generator's ring: wake its filler when the
- * ring is low (the generator section, below). */
-static void gen_after_read(struct AudioGen* g, ma_pcm_rb* rb);
+ * reader has few frames left (the generator section, below). */
+static void gen_after_read(struct AudioGen* g, ma_uint32 left);
 
 static ma_result stream_read(ma_data_source* ds, void* out, ma_uint64 n, ma_uint64* read) {
     StreamSource* s = (StreamSource*)ds;
-    ma_uint32 bpf = ma_get_bytes_per_frame(s->format, s->channels);
+    StreamQueue* q = s->q;
     ma_uint8* dst = (ma_uint8*)out;
-    ma_uint64 done = 0;
     ma_uint64 now = (ma_uint64)os_now_monotonic_ns_raw();
+    ma_uint64 at = ma_atomic_uint64_get(&s->frames_read);
     if (now - ma_atomic_uint64_get(&s->pass_ns) > PASS_GAP_NS) {
-        ma_atomic_uint64_set(&s->pass_base, ma_atomic_uint64_get(&s->frames_read));
+        ma_atomic_uint64_set(&s->pass_base, at);
         ma_atomic_uint64_set(&s->pass_ns, now);
     }
-    while (done < n) {
-        ma_uint64 left = n - done;
-        ma_uint32 want = left > 0xFFFFFFFFu ? 0xFFFFFFFFu : (ma_uint32)left;
-        void* src = NULL;
-        if (ma_pcm_rb_acquire_read(&s->rb, &want, &src) != MA_SUCCESS || want == 0) break;
-        if (dst) memcpy(dst + done * bpf, src, (size_t)want * bpf);
-        ma_pcm_rb_commit_read(&s->rb, want);
-        done += want;
+    /* `written` before the ring: a frame only a new ring holds is counted
+     * after that ring is published (queue_grow). */
+    ma_uint64 have = queue_ahead_of(q, at);
+    StreamRing* ring = atomic_load(&q->ring);
+    ma_uint64 done = have < n ? have : n;
+    if (dst) {
+        ma_uint64 copied = 0;
+        while (copied < done) {
+            ma_uint32 pos = (ma_uint32)((at + copied) % ring->capacity);
+            ma_uint64 run = ring->capacity - pos;
+            if (run > done - copied) run = done - copied;
+            memcpy(dst + copied * q->bpf, ring->data + (size_t)pos * q->bpf, (size_t)(run * q->bpf));
+            copied += run;
+        }
+        if (done < n) ma_silence_pcm_frames(dst + done * q->bpf, n - done, q->format, q->channels);
     }
-    if (done < n && dst) {
-        ma_silence_pcm_frames(dst + done * bpf, n - done, s->format, s->channels);
-    }
-    ma_atomic_uint64_fetch_add(&s->frames_read, done);
+    ma_atomic_uint64_set(&s->frames_read, at + done);
     ma_atomic_uint64_fetch_add(&s->underruns, n - done);
-    if (s->gen) gen_after_read(s->gen, &s->rb);
+    if (q->gen) gen_after_read(q->gen, queue_ahead_of(q, at + done));
     if (read) *read = n;
     return MA_SUCCESS;
 }
@@ -1135,11 +1279,11 @@ static ma_result stream_seek(ma_data_source* ds, ma_uint64 frame) {
 }
 static ma_result stream_format(ma_data_source* ds, ma_format* f, ma_uint32* ch,
                                ma_uint32* rate, ma_channel* map, size_t cap) {
-    StreamSource* s = (StreamSource*)ds;
-    if (f) *f = s->format;
-    if (ch) *ch = s->channels;
-    if (rate) *rate = s->rate;
-    if (map && cap > 0) ma_channel_map_init_standard(ma_standard_channel_map_default, map, cap, s->channels);
+    StreamQueue* q = ((StreamSource*)ds)->q;
+    if (f) *f = q->format;
+    if (ch) *ch = q->channels;
+    if (rate) *rate = q->rate;
+    if (map && cap > 0) ma_channel_map_init_standard(ma_standard_channel_map_default, map, cap, q->channels);
     return MA_SUCCESS;
 }
 static ma_result stream_cursor(ma_data_source* ds, ma_uint64* cur) {
@@ -1227,6 +1371,7 @@ static const ma_data_source_vtable g_stream_vtable = {
 #define FX_KIND_OFF        0
 #define FX_KIND_LOW_PASS   1
 #define FX_KIND_HIGH_SHELF 2
+#define FX_KIND_HIGH_PASS  3
 #define FX_MAX_DELAY_MS    2000.0
 #define FX_GLIDE_MS        50.0
 #define FX_DIRTY           4      /* in the triple buffer's index: a new set */
@@ -1302,7 +1447,7 @@ typedef struct SourceFx {
     size_t     bytes, line_bytes;
 } SourceFx;
 
-/* The RBJ cookbook's low-pass and high-shelf (Robert Bristow-Johnson,
+/* The RBJ cookbook's low-pass, high-pass and high-shelf (Robert Bristow-Johnson,
  * "Cookbook formulae for audio EQ biquad filter coefficients") in Simper's
  * form: g = tan(pi hz / rate) (times sqrt(A) for the shelf), k = 1 / Q,
  * A = 10^(gain_db / 40). The same transfer function as the cookbook's
@@ -1314,6 +1459,8 @@ static Svf svf_design(int kind, double hz, double q, double gain_db, double rate
     double m0, m1, m2;
     if (kind == FX_KIND_LOW_PASS) {
         m0 = 0.0; m1 = 0.0; m2 = 1.0;
+    } else if (kind == FX_KIND_HIGH_PASS) {
+        m0 = 1.0; m1 = -k; m2 = -1.0;
     } else if (kind == FX_KIND_HIGH_SHELF) {
         double A = pow(10.0, gain_db / 40.0);
         g *= sqrt(A);
@@ -1457,6 +1604,7 @@ typedef struct {
     ma_node_base    base;
     ma_atomic_float pan;
     int             mono;     /* the source is 1-channel (upmixed L == R) */
+    int             bus;      /* a group's (#3816): the stages, and no pan */
     _Atomic(SourceFx*) fx;    /* made by the first filter or tap */
 } PanNode;
 
@@ -1495,7 +1643,7 @@ static void pan_process(ma_node* node, const float** in, ma_uint32* in_count,
 /* The pan as it was before #4082: what a source with no filter or tap on
  * runs, unchanged. */
 static void pan_plain(PanNode* p, const float* src, float* dst, ma_uint32 n, ma_uint32 ch) {
-    if (ch != 2) {
+    if (ch != 2 || p->bus) {
         ma_copy_pcm_frames(dst, src, n, ma_format_f32, ch);
         return;
     }
@@ -1640,7 +1788,7 @@ static void pan_fx(PanNode* p, SourceFx* fx, const float* src, float* dst, ma_ui
         }
 
         /* The pan, in place. */
-        if (ch == 2) {
+        if (ch == 2 && !p->bus) {
             if (p->mono) {
                 float m = fo[0];
                 fo[0] = m * gl;
@@ -1715,14 +1863,23 @@ static const ma_node_vtable g_pan_vtable = { pan_process, NULL, 1, 1, 0 };
 
 /* ---- sound handle ------------------------------------------------------ */
 
+/* The bytes a loaded sound plays, shared by it and its twins and freed with
+ * the last of them. The bytes follow. */
+typedef struct {
+    size_t     len;
+    atomic_int refs;
+} AudioBytes;
+
+#define AUDIO_BYTES_HEAD 16   /* the bytes start here, aligned for any sample */
+typedef char audio_bytes_head_fits[sizeof(AudioBytes) <= AUDIO_BYTES_HEAD ? 1 : -1];
+
 typedef struct AudioSound {
     ma_sound        sound;
     ma_decoder      decoder;
     ma_audio_buffer buffer;      /* raw-PCM sources use this instead */
     StreamSource    stream;      /* queue sources use this instead */
     PanNode         pan;
-    void*           data;        /* owned copy of the input, kept alive */
-    size_t          data_len;
+    AudioBytes*     bytes;       /* a copy of the input, kept alive */
     int             have_sound;
     int             have_decoder;
     int             have_buffer;
@@ -1744,10 +1901,16 @@ typedef struct AudioSound {
     struct AudioSound* live_prev;
     struct AudioSound* live_next;
     int             detached;
+    /* A twin waiting for its place (#4220, "twins" below). */
+    atomic_int         waiting;
+    struct AudioSound* origin;      /* the sound whose place it will take */
+    struct AudioSound* wait_next;
+    int                want_play;   /* played: it joins at the next pass */
 } AudioSound;
 
 typedef struct AudioGroup {
     ma_sound_group group;
+    PanNode        bus;       /* its filter stages (#3816), after its volume */
     /* The engine's list of live groups, as a source's list (#3690). */
     struct AudioGroup* live_prev;
     struct AudioGroup* live_next;
@@ -1792,7 +1955,10 @@ static void live_group_unlink_locked(AudioGroup* g) {
  * source still owns apart from the graph (decoder, buffer, stream ring,
  * bytes) stays for unload to free. The lock is held and no call holds a
  * reference. */
+static void twins_drop_all(void);
+
 static void engine_detach_all_locked(void) {
+    twins_drop_all();
     while (g_live_sounds) {
         AudioSound* s = g_live_sounds;
         if (s->have_sound) { ma_sound_uninit(&s->sound); s->have_sound = 0; }
@@ -1803,6 +1969,7 @@ static void engine_detach_all_locked(void) {
     while (g_live_groups) {
         AudioGroup* g = g_live_groups;
         ma_sound_group_uninit(&g->group);
+        ma_node_uninit(&g->bus, NULL);
         g->detached = 1;
         live_group_unlink_locked(g);
     }
@@ -1810,35 +1977,42 @@ static void engine_detach_all_locked(void) {
 
 static ma_uint32 pcm_frame_bytes(int sample_rate, int channels, int format);
 
+/* A pan node's filter and delay line, its node out of the graph: no block
+ * reads them from here on. */
+static void pan_fx_free(PanNode* p) {
+    SourceFx* fx = atomic_load_explicit(&p->fx, memory_order_acquire);
+    if (!fx) return;
+    float* line = atomic_load_explicit(&fx->line_pub, memory_order_acquire);
+    if (line) aether_caps_free(line, fx->line_bytes);
+    aether_caps_free(fx, fx->bytes);
+}
+
 /* Release everything a handle holds, in dependency order: the sound and pan
  * node detach from the graph first, then the data sources they read, then
- * the bytes those decode. Used by unload and by every failed-load path. */
+ * the bytes those decode, or the queue, when no twin still plays them. Used
+ * by unload and by every failed-load path. */
 static void sound_free(AudioSound* s) {
-    /* A generator's filler first, so no fill writes the ring freed below;
-     * the sound's uninit then ends the mixer's reads, which can wake it. */
-    struct AudioGen* gen = s->have_stream ? s->stream.gen : NULL;
-    if (gen) gen_unregister(gen);
     if (s->have_sound)    ma_sound_uninit(&s->sound);
     if (s->have_pan)      ma_node_uninit(&s->pan, NULL);
-    /* The nodes are out of the graph: no block reads the filter or the
-     * line from here on. */
-    SourceFx* fx = atomic_load_explicit(&s->pan.fx, memory_order_acquire);
-    if (fx) {
-        float* line = atomic_load_explicit(&fx->line_pub, memory_order_acquire);
-        if (line) aether_caps_free(line, fx->line_bytes);
-        aether_caps_free(fx, fx->bytes);
-    }
+    pan_fx_free(&s->pan);
     if (s->have_decoder)  ma_decoder_uninit(&s->decoder);
     if (s->have_buffer)   ma_audio_buffer_uninit(&s->buffer);
     if (s->have_stream) {
-        ma_pcm_rb_uninit(&s->stream.rb);
+        StreamQueue* q = s->stream.q;
         ma_data_source_uninit(&s->stream);
+        if (queue_leave(&s->stream)) {
+            /* The filler first, so no fill writes the ring freed after it;
+             * no read wakes it any more, its readers being gone. */
+            struct AudioGen* gen = q->gen;
+            if (gen) gen_unregister(gen);
+            queue_free(q);
+            if (gen) gen_free(gen);
+        }
     }
-    if (s->data) aether_caps_free(s->data, s->data_len);
+    if (s->bytes && atomic_fetch_sub(&s->bytes->refs, 1) == 1)
+        aether_caps_free(s->bytes, AUDIO_BYTES_HEAD + s->bytes->len);
     aether_caps_free(s, sizeof(AudioSound));
-    if (gen) gen_free(gen);
 }
-
 
 static AudioSound* sound_alloc(void) {
     AudioSound* s = (AudioSound*)aether_caps_malloc(sizeof(AudioSound));
@@ -1850,10 +2024,37 @@ static AudioSound* sound_alloc(void) {
 /* Copy the caller's bytes into the handle: ma_decoder_init_memory and
  * ma_audio_buffer both read from the pointer for the sound's whole lifetime. */
 static int sound_own_data(AudioSound* s, const char* data, int length) {
-    s->data = aether_caps_malloc((size_t)length);
-    if (!s->data) { g_audio_err = "audio: out of memory"; return 0; }
-    memcpy(s->data, data, (size_t)length);
-    s->data_len = (size_t)length;
+    AudioBytes* b = (AudioBytes*)aether_caps_malloc(AUDIO_BYTES_HEAD + (size_t)length);
+    if (!b) { g_audio_err = "audio: out of memory"; return 0; }
+    memcpy((char*)b + AUDIO_BYTES_HEAD, data, (size_t)length);
+    b->len = (size_t)length;
+    atomic_init(&b->refs, 1);
+    s->bytes = b;
+    return 1;
+}
+
+static const void* sound_data(const AudioSound* s) {
+    return (const char*)s->bytes + AUDIO_BYTES_HEAD;
+}
+
+/* A pan node (or a group's bus) between `from` and the engine's output. */
+static int pan_node_init(PanNode* p, ma_node* from, int mono, int bus) {
+    p->mono = mono;
+    p->bus = bus;
+    ma_atomic_float_set(&p->pan, 0.0f);
+    atomic_store_explicit(&p->fx, NULL, memory_order_relaxed);
+
+    ma_uint32 ch = ma_engine_get_channels(&g_engine);
+    ma_node_config nc = ma_node_config_init();
+    nc.vtable = &g_pan_vtable;
+    nc.pInputChannels = &ch;
+    nc.pOutputChannels = &ch;
+    if (ma_node_init(ma_engine_get_node_graph(&g_engine), &nc, NULL, p) != MA_SUCCESS) return 0;
+    if (ma_node_attach_output_bus(from, 0, p, 0) != MA_SUCCESS ||
+        ma_node_attach_output_bus(p, 0, ma_engine_get_endpoint(&g_engine), 0) != MA_SUCCESS) {
+        ma_node_uninit(p, NULL);
+        return 0;
+    }
     return 1;
 }
 
@@ -1870,26 +2071,29 @@ static int sound_attach(AudioSound* s, ma_data_source* ds) {
 
     ma_uint32 src_ch = 0;
     ma_data_source_get_data_format(ds, NULL, &src_ch, NULL, NULL, 0);
-    s->pan.mono = (src_ch == 1);
-    ma_atomic_float_set(&s->pan.pan, 0.0f);
-    atomic_store_explicit(&s->pan.fx, NULL, memory_order_relaxed);
-
-    ma_uint32 ch = ma_engine_get_channels(&g_engine);
-    ma_node_config nc = ma_node_config_init();
-    nc.vtable = &g_pan_vtable;
-    nc.pInputChannels = &ch;
-    nc.pOutputChannels = &ch;
-    if (ma_node_init(ma_engine_get_node_graph(&g_engine), &nc, NULL, &s->pan) != MA_SUCCESS) {
-        g_audio_err = "audio: could not create pan node";
+    if (!pan_node_init(&s->pan, (ma_node*)&s->sound, src_ch == 1, 0)) {
+        g_audio_err = "audio: could not attach the sound to the graph";
         return 0;
     }
     s->have_pan = 1;
+    return 1;
+}
 
-    if (ma_node_attach_output_bus(&s->sound, 0, &s->pan, 0) != MA_SUCCESS ||
-        ma_node_attach_output_bus(&s->pan, 0, ma_engine_get_endpoint(&g_engine), 0) != MA_SUCCESS) {
-        g_audio_err = "audio: could not attach sound to the graph";
+/* The data source over the handle's bytes: a decoder of its own, or a PCM
+ * buffer with a cursor of its own. */
+static int sound_decoder_init(AudioSound* s) {
+    if (ma_decoder_init_memory(sound_data(s), s->bytes->len, NULL, &s->decoder) != MA_SUCCESS)
         return 0;
-    }
+    s->have_decoder = 1;
+    return 1;
+}
+
+static int sound_buffer_init(AudioSound* s, ma_format fmt, ma_uint32 channels, ma_uint32 rate) {
+    ma_audio_buffer_config cfg = ma_audio_buffer_config_init(
+        fmt, channels, s->bytes->len / ma_get_bytes_per_frame(fmt, channels), sound_data(s), NULL);
+    cfg.sampleRate = rate;
+    if (ma_audio_buffer_init(&cfg, &s->buffer) != MA_SUCCESS) return 0;
+    s->have_buffer = 1;
     return 1;
 }
 
@@ -1907,11 +2111,10 @@ static void* audio_load_wav_impl(const char* data, int length) {
     /* The decoder reads the encoded bytes incrementally as the mixer pulls,
      * so a long track is never decoded whole: this IS the streaming path for
      * music and long ambiences (#2205). */
-    if (ma_decoder_init_memory(s->data, s->data_len, NULL, &s->decoder) != MA_SUCCESS) {
+    if (!sound_decoder_init(s)) {
         sound_free(s);
         g_audio_err = "audio: unsupported or malformed audio data"; return NULL;
     }
-    s->have_decoder = 1;
 
     if (!sound_attach(s, &s->decoder)) { sound_free(s); return NULL; }
 
@@ -1951,21 +2154,15 @@ static void* audio_load_pcm_impl(const char* data, int length,
         g_audio_err = "audio: length is not a whole number of frames";
         return NULL;
     }
-    ma_uint64 frame_count = (ma_uint64)((size_t)length / frame_bytes);
 
     AudioSound* s = sound_alloc();
     if (!s) return NULL;
     if (!sound_own_data(s, data, length)) { sound_free(s); return NULL; }
 
-    ma_audio_buffer_config cfg = ma_audio_buffer_config_init(
-        fmt, (ma_uint32)channels, frame_count, s->data, NULL);
-    cfg.sampleRate = (ma_uint32)sample_rate;
-
-    if (ma_audio_buffer_init(&cfg, &s->buffer) != MA_SUCCESS) {
+    if (!sound_buffer_init(s, fmt, (ma_uint32)channels, (ma_uint32)sample_rate)) {
         sound_free(s);
         g_audio_err = "audio: could not create PCM buffer"; return NULL;
     }
-    s->have_buffer = 1;
 
     if (!sound_attach(s, &s->buffer)) { sound_free(s); return NULL; }
 
@@ -1989,14 +2186,27 @@ static ma_uint32 pcm_frame_bytes(int sample_rate, int channels, int format) {
 
 /* ---- queue source ------------------------------------------------------ */
 
+/* `s` reads the queue `q`: from its start, or, a twin (`waits`), from the
+ * place it is given later. */
+static int stream_source_init(AudioSound* s, StreamQueue* q, int waits) {
+    StreamSource* st = &s->stream;
+    atomic_init(&st->waits, waits);
+    ma_atomic_uint64_set(&st->frames_read, 0);
+    ma_atomic_uint64_set(&st->underruns, 0);
+    ma_data_source_config dc = ma_data_source_config_init();
+    dc.vtable = &g_stream_vtable;
+    if (ma_data_source_init(&dc, st) != MA_SUCCESS) return 0;
+    queue_join(q, st);
+    s->have_stream = 1;
+    return 1;
+}
+
 static void* audio_stream_open_impl(int sample_rate, int channels, int format,
                                int capacity_frames) {
     if (!pcm_frame_bytes(sample_rate, channels, format)) return NULL;
     if (capacity_frames <= 0) { g_audio_err = "audio: capacity must be > 0"; return NULL; }
-    /* ma_pcm_rb_init sizes its ring as frames * bytes-per-frame in 32 bits,
-     * and ma_rb caps a ring just under 2 GiB. Past that the product wraps
-     * and the ring is silently a fraction of what was asked (134217729
-     * frames of 8-channel f32 came out as one frame), so refuse it here. */
+    /* A ring is at most just under 2 GiB: past that the product of frames
+     * and bytes does not fit 32 bits, a size_t where it is that wide. */
     if ((ma_uint64)capacity_frames * pcm_frame_bytes(sample_rate, channels, format)
             > (ma_uint64)(0x7FFFFFFF - (MA_SIMD_ALIGNMENT - 1))) {
         g_audio_err = "audio: stream capacity over the ring's 2 GiB limit"; return NULL;
@@ -2005,27 +2215,17 @@ static void* audio_stream_open_impl(int sample_rate, int channels, int format,
     AudioSound* s = sound_alloc();
     if (!s) return NULL;
 
-    StreamSource* st = &s->stream;
-    st->format   = (ma_format)format;
-    st->channels = (ma_uint32)channels;
-    st->rate     = (ma_uint32)sample_rate;
-    st->capacity = (ma_uint32)capacity_frames;
-    ma_atomic_uint64_set(&st->frames_read, 0);
-    ma_atomic_uint64_set(&st->underruns, 0);
-
-    ma_data_source_config dc = ma_data_source_config_init();
-    dc.vtable = &g_stream_vtable;
-    if (ma_data_source_init(&dc, st) != MA_SUCCESS) {
-        sound_free(s);
-        g_audio_err = "audio: could not create stream"; return NULL;
-    }
-    if (ma_pcm_rb_init(st->format, st->channels, st->capacity, NULL, NULL, &st->rb) != MA_SUCCESS) {
-        ma_data_source_uninit(st);
+    StreamQueue* q = queue_new(sample_rate, channels, format, (ma_uint32)capacity_frames);
+    if (!q) {
         sound_free(s);
         g_audio_err = "audio: could not allocate the stream ring"; return NULL;
     }
-    ma_pcm_rb_set_sample_rate(&st->rb, st->rate);
-    s->have_stream = 1;
+    StreamSource* st = &s->stream;
+    if (!stream_source_init(s, q, 0)) {
+        queue_free(q);
+        sound_free(s);
+        g_audio_err = "audio: could not create stream"; return NULL;
+    }
 
     if (!sound_attach(s, st)) { sound_free(s); return NULL; }
 
@@ -2037,39 +2237,65 @@ int aether_audio_stream_push(void* sound, const char* data, int length) {
     if (!sound) { g_audio_err = "audio: null source"; return -1; }
     AudioSound* s = (AudioSound*)sound;
     if (!s->have_stream) { g_audio_err = "audio: not a stream source"; return -1; }
-    if (s->stream.gen) { g_audio_err = "audio: a generator's frames come from its fill"; return -1; }
+    StreamQueue* q = s->stream.q;
+    if (q->gen) { g_audio_err = "audio: a generator's frames come from its fill"; return -1; }
     if (!data || length < 0) { g_audio_err = "audio: empty input"; return -1; }
-    StreamSource* st = &s->stream;
-    ma_uint32 bpf = ma_get_bytes_per_frame(st->format, st->channels);
-    if ((ma_uint32)length % bpf != 0) {
+    if ((ma_uint32)length % q->bpf != 0) {
         g_audio_err = "audio: length is not a whole number of frames"; return -1;
     }
-    ma_uint32 total = (ma_uint32)length / bpf;
+    ma_uint32 total = (ma_uint32)length / q->bpf;
+    pthread_mutex_lock(&q->lock);
+    ma_uint64 w = ma_atomic_uint64_get(&q->written), least = w, most = w;
+    queue_places(q, &least, &most);
+    ma_uint32 room = q->capacity - (ma_uint32)(w - least);
+    if (total > room) total = room;
+    StreamRing* ring = atomic_load(&q->ring);
     ma_uint32 done = 0;
     while (done < total) {
-        ma_uint32 want = total - done;
-        void* dst = NULL;
-        if (ma_pcm_rb_acquire_write(&st->rb, &want, &dst) != MA_SUCCESS || want == 0) break;
-        memcpy(dst, data + (size_t)done * bpf, (size_t)want * bpf);
-        ma_pcm_rb_commit_write(&st->rb, want);
-        done += want;
+        ma_uint32 pos = (ma_uint32)((w + done) % ring->capacity);
+        ma_uint32 run = ring->capacity - pos;
+        if (run > total - done) run = total - done;
+        memcpy(ring->data + (size_t)pos * q->bpf, data + (size_t)done * q->bpf, (size_t)run * q->bpf);
+        done += run;
     }
+    ma_atomic_uint64_set(&q->written, w + done);
+    pthread_mutex_unlock(&q->lock);
     g_audio_err = "";
     return (int)done;
+}
+
+static AudioSound* twin_origin(AudioSound* s);   /* "twins", below */
+
+/* A waiting twin stands where the sound it will join does: that sound, kept
+ * from going by the twins' lock until twin_view_end; else `s`. */
+static AudioSound* twin_view(AudioSound* s) {
+    if (!atomic_load(&s->waiting)) return s;
+    pthread_mutex_lock(&g_twin_lock);
+    AudioSound* o = twin_origin(s);
+    if (o) return o;
+    pthread_mutex_unlock(&g_twin_lock);
+    return s;
+}
+
+static void twin_view_end(const AudioSound* s, const AudioSound* view) {
+    if (view != s) pthread_mutex_unlock(&g_twin_lock);
 }
 
 int aether_audio_stream_queued(void* sound) {
     if (!sound) return 0;
     AudioSound* s = (AudioSound*)sound;
     if (!s->have_stream) return 0;
-    return (int)ma_pcm_rb_available_read(&s->stream.rb);
+    AudioSound* v = twin_view(s);
+    int n = (int)queue_ahead_of(s->stream.q, ma_atomic_uint64_get(&v->stream.frames_read));
+    twin_view_end(s, v);
+    return n;
 }
 
 int aether_audio_stream_capacity(void* sound) {
     if (!sound) return 0;
     AudioSound* s = (AudioSound*)sound;
     if (!s->have_stream) return 0;
-    return (int)s->stream.capacity;
+    return (int)s->stream.q->capacity;
 }
 
 int64_t aether_audio_stream_underruns(void* sound) {
@@ -2086,7 +2312,8 @@ int64_t aether_audio_stream_heard_at(void* sound, int64_t ns) {
     if (!sound) return 0;
     AudioSound* s = (AudioSound*)sound;
     if (!s->have_stream || !engine_enter()) return 0;
-    StreamSource* st = &s->stream;
+    AudioSound* v = twin_view(s);
+    StreamSource* st = &v->stream;
     int64_t at = (int64_t)ma_atomic_uint64_get(&st->pass_ns);
     int64_t out = 0;
     if (at > 0) {
@@ -2097,10 +2324,11 @@ int64_t aether_audio_stream_heard_at(void* sound, int64_t ns) {
                    / dev->playback.internalSampleRate;
         }
         double since = (double)(ns - at) / 1e9 - held;
-        out = (int64_t)ma_atomic_uint64_get(&st->pass_base) + (int64_t)floor(since * st->rate + 0.5);
+        out = (int64_t)ma_atomic_uint64_get(&st->pass_base) + (int64_t)floor(since * st->q->rate + 0.5);
         int64_t most = (int64_t)ma_atomic_uint64_get(&st->frames_read);
         if (out > most) out = most;     /* nothing past what was there to play */
     }
+    twin_view_end(s, v);
     engine_leave();
     return out;
 }
@@ -2300,8 +2528,8 @@ int64_t aether_audio_capture_taken_at(void* cap, int64_t ns) {
  * It is a stream source (above) with a filler, and keeps the realtime
  * contract of docs/cross-references/audio.md §6: no Aether frame runs on
  * the mixer's thread. `fill` runs on a worker the runtime owns, and its
- * frames cross on the stream's ring, written in place (the ring hands out
- * its free space, `fill` writes it, nothing is copied). The mixer's read
+ * frames cross on the stream's ring, written in place (`fill` writes the
+ * ring's free space, nothing is copied). The mixer's read
  * wakes the worker, without waiting, when the ring falls below half: a
  * flag the read sets once, then one post of a semaphore, which takes no
  * lock (sem_post, dispatch_semaphore_signal, ReleaseSemaphore). An empty
@@ -2323,7 +2551,7 @@ typedef AetherAudioFill AudioFill;
 typedef struct AudioGen {
     AudioFill     fill;
     void*         state;
-    StreamSource* st;
+    StreamQueue*  q;
     ma_uint32     low;        /* below this many queued frames the mixer asks */
     int           by_worker;  /* fed by the worker (a device) or render (headless) */
     atomic_int    asked;      /* the mixer asked and the worker has not taken it */
@@ -2369,15 +2597,63 @@ static void gen_render_end(void) {
     pthread_mutex_unlock(&g_render_lock);
 }
 
-/* Writes the ring's free space through `fill`: at most two runs, to the
- * ring's end and then from its start. The caller has marked `g` busy. */
+/* How far apart a generator's readers may drift: a sound and its twin
+ * (#4220) at pitches of their own, as one source heard from two places is
+ * under each place's Doppler shift, part by the difference of the two paths
+ * over the speed of sound. Ten seconds is 3.4 km. Past it, or behind a
+ * reader that is paused, the reader ahead has silence, as a stream's has
+ * when the program cannot push. */
+#define GEN_APART_SECONDS 10u
+
+/* A ring of at least `need` frames with what is in the ring now, for the
+ * writer, the queue's lock held; the ring as it was when it is over the
+ * limit or there is no memory. */
+static StreamRing* queue_grow(StreamQueue* q, ma_uint64 need, ma_uint64 least) {
+    StreamRing* old = atomic_load(&q->ring);
+    ma_uint64 most = (ma_uint64)q->rate * GEN_APART_SECONDS + q->capacity;
+    if (most > 0x7FFFFFFFu / q->bpf) most = 0x7FFFFFFFu / q->bpf;
+    if (old->capacity >= most) return old;
+    ma_uint64 cap = old->capacity;
+    while (cap < need && cap < most) cap *= 2;
+    if (cap > most) cap = most;
+    StreamRing* r = ring_new((ma_uint32)cap, q->bpf);
+    if (!r) return old;
+    ma_uint64 w = ma_atomic_uint64_get(&q->written);
+    for (ma_uint64 at = least; at < w; ) {
+        ma_uint32 from = (ma_uint32)(at % old->capacity), to = (ma_uint32)(at % r->capacity);
+        ma_uint64 run = w - at;
+        if (run > old->capacity - from) run = old->capacity - from;
+        if (run > r->capacity - to) run = r->capacity - to;
+        memcpy(r->data + (size_t)to * q->bpf, old->data + (size_t)from * q->bpf, (size_t)run * q->bpf);
+        at += run;
+    }
+    r->older = old;
+    atomic_store(&q->ring, r);
+    return r;
+}
+
+/* Writes what the ring has room for through `fill`: at most two runs, to
+ * the ring's end and then from its start. The frames made go a ring's
+ * length past the reader furthest ahead, so a twin behind it does not bring
+ * the program's parameters later. The caller has marked `g` busy. */
 static void gen_fill(AudioGen* g) {
+    StreamQueue* q = g->q;
     for (int part = 0; part < 2; part++) {
-        ma_uint32 want = g->st->capacity;
-        void* dst = NULL;
-        if (ma_pcm_rb_acquire_write(&g->st->rb, &want, &dst) != MA_SUCCESS || want == 0) return;
-        ((void (*)(void*, void*, void*, int))g->fill.fn)(g->fill.env, g->state, dst, (int)want);
-        ma_pcm_rb_commit_write(&g->st->rb, want);
+        pthread_mutex_lock(&q->lock);
+        ma_uint64 w = ma_atomic_uint64_get(&q->written), least = w, most = w;
+        if (!queue_places(q, &least, &most)) { pthread_mutex_unlock(&q->lock); return; }
+        ma_uint64 to = most + q->capacity;
+        StreamRing* ring = atomic_load(&q->ring);
+        if (to - least > ring->capacity) ring = queue_grow(q, to - least, least);
+        if (to > least + ring->capacity) to = least + ring->capacity;
+        pthread_mutex_unlock(&q->lock);
+        if (to <= w) return;
+        ma_uint32 pos = (ma_uint32)(w % ring->capacity);
+        ma_uint32 want = ring->capacity - pos;
+        if (want > to - w) want = (ma_uint32)(to - w);
+        ((void (*)(void*, void*, void*, int))g->fill.fn)(g->fill.env, g->state,
+                                                         ring->data + (size_t)pos * q->bpf, (int)want);
+        ma_atomic_uint64_set(&q->written, w + want);
     }
 }
 
@@ -2408,7 +2684,7 @@ static ma_uint32 gen_render_chunk(void) {
     gen_lock();
     for (AudioGen* g = g_gens; g; g = g->next) {
         if (g->by_worker || g->dead) continue;
-        ma_uint32 half = g->st->capacity / 2;
+        ma_uint32 half = g->q->capacity / 2;
         if (chunk == 0 || half < chunk) chunk = half;
     }
     gen_unlock();
@@ -2489,8 +2765,8 @@ static void gen_worker_stop(void) {
     gen_unlock();
 }
 
-static void gen_after_read(struct AudioGen* g, ma_pcm_rb* rb) {
-    if (g->by_worker && ma_pcm_rb_available_read(rb) < g->low &&
+static void gen_after_read(struct AudioGen* g, ma_uint32 left) {
+    if (g->by_worker && left < g->low &&
         !atomic_exchange_explicit(&g->asked, 1, memory_order_acq_rel))
         wake_post(&g_gen_wake);
 }
@@ -2498,7 +2774,7 @@ static void gen_after_read(struct AudioGen* g, ma_pcm_rb* rb) {
 #else   /* no threads: generators are headless only */
 
 static void gen_worker_stop(void) { }
-static void gen_after_read(struct AudioGen* g, ma_pcm_rb* rb) { (void)g; (void)rb; }
+static void gen_after_read(struct AudioGen* g, ma_uint32 left) { (void)g; (void)left; }
 
 #endif
 
@@ -2556,8 +2832,8 @@ static void* audio_generator_open_impl(int sample_rate, int channels, AudioFill 
     if (!s) { aether_caps_free(g, sizeof(AudioGen)); return NULL; }
     g->fill = fill;
     g->state = state;
-    g->st = &s->stream;
-    g->low = s->stream.capacity / 2;
+    g->q = s->stream.q;
+    g->low = g->q->capacity / 2;
     g->by_worker = !headless;
     atomic_init(&g->asked, 0);
 
@@ -2573,7 +2849,7 @@ static void* audio_generator_open_impl(int sample_rate, int channels, AudioFill 
     }
 #endif
     /* Not playing yet, so no read can see `gen` before it is whole. */
-    s->stream.gen = g;
+    g->q->gen = g;
     g->next = g_gens;
     g_gens = g;
 #if AETHER_HAS_THREADS
@@ -2610,11 +2886,321 @@ void* aether_audio_generator_open(int sample_rate, int channels, AudioFill fill,
 
 int aether_audio_is_generator(void* sound) {
     if (!sound) return 0;
-    return ((AudioSound*)sound)->stream.gen != NULL;
+    AudioSound* s = (AudioSound*)sound;
+    return s->have_stream && s->stream.q->gen != NULL;
+}
+
+/* ---- twins (#4220) ------------------------------------------------------
+ *
+ * A twin is a second sound over what a first one plays: the same decoded or
+ * encoded bytes, or the same queue, from the same sample on, with a volume,
+ * fade, pan, pitch, filter, taps and group of its own. A game hears one
+ * source from two places with it (a cut between two cameras, two players on
+ * one screen).
+ *
+ * Where the first is, is more than its data source's cursor. The sound's
+ * node has read up to a block ahead of what it has played, and its resampler
+ * holds the last frames and the fraction of a frame it stands at. A twin
+ * takes all of it (twin_take), so what it plays next is, to the bit, what
+ * the first plays next.
+ *
+ * It takes it at the start of the first pass of the mix it plays in, on the
+ * mixer's thread, when no node is in the middle of a block. Taken on the
+ * program's thread, the first would have moved on by a pass or more before
+ * the twin played, and two copies some milliseconds apart comb-filter. Until
+ * then the twin waits: it is on g_twins, and stands where the first does for
+ * whoever asks (twin_view).
+ *
+ * Two locks. g_twin_lock is the program's: it keeps the first from going
+ * while a call works on its twin. g_twin_hold guards the list and is what
+ * the mixer takes, only by trying: when the program has it, the twins join
+ * a pass later, as exactly. The program holds it for a few writes, or, in an
+ * unload of the first, while its twins take their places. render() is on the
+ * program's thread and waits for it, so what it mixes does not depend on
+ * other threads' timing.
+ *
+ * The mixer's part is a copy of at most a block and the resampler's history.
+ * A sound that decodes as it plays has a decoder of its own in its twin,
+ * brought to the first's place by `play`, on the program's thread; the
+ * mixer decodes the few frames played since. */
+static atomic_flag g_twin_hold = ATOMIC_FLAG_INIT;
+static atomic_int  g_twins_waiting;
+static AudioSound* g_twins = NULL;     /* under g_twin_hold */
+
+/* Over this many frames, a seek; under it, decoding on is cheaper. */
+#define TWIN_SKIP_FRAMES 8192u
+
+static int twins_try_hold(void) {
+    return !atomic_flag_test_and_set_explicit(&g_twin_hold, memory_order_acquire);
+}
+
+static void twins_hold(void) {
+    while (!twins_try_hold()) ma_yield();
+}
+
+static void twins_release(void) {
+    atomic_flag_clear_explicit(&g_twin_hold, memory_order_release);
+}
+
+/* Off the list, its place taken or no longer wanted; the list held. */
+static void twin_done_held(AudioSound* s) {
+    AudioSound** p = &g_twins;
+    while (*p && *p != s) p = &(*p)->wait_next;
+    if (*p) *p = s->wait_next;
+    s->wait_next = NULL;
+    s->origin = NULL;
+    atomic_store(&s->waiting, 0);
+    atomic_fetch_sub(&g_twins_waiting, 1);
+}
+
+/* The sound a waiting twin will join, NULL when it does not wait. */
+static AudioSound* twin_origin(AudioSound* s) {
+    twins_hold();
+    AudioSound* o = atomic_load(&s->waiting) ? s->origin : NULL;
+    twins_release();
+    return o;
+}
+
+/* The frame a loaded sound's data source reads next. */
+static ma_uint64 sound_next_frame(AudioSound* s) {
+    ma_uint64 at = ma_atomic_load_64(&s->sound.seekTarget);
+    if (at != MA_SEEK_TARGET_NONE) return at;
+    at = 0;
+    ma_data_source_get_cursor_in_pcm_frames(s->sound.pDataSource, &at);
+    return at;
+}
+
+/* Brings a loaded twin's data source to `at`, no pass reading it. */
+static void twin_go(AudioSound* s, ma_uint64 at) {
+    ma_data_source* ds = s->sound.pDataSource;
+    ma_uint64 now = 0;
+    ma_data_source_get_cursor_in_pcm_frames(ds, &now);
+    if (now == at) return;
+    if (s->have_decoder && at > now && at - now <= TWIN_SKIP_FRAMES) {
+        while (now < at) {
+            ma_uint64 got = 0;
+            ma_decoder_read_pcm_frames(&s->decoder, NULL, at - now, &got);
+            if (got == 0) return;
+            now += got;
+        }
+        return;
+    }
+    ma_data_source_seek_to_pcm_frame(ds, at);
+}
+
+/* The state of a sound's resampler, copied to its twin's. Both are the
+ * engine's kind, at the same channels and rate. */
+static void twin_take_resampler(ma_resampler* to, const ma_resampler* from) {
+    to->sampleRateIn  = from->sampleRateIn;
+    to->sampleRateOut = from->sampleRateOut;
+    if (from->pBackendVTable == &g_sinc_vtable) {
+        SincResampler* t = (SincResampler*)to->pBackend;
+        const SincResampler* f = (const SincResampler*)from->pBackend;
+        t->rate_in  = f->rate_in;
+        t->rate_out = f->rate_out;
+        t->t_int    = f->t_int;
+        t->t_frac   = f->t_frac;
+        t->count    = f->count;
+        memcpy(t->hist, f->hist, (size_t)f->channels * SINC_CAP * sizeof(float));
+        return;
+    }
+    /* The linear one. Its low pass, whose state is not here, is off in an
+     * engine's sounds (ma_engine_config_init). */
+    ma_linear_resampler* t = &to->state.linear;
+    const ma_linear_resampler* f = &from->state.linear;
+    t->config.sampleRateIn  = f->config.sampleRateIn;
+    t->config.sampleRateOut = f->config.sampleRateOut;
+    t->inAdvanceInt  = f->inAdvanceInt;
+    t->inAdvanceFrac = f->inAdvanceFrac;
+    t->inTimeInt     = f->inTimeInt;
+    t->inTimeFrac    = f->inTimeFrac;
+    memcpy(t->x0.f32, f->x0.f32, f->config.channels * sizeof(float));
+    memcpy(t->x1.f32, f->x1.f32, f->config.channels * sizeof(float));
+}
+
+/* The twin `s` takes its origin's place, no pass reading either; the list
+ * held. */
+static void twin_take(AudioSound* s) {
+    AudioSound* o = s->origin;
+    ma_sound* a = &o->sound;
+    ma_sound* b = &s->sound;
+    /* What was read ahead and not played. */
+    ma_uint32 ahead = a->processingCacheFramesRemaining;
+    if (ahead > b->processingCacheCap) ahead = b->processingCacheCap;
+    memcpy(b->pProcessingCache, a->pProcessingCache,
+           (size_t)ahead * a->engineNode.resampler.channels * sizeof(float));
+    b->processingCacheFramesRemaining = ahead;
+    /* The resampler, and the pitch it was last set to: the twin's own is
+     * applied from there. */
+    twin_take_resampler(&b->engineNode.resampler, &a->engineNode.resampler);
+    b->engineNode.oldPitch        = a->engineNode.oldPitch;
+    b->engineNode.oldDopplerPitch = a->engineNode.oldDopplerPitch;
+    ma_atomic_exchange_32(&b->atEnd, ma_atomic_load_32(&a->atEnd));
+    /* What it reads next. */
+    if (s->have_stream) {
+        ma_uint64 at = ma_atomic_uint64_get(&o->stream.frames_read);
+        ma_atomic_uint64_set(&s->stream.frames_read, at);
+        ma_atomic_uint64_set(&s->stream.pass_base, at);
+        atomic_store(&s->stream.waits, 0);   /* after its place (StreamQueue) */
+    } else {
+        twin_go(s, sound_next_frame(o));
+    }
+}
+
+static void twins_join(int wait) {
+    if (atomic_load_explicit(&g_twins_waiting, memory_order_acquire) == 0) return;
+    if (wait) twins_hold();
+    else if (!twins_try_hold()) return;
+    for (AudioSound* s = g_twins; s; ) {
+        AudioSound* next = s->wait_next;
+        if (s->want_play) {
+            twin_take(s);
+            ma_node_set_state(&s->sound, ma_node_state_started);
+            twin_done_held(s);
+        }
+        s = next;
+    }
+    twins_release();
+}
+
+/* `s` goes, its nodes still whole: a twin still waiting for it takes its
+ * place now, once it is out of the graph and no pass can move it on. */
+static void twins_origin_going(AudioSound* s) {
+    /* Always the lock: a call may be reading `s` for its twin (twin_view),
+     * even one that has joined since. */
+    pthread_mutex_lock(&g_twin_lock);
+    if (atomic_load(&g_twins_waiting) == 0) {
+        pthread_mutex_unlock(&g_twin_lock);
+        return;
+    }
+    ma_node_detach_output_bus(&s->sound, 0);
+    twins_hold();
+    if (atomic_load(&s->waiting)) twin_done_held(s);
+    for (AudioSound* t = g_twins; t; ) {
+        AudioSound* next = t->wait_next;
+        if (t->origin == s) {
+            twin_take(t);
+            if (t->want_play) ma_node_set_state(&t->sound, ma_node_state_started);
+            twin_done_held(t);
+        }
+        t = next;
+    }
+    twins_release();
+    pthread_mutex_unlock(&g_twin_lock);
+}
+
+/* The engine closes: no twin joins any more. Each has its origin's place in
+ * the queue, for the reads of it that outlive the engine. */
+static void twins_drop_all(void) {
+    twins_hold();
+    while (g_twins) {
+        AudioSound* s = g_twins;
+        if (s->have_stream) {
+            ma_atomic_uint64_set(&s->stream.frames_read,
+                                 ma_atomic_uint64_get(&s->origin->stream.frames_read));
+            atomic_store(&s->stream.waits, 0);
+        }
+        twin_done_held(s);
+    }
+    twins_release();
+}
+
+/* A play of a waiting twin: 1 when it is to join at the next pass, 0 when
+ * it is an ordinary sound (it joined, or its origin has ended, and a source
+ * at its end plays from its start). */
+static int twin_play(AudioSound* s) {
+    if (!atomic_load(&s->waiting)) return 0;
+    pthread_mutex_lock(&g_twin_lock);
+    int joins = 0;
+    if (atomic_load(&s->waiting) && !s->want_play && !ma_sound_at_end(&s->origin->sound)) {
+        /* Not wanted yet, so the mixer leaves it alone. */
+        if (s->have_decoder) twin_go(s, sound_next_frame(s->origin));
+        joins = 1;
+    }
+    twins_hold();
+    if (atomic_load(&s->waiting)) {
+        if (joins || s->want_play) {
+            s->want_play = 1;
+            joins = 1;
+        } else {
+            twin_done_held(s);
+        }
+    } else {
+        joins = 1;   /* it joined meanwhile: it plays */
+    }
+    twins_release();
+    pthread_mutex_unlock(&g_twin_lock);
+    return joins;
+}
+
+/* A pause (`leave` 0: it waits on), or a seek or a stop (1: it has a place
+ * of its own from here, and plays on from it if it was played). */
+static void twin_hold_off(AudioSound* s, int leave, int play) {
+    if (!atomic_load(&s->waiting)) return;
+    pthread_mutex_lock(&g_twin_lock);
+    twins_hold();
+    if (atomic_load(&s->waiting)) {
+        if (!play) s->want_play = 0;
+        if (leave) {
+            if (s->want_play) ma_node_set_state(&s->sound, ma_node_state_started);
+            twin_done_held(s);
+        }
+    }
+    twins_release();
+    pthread_mutex_unlock(&g_twin_lock);
+}
+
+static void* audio_twin_impl(void* sound) {
+    if (!sound) { g_audio_err = "audio: null source"; return NULL; }
+    AudioSound* o = (AudioSound*)sound;
+    AudioSound* s = sound_alloc();
+    if (!s) return NULL;
+    int ok;
+    ma_data_source* ds;
+    if (o->have_stream) {
+        ok = stream_source_init(s, o->stream.q, 1);
+        ds = &s->stream;
+    } else {
+        s->bytes = o->bytes;
+        atomic_fetch_add(&s->bytes->refs, 1);
+        if (o->have_decoder) {
+            ok = sound_decoder_init(s);
+            ds = &s->decoder;
+        } else {
+            ok = sound_buffer_init(s, o->buffer.ref.format, o->buffer.ref.channels,
+                                   o->buffer.ref.sampleRate);
+            ds = &s->buffer;
+        }
+    }
+    if (!ok) {
+        sound_free(s);
+        g_audio_err = "audio: could not create the twin's source";
+        return NULL;
+    }
+    if (!sound_attach(s, ds)) { sound_free(s); return NULL; }
+    /* How the first reads its samples; where and how loud it is heard is
+     * the twin's own from the start. */
+    ma_sound_set_pitch(&s->sound, ma_sound_get_pitch(&o->sound));
+    if (!o->have_stream) ma_sound_set_looping(&s->sound, ma_sound_is_looping(&o->sound));
+
+    pthread_mutex_lock(&g_twin_lock);
+    twins_hold();
+    /* The twin of a twin that waits, waits for the same sound. */
+    s->origin = atomic_load(&o->waiting) ? o->origin : o;
+    s->want_play = 0;
+    s->wait_next = g_twins;
+    g_twins = s;
+    atomic_store(&s->waiting, 1);
+    atomic_fetch_add(&g_twins_waiting, 1);
+    twins_release();
+    pthread_mutex_unlock(&g_twin_lock);
+    g_audio_err = "";
+    return s;
 }
 
 static void audio_unload_impl(void* sound) {
     if (!sound) return;
+    twins_origin_going((AudioSound*)sound);
     sound_free((AudioSound*)sound);
 }
 
@@ -2649,6 +3235,7 @@ static int64_t audio_played_frames_impl(void* sound) {
 static int audio_play_impl(void* sound) {
     if (!sound) return 0;
     AudioSound* s = (AudioSound*)sound;
+    if (twin_play(s)) return 1;
     /* If it finished, rewind so play() restarts rather than no-ops. */
     if (ma_sound_at_end(&s->sound)) {
         sound_seek(s, 0);
@@ -2659,6 +3246,7 @@ static int audio_play_impl(void* sound) {
 static int audio_pause_impl(void* sound) {
     if (!sound) return 0;
     AudioSound* s = (AudioSound*)sound;
+    twin_hold_off(s, 0, 0);
     /* ma_sound_stop halts playback but keeps the cursor — this is "pause". */
     return ma_sound_stop(&s->sound) == MA_SUCCESS ? 1 : 0;
 }
@@ -2666,14 +3254,28 @@ static int audio_pause_impl(void* sound) {
 static int audio_stop_impl(void* sound) {
     if (!sound) return 0;
     AudioSound* s = (AudioSound*)sound;
+    /* A loaded twin that waits is then at the start, as any stopped source;
+     * a queue has no start, so its twin waits on. */
+    twin_hold_off(s, !s->have_stream, 0);
     ma_sound_stop(&s->sound);
     if (!s->have_stream) sound_seek(s, 0);   /* a queue has nothing to rewind to */
     return 1;
 }
 
+/* Playing, or a twin played and joining at the next pass. */
+static int sound_playing(AudioSound* s) {
+    if (atomic_load(&s->waiting)) {
+        twins_hold();
+        int wants = atomic_load(&s->waiting) && s->want_play;
+        twins_release();
+        if (wants) return 1;
+    }
+    return ma_sound_is_playing(&s->sound) ? 1 : 0;
+}
+
 static int audio_is_playing_impl(void* sound) {
     if (!sound) return 0;
-    return ma_sound_is_playing(&((AudioSound*)sound)->sound) ? 1 : 0;
+    return sound_playing((AudioSound*)sound);
 }
 
 /* ---- volume ------------------------------------------------------------ */
@@ -2712,7 +3314,9 @@ static int64_t audio_position_ns_impl(void* sound) {
     if (!sound) return 0;
     AudioSound* s = (AudioSound*)sound;
     ma_uint64 cur = 0;
-    ma_sound_get_cursor_in_pcm_frames(&s->sound, &cur);
+    AudioSound* v = twin_view(s);
+    ma_sound_get_cursor_in_pcm_frames(&v->sound, &cur);
+    twin_view_end(s, v);
     return frames_to_ns(cur, sound_sample_rate(s));
 }
 
@@ -2737,6 +3341,7 @@ static int audio_seek_ns_impl(void* sound, int64_t ns) {
     ma_uint64 frame = (ma_uint64)((double)ns * (double)rate / 1000000000.0);
     if (frame > len) frame = len;
     sound_seek(s, frame);
+    twin_hold_off(s, 1, 1);   /* a waiting twin goes there instead */
     return 1;
 }
 
@@ -2816,8 +3421,8 @@ static int fx_stage_make(FxStageSet* out, double rate, int kind, double hz, doub
         out->sv = g_svf_identity;
         return 1;
     }
-    if (kind != FX_KIND_LOW_PASS && kind != FX_KIND_HIGH_SHELF) {
-        g_audio_err = "audio: unknown filter kind (0 off, 1 low-pass, 2 high-shelf)";
+    if (kind != FX_KIND_LOW_PASS && kind != FX_KIND_HIGH_SHELF && kind != FX_KIND_HIGH_PASS) {
+        g_audio_err = "audio: unknown filter kind (0 off, 1 low-pass, 2 high-shelf, 3 high-pass)";
         return 0;
     }
     if (!(hz > 0.0 && hz < rate / 2.0)) {
@@ -2837,9 +3442,10 @@ static int fx_stage_make(FxStageSet* out, double rate, int kind, double hz, doub
     return 1;
 }
 
-/* The source's SourceFx, made by its first filter or tap; the lock held. */
-static SourceFx* fx_get_locked(AudioSound* s) {
-    SourceFx* fx = atomic_load_explicit(&s->pan.fx, memory_order_relaxed);
+/* The SourceFx of a source or a group, made by its first filter or tap; the
+ * lock held. */
+static SourceFx* fx_get_locked(PanNode* p) {
+    SourceFx* fx = atomic_load_explicit(&p->fx, memory_order_relaxed);
     if (fx) return fx;
     ma_uint32 ch = ma_engine_get_channels(&g_engine);
     size_t bytes = sizeof(SourceFx) + (size_t)FX_STAGES * ch * sizeof(SvfState);
@@ -2867,7 +3473,7 @@ static SourceFx* fx_get_locked(AudioSound* s) {
     atomic_init(&fx->sounding, 0);
     atomic_init(&fx->line_pub, (float*)NULL);
     fx->quiet = UINT64_MAX;
-    atomic_store_explicit(&s->pan.fx, fx, memory_order_release);
+    atomic_store_explicit(&p->fx, fx, memory_order_release);
     return fx;
 }
 
@@ -2894,24 +3500,27 @@ static int fx_line_locked(SourceFx* fx) {
     return 1;
 }
 
-static int audio_filter_impl(void* sound, int stage, int kind, double hz, double q,
-                             double gain_db) {
-    if (!sound) return 0;
-    AudioSound* s = (AudioSound*)sound;
+static int fx_filter(PanNode* p, int stage, int kind, double hz, double q, double gain_db) {
     if (stage < 0 || stage >= FX_STAGES) { g_audio_err = "audio: filter stage must be 0 or 1"; return 0; }
     FxStageSet set;
     if (!fx_stage_make(&set, (double)ma_engine_get_sample_rate(&g_engine), kind, hz, q, gain_db))
         return 0;
     engine_lock();
-    SourceFx* fx = atomic_load_explicit(&s->pan.fx, memory_order_relaxed);
+    SourceFx* fx = atomic_load_explicit(&p->fx, memory_order_relaxed);
     if (!fx && kind == FX_KIND_OFF) { engine_unlock(); g_audio_err = ""; return 1; }
-    if (!fx) fx = fx_get_locked(s);
+    if (!fx) fx = fx_get_locked(p);
     if (!fx) { engine_unlock(); return 0; }
     fx->want.stage[stage] = set;
     fx_publish_locked(fx);
     engine_unlock();
     g_audio_err = "";
     return 1;
+}
+
+static int audio_filter_impl(void* sound, int stage, int kind, double hz, double q,
+                             double gain_db) {
+    if (!sound) return 0;
+    return fx_filter(&((AudioSound*)sound)->pan, stage, kind, hz, q, gain_db);
 }
 
 static int audio_tap_impl(void* sound, int index, double delay_ms, double gain, double pan) {
@@ -2929,7 +3538,7 @@ static int audio_tap_impl(void* sound, int index, double delay_ms, double gain, 
     engine_lock();
     SourceFx* fx = atomic_load_explicit(&s->pan.fx, memory_order_relaxed);
     if (!fx && gain == 0.0) { engine_unlock(); g_audio_err = ""; return 1; }
-    if (!fx) fx = fx_get_locked(s);
+    if (!fx) fx = fx_get_locked(&s->pan);
     if (!fx || (gain != 0.0 && !fx_line_locked(fx))) { engine_unlock(); return 0; }
     FxTapSet* t = &fx->want.tap[index];
     double x = (pan + 1.0) * 0.5;
@@ -2954,7 +3563,7 @@ static int audio_tap_filter_impl(void* sound, int index, int kind, double hz, do
     engine_lock();
     SourceFx* fx = atomic_load_explicit(&s->pan.fx, memory_order_relaxed);
     if (!fx && kind == FX_KIND_OFF) { engine_unlock(); g_audio_err = ""; return 1; }
-    if (!fx) fx = fx_get_locked(s);
+    if (!fx) fx = fx_get_locked(&s->pan);
     if (!fx) { engine_unlock(); return 0; }
     fx->want.tap[index].filter = set;
     fx_publish_locked(fx);
@@ -2966,7 +3575,7 @@ static int audio_tap_filter_impl(void* sound, int index, int kind, double hz, do
 static int audio_is_sounding_impl(void* sound) {
     if (!sound) return 0;
     AudioSound* s = (AudioSound*)sound;
-    if (ma_sound_is_playing(&s->sound)) return 1;
+    if (sound_playing(s)) return 1;
     SourceFx* fx = atomic_load_explicit(&s->pan.fx, memory_order_acquire);
     return fx && atomic_load_explicit(&fx->sounding, memory_order_relaxed) ? 1 : 0;
 }
@@ -2990,14 +3599,30 @@ static void* audio_group_new_impl(void) {
         aether_caps_free(g, sizeof(AudioGroup));
         g_audio_err = "audio: could not create group"; return NULL;
     }
+    /* Its stages are a node after it, there from the start: put in later, it
+     * would take the group out of the mix for the moment of the change. Off,
+     * it passes the group's frames on as they are. */
+    if (!pan_node_init(&g->bus, (ma_node*)&g->group, 0, 1)) {
+        ma_sound_group_uninit(&g->group);
+        aether_caps_free(g, sizeof(AudioGroup));
+        g_audio_err = "audio: could not create group"; return NULL;
+    }
     g_audio_err = "";
     return g;
+}
+
+static int audio_group_filter_impl(void* group, int stage, int kind, double hz, double q,
+                                   double gain_db) {
+    if (!group) return 0;
+    return fx_filter(&((AudioGroup*)group)->bus, stage, kind, hz, q, gain_db);
 }
 
 static void audio_group_free_impl(void* group) {
     if (!group) return;
     AudioGroup* g = (AudioGroup*)group;
     ma_sound_group_uninit(&g->group);
+    ma_node_uninit(&g->bus, NULL);
+    pan_fx_free(&g->bus);
     aether_caps_free(g, sizeof(AudioGroup));
 }
 
@@ -3080,6 +3705,22 @@ AUDIO_MAKES(sound, NULL, load_pcm,
 AUDIO_MAKES(sound, NULL, stream_open,
             (int sample_rate, int channels, int format, int capacity_frames),
             (sample_rate, channels, format, capacity_frames))
+
+/* Both of the above: made on a source, and joining the live list. */
+void* aether_audio_twin(void* sound) {
+    if (!engine_enter()) return NULL;
+    void* r = NULL;
+    if (!sound || !handle_detached(((AudioSound*)sound)->detached))
+        r = audio_twin_impl(sound);
+    if (r) {
+        engine_lock();
+        live_sound_link_locked((AudioSound*)r);
+        engine_unlock();
+    }
+    engine_leave();
+    return r;
+}
+
 AUDIO_ON(int64_t, 0,    played_frames, (void* sound), (sound), sound, NULL)
 AUDIO_ON(int,     0,    play, (void* sound), (sound), sound, NULL)
 AUDIO_ON(int,     0,    pause, (void* sound), (sound), sound, NULL)
@@ -3112,6 +3753,9 @@ AUDIO_ON(int,     0,    is_sounding, (void* sound), (sound), sound, NULL)
 AUDIO_MAKES(group, NULL, group_new, (void), ())
 AUDIO_ON(int,     0,    group_set_volume, (void* group, double v), (group, v), NULL, group)
 AUDIO_ON(double,  0.0,  group_get_volume, (void* group), (group), NULL, group)
+AUDIO_ON(int,     0,    group_filter, (void* group, int stage, int kind, double hz, double q,
+                                       double gain_db),
+         (group, stage, kind, hz, q, gain_db), NULL, group)
 AUDIO_ON(int,     0,    set_group, (void* sound, void* group), (sound, group), sound, group)
 
 /* Unloading a source, and freeing a group, still free it after its engine
@@ -3145,6 +3789,7 @@ void aether_audio_group_free(void* group) {
     engine_wait_close();
     if (g->detached) {
         engine_unlock();
+        pan_fx_free(&g->bus);
         aether_caps_free(g, sizeof(AudioGroup));
         return;
     }
