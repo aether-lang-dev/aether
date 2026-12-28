@@ -25,6 +25,13 @@
 #                       function's local: E0902 took the module's `g = gp as
 #                       *Box` for a borrowed parameter stored in the
 #                       program's var, and refused the module
+#   probe_slice_local   a program's slice `var own` and a module's locals of
+#                       that name: the checker took a module's `own = n * 2`
+#                       for a store to the program's slice (E0200, E0300)
+#   probe_quote_local   a module's quote capturing its local `own`, returned
+#                       from the function: taken for the program's global, the
+#                       local was not kept for the quote, which read a dead
+#                       stack frame
 #
 # Each probe must print exactly the program's values unchanged. And a
 # module that stores a borrowed `ptr` in its OWN var (lib/gk_own) is still
@@ -70,6 +77,10 @@ count=5 total=9 hits=100"
 check probe_slice_var "fill=2 closure=1 label=gs!
 out=1:7 name=main"
 check probe_ptr_var "read=7 closure=7 g_null=true"
+check probe_slice_local "nested=6 plain=1 opened=4
+looped=6 closed=5
+own=1:9"
+check probe_quote_local "a=6 b=10 own=7 k=60301"
 
 # Written here, not kept beside the other probes: the bulk .ae sweep would
 # build it, and it is meant to be refused.

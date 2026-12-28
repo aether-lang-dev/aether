@@ -1,0 +1,14 @@
+import gl
+
+struct K {
+    v: int
+}
+
+var own: K[] = []
+
+main() {
+    own.push(K { v: 9 })
+    println("nested=${gl.nested(3)} plain=${gl.plain(3)} opened=${gl.opened(3)}")
+    println("looped=${gl.looped(4)} closed=${gl.closed(4)}")
+    println("own=${own.len}:${own[0].v}")
+}

@@ -1,0 +1,34 @@
+// Locals of many kinds, all named `own`, as probe_slice_local.ae's program
+// names a slice `var`.
+exports(nested, plain, opened, looped, closed)
+
+nested(n: int) -> int {
+    if n > 0 {
+        own = n * 2
+        return own
+    }
+    return 0
+}
+
+plain(n: int) -> int {
+    own = "x${n}"
+    if own == "x3" { return 1 }
+    return 0
+}
+
+opened(n: int) -> int {
+    var own = n
+    own += 1
+    return own
+}
+
+looped(n: int) -> int {
+    t = 0
+    for (own = 0; own < n; own++) { t = t + own }
+    return t
+}
+
+closed(n: int) -> int {
+    own = | x: int | -> x + n
+    return call(own, 1)
+}

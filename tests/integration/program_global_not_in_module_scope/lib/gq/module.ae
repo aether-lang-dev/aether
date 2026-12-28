@@ -1,0 +1,21 @@
+// A quote that outlives the function whose local `own` it captures.
+import std.quote
+
+exports(make_quote, captured, Gain)
+
+struct Gain {
+    v: float
+}
+
+keep(t: quote.Tree) -> quote.Tree { return t }
+
+make_quote(n: float) -> quote.Tree {
+    own = Gain { v: n * 2.0 }
+    t = keep() quote | x: float | -> x * own.v
+    return t
+}
+
+captured(t: quote.Tree) -> float {
+    cell = quote.cell(quote.capture_named(t, "own")) as *Gain
+    return cell.v
+}
