@@ -8870,7 +8870,7 @@ static int build_wasm_cmd(char* cmd, size_t size,
  * need not be findable at build time). aether_lib_meta() only returns the
  * address of relocated static data, which that mapping provides. */
 #ifdef _WIN32
-static void* ae_lib_open(const char* path) {
+static void* ae_lib_map(const char* path) {
     return (void*)LoadLibraryExA(path, NULL, DONT_RESOLVE_DLL_REFERENCES);
 }
 static void* ae_lib_sym(void* h, const char* name) {
@@ -8882,7 +8882,7 @@ static void ae_lib_why(const char* path) {
             path, (unsigned long)GetLastError());
 }
 #else
-static void* ae_lib_open(const char* path) { return dlopen(path, RTLD_LAZY | RTLD_LOCAL); }
+static void* ae_lib_map(const char* path) { return dlopen(path, RTLD_LAZY | RTLD_LOCAL); }
 static void* ae_lib_sym(void* h, const char* name) { return dlsym(h, name); }
 static void ae_lib_close(void* h) { dlclose(h); }
 static void ae_lib_why(const char* path) {
@@ -8890,6 +8890,17 @@ static void ae_lib_why(const char* path) {
     fprintf(stderr, "note: %s is there to import, but could not be loaded: %s\n", path, e ? e : "(no reason given)");
 }
 #endif
+
+/* The loader takes a name with no directory for one to look up in its own
+ * search path, so `ae lib-info libx.so` did not find the file next to it.
+ * One that is a file here is that file. */
+static void* ae_lib_open(const char* path) {
+    if (strpbrk(path, "/\\") || !path_exists(path)) return ae_lib_map(path);
+    char* here = ae_path_printf("./%s", path);
+    void* h = ae_lib_map(here);
+    free(here);
+    return h;
+}
 
 /* The directories of the binary libraries this build links, for staging
  * the DLLs next to a Windows output and for `ae run`'s PATH. ';'-joined,
