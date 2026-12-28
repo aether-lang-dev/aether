@@ -28,8 +28,6 @@
 #include <windows.h>
 #include <direct.h>
 #include <process.h>   // getpid() / _getpid() on MinGW and MSVC
-#include <io.h>        // _open, _dup2, _get_osfhandle
-#include <fcntl.h>
 #define PATH_SEP "\\"
 #define EXE_EXT ".exe"
 #define mkdir_p(path) _mkdir(path)
@@ -5648,8 +5646,9 @@ static bool find_gcc_windows(bool may_download) {
     }
 
     // 1. Already on PATH? Looked for, not run: `gcc --version` through
-    //    cmd.exe also fails when cmd.exe or gcc cannot start, as in a process
-    //    with no console, and a gcc that is there was then downloaded.
+    //    cmd.exe also fails when cmd.exe or gcc cannot start, as when the
+    //    console goes away under it, and a gcc that is there was then
+    //    downloaded.
     if (win_find_prog("gcc") >= 0) return gcc_ready("");
 
     // 2. Already installed to ~/.aether/tools/ from a previous run?
@@ -17899,40 +17898,11 @@ static void ae_console_restore(void) {
 }
 #endif
 
-#ifdef _WIN32
-/* A process started with no console (over ssh with nohup, by a service) can
- * have standard handles that are missing or no longer open, and every child
- * ae starts, gcc and what gcc starts among them, inherits them. Each such
- * one becomes NUL, for the C runtime and for the children alike. */
-static void win_open_std_handles(void) {
-    static const DWORD ids[3] = { STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE };
-    for (int fd = 0; fd < 3; fd++) {
-        HANDLE h = GetStdHandle(ids[fd]);
-        if (h && h != INVALID_HANDLE_VALUE) {
-            SetLastError(NO_ERROR);
-            if (GetFileType(h) != FILE_TYPE_UNKNOWN || GetLastError() == NO_ERROR) continue;
-        }
-        /* A closed descriptor's number is the next _open gives. */
-        int nul = _open("NUL", fd == 0 ? _O_RDONLY : _O_WRONLY);
-        if (nul < 0) continue;
-        if (nul != fd) {
-            _dup2(nul, fd);
-            _close(nul);
-        }
-        SetStdHandle(ids[fd], (HANDLE)_get_osfhandle(fd));
-        /* The stream was bound to no descriptor (-2) when there was none. */
-        FILE* f = fd == 0 ? stdin : fd == 1 ? stdout : stderr;
-        if (_fileno(f) != fd) freopen("NUL", fd == 0 ? "r" : "w", f);
-    }
-}
-#endif
-
 int main(int argc, char** argv) {
 #if defined(__OpenBSD__)
     ae_resolve_self(argc > 0 ? argv[0] : NULL);
 #endif
 #ifdef _WIN32
-    win_open_std_handles();
     // Set UTF-8 console codepage so Aether programs can print Unicode correctly
     // on Windows CMD and PowerShell (default CP1252/OEM is not UTF-8).
     g_ae_console_out_cp = GetConsoleOutputCP();   // 0 with no console

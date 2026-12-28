@@ -1,0 +1,1 @@
+- **`ae` on Windows no longer downloads a gcc when the one on PATH fails to start.** It ran `gcc --version` through `cmd.exe` and took any failure for a missing gcc, so a build whose console went away at that moment (an ssh session closing) began a 250 MB download. It looks for the program on PATH now, as it does for `$CC`. Found by RexxAE and M6-ae.
