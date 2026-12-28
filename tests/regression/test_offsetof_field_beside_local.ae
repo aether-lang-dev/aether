@@ -1,0 +1,26 @@
+// #4245: offsetof's second argument is a field's name. With a local slice of
+// that name in scope the ownership pass lent it, and the C asked for the
+// offset of a member called __slice_lend.
+struct Drops {
+    count: int
+    cells: f32[4]
+}
+
+extern calloc(count: int, size: int) -> ptr
+extern free(p: ptr)
+
+main() {
+    before = offsetof(Drops, cells)
+    d = calloc(1, sizeof(Drops))
+    cells = ((d + offsetof(Drops, cells)) as f32[])[0..4]
+    cells[0] = 2.0 as f32
+    at = offsetof(Drops, cells)
+    if at != before { exit(1) }
+    if at < sizeof(int) { exit(2) }
+    if cells[0] != 2.0 { exit(3) }
+    count = [1, 2]
+    if offsetof(Drops, count) != 0 { exit(4) }
+    if count[1] != 2 { exit(5) }
+    free(d)
+    println("offsetof beside a local: ok")
+}

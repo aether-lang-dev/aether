@@ -2002,22 +2002,7 @@ int compile_source(const char* input_path, const char* output_path) {
         return 0;
     }
 
-    // The reports and @checkfree need the same lowering decisions as a build.
     int checkfree = codegen_has_checkfree(program);
-    if (check_only_mode && !bce_lines && !contract_lines && !checkfree) {
-        int warnings = aether_warning_count();
-        if (warnings > 0) {
-            fprintf(stderr, "OK: %d warning(s)\n", warnings);
-        } else {
-            fprintf(stderr, "OK: no errors\n");
-        }
-        module_registry_shutdown();
-        free_ast_node(program);
-        free_tokens(tokens, token_count);
-        free_parser(parser);
-        free(source);
-        return 1;  // success
-    }
 
     // Step 3.5: Optimization (AST-level passes: constant folding, dead code, tail calls)
     if (verbose_mode) printf("Step 3.5: Optimizing...\n");
@@ -2259,6 +2244,17 @@ int compile_source(const char* input_path, const char* output_path) {
         codegen_layout_report(codegen, program, input_path, &layout_target,
                               layout_target_name, layout_format, stdout);
         fflush(stdout);
+    }
+
+    /* A check runs the code generator too, into a file it drops: some of a
+     * build's errors are found there (#4251). */
+    if (check_only_mode && !bce_lines && !contract_lines) {
+        int warnings = aether_warning_count();
+        if (warnings > 0) {
+            fprintf(stderr, "OK: %d warning(s)\n", warnings);
+        } else {
+            fprintf(stderr, "OK: no errors\n");
+        }
     }
 
     if (verbose_mode) {
@@ -3183,7 +3179,7 @@ static int aetherc_main(int argc, char *argv[]) {
         return 0;
     }
 
-    // Reporting checks use a temporary stream for C generation.
+    // The C a check generates goes to a temporary stream.
     if (check_only_mode) {
 #ifdef _WIN32
         const char* null_out = "NUL";

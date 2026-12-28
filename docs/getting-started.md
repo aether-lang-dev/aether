@@ -234,7 +234,7 @@ everyday commands:
 ```bash
 ae build hello.ae -o hello      # an executable
 ./hello
-ae check hello.ae               # type-check only, no build
+ae check hello.ae               # report every error, build nothing
 ae fmt hello.ae                 # format in place (--check to only check)
 ae build --target wasm hello.ae # WebAssembly; needs Emscripten (emcc) on PATH
 node hello.js
@@ -308,7 +308,7 @@ ae init <name>           # Create a new project
 ae run [file.ae]         # Compile and run (file or project)
 ae build [file.ae]       # Compile to executable
 ae build --trace f.ae    # ...with message tracing compiled in (docs/message-tracing.md)
-ae check [file.ae]       # Type-check without compiling (skips codegen + link)
+ae check [file.ae]       # Report every error a build would, without the C compiler or a program
 ae fmt [--check] [path]  # Format source (stdin, or .ae files/dirs in place)
 ae fmt --short-names src # Rewrite json.json_free(v) as json.free(v) where both are one function
 ae test [file|dir]...    # Discover and run tests (every file and directory named)

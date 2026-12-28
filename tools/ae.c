@@ -17213,7 +17213,7 @@ static void print_usage(void) {
     printf("  run [file.ae]        Compile and run a program\n");
     printf("  build [file.ae]      Compile to executable\n");
     printf("  build --target wasm  Compile to WebAssembly (.js + .wasm)\n");
-    printf("  check [file.ae]      Type-check without compiling\n");
+    printf("  check [file.ae]      Report every error without building\n");
     printf("  fmt [--check] [path] Format source (stdin->stdout, or files/dirs in place)\n");
     printf("  bindgen consts <h>   Import C macro constants from a header as Aether consts\n");
     printf("  inspect [file.ae]    Show what a script declares (imports, capabilities, exports, decls)\n");
