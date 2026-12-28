@@ -1,0 +1,141 @@
+// A program's variable may have any name a C local of the generated code
+// once had. `_p`, `_c`, `_msg`, `_reply`, `_tup0`, `_eo0` and more did not
+// compile; `_tmp_old`, `_builder_ret`, `_match_val` and `_ask_to` compiled,
+// and the variable read the compiler's local in place of its own value: an
+// empty string, the wrong arm of a match, a crash in a closure. The
+// compiler's own names start with `_ae_` now, which
+// tests/integration/generated_names_prefixed keeps so.
+import std.string
+
+extern exit(code: int)
+
+message Ask { v: int }
+message Got { r: int }
+message Note { _msg_data: string, _pattern: int }
+
+struct P { s: string }
+
+actor Adder {
+    state t = 1
+    receive {
+        Ask(v) -> {
+            _reply = v + t
+            reply Got { r: _reply }
+        }
+        Note(_msg_data, _pattern) -> {
+            t = t + _pattern + string.length(_msg_data)
+        }
+    }
+}
+
+made(n: int) -> int[] {
+    a = make([]int, n)
+    return a
+}
+
+pair(n: int) -> (int, string) { return n, string.concat("a", "${n}") }
+
+next(n: int) -> int { return n + 1 }
+
+mk(n: int) -> P { return P { s: string.concat("k", "${n}") } }
+
+both(a: P, b: P) -> string { return string.concat(a.s, b.s) }
+
+maybe(n: int) -> int? {
+    if n > 0 { return n }
+    return none
+}
+
+grow(_tmp_old: string) -> string {
+    _tmp_old = string.concat(_tmp_old, "b")
+    return _tmp_old
+}
+
+twice(_builder_ret: int) -> int {
+    defer next(1)
+    return _builder_ret * 2
+}
+
+half(_unw0: int) -> (int, string) {
+    if _unw0 < 0 { return 0, "negative" }
+    return _unw0 / 2, ""
+}
+
+quarter(_unw0: int) -> (int, string) {
+    v = half(_unw0)!
+    return v / 2 + _unw0, ""
+}
+
+pick(_match_val: string) -> int {
+    match _match_val {
+        "a" -> { return 1 }
+        "b" -> { return 2 }
+        _ -> { return 3 }
+    }
+}
+
+want(ok: bool, what: string) -> int {
+    if ok { return 0 }
+    println("FAIL ${what}")
+    return 1
+}
+
+deferred() -> int {
+    _c = 3
+    defer next(_c)
+    return _c
+}
+
+main() {
+    bad = 0
+
+    _p = made(3)
+    bad = bad + want(_p.len == 3, "_p, a slice")
+    bad = bad + want(deferred() == 3, "_c, read by a defer")
+
+    _tmp_old = pick(string.concat("", "b"))
+    bad = bad + want(_tmp_old == 2, "_match_val, a match's subject")
+    bad = bad + want(grow("a") == "ab", "_tmp_old, a string stored over")
+    bad = bad + want(twice(4) == 8, "_builder_ret, returned past a defer")
+    q, e = quarter(8)
+    bad = bad + want(q == 10 && e == "", "_unw0, beside an unwrap")
+
+    _match_val = 7
+    hit = 0
+    match _match_val {
+        7 -> { hit = _match_val }
+        _ -> { hit = 1 }
+    }
+    bad = bad + want(hit == 7, "_match_val, an int")
+
+    _tup0 = 9
+    a, b = pair(_tup0)
+    _tup1, d = pair(_tup0 + 1)
+    bad = bad + want(a == 9 && b == "a9" && _tup1 == 10 && d == "a10", "_tup0")
+
+    _eo0 = 3
+    _eo1 = 4
+    bad = bad + want(both(mk(_eo0), mk(_eo1)) == "k3k4", "_eo0")
+    _ad_0 = 5
+    bad = bad + want(both(mk(next(_ad_0)), mk(_ad_0)) == "k6k5", "_ad_0")
+
+    _om0 = 6
+    match maybe(_om0) {
+        none -> { bad = bad + want(false, "_om0") }
+        some(v) -> { bad = bad + want(v == 6 && _om0 == 6, "_om0") }
+    }
+
+    _dtor = string.concat("d", "t")
+    _refs = 2
+    f = | _v: int | { return _v + _refs + string.length(_dtor) }
+    bad = bad + want(call(f, 1) == 5, "_dtor and _refs, captured")
+
+    _msg = spawn(Adder())
+    _msg ! Note { _msg_data: "ab", _pattern: 3 }
+    _ask_to = 4
+    r = _msg ? Ask { v: _ask_to }
+    bad = bad + want(r == 10, "_ask_to and _msg, in an ask")
+
+    if bad != 0 { exit(1) }
+    println("PASS generated_names_free")
+}

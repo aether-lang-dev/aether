@@ -3,12 +3,12 @@
 # -Wall -Werror (-Wunused-variable, in -Wall for C on gcc and clang):
 #
 #   - a closure env's teardown with nothing to release declared `_e`;
-#   - an actor arm that binds no field declared `_pattern`, and one that
+#   - an actor arm that binds no field declared `_ae_pattern`, and one that
 #     binds a field it never reads declared the field;
 #   - a `_`-prefixed local (`_x = 5`) or one never read (`y = 6`, which the
 #     type checker warns about but the C compiler should not fail on);
 #   - a `_ = f()` in a loop, hoisted out of it as `int _ = 0;`;
-#   - a match whose arms are all `_` declared `_match_val`;
+#   - a match whose arms are all `_` declared `_ae_match_val`;
 #   - a list pattern's tail declared `<tail>_len` beside the slice.
 #
 # Each is now followed by `(void)name;`, as a guard's binding and a

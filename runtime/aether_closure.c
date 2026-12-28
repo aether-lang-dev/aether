@@ -30,14 +30,14 @@ static void c_closure_env_teardown(void* p) {
     free(e);
 }
 
-/* The env's `_dtor` while it lives: one reference back. The last one swaps
+/* The env's `_ae_dtor` while it lives: one reference back. The last one swaps
  * in the teardown, which aether_teardown expects first in the object, as
  * the generated `_closure_env_<id>_free` does. */
 static void c_closure_env_release(void* p) {
     if (!p) return;
     AeCClosureEnv* e = (AeCClosureEnv*)p;
-    if (atomic_fetch_sub_explicit(&e->_refs, 1, memory_order_acq_rel) != 1) return;
-    e->_dtor = c_closure_env_teardown;
+    if (atomic_fetch_sub_explicit(&e->_ae_refs, 1, memory_order_acq_rel) != 1) return;
+    e->_ae_dtor = c_closure_env_teardown;
     aether_teardown(p);
 }
 
@@ -56,8 +56,8 @@ void* aether_closure_new(void (*fn)(void), void* env, void (*release)(void* env)
         free(b);
         return NULL;
     }
-    e->_dtor = c_closure_env_release;
-    atomic_init(&e->_refs, 1);
+    e->_ae_dtor = c_closure_env_release;
+    atomic_init(&e->_ae_refs, 1);
     e->user_env = env;
     e->user_release = release;
     b->fn = fn;
@@ -74,7 +74,7 @@ void* aether_closure_retain(void* closure) {
     if (!copy) return NULL;
     *copy = *b;
     if (copy->env)
-        atomic_fetch_add_explicit(&((_AeEnvHead*)copy->env)->_refs, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&((_AeEnvHead*)copy->env)->_ae_refs, 1, memory_order_relaxed);
     return copy;
 }
 
@@ -83,13 +83,13 @@ void aether_closure_release(void* closure) {
     _AeClosureBox* b =
         closure_box_checked(closure, "aether_closure_release() on a value that is not a closure box");
     /* The order release_closure() keeps: the env's reference, then the box. */
-    if (b->env) ((_AeEnvHead*)b->env)->_dtor(b->env);
+    if (b->env) ((_AeEnvHead*)b->env)->_ae_dtor(b->env);
     free(b);
 }
 
 void* aether_closure_self_env(const AetherClosureSelf* self) {
     const AeCClosureEnv* e = (const AeCClosureEnv*)self;
-    if (!e || e->_dtor != c_closure_env_release) return NULL;
+    if (!e || e->_ae_dtor != c_closure_env_release) return NULL;
     return e->user_env;
 }
 

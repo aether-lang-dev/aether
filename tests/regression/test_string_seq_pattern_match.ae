@@ -2,7 +2,7 @@
 //
 // Surface under test:
 //   - `[]` arm fires when the matched expression is NULL (empty seq);
-//     compiles to `_match_seq == NULL`.
+//     compiles to `_ae_match_seq == NULL`.
 //   - `[h | t]` arm fires when the matched expression is non-NULL;
 //     binds `h: string = s->head` and `t: *StringSeq = s->tail`.
 //     Recursive `walk(t)` composes because tail is properly typed.
@@ -11,7 +11,7 @@
 //     emits the NULL check (matches the existing pattern_needs_array
 //     optimisation for the int-array path).
 //   - Existing int-array `[]` / `[h|t]` lowering is unaffected: it
-//     keeps using the slice-style `_match_arr` + `_match_len` shape.
+//     keeps using the slice-style `_ae_match_arr` + `_ae_match_len` shape.
 
 import std.string
 

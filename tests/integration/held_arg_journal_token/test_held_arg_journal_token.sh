@@ -41,12 +41,12 @@ if ! "$AETHERC" held.ae held.c > held.log 2>&1; then
     sed 's/^/        /' held.log | head -5
     fail "held.ae did not compile"
 else
-    toks=$(grep -o 'aether_unwind_forget_tok(_ad_[0-9]*_j, (const void\*)&_ad_[0-9]*)' held.c | wc -l | tr -d ' ')
+    toks=$(grep -o 'aether_unwind_forget_tok(_ae_ad_[0-9]*_j, (const void\*)&_ae_ad_[0-9]*)' held.c | wc -l | tr -d ' ')
     [ "$toks" -ge 4 ] ||
         fail "held.ae's C forgets $toks argument temporaries by their token, not the 4 or more it holds"
-    plain=$(grep -o 'aether_unwind_forget((const void\*)&_ad_[0-9]*)' held.c | head -1)
+    plain=$(grep -o 'aether_unwind_forget((const void\*)&_ae_ad_[0-9]*)' held.c | head -1)
     [ -z "$plain" ] || fail "held.ae's C still forgets an argument temporary unconditionally: $plain"
-    tracked=$(grep -o '_ad_[0-9]*_j = aether_unwind_track_str_place' held.c | wc -l | tr -d ' ')
+    tracked=$(grep -o '_ae_ad_[0-9]*_j = aether_unwind_track_str_place' held.c | wc -l | tr -d ' ')
     [ "$tracked" -ge 2 ] || fail "held.ae's C keeps no token from a held string's track ($tracked)"
 fi
 

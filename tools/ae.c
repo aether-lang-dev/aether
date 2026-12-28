@@ -1158,7 +1158,8 @@ static int ae_spawn(char* const* argv, int quiet, const char* capture, int forwa
  * mirrors the CRT's: a name with a directory part is tried as is; a bare
  * name is looked for in the current directory and then in each PATH entry;
  * a name without an extension is tried with .com, .exe, .bat and .cmd in
- * that order. 1 when the file that will run has a .cmd or .bat extension. */
+ * that order. 1 when the file that will run has a .cmd or .bat extension, 0
+ * when it has not, -1 when there is no such file (win_find_prog). */
 #define AE_WIN_PATH_MAX 4096
 
 static int win_name_has_batch_ext(const char* name) {
@@ -1195,16 +1196,15 @@ static int win_resolve_in_dir(const char* dir, const char* name) {
     return -1;
 }
 
-static int win_prog_is_batch(const char* prog) {
-    if (!prog || !*prog) return 0;
+static int win_find_prog(const char* prog) {
+    if (!prog || !*prog) return -1;
     if (strchr(prog, '\\') || strchr(prog, '/') || (prog[1] == ':')) {
-        int r = win_resolve_in_dir(NULL, prog);
-        return r > 0;
+        return win_resolve_in_dir(NULL, prog);
     }
     int r = win_resolve_in_dir(NULL, prog);
     if (r >= 0) return r;
     const char* path = getenv("PATH");
-    if (!path) return 0;
+    if (!path) return -1;
     const char* p = path;
     while (*p) {
         const char* end = strchr(p, ';');
@@ -1223,8 +1223,10 @@ static int win_prog_is_batch(const char* prog) {
         if (!end) break;
         p = end + 1;
     }
-    return 0;
+    return -1;
 }
+
+static int win_prog_is_batch(const char* prog) { return win_find_prog(prog) > 0; }
 
 /* #2533: writes argv[1..] to a response file the way gcc's and clang's
  * `@file` reader takes it: one argument per line, in double quotes (so
@@ -5632,9 +5634,7 @@ static bool find_gcc_windows(bool may_download) {
         if (strchr(s_gcc_bin, '/') || strchr(s_gcc_bin, '\\')) {
             ok = _access(s_gcc_bin, 0) == 0;
         } else {
-            char probe[1200];
-            snprintf(probe, sizeof(probe), "where \"%s\" >nul 2>&1", s_gcc_bin);
-            ok = system(probe) == 0;
+            ok = win_find_prog(s_gcc_bin) >= 0;
         }
         if (!ok) {
             fprintf(stderr, "Error: C compiler '%s' (from $%s) not found.\n",
@@ -5645,8 +5645,11 @@ static bool find_gcc_windows(bool may_download) {
         return gcc_ready(ov + n);
     }
 
-    // 1. Already on PATH?
-    if (system("gcc --version >nul 2>&1") == 0) return gcc_ready("");
+    // 1. Already on PATH? Looked for, not run: `gcc --version` through
+    //    cmd.exe also fails when cmd.exe or gcc cannot start, as when the
+    //    console goes away under it, and a gcc that is there was then
+    //    downloaded.
+    if (win_find_prog("gcc") >= 0) return gcc_ready("");
 
     // 2. Already installed to ~/.aether/tools/ from a previous run?
     const char* home  = get_home_dir();

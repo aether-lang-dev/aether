@@ -19,8 +19,8 @@
  *
  *  - _AeEnvHead, the fields every environment starts with: its destructor
  *    (#1398) and its reference count (#2494). Each holder of the env holds
- *    one reference; a holder gives it back by calling `_dtor(env)`, which
- *    is a release: it lowers `_refs` and tears the env down on the last
+ *    one reference; a holder gives it back by calling `_ae_dtor(env)`, which
+ *    is a release: it lowers `_ae_refs` and tears the env down on the last
  *    one. The count is atomic because a closure can be released on another
  *    thread than the one that made it. A closure that captures nothing has
  *    no environment (env is NULL). Generated env structs open with
@@ -36,8 +36,8 @@
 #include <stdatomic.h>
 
 #define _AE_ENV_HEAD_FIELDS \
-    void (*_dtor)(void*);   \
-    atomic_long _refs;
+    void (*_ae_dtor)(void*);   \
+    atomic_long _ae_refs;
 
 typedef struct { void (*fn)(void); void* env; } _AeClosure;
 typedef struct { _AE_ENV_HEAD_FIELDS } _AeEnvHead;

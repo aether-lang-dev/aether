@@ -196,9 +196,9 @@ if ! "$AETHERC" "$tmp/plain.ae" "$tmp/plain.c" >/dev/null 2>&1; then
     echo "  [FAIL] eval_order_left_to_right: plain.ae did not compile"
     exit 1
 fi
-if grep -q "_eo[0-9]" "$tmp/plain.c"; then
+if grep -q "_ae_eo[0-9]" "$tmp/plain.c"; then
     echo "  [FAIL] eval_order_left_to_right: operands with nothing to order were hoisted"
-    grep -n "_eo[0-9]" "$tmp/plain.c" | head -5 | sed 's/^/        /'
+    grep -n "_ae_eo[0-9]" "$tmp/plain.c" | head -5 | sed 's/^/        /'
     exit 1
 fi
 echo "  [PASS] eval_order_left_to_right: operands are evaluated left to right, and only hoisted when another operand depends on it"
