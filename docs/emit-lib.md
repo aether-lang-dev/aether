@@ -343,7 +343,8 @@ public ABI:
 | `fn(A, B) -> R` | `void*` | A C function pointer |
 | `(A, B)` (a tuple result) | its `_tuple_A_B` struct, by value | Only an Aether importer declares it; an `--emit=csrc` header leaves these prototypes out, as for a struct by value (#4100) |
 | `T[]` (a slice parameter or result) | `AetherSlice` | The slice itself, pointer and length, so the export's bounds checks still see the length; the importer's interface declares the parameter `@aether T[]` (#4100) and the result `-> T[] @aether` (#4158). Only an Aether importer declares it. A slice result hands over the reference its buffer's count gives it, so only a `--shared-runtime` library returns one to its importer |
-| `T[N]` (a fixed array parameter) | `T name[N]`, a pointer to the caller's elements | As C passes an array; the export copies the elements on entry, so its writes stay its own (#4247). Its elements are of any type above. An array indexed by an enum (`[E]T`), one of enums, and a `-> T[N]` result do not cross: the export is left out with a warning |
+| `T[N]` (a fixed array parameter) | `T name[N]`, a pointer to the caller's elements | As C passes an array; the export copies the elements on entry, so its writes stay its own (#4247). Its elements are of any type above. An array indexed by an enum (`[E]T`) and one of enums do not cross: the export is left out with a warning |
+| `T[N]` (a fixed array result) | `struct { T a[N]; }`, by value | The struct Aether's own functions return an array in, named `_ae_res_N_T`; an `--emit=csrc` header declares it, so a C caller reads `aether_three(1).a[2]` (#4258). The importer's interface declares the result `-> T[N] @aether`. In a tuple result it is a member of the tuple's struct |
 | `fn` (a closure) | `_AeClosure` | Its function and captured environment, by value. Both ways: a library calls the closure a program passes, and a program calls one the library returns, captures included. Only an Aether importer declares `_AeClosure` and its calling convention, so an `--emit=csrc` header leaves these prototypes out, as for a struct by value (#2297) |
 
 ### Strings an export returns
@@ -1336,7 +1337,8 @@ Scope of the current implementation:
 - **Fixed arrays** cross as parameters (#4247): `at: float[4]` takes an
   array of exactly that length, as from source, with any element type that
   crosses on its own (numbers, vectors, structs, strings with a shared
-  runtime). A result (`-> int[3]`) does not: wrap it in a struct.
+  runtime). They cross as results too (#4258), alone (`-> int[3]`) or in a
+  tuple (`-> (float[2], int)`).
 - **Long signatures** are carried whole (#4107): an export of any number of
   parameters is declared in full.
 - **Module state lives once, in the library.** A module-level `var` of a

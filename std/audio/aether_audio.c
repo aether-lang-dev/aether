@@ -3329,7 +3329,7 @@ static int64_t audio_duration_ns_impl(void* sound) {
 }
 
 static int audio_seek_ns_impl(void* sound, int64_t ns) {
-    if (!sound) return 0;
+    if (!sound) { g_audio_err = "audio: null source"; return 0; }
     AudioSound* s = (AudioSound*)sound;
     /* ma_sound defers seeks to the next read, so the stream vtable's refusal
      * would never reach the caller; refuse here instead. */
@@ -3374,7 +3374,7 @@ static double audio_get_pan_impl(void* sound) {
 }
 
 static int audio_set_pitch_impl(void* sound, double ratio) {
-    if (!sound) return 0;
+    if (!sound) { g_audio_err = "audio: null source"; return 0; }
     if (!(ratio > 0.0)) { g_audio_err = "audio: pitch ratio must be > 0"; return 0; }
     ma_sound_set_pitch(&((AudioSound*)sound)->sound, (float)ratio);
     return 1;
@@ -3386,7 +3386,7 @@ static double audio_get_pitch_impl(void* sound) {
 }
 
 static int audio_set_looping_impl(void* sound, int on) {
-    if (!sound) return 0;
+    if (!sound) { g_audio_err = "audio: null source"; return 0; }
     AudioSound* s = (AudioSound*)sound;
     if (s->have_stream) { g_audio_err = "audio: a stream cannot loop"; return 0; }
     ma_sound_set_looping(&s->sound, on ? MA_TRUE : MA_FALSE);
@@ -3399,7 +3399,7 @@ static int audio_is_looping_impl(void* sound) {
 }
 
 static int audio_fade_ms_impl(void* sound, double from, double to, int64_t ms) {
-    if (!sound) return 0;
+    if (!sound) { g_audio_err = "audio: null source"; return 0; }
     if (ms < 0) { g_audio_err = "audio: fade length must be >= 0"; return 0; }
     /* Gains of 0 or more, as a volume is (#4077); a `from` of -1 is the
      * volume now. */
@@ -3519,12 +3519,12 @@ static int fx_filter(PanNode* p, int stage, int kind, double hz, double q, doubl
 
 static int audio_filter_impl(void* sound, int stage, int kind, double hz, double q,
                              double gain_db) {
-    if (!sound) return 0;
+    if (!sound) { g_audio_err = "audio: null source"; return 0; }
     return fx_filter(&((AudioSound*)sound)->pan, stage, kind, hz, q, gain_db);
 }
 
 static int audio_tap_impl(void* sound, int index, double delay_ms, double gain, double pan) {
-    if (!sound) return 0;
+    if (!sound) { g_audio_err = "audio: null source"; return 0; }
     AudioSound* s = (AudioSound*)sound;
     if (index < 0 || index >= FX_TAPS) { g_audio_err = "audio: tap index must be 0 to 3"; return 0; }
     if (!(delay_ms >= 0.0 && delay_ms <= FX_MAX_DELAY_MS)) {
@@ -3554,7 +3554,7 @@ static int audio_tap_impl(void* sound, int index, double delay_ms, double gain, 
 
 static int audio_tap_filter_impl(void* sound, int index, int kind, double hz, double q,
                                  double gain_db) {
-    if (!sound) return 0;
+    if (!sound) { g_audio_err = "audio: null source"; return 0; }
     AudioSound* s = (AudioSound*)sound;
     if (index < 0 || index >= FX_TAPS) { g_audio_err = "audio: tap index must be 0 to 3"; return 0; }
     FxStageSet set;
@@ -3613,7 +3613,7 @@ static void* audio_group_new_impl(void) {
 
 static int audio_group_filter_impl(void* group, int stage, int kind, double hz, double q,
                                    double gain_db) {
-    if (!group) return 0;
+    if (!group) { g_audio_err = "audio: null group"; return 0; }
     return fx_filter(&((AudioGroup*)group)->bus, stage, kind, hz, q, gain_db);
 }
 

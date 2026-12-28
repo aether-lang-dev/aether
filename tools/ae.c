@@ -260,7 +260,7 @@ static char* tc_lib_flags(void) {
 static char g_with_caps[128] = "";
 /* " --binimport-stub-dir=<dir>" for each binary-import stub directory this
  * build generated (defined with the stub bookkeeping below). */
-static void ae_binimport_stub_flags(char* out, size_t cap);
+static char* ae_binimport_stub_flags(void);
 /* The --target of the current build, for the compile-time `target.os` /
  * `target.arch` aetherc reports to `when` (cross_target_os_arch). NULL for a
  * native build. Set by cmd_build before build_aetherc_cmd runs. */
@@ -901,8 +901,7 @@ void build_aetherc_cmd(char* cmd, size_t cmd_size, const char* input, const char
     /* The modules ae generated for binary imports bind another library's
      * exports with externs; aetherc's --emit=lib extern gate trusts those
      * directories, and only because ae names them here. */
-    char stub_flags[1600] = "";
-    ae_binimport_stub_flags(stub_flags, sizeof(stub_flags));
+    char* stub_flags = ae_binimport_stub_flags();
     /* A cross build tells aetherc what it is building for, so a `when
      * target.os / target.arch` arm is chosen for the target, not the host. */
     const char* t_os = NULL;
@@ -943,6 +942,7 @@ void build_aetherc_cmd(char* cmd, size_t cmd_size, const char* input, const char
                      lib_actors_flag, defines_flags(), lib_flags, deps_flag,
                      report_flags(), input, output);
     free(lib_flags);
+    free(stub_flags);
     if (w >= (int)cmd_size) cmd_too_long(cmd, cmd_size, w);
 }
 
@@ -10027,8 +10027,7 @@ static char* ae_abspath(const char* path) {
  * read by the compile ae runs next and by nothing after. Left behind, every
  * build that imported a binary package added one to the temp directory for
  * good (889 on one Windows CI machine). */
-#define AE_BINIMPORT_STUBDIRS_MAX 8
-static char g_binimport_stubdirs[AE_BINIMPORT_STUBDIRS_MAX][256];
+static char** g_binimport_stubdirs = NULL;
 static int g_binimport_stubdir_count = 0;
 
 void ae_remove_tree(const char* path) {
@@ -10085,25 +10084,34 @@ void ae_remove_tree(const char* path) {
 #endif
 }
 
-static void ae_binimport_stub_flags(char* out, size_t cap) {
-    size_t off = 0;
-    out[0] = '\0';
-    for (int i = 0; i < g_binimport_stubdir_count && off < cap; i++)
-        off += (size_t)snprintf(out + off, cap - off, " \"--binimport-stub-dir=%s\"",
-                                g_binimport_stubdirs[i]);
+/* One for each of them, whole however long the paths; the caller frees it. */
+static char* ae_binimport_stub_flags(void) {
+    char* out = ae_path_printf("%s", "");
+    for (int i = 0; i < g_binimport_stubdir_count; i++) {
+        char* more = ae_path_printf("%s \"--binimport-stub-dir=%s\"", out, g_binimport_stubdirs[i]);
+        free(out);
+        out = more;
+    }
+    return out;
 }
 
 static void ae_remove_binimport_stubdirs(void) {
-    for (int i = 0; i < g_binimport_stubdir_count; i++)
+    for (int i = 0; i < g_binimport_stubdir_count; i++) {
         ae_remove_tree(g_binimport_stubdirs[i]);
+        free(g_binimport_stubdirs[i]);
+    }
+    free(g_binimport_stubdirs);
+    g_binimport_stubdirs = NULL;
     g_binimport_stubdir_count = 0;
 }
 
 static void ae_note_binimport_stubdir(const char* stubdir) {
     if (g_binimport_stubdir_count == 0) atexit(ae_remove_binimport_stubdirs);
-    if (g_binimport_stubdir_count < AE_BINIMPORT_STUBDIRS_MAX)
-        snprintf(g_binimport_stubdirs[g_binimport_stubdir_count++],
-                 sizeof(g_binimport_stubdirs[0]), "%s", stubdir);
+    char** grown = realloc(g_binimport_stubdirs,
+                           sizeof(char*) * (size_t)(g_binimport_stubdir_count + 1));
+    if (!grown) { fprintf(stderr, "Error: out of memory.\n"); exit(1); }
+    g_binimport_stubdirs = grown;
+    g_binimport_stubdirs[g_binimport_stubdir_count++] = ae_path_printf("%s", stubdir);
 }
 
 /* #4097: the libraries this build links, by path, so a module one of
@@ -11629,8 +11637,7 @@ static int cmd_check(int argc, char** argv) {
     prepare_binary_imports(file);
     /* Named as such, as a build names them (#4112): what a stub declares of
      * a type the program has not got is settled only there. */
-    char stub_flags[1600] = "";
-    ae_binimport_stub_flags(stub_flags, sizeof(stub_flags));
+    char* stub_flags = ae_binimport_stub_flags();
 
     /* Build the same `--lib X --lib Y …` flag sequence the compile
      * path uses (cc_command_build); one flag per entry sidesteps
@@ -11640,6 +11647,7 @@ static int cmd_check(int argc, char** argv) {
                                  tc.compiler, defines_flags(), lib_flags,
                                  stub_flags, report_flags(), file);
     free(lib_flags);
+    free(stub_flags);
     if (!cmd) {
         fprintf(stderr, "Error: out of memory building the compiler command.\n");
         return 1;
@@ -11683,12 +11691,12 @@ static int cmd_inspect(int argc, char** argv) {
      * build would. Issue #413. A compiled package's resolves to its stub
      * (#4112), as cmd_check's does. */
     prepare_binary_imports(file);
-    char stub_flags[1600] = "";
-    ae_binimport_stub_flags(stub_flags, sizeof(stub_flags));
+    char* stub_flags = ae_binimport_stub_flags();
     char* lib_flags = tc_lib_flags();
     char* cmd = ae_strdup_printf("\"%s\" --emit=inspect%s%s \"%s\"",
                                  tc.compiler, lib_flags, stub_flags, file);
     free(lib_flags);
+    free(stub_flags);
     if (!cmd) {
         fprintf(stderr, "Error: out of memory building the compiler command.\n");
         return 1;
