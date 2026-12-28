@@ -9116,8 +9116,11 @@ static const char* ae_result_attr(const char* ret) {
     if (strncmp(ret, "fn(", 3) == 0) return strchr(ret, '@') ? " @heap" : "";
     /* #4158: a slice result is the AetherSlice the export returns, its
      * length with it, not C's bare element pointer. #4258: and a fixed
-     * array, alone or in a tuple, is in the struct the export returns. */
-    if (strchr(ret, '[')) return " @aether";
+     * array, alone or in a tuple, is in the struct the export returns.
+     * `bit_set[E]` ends in a bracket and is a plain word. */
+    if (ret[0] == '(') return strchr(ret, '[') ? " @aether" : "";
+    size_t n = strlen(ret);
+    if (n > 2 && ret[n - 1] == ']' && strncmp(ret, "bit_set[", 8) != 0) return " @aether";
     return "";
 }
 

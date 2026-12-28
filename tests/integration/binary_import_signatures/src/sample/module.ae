@@ -5,7 +5,8 @@
 // (#4247) and results (#4258).
 exports(Value, add, label, named, total, join, at, scaled, squares, middle,
     Named, Meters, pick, span, first_set, last_byte, second, tidy, farthest, corner,
-    counted, labels, ends, halves, steps, tagged)
+    counted, labels, ends, halves, steps, tagged,
+    Bit, high)
 
 struct Value {
     x: int
@@ -90,6 +91,11 @@ counted(n: int = 5) -> int[3] { return [n, n + 1, n + 2] }
 labels(n: int) -> string[2] { return ["l${n}", "m${n}"] }
 
 ends(vs: Value[3]) -> Value[2] { return [vs[0], vs[2]] }
+
+// Its enum does not reach an importer (#4260); the other exports still do.
+enum Bit { A, B, C }
+
+high() -> bit_set[Bit] { return bit_set[Bit] { Bit.A, Bit.C } }
 
 halves(n: byte) -> byte[2] { return [n / 2, n - n / 2] }
 
