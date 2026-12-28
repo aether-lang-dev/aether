@@ -14,6 +14,26 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1041.0]
+
+### Fixed
+
+- **`ae check` reports every error `ae build` does.** It stopped before the C
+  is generated, where some errors are found, so it said `OK: no errors` to a
+  file the build then refused, such as one local bound to a struct in a
+  branch and to an int in a loop. It now generates the C and drops it. The
+  extra step takes a few milliseconds for most files (#4251).
+
+- **An index whose name is a float elsewhere in the function compiles.** With
+  `b` bound to a float in one branch or loop body and to an `int` in another,
+  `xs[b]` in the second could fail in the C compiler with "array subscript is
+  not an integer". The index is converted now. `%`, the bit operators, `~`
+  and `switch` on such a local also failed in C: they are an Aether error
+  that names the variable (#4248).
+
+- **`offsetof(S, field)` beside a local slice named `field`** no longer builds
+  C that asks for a member called `__slice_lend` (#4245).
+
 ## [0.1040.0]
 
 ### Fixed
