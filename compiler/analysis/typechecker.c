@@ -5496,10 +5496,13 @@ static int struct_field_value_fits(SymbolTable* table, ASTNode* sdef, ASTNode* f
  * re-bound, so only its annotation counts. */
 static ASTNode* global_var_decl(ASTNode* child);
 
-/* The module-level `var` a bare `name = value` binding assigns: the
- * program's global of that name, when no local of it is in scope (#701).
- * NULL for any other binding. */
-static ASTNode* module_var_named(const char* name) {
+/* The module-level `var` that `name` reaches from the scope `table`, or
+ * NULL. A body merged from a module reaches its module's own `var`s, never
+ * the importing program's, as lookup_symbol_in and codegen's
+ * module_global_var_index have it: a program's `var own: K[]` refused an
+ * imported module's `own = n * 2`. */
+static ASTNode* module_var_named(const char* name, SymbolTable* table) {
+    if (table && table->merged_from && is_program_global_name(name)) return NULL;
     ASTNode* program = aether_typecheck_program_node();
     ASTNode* hit;
     if (tc_names_probe(program, TCN_GLOBAL_ANY, name, &hit)) return hit;   /* #3835 */
@@ -5510,12 +5513,14 @@ static ASTNode* module_var_named(const char* name) {
     return NULL;
 }
 
+/* The module-level `var` a bare `name = value` binding assigns, when no
+ * local of the name is in scope (#701). NULL for any other binding. */
 static ASTNode* rebound_global_var(ASTNode* stmt, SymbolTable* table) {
     if (stmt->type != AST_VARIABLE_DECLARATION || !stmt->type_inferred || !stmt->value)
         return NULL;
     for (SymbolTable* s = table; s && s->parent; s = s->parent)
         if (lookup_symbol_local(s, stmt->value)) return NULL;
-    return module_var_named(stmt->value);
+    return module_var_named(stmt->value, table);
 }
 
 /* #2734: does a C-style for loop's bare init (`i = 0`) name a variable bound
@@ -5527,7 +5532,7 @@ static int for_init_names_bound(const char* name, SymbolTable* table) {
         Symbol* s = lookup_symbol_local(t, name);
         if (s) return !s->hoist_pending;
     }
-    return module_var_named(name) != NULL;
+    return module_var_named(name, table) != NULL;
 }
 
 /* #3910: the typed C function pointer a slot of type `t` holds: `t`
@@ -18728,7 +18733,7 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                     if (now) now->null_bound = null_first;
                 }
                 mark_const_symbol(table, stmt);   /* #2516 */
-                if (table->parent && tc_program_global_var(stmt->value)) {
+                if (table->parent && module_var_named(stmt->value, table)) {
                     Symbol* gw = lookup_symbol_local(table, stmt->value);
                     if (gw) gw->global_write = 1;
                 }

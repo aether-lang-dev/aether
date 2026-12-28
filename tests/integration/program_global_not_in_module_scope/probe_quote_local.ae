@@ -1,0 +1,19 @@
+import gq
+import std.quote
+
+var own: int = 7
+
+// Writes over the stack make_quote's frame used.
+clobber(n: int) -> int {
+    if n == 0 { return 1 }
+    return clobber(n - 1) + n * 3
+}
+
+main() {
+    a = gq.make_quote(3.0)
+    defer quote.free(a)
+    b = gq.make_quote(5.0)
+    defer quote.free(b)
+    k = clobber(200)
+    println("a=${gq.captured(a)} b=${gq.captured(b)} own=${own} k=${k}")
+}
