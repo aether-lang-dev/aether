@@ -5,7 +5,8 @@
 # Asserts:
 #   - `ae build --emit=csrc -o out` produces out.c, out.h, out.catalog.json
 #     (no gcc, no .so)
-#   - out.h declares the aether_<name> catalog prototypes
+#   - out.h declares the aether_<name> catalog prototypes, and compiles in a
+#     C file that includes nothing else
 #   - out.catalog.json is well-formed JSON carrying the same functions/constants
 #     and a capability-provenance array (the binding-generator-friendly surface)
 #   - out.c compiles+links against `ae cflags` into a working .so that EXPORTS
@@ -44,6 +45,14 @@ fi
 # Header declares the catalog prototypes.
 grep -q 'aether_add' "$OUT.h" || { echo "  [FAIL] out.h missing aether_add prototype"; cat "$OUT.h"; exit 1; }
 grep -q 'aether_greet' "$OUT.h" || { echo "  [FAIL] out.h missing aether_greet prototype"; exit 1; }
+
+grep -q 'double aether_pick(double at\[4\], int32_t i);' "$OUT.h" \
+    || { echo "  [FAIL] out.h does not declare aether_pick with its fixed array (#4247)"; cat "$OUT.h"; exit 1; }
+# By itself: it named size_t and AetherValue and declared neither, so a host
+# whose own includes did not happen to could not compile it.
+printf '#include "out.h"\ndouble at_two(double v[4]) { return aether_pick(v, 2); }\n' > "$TMPDIR/host.c"
+$CC -Wall -Werror -I"$TMPDIR" -c "$TMPDIR/host.c" -o "$TMPDIR/host.o" >"$TMPDIR/host.log" 2>&1 \
+    || { echo "  [FAIL] out.h does not compile by itself:"; head -15 "$TMPDIR/host.log"; exit 1; }
 
 # --- JSON catalog (#996): the machine-readable, binding-generator-friendly form
 #     of the same aether_lib_meta() surface, emitted alongside the .c and .h. ---

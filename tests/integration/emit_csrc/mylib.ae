@@ -1,5 +1,5 @@
 // Source for the --emit=csrc regression (aether#996).
-exports(add, greet, VERSION)
+exports(add, greet, pick, none_set, widen, VERSION)
 
 const VERSION = "1.0"
 
@@ -9,4 +9,17 @@ add(a: int, b: int) -> int {
 
 greet(name: string) -> string {
     return name
+}
+
+// A fixed array is a C array parameter (#4247), and a `ptr` an AetherValue*.
+pick(at: float[4], i: int) -> float {
+    return at[i]
+}
+
+none_set(ps: ptr[2], p: ptr) -> bool {
+    return ps[0] == null && ps[1] == null && p == null
+}
+
+widen(v: f64x4) -> f64x4 {
+    return v
 }

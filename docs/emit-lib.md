@@ -343,6 +343,7 @@ public ABI:
 | `fn(A, B) -> R` | `void*` | A C function pointer |
 | `(A, B)` (a tuple result) | its `_tuple_A_B` struct, by value | Only an Aether importer declares it; an `--emit=csrc` header leaves these prototypes out, as for a struct by value (#4100) |
 | `T[]` (a slice parameter or result) | `AetherSlice` | The slice itself, pointer and length, so the export's bounds checks still see the length; the importer's interface declares the parameter `@aether T[]` (#4100) and the result `-> T[] @aether` (#4158). Only an Aether importer declares it. A slice result hands over the reference its buffer's count gives it, so only a `--shared-runtime` library returns one to its importer |
+| `T[N]` (a fixed array parameter) | `T name[N]`, a pointer to the caller's elements | As C passes an array; the export copies the elements on entry, so its writes stay its own (#4247). Its elements are of any type above. An array indexed by an enum (`[E]T`), one of enums, and a `-> T[N]` result do not cross: the export is left out with a warning |
 | `fn` (a closure) | `_AeClosure` | Its function and captured environment, by value. Both ways: a library calls the closure a program passes, and a program calls one the library returns, captures included. Only an Aether importer declares `_AeClosure` and its calling convention, so an `--emit=csrc` header leaves these prototypes out, as for a struct by value (#2297) |
 
 ### Strings an export returns
@@ -1326,6 +1327,10 @@ Scope of the current implementation:
   refused at the import when a tuple or slice it passes holds strings, as
   for a struct, and when an export returns a slice: a buffer's count is
   that runtime's, and the program's cannot give its reference back.
+- **Fixed arrays** cross as parameters (#4247): `at: float[4]` takes an
+  array of exactly that length, as from source, with any element type that
+  crosses on its own (numbers, vectors, structs, strings with a shared
+  runtime). A result (`-> int[3]`) does not: wrap it in a struct.
 - **Long signatures** are carried whole (#4107): an export of any number of
   parameters is declared in full.
 - **Module state lives once, in the library.** A module-level `var` of a

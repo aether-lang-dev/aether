@@ -34,5 +34,10 @@ main() {
     }
     check(tag == "hud", "a package module's builder, driven by a trailing block")
 
+    int[2] cells = [4, 2]
+    sum = core.grid(cells, 5) {
+    }
+    check(sum == 47, "a builder with a fixed array parameter")
+
     println("OK")
 }

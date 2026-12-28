@@ -19,4 +19,19 @@ main() {
     println("${sq.len} ${sample.total(sq)} ${sq[3]}")
     m = sample.middle(xs)
     println("${m.len} ${m[0]} ${m[1]}")
+    float[4] at = [1.5, 2.5, 3.5, 4.5]
+    println("${sample.pick(2, at)} ${sample.pick(0, [9.5, 0.0, 0.0, 0.0])}")
+    sample.Value[3] vs = [sample.Value { x: 3 }, sample.Value { x: 4 }, sample.Value { x: 10 }]
+    bool[3] on = [false, true, false]
+    byte[4] b = [1, 2, 3, 200]
+    println("${sample.span(vs)} ${sample.first_set(on)} ${sample.last_byte(b)}")
+    string[2] names = ["a", "b${d}"]
+    sample.Named[2] who = [sample.Named { name: "p", n: 1 }, sample.Named { name: "q${n}", n: 2 }]
+    println(sample.second(names, who))
+    int[3] v = [1, 2, 3]
+    println("${sample.tidy(v)} ${v[0]}")
+    sample.Meters[2] ds = [2.5 as sample.Meters, 7.25 as sample.Meters]
+    println("${sample.farthest(ds) as float}")
+    ptr[2] ps = [null, null]
+    println("${sample.corner(ps, 1)}")
 }
