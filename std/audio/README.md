@@ -77,7 +77,7 @@ volume. Each source also has a `pan` (equal-power, the Web Audio
 StereoPannerNode law, so the engine can compute its expected numbers from
 the spec), a `pitch` ratio (Doppler, an engine note), `looping` (rain, wind)
 and a `fade_ms`. Sources are routed through **groups** (music, effects,
-ambience, voice) each with a volume of its own. A group runs no resampler,
+ambience, voice) each with a volume and a filter of its own (below). A group runs no resampler,
 so a grouped source plays sample for sample as a direct one under either
 resampler (#4160). A volume, a group's and a fade's ends are linear gains
 of 0 or more: 1 plays a source as it is, and
@@ -109,7 +109,7 @@ main() {
 
 `load_wav` decodes as the mixer pulls, so a long track costs its encoded
 size and needs no separate streaming path. For audio that does not exist yet
- (a procedural wind, a decoder of your own) `stream_open` makes a **queue
+(a procedural wind, a decoder of your own) `stream_open` makes a **queue
 source**: a bounded ring the program `stream_push`es PCM into while it plays.
 An empty ring plays silence and counts an underrun (`stream_underruns`)
 rather than ending the sound.
@@ -142,6 +142,50 @@ engine, _ = audio.generator_open(48000, 1, |st: ptr, out: ptr, frames: int| {
 }, phase)
 _ = audio.play(engine)
 ```
+
+## One source heard twice: twins
+
+`twin(src)` makes a second source that plays what `src` is playing, from the
+same sample on, with a volume, fade, pan, pitch, filter, taps and group of
+its own (#4220). It is how one source is heard from two places at once: a
+cut between two cameras mixed over half a second, or two players on one
+screen.
+
+```aether,fragment
+// The camera cuts. Each source is heard from the new place through a twin
+// while the old one fades.
+new, _ = audio.twin(engine)
+_ = audio.pan(new, 0.6)
+_ = audio.pitch(new, 0.97)
+_ = audio.fade_ms(new, 0.0, 1.0, 500)
+_ = audio.play(new)
+_ = audio.fade_ms(engine, -1.0, 0.0, 500)
+// Half a second later:
+audio.unload(engine)
+```
+
+A twin is made stopped, and takes its place when it is played, at the next
+mix: with both at volume 0.5 the mix is what `src` alone at 1.0 gives, to
+the sample. It starts with `src`'s pitch and looping, and the rest as a new
+source has it. Until it is played, `position_ms` and `stream_queued` say
+where `src` is; a `seek_ms` or a `stop` gives it a place of its own instead.
+From there the two are apart, and either can be unloaded first.
+
+- **Loaded sources** share the bytes given to `load_wav` or `load_pcm`,
+  freed with the last of them.
+- **Streams** share one queue. A frame's room is free once every one of them
+  has played it, so `stream_push`, to any of them, takes what the one
+  furthest behind has room for. `stream_queued` and `stream_underruns` are
+  each one's own.
+- **Generators** share the frames `fill` makes, so it still runs once a
+  frame. They are kept while the two are up to 10 seconds apart.
+
+A paused twin of a stream or a generator holds the frames it has yet to
+play, and the other runs dry after a queue's length (10 seconds for a
+generator): unload the one you are done with.
+
+`std/audio/test_audio_twin.ae` holds each kind of source, under both
+resamplers, against the same source played alone, sample by sample.
 
 ## Holding a mix to numbers
 
@@ -260,14 +304,25 @@ _ = audio.tap_filter(src, 0, audio.FILTER_LOW_PASS, 3000.0, 0.7071, 0.0)
 ```
 
 `filter(src, stage, kind, hz, q, gain_db)` sets stage 0 or 1:
-`FILTER_LOW_PASS`, `FILTER_HIGH_SHELF` (`gain_db` in [-96, 24] above `hz`) or
-`FILTER_OFF`. `hz` is in (0, sample_rate / 2) and `q` above 0 (0.7071 is a
+`FILTER_LOW_PASS`, `FILTER_HIGH_PASS`, `FILTER_HIGH_SHELF` (`gain_db` in
+[-96, 24] above `hz`) or `FILTER_OFF`. `hz` is in (0, sample_rate / 2) and `q` above 0 (0.7071 is a
 Butterworth low-pass and a shelf with no bump). `tap(src, index, delay_ms,
 gain, pan)` sets tap 0 to 3: `delay_ms` in [0, 2000], any finite `gain` (a
 negative one inverts the copy; 0 fades it out and turns it off), `pan` in
 [-1, 1] with the equal-power law of `pan`. `tap_filter` sets a tap's one
 stage as `filter` sets a source's. A refused setting returns false with
 `last_error`.
+
+`group_filter(group, stage, kind, hz, q, gain_db)` is the same two stages on
+everything routed through a group, after the group's volume (#3816): the
+world heard from under water is one call, and its cutoff can follow the
+listener as they go down.
+
+```aether,fragment
+_ = audio.group_filter(world, 0, audio.FILTER_LOW_PASS, 600.0, 0.7071, 0.0)
+// Up again:
+_ = audio.group_filter(world, 0, audio.FILTER_OFF, 0.0, 0.0, 0.0)
+```
 
 - **Every setting glides** to its new value over 50 ms on the mixer's
   side, so a source moved every frame changes smoothly. A tap's delay moved
@@ -309,8 +364,8 @@ three):
 | two filter stages and four filtered taps | 39 |
 
 `std/audio/test_audio_fx.ae` holds all of this to numbers: the RBJ
-magnitudes at four frequencies, the exact and fractional delays, the
-glides, the tail and off being exact.
+magnitudes at four frequencies, a group's, the exact and fractional delays,
+the glides, the tail and off being exact.
 
 ## Recording, and lining it up with what played
 
@@ -342,7 +397,7 @@ loopback part (playing and recording the same thing) runs with
 `volume`, `get_volume`, `pan`, `get_pan`, `pitch`, `get_pitch`, `looping`,
 `is_looping`, `fade_ms`, `played_frames`, `seek_ms`, `position_ms`,
 `duration_ms`, `channels`, `sample_rate`, `group_new`, `group_free`,
-`group_volume`, `group_get_volume`, `set_group`, `stream_open`,
+`group_volume`, `group_get_volume`, `group_filter`, `set_group`, `twin`, `stream_open`,
 `stream_push`, `stream_queued`, `stream_capacity`, `stream_underruns`,
 `generator_open`, `is_generator`, `render`, `rendered_peak`,
 `rendered_sample`, `set_limiter`, `limiter_off`, `limiter_latency_frames`,
