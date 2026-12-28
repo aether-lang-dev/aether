@@ -596,8 +596,8 @@ target_samples(t: ptr) -> int { return aevk_ae_target_samples(t) }
 target_set_frames(t: ptr, count: int) -> int { return aevk_ae_target_set_frames(t, count) }
 target_frames(t: ptr) -> int { return aevk_ae_target_frames(t) }
 
-// The fence wait in milliseconds; the default 5000 is a hang detector, not a
-// frame budget.
+// The fence wait in milliseconds; the default is a hang detector, not a frame
+// budget: 5000, or 60000 on a software device such as lavapipe.
 target_set_timeout_ms(t: ptr, ms: int) -> int { return aevk_ae_target_set_timeout_ms(t, ms) }
 
 // Records and submits without waiting; returns the slot used, or a negative

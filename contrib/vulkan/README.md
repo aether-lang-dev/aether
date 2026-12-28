@@ -703,8 +703,9 @@ reading, so a caller who never calls `wait_all` still sees a whole frame rather
 than one the GPU is mid-way through writing. The recorded-command cache is per
 slot, so changing geometry or push constants invalidates all of them.
 
-`target_set_timeout_ms(t, ms)` sets the fence wait; the default 5000 is a hang
-detector rather than a frame budget.
+`target_set_timeout_ms(t, ms)` sets the fence wait; the default is a hang
+detector rather than a frame budget: 5000, or 60000 on a software device such
+as lavapipe, which has only the CPU time left to it.
 
 ## Measured cost
 

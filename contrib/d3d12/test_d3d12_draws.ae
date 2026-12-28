@@ -439,22 +439,22 @@ main() {
             _ = d3d12.compute_set_buffer(writer, 0, args)
 
             // Six indices, two instances: the top two quarters.
-            spec.assert_eq(gpu_words(writer, 0, 5, 6, 2, 0, 0, 0), d3d12.OK, "command written")
-            spec.assert_eq(d3d12.batch_add_indirect(t, null, args, 0, 1), d3d12.OK, "indirect draw")
+            spec.assert_eq(gpu_words(writer, 0, 5, 6, 2, 0, 0, 0), d3d12.OK, "command written (${d3d12.last_error()})")
+            spec.assert_eq(d3d12.batch_add_indirect(t, null, args, 0, 1), d3d12.OK, "indirect draw (${d3d12.last_error()})")
             spec.assert_eq(d3d12.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), d3d12.OK,
                 "drawn (${d3d12.last_error()})")
             spec.assert_eq(quarters(t, RED, GREEN, BLACK, BLACK), 1,
                 "the two instances the GPU asked for: ${describe_quarters(t)}")
 
             // The GPU culls it: no instances, nothing drawn, nothing re-recorded.
-            spec.assert_eq(gpu_words(writer, 1, 1, 0, 0, 0, 0, 0), d3d12.OK, "instances zeroed")
+            spec.assert_eq(gpu_words(writer, 1, 1, 0, 0, 0, 0, 0), d3d12.OK, "instances zeroed (${d3d12.last_error()})")
             spec.assert_eq(d3d12.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), d3d12.OK, "drawn again")
             spec.assert_eq(quarters(t, BLACK, BLACK, BLACK, BLACK), 1,
                 "a command with no instances draws nothing: ${describe_quarters(t)}")
 
             // Two commands, the second from instance 3.
-            spec.assert_eq(gpu_words(writer, 0, 5, 6, 1, 0, 0, 0), d3d12.OK, "first command")
-            spec.assert_eq(gpu_words(writer, 5, 5, 6, 1, 0, 0, 3), d3d12.OK, "second command")
+            spec.assert_eq(gpu_words(writer, 0, 5, 6, 1, 0, 0, 0), d3d12.OK, "first command (${d3d12.last_error()})")
+            spec.assert_eq(gpu_words(writer, 5, 5, 6, 1, 0, 0, 3), d3d12.OK, "second command (${d3d12.last_error()})")
             _ = d3d12.batch_reset(t)
             spec.assert_eq(d3d12.batch_add_indirect(t, null, args, 0, 2), d3d12.OK, "two commands")
             spec.assert_eq(d3d12.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), d3d12.OK, "drawn")
@@ -482,7 +482,7 @@ main() {
                 _ = d3d12.verts_set_float(t, i * 2 + 1, ys[i])
                 i = i + 1
             }
-            spec.assert_eq(gpu_words(writer, 0, 4, 6, 4, 0, 0, 0), d3d12.OK, "a non-indexed command")
+            spec.assert_eq(gpu_words(writer, 0, 4, 6, 4, 0, 0, 0), d3d12.OK, "a non-indexed command (${d3d12.last_error()})")
             _ = d3d12.batch_reset(t)
             _ = d3d12.batch_add_indirect(t, null, args, 0, 1)
             spec.assert_eq(d3d12.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), d3d12.OK,
@@ -1013,7 +1013,7 @@ main() {
             _ = d3d12.compute_set_buffer(c, 0, args)
             spec.assert_true(d3d12.compute_gpu_ms(c) < 0.0, "-1 while timing is off")
             spec.assert_eq(d3d12.compute_set_timing(c, 1), d3d12.OK, "compute timing on")
-            spec.assert_eq(gpu_words(c, 0, 5, 1, 2, 3, 4, 5), d3d12.OK, "a timed dispatch")
+            spec.assert_eq(gpu_words(c, 0, 5, 1, 2, 3, 4, 5), d3d12.OK, "a timed dispatch (${d3d12.last_error()})")
             cms = d3d12.compute_gpu_ms(c)
             spec.assert_true(cms >= 0.0, "the dispatch has a GPU time (${cms} ms)")
             spec.assert_true(cms < 5000.0, "within its timeout (${cms} ms)")

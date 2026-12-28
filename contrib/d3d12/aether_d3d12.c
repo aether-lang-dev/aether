@@ -558,25 +558,50 @@ fail:
     return NULL;
 }
 
+/* A call on `d` failed with `hr`: its status, with last_error saying what was
+ * being done and, when the device is gone, why, by the name Windows gives the
+ * reason (#4253: a lost device said only that it was one). */
+static int aedx_device_fail(AedxDevice* d, HRESULT hr, const char* what) {
+    HRESULT why = ID3D12Device_GetDeviceRemovedReason(d->device);
+    if (why == S_OK) return aedx_fail(aedx_hr_status(hr), "%s (0x%08lx)", what, (unsigned long)hr);
+    const char* name = why == DXGI_ERROR_DEVICE_HUNG             ? "DEVICE_HUNG, its commands hung the GPU"
+                     : why == DXGI_ERROR_DEVICE_REMOVED          ? "DEVICE_REMOVED, the adapter or its driver went away"
+                     : why == DXGI_ERROR_DEVICE_RESET            ? "DEVICE_RESET, a badly formed command"
+                     : why == DXGI_ERROR_DRIVER_INTERNAL_ERROR   ? "DRIVER_INTERNAL_ERROR"
+                     : why == DXGI_ERROR_INVALID_CALL            ? "INVALID_CALL"
+                     : why == E_OUTOFMEMORY                      ? "out of memory"
+                                                                 : "an unknown reason";
+    return aedx_fail(AEDX_ERR_DEVICE_LOST, "%s: the device was removed (0x%08lx, %s)", what,
+                     (unsigned long)why, name);
+}
+
 int aedx_device_is_warp(const AedxDevice* d) { return d ? d->warp : 0; }
+
+/* How long a wait gives the device before it calls it hung, unless a program
+ * sets its own. WARP runs on the CPU, at whatever share of it the program and
+ * its neighbours leave: a runner seven times slower than usual took over 5 s
+ * for one small dispatch, on a device that then drew on (#4253). */
+static DWORD aedx_default_timeout_ms(const AedxDevice* d) { return d->warp ? 60000 : 5000; }
 
 /* Waits until the queue has passed `value` on the device timeline, up to
  * `timeout_ms`, using `event` (the caller's own, so waits on different
  * objects never share one). */
 static int aedx_wait_value(AedxDevice* d, UINT64 value, HANDLE event, DWORD timeout_ms) {
-    if (ID3D12Fence_GetCompletedValue(d->fence) >= value) return AEDX_OK;
+    /* A removed device completes every fence with UINT64_MAX: past any value,
+     * for work that never ran. */
+    UINT64 done = ID3D12Fence_GetCompletedValue(d->fence);
+    if (done != UINT64_MAX && done >= value) return AEDX_OK;
+    if (done == UINT64_MAX)
+        return aedx_device_fail(d, DXGI_ERROR_DEVICE_REMOVED, "waiting for the GPU");
     HRESULT hr = ID3D12Fence_SetEventOnCompletion(d->fence, value, event);
-    if (FAILED(hr)) return aedx_fail(aedx_hr_status(hr), "SetEventOnCompletion failed (0x%08lx)", (unsigned long)hr);
+    if (FAILED(hr)) return aedx_device_fail(d, hr, "SetEventOnCompletion failed");
     DWORD w = WaitForSingleObject(event, timeout_ms);
     if (w == WAIT_TIMEOUT) {
         return aedx_fail(AEDX_ERR_DEVICE_LOST, "the GPU did not finish within %lu ms", (unsigned long)timeout_ms);
     }
     if (w != WAIT_OBJECT_0) return aedx_fail(AEDX_ERR_DEVICE_LOST, "waiting for the GPU failed");
-    /* A removed device completes every fence with UINT64_MAX. */
-    if (ID3D12Fence_GetCompletedValue(d->fence) == UINT64_MAX) {
-        HRESULT why = ID3D12Device_GetDeviceRemovedReason(d->device);
-        return aedx_fail(AEDX_ERR_DEVICE_LOST, "the device was removed (0x%08lx)", (unsigned long)why);
-    }
+    if (ID3D12Fence_GetCompletedValue(d->fence) == UINT64_MAX)
+        return aedx_device_fail(d, DXGI_ERROR_DEVICE_REMOVED, "waiting for the GPU");
     return AEDX_OK;
 }
 
@@ -590,7 +615,7 @@ static UINT64 aedx_execute(AedxDevice* d, ID3D12GraphicsCommandList* list) {
     HRESULT hr = ID3D12CommandQueue_Signal(d->queue, d->fence, v);
     aedx_drain_debug(d);
     if (FAILED(hr)) {
-        aedx_fail(aedx_hr_status(hr), "Signal failed (0x%08lx)", (unsigned long)hr);
+        aedx_device_fail(d, hr, "Signal failed");
         return 0;
     }
     return v;
@@ -600,7 +625,7 @@ static UINT64 aedx_execute(AedxDevice* d, ID3D12GraphicsCommandList* list) {
 static int aedx_idle(AedxDevice* d) {
     UINT64 v = d->fence_next++;
     HRESULT hr = ID3D12CommandQueue_Signal(d->queue, d->fence, v);
-    if (FAILED(hr)) return aedx_fail(aedx_hr_status(hr), "Signal failed (0x%08lx)", (unsigned long)hr);
+    if (FAILED(hr)) return aedx_device_fail(d, hr, "Signal failed");
     HANDLE ev = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (!ev) return aedx_fail(AEDX_ERR_OOM, "CreateEvent failed");
     int rc = aedx_wait_value(d, v, ev, 30000);
@@ -1576,7 +1601,7 @@ static AedxTarget* aedx_target_create_mrt_impl(AedxDevice* d, int width, int hei
     }
     t->readback_on = 1;
     t->index_bits = 32;
-    t->timeout_ms = 5000;
+    t->timeout_ms = aedx_default_timeout_ms(d);
     t->instance_count = 1;
     t->gpu_ms = -1.0;
     t->last_submitted = -1;
@@ -4487,7 +4512,7 @@ AedxCompute* aedx_compute_create(AedxDevice* d, const void* cs, size_t len, cons
     if (!c) { ID3D10Blob_Release(blob); aedx_fail(AEDX_ERR_OOM, "out of memory"); return NULL; }
     c->dev = d;
     c->push_bytes = push_bytes;
-    c->timeout_ms = 5000;
+    c->timeout_ms = aedx_default_timeout_ms(d);
     c->gpu_ms = -1.0;
     if (aedx_make_root(d, bindings, push_bytes, 1, &c->rl) != AEDX_OK) goto fail;
     D3D12_COMPUTE_PIPELINE_STATE_DESC cd;
@@ -4927,7 +4952,7 @@ AedxSwapchain* aedx_swapchain_create(AedxDevice* d, int kind, void* display, voi
     s->dev = d;
     s->hwnd = (HWND)window;
     s->vsync = 1;
-    s->timeout_ms = 5000;
+    s->timeout_ms = aedx_default_timeout_ms(d);
     s->flags = d->allow_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
 
     UINT w, h;
@@ -5068,7 +5093,7 @@ int aedx_present(AedxSwapchain* s, AedxTarget* t) {
     aedx_drain_debug(d);
     ReleaseSRWLockExclusive(&d->lock);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG) {
-        return aedx_fail(AEDX_ERR_DEVICE_LOST, "Present: the device was removed (0x%08lx)", (unsigned long)hr);
+        return aedx_device_fail(d, hr, "Present failed");
     }
     if (FAILED(hr)) return aedx_fail(AEDX_ERR_UNSUPPORTED, "Present failed (0x%08lx)", (unsigned long)hr);
     s->presented++;
