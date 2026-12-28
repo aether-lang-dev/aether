@@ -278,8 +278,20 @@ static int type_src_write(const Type* t, char* buf, size_t cap, size_t* pos, int
             return type_src_put(buf, cap, pos, "ptr");
         case TYPE_STRUCT:
             return t->struct_name && type_src_put(buf, cap, pos, t->struct_name);
+        /* #4260: the library catalog records the enums its signatures and
+         * fields name, by the name the C has. */
+        case TYPE_ENUM:
+            return as_base && t->struct_name && type_src_put(buf, cap, pos, t->struct_name);
+        case TYPE_BITSET:
+            return as_base && type_src_put(buf, cap, pos, "bit_set[") &&
+                   type_src_write(t->element_type, buf, cap, pos, as_base) &&
+                   type_src_put(buf, cap, pos, "]");
         case TYPE_ARRAY: {
-            if (t->index_enum_name) return 0;
+            if (t->index_enum_name)
+                return as_base && type_src_put(buf, cap, pos, "[") &&
+                       type_src_put(buf, cap, pos, t->index_enum_name) &&
+                       type_src_put(buf, cap, pos, "]") &&
+                       type_src_write(t->element_type, buf, cap, pos, as_base);
             if (!type_src_write(t->element_type, buf, cap, pos, as_base)) return 0;
             if (t->array_size < 0) return type_src_put(buf, cap, pos, "[]");
             char n[32];

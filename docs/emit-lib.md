@@ -145,8 +145,9 @@ content-addressable. Fields:
 | `host_abi` | Schema 1.11: the host ABI level of `libaether.h` the library was built at ([abi-policy.md](abi-policy.md)) |
 | `runtime_abi` | Schema 1.11: the runtime ABI it was compiled for (`AETHER_RUNTIME_ABI_ID`, such as `"0.856.0/abi1"`) |
 | `distinct_types[]` | Schema 1.14: the distinct types the library declares and exports, `name`, `base` (as Aether source) and `module` (`""` outside a package); present only when there are any |
+| `enums[]` | Schema 1.18: the library's enums and those its signatures and struct fields name, `name` (as they spell it), `module` (`""` outside a package), `aether_name` and `members` (`"Red = 0, Green = 1"`); present only when there are any |
 | `embedded_modules[]` | Schema 1.15: the modules outside the package whose state (a module `var`) the library compiled in, std's aside; present only when there are any. A program that compiles one of them too has its own copy of that state, which its importer warns of (#4097) |
-| `requires[]` | Schema 1.11: what its importer must do (`outcome_check`, `string_release`, `shared_runtime`, `runtime_abi`, `actors`, `module_structs` from 1.12, `builder_factory` from 1.13, `distinct_types` from 1.14, `quote_trees` from 1.16, `package_names` from 1.17, and on ELF `own_runtime`); an importer that does not know one refuses the library |
+| `requires[]` | Schema 1.11: what its importer must do (`outcome_check`, `string_release`, `shared_runtime`, `runtime_abi`, `actors`, `module_structs` from 1.12, `builder_factory` from 1.13, `distinct_types` from 1.14, `quote_trees` from 1.16, `package_names` from 1.17, `enums` from 1.18, and on ELF `own_runtime`); an importer that does not know one refuses the library |
 
 ```json
 {
@@ -332,7 +333,7 @@ public ABI:
 | `float` | `double` | IEEE 754 binary64, as everywhere in Aether |
 | `f32` | `float` | IEEE 754 binary32 |
 | `bool` | `int32_t` | `0` = false, `1` = true |
-| an enum | `int32_t` | Its members' values |
+| an enum | `int32_t` | Its members' values. An Aether importer gets the enum itself, from the catalog's enum records (#4260) |
 | `bit_set[E]` | `uint64_t` | One bit per member, at the member's value (#3808: it was cut to 32 bits) |
 | a bitstruct | its backing word | `uint8_t` to `uint64_t`, as declared |
 | `string` (parameter) | `const char*` | Borrowed for the call |
@@ -343,7 +344,7 @@ public ABI:
 | `fn(A, B) -> R` | `void*` | A C function pointer |
 | `(A, B)` (a tuple result) | its `_tuple_A_B` struct, by value | Only an Aether importer declares it; an `--emit=csrc` header leaves these prototypes out, as for a struct by value (#4100) |
 | `T[]` (a slice parameter or result) | `AetherSlice` | The slice itself, pointer and length, so the export's bounds checks still see the length; the importer's interface declares the parameter `@aether T[]` (#4100) and the result `-> T[] @aether` (#4158). Only an Aether importer declares it. A slice result hands over the reference its buffer's count gives it, so only a `--shared-runtime` library returns one to its importer |
-| `T[N]` (a fixed array parameter) | `T name[N]`, a pointer to the caller's elements | As C passes an array; the export copies the elements on entry, so its writes stay its own (#4247). Its elements are of any type above. An array indexed by an enum (`[E]T`) and one of enums do not cross: the export is left out with a warning |
+| `T[N]` (a fixed array parameter) | `T name[N]`, a pointer to the caller's elements | As C passes an array; the export copies the elements on entry, so its writes stay its own (#4247). Its elements are of any type above. One indexed by an enum (`[E]T`) crosses the same way, with a slot for each value up to the largest (#4260) |
 | `T[N]` (a fixed array result) | `struct { T a[N]; }`, by value | The struct Aether's own functions return an array in, named `_ae_res_N_T`; an `--emit=csrc` header declares it, so a C caller reads `aether_three(1).a[2]` (#4258). The importer's interface declares the result `-> T[N] @aether`. In a tuple result it is a member of the tuple's struct |
 | `fn` (a closure) | `_AeClosure` | Its function and captured environment, by value. Both ways: a library calls the closure a program passes, and a program calls one the library returns, captures included. Only an Aether importer declares `_AeClosure` and its calling convention, so an `--emit=csrc` header leaves these prototypes out, as for a struct by value (#2297) |
 
@@ -1241,7 +1242,7 @@ typedef struct {
   export's signature reaches (through fields, transitively), including
   one merged in from a module the library imports. A struct that cannot be
   re-declared (an opaque or header-defined `extern` type, a union or
-  bit-width field, a field of enum, sum or distinct type) is left out with
+  bit-width field, a field of a sum type) is left out with
   a compile-time warning naming why.
 - A struct's C name. Struct types are module-scoped, and an executable
   emits a module's struct as `<ns>_<Name>`. A single-module library keeps
@@ -1556,6 +1557,15 @@ ae build --emit=lib --package ae3d --lib src -o libae3d.so
   A library whose signatures name a distinct type names the
   `distinct_types` duty in `requires`, so an older `ae`, whose interface
   would not declare the type, refuses it.
+- **Enums** (schema 1.18, #4260). The catalog records the library's enums and
+  any other its signatures or struct fields name: the name, the module, and
+  every member with its value (`enum_names`, `enum_modules`,
+  `enum_source_names`, `enum_members`; the `Enums:` section of
+  `ae lib-info`). Each module's interface declares its own, so a program
+  writes `core.Color.Red`, matches on a `Color`, and passes one in an array,
+  a struct, a tuple or a `bit_set` as it does against the source. A library
+  whose signatures or fields name an enum has the duty `enums`, so an older
+  `ae`, whose interface would not declare it, refuses it.
 - **`@quotable` functions** (schema 1.16, #4138). A quote in the program
   that calls a package's `@quotable` function gets the tree, helpers and
   hash a build against the package's source gives it. The catalog carries

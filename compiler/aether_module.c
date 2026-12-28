@@ -5039,8 +5039,18 @@ static int ss_fields_resolve_alike(const Type* ta, const Type* tb, AetherModule*
     return 1;
 }
 
+static int ss_names_something(const ASTNode* n) {
+    if (!n) return 0;
+    if (n->type == AST_IDENTIFIER || n->type == AST_MEMBER_ACCESS) return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (ss_names_something(n->children[i])) return 1;
+    return 0;
+}
+
 static int ss_same_definition(const ScopedStruct* a, const ScopedStruct* b) {
     if (!ast_defs_equal(a->decl, b->decl)) return 0;
+    /* `enum E { A = K }`: each module's own K. */
+    if (a->is_enum && ss_names_something(a->decl)) return 0;
     for (int i = 0; i < a->decl->child_count; i++) {
         ASTNode* fa = a->decl->children[i];
         ASTNode* fb = b->decl->children[i];
@@ -5068,6 +5078,16 @@ const char* module_struct_owner(const char* cname) {
     for (int i = 0; i < g_ss_count; i++)
         if (!g_ss[i].shared && !g_ss[i].is_enum && strcmp(g_ss[i].cname, cname) == 0)
             return g_ss[i].mod ? g_ss[i].mod->name : NULL;
+    return NULL;
+}
+
+/* The same for an enum (#4260), with the name it was written under. */
+const char* module_enum_owner(const char* cname, const char** source) {
+    for (int i = 0; cname && i < g_ss_count; i++) {
+        if (g_ss[i].shared || !g_ss[i].is_enum || strcmp(g_ss[i].cname, cname) != 0) continue;
+        *source = g_ss[i].name;
+        return g_ss[i].mod ? g_ss[i].mod->name : NULL;
+    }
     return NULL;
 }
 
@@ -5441,6 +5461,10 @@ static void merge_module_decls(ASTNode* program, AetherModule* mod, const char* 
             ASTNode* clone = clone_ast_node(decl);
             clone->is_imported = 1;
             stamp_origin(clone, mod);   /* hide / seal of the module holds for it */
+            /* A member's value may name the module's constants. */
+            rename_intra_module_refs(clone, module_namespace_of(mod->name), module_func_names(mod),
+                                     module_const_names(mod), NULL);
+            apply_inherited_selective_imports(clone, mod->ast);
             if (strcmp(ename, decl->value) != 0) {
                 free(clone->source_name);
                 clone->source_name = clone->value;

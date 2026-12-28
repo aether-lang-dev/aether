@@ -129,6 +129,7 @@ char* module_qualified_cname(const char* path, const char* name);
 /* The module whose struct is emitted as `cname`; NULL for the program's
  * own, or none. */
 const char* module_struct_owner(const char* cname);
+const char* module_enum_owner(const char* cname, const char** source);   /* #4260 */
 /* Does module `m` define a function or builder named `name`? */
 int module_defines_function_named(AetherModule* m, const char* name);
 

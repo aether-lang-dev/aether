@@ -51,6 +51,12 @@ static inline int aether_lib_walk_holds_string(AetherLibStringWalk* w, const cha
      * through it release them. */
     while (*type == ' ' || *type == '*') type++;
     if (strncmp(type, "struct ", 7) == 0) type += 7;
+    /* An array indexed by an enum (`[Color]string`) holds what its elements
+     * hold (#4260). */
+    if (*type == '[') {
+        const char* close = strchr(type, ']');
+        return close ? aether_lib_walk_holds_string(w, close + 1) : 0;
+    }
     /* A tuple holds what its elements hold. */
     if (*type == '(') {
         const char* el = type + 1;

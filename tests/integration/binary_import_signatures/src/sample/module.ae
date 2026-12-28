@@ -92,7 +92,7 @@ labels(n: int) -> string[2] { return ["l${n}", "m${n}"] }
 
 ends(vs: Value[3]) -> Value[2] { return [vs[0], vs[2]] }
 
-// Its enum does not reach an importer (#4260); the other exports still do.
+// A result spelled with a bracket that is no array.
 enum Bit { A, B, C }
 
 high() -> bit_set[Bit] { return bit_set[Bit] { Bit.A, Bit.C } }

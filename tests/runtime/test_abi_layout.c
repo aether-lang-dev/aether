@@ -238,6 +238,25 @@ TEST_CATEGORY(abi_catalog_schema_1_16_layout, TEST_CATEGORY_RUNTIME) {
     SAME_MEMBER(AetherLibMeta, Meta_1_16, quote_trees);
 }
 
+/* v18 (schema "1.18", #4260): the enum records follow; 1.17 added none. */
+typedef struct {
+    Meta_1_16 base;
+    int enum_count;
+    const char* const* enum_names;
+    const char* const* enum_modules;
+    const char* const* enum_source_names;
+    const char* const* enum_members;
+} Meta_1_18;
+
+TEST_CATEGORY(abi_catalog_schema_1_18_layout, TEST_CATEGORY_RUNTIME) {
+    ASSERT_TRUE(sizeof(AetherLibMeta) >= sizeof(Meta_1_18));
+    SAME_MEMBER(AetherLibMeta, Meta_1_18, enum_count);
+    SAME_MEMBER(AetherLibMeta, Meta_1_18, enum_names);
+    SAME_MEMBER(AetherLibMeta, Meta_1_18, enum_modules);
+    SAME_MEMBER(AetherLibMeta, Meta_1_18, enum_source_names);
+    SAME_MEMBER(AetherLibMeta, Meta_1_18, enum_members);
+}
+
 /* ---- The rendezvous the runtime copies of one process share ---- */
 
 /* Sandbox levels, version 2: version and size first, as every version

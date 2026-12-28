@@ -158,6 +158,14 @@
  * type it has, no longer by its base, and a call default may name a
  * function of another module of the package. A duty (`package_names`).
  *
+ * v18 (schema "1.18", #4260) appends `enum_count`, `enum_names`,
+ * `enum_modules`, `enum_source_names` and `enum_members`: the enums the
+ * library declares and those its signatures and struct fields name. Each
+ * has the name they spell it by, the module of the package that declares it
+ * ("" for none) and its name there, and its members as Aether source with
+ * every value written (`Red = 0, Green = 1`). A duty (`enums`) when a
+ * signature or a field names one: an older importer declares none.
+ *
  * Schema versioning: `schema_version` is "1.0" for function-only
  * artifacts, "1.1" once closure records are present, "1.2" once
  * constant records are present, "1.3" once struct records or source
@@ -335,6 +343,14 @@ typedef struct {
     const char* const*        quote_trees;       /* schema >= 1.16: per
                                                     function, its @quotable
                                                     tree or NULL (#4138)    */
+    int                       enum_count;        /* schema >= 1.18: its
+                                                    enums (#4260)           */
+    const char* const*        enum_names;        /* schema >= 1.18, or NULL */
+    const char* const*        enum_modules;      /* schema >= 1.18: "" for
+                                                    none                    */
+    const char* const*        enum_source_names; /* schema >= 1.18          */
+    const char* const*        enum_members;      /* schema >= 1.18: "A = 0,
+                                                    B = 1"                  */
 } AetherLibMeta;
 
 /* The single entry point. Every `--emit=lib` artifact exports this

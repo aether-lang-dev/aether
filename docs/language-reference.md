@@ -3069,6 +3069,7 @@ enum Direction { North, East, South, West }        // implicit 0, 1, 2, 3
 enum Errno { Ok = 0, NotFound = 2, Perm = 13 }      // explicit values
 ```
 
+A value is any constant expression, a `const` in it included (`High = FIRST * 4`).
 A member with no `= value` is the previous member's value plus one (the first
 defaults to `0`), matching C. Members are separated by commas and/or newlines.
 

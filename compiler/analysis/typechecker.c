@@ -8050,22 +8050,21 @@ static int coerce_bare_enum_member(ASTNode* expr, Type* expected, SymbolTable* t
 // #1044 enum-indexed arrays: the C array slot count for `[E]T`, i.e. the max
 // member value + 1 (values follow the same implicit `previous + 1` / explicit
 // integer-literal rule as codegen's emit_enum_typedef). Returns 0 if the enum
-// is unknown. A non-literal explicit value (`A = 1 << 2`) is not evaluated here;
-// enum-indexed arrays require integer-literal member values, so those size to
-// their literal text via the same path C uses.
+// is unknown. An explicit value is any constant expression.
 static int enum_slot_count(const char* ename) {
     ASTNode* def = enum_def_lookup(ename);
     if (!def) return 0;
-    int cur = 0, maxv = -1;
+    int64_t cur = 0, maxv = -1;
     for (int i = 0; i < def->child_count; i++) {
         ASTNode* m = def->children[i];
         if (!m || m->type != AST_ENUM_MEMBER) continue;
-        if (m->child_count > 0 && m->children[0] && m->children[0]->value)
-            cur = atoi(m->children[0]->value);
+        /* An expression too (`2 * 4`, a constant's name), not its digits. */
+        if (m->child_count > 0 && m->children[0])
+            (void)contract_eval_int64(m->children[0], g_enum_program, &cur);
         if (cur > maxv) maxv = cur;
         cur++;
     }
-    return maxv + 1;
+    return maxv >= INT_MAX ? INT_MAX : (int)(maxv + 1);
 }
 
 static int is_c_struct_name(const char* name) {
@@ -15849,6 +15848,17 @@ static void resolve_enum_types(ASTNode* program) {
     }
     if (g_enum_name_count == 0) return;
     enum_rewrite_ast(program, g_enum_names, g_enum_name_count);        /* type annotations */
+    /* An imported module's externs are declared from its own tree, whose
+     * type names the merge settled: a `[E]T` parameter left without its
+     * size was declared a slice (#4260). */
+    for (int i = 0; global_module_registry && i < global_module_registry->module_count; i++) {
+        AetherModule* m = global_module_registry->modules[i];
+        for (int j = 0; m && m->ast && m->ast != program && j < m->ast->child_count; j++) {
+            ASTNode* d = m->ast->children[j];
+            if (d && d->type == AST_EXTERN_FUNCTION)
+                enum_rewrite_ast(d, g_enum_names, g_enum_name_count);
+        }
+    }
     enum_rewrite_member_access(program);                              /* EnumName.Member */
 }
 

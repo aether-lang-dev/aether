@@ -531,6 +531,11 @@ typedef struct {
     int         embedded_count;            /* schema >= 1.15 (#4097): modules whose state it holds */
     const char* const* embedded_modules;   /* schema >= 1.15 */
     const char* const* quote_trees;        /* schema >= 1.16 (#4138): per function, or NULL */
+    int         enum_count;                /* schema >= 1.18 (#4260): its enums */
+    const char* const* enum_names;         /* schema >= 1.18 */
+    const char* const* enum_modules;       /* schema >= 1.18, parallel to enum_names */
+    const char* const* enum_source_names;  /* schema >= 1.18, parallel to enum_names */
+    const char* const* enum_members;       /* schema >= 1.18, parallel to enum_names */
 } _AeLibInfoMeta;
 
 /* The catalog's schema minor ("1.<minor>"). A reader may touch a field only
@@ -568,9 +573,11 @@ static const char* const k_ae_import_duties[] = {
     "package_names",    /* 1.17: a struct's field names its distinct type,
                          * which the stub declares, and a call default a
                          * function of another module of the package */
+    "enums",            /* 1.18: a signature or a field names an enum, which
+                         * its module's stub declares (#4260) */
 };
 
-#define AE_CATALOG_MINOR_KNOWN 17
+#define AE_CATALOG_MINOR_KNOWN 18
 
 #if !defined(_WIN32) && !defined(__APPLE__)
 /* An unsigned field of n bytes of an ELF file, in its byte order. */
@@ -9342,7 +9349,10 @@ static char* ae_binimport_qualify(const char* text, const char* module) {
             while (isalnum((unsigned char)*q) || *q == '_') q++;
             size_t n = (size_t)(q - p);
             const AeQualStruct* hit = NULL;
-            if (p == text || p[-1] != '.') {
+            /* `state: state` names a parameter, then its type. */
+            const char* after = q;
+            while (*after == ' ') after++;
+            if (*after != ':' && (p == text || p[-1] != '.')) {
                 for (int i = 0; i < s_qs_count && !hit; i++)
                     if (strlen(s_qs[i].cname) == n && strncmp(s_qs[i].cname, p, n) == 0)
                         hit = &s_qs[i];
@@ -9388,6 +9398,10 @@ static int ae_lib_provides_module(const char* so_path, const char* module) {
             found = m->function_modules[i] && strcmp(m->function_modules[i], module) == 0;
         for (int i = 0; !found && m->constant_modules && i < m->constant_count; i++)
             found = m->constant_modules[i] && strcmp(m->constant_modules[i], module) == 0;
+    }
+    if (m && ae_lib_meta_minor(m) >= 18) {
+        for (int i = 0; !found && i < m->enum_count; i++)
+            found = strcmp(m->enum_modules[i], module) == 0;
     }
     if (m && ae_lib_meta_minor(m) >= 12 && m->struct_modules) {
         for (int i = 0; !found && i < m->struct_count; i++)
@@ -9575,6 +9589,16 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
         s_qs_count++;
     }
 
+    /* 1.18 (#4260): and an enum's. */
+    for (int i = 0; module && minor >= 18 && i < m->enum_count; i++) {
+        if (!m->enum_modules[i][0]) continue;
+        s_qs = realloc(s_qs, (size_t)(s_qs_count + 1) * sizeof(AeQualStruct));
+        s_qs[s_qs_count].cname = strdup(m->enum_names[i]);
+        s_qs[s_qs_count].module = strdup(m->enum_modules[i]);
+        s_qs[s_qs_count].name = strdup(m->enum_source_names[i]);
+        s_qs_count++;
+    }
+
     /* 1.17: a call default may name a function of another module of the
      * package, by its symbol without `aether_`. */
     for (int i = 0; module && minor >= 17 && m->function_modules && i < m->function_count && m->functions; i++) {
@@ -9619,6 +9643,13 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
                      sizeof(g_binimport_static_actor_names) - ol,
                      "%s%s", ol ? ", " : "", base);
         }
+    }
+
+    /* #4260 (schema >= 1.18): the enums, first: a struct's field may be one.
+     * One of another module of the package is declared in that module's stub. */
+    for (int i = 0; minor >= 18 && i < m->enum_count; i++) {
+        if (module && m->enum_modules[i][0] && strcmp(m->enum_modules[i], module) != 0) continue;
+        fprintf(out, "enum %s { %s }\n", m->enum_names[i], m->enum_members[i]);
     }
 
     // Struct records (schema >= 1.3, #2297) → the struct declarations the
@@ -17570,6 +17601,14 @@ static int cmd_lib_info(int argc, char** argv) {
                    m->distinct_bases[i] ? m->distinct_bases[i] : "?",
                    (dm && dm[0]) ? "  module: " : "", (dm && dm[0]) ? dm : "");
         }
+    }
+
+    /* Enum records (schema >= 1.18, #4260). */
+    if (minor >= 18 && m->enum_count > 0) {
+        printf("\n  Enums:\n");
+        for (int i = 0; i < m->enum_count; i++)
+            printf("  - enum %s { %s }%s%s\n", m->enum_source_names[i], m->enum_members[i],
+                   m->enum_modules[i][0] ? "  module: " : "", m->enum_modules[i]);
     }
 
     /* Modules whose state it compiled in (schema >= 1.15, #4097). */
