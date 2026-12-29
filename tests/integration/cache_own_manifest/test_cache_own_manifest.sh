@@ -12,6 +12,9 @@
 #    it: the program holds the edit and the key does not.
 # 4. Module flags of a package removed since stopped a source from ever being
 #    cached again.
+# 5. Windows: another process with the new list open when it is moved to its
+#    slot, as a virus scanner has it for a moment, lost the list, and the
+#    next build missed.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -170,6 +173,70 @@ if [ "$have_pkg" = 1 ]; then
     fi
 else
     echo "  [SKIP] cache_own_manifest: no pkg-config to ask here, the removed package is not tried"
+fi
+
+# --- 5. the new list held open while it is moved (Windows) ---
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*|Windows_NT) windows=1 ;;
+    *) windows=0 ;;
+esac
+if [ "$windows" = 1 ] && [ -n "$real_cc" ]; then
+    mkdir -p "$TMP/p5"
+    cd "$TMP/p5" || exit 1
+    # hold <dir> <program>: opens the list aetherc writes in <dir>, sharing
+    # reads and writes but not deletes, until 300 ms after <program> is there.
+    cat > hold.c <<'EOF'
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+int main(int argc, char** argv) {
+    char at[1024];
+    HANDLE list = INVALID_HANDLE_VALUE;
+    DWORD start = GetTickCount();
+    if (argc < 3) return 2;
+    while (list == INVALID_HANDLE_VALUE && GetTickCount() - start < 60000) {
+        WIN32_FIND_DATAA d;
+        snprintf(at, sizeof at, "%s/*.deps.tmp.*", argv[1]);
+        HANDLE f = FindFirstFileA(at, &d);
+        if (f == INVALID_HANDLE_VALUE) { Sleep(1); continue; }
+        do {
+            if (strstr(d.cFileName, ".flags")) continue;
+            snprintf(at, sizeof at, "%s/%s", argv[1], d.cFileName);
+            list = CreateFileA(at, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                               OPEN_EXISTING, 0, NULL);
+        } while (list == INVALID_HANDLE_VALUE && FindNextFileA(f, &d));
+        FindClose(f);
+    }
+    if (list == INVALID_HANDLE_VALUE) return 1;
+    while (GetFileAttributesA(argv[2]) == INVALID_FILE_ATTRIBUTES &&
+           GetTickCount() - start < 120000) Sleep(1);
+    Sleep(300);
+    CloseHandle(list);
+    return 0;
+}
+EOF
+    printf 'main() { println("held") }\n' > main.ae
+    if ! "$real_cc" hold.c -o hold.exe >hold.log 2>&1; then
+        bad "the program that holds the list did not compile"
+        head -5 hold.log | sed 's/^/        /'
+    else
+        AETHER_CACHE_DIR="$(cygpath -m "$TMP/p5")/cache"
+        mkdir -p cache
+        ./hold.exe "$AETHER_CACHE_DIR" h1.exe &
+        holder=$!
+        "$AE" build -v main.ae -o ./h1 >h1.log 2>&1
+        wait "$holder" && held=1 || held=0
+        "$AE" build -v main.ae -o ./h2 >h2.log 2>&1
+        if [ "$held" = 0 ]; then
+            bad "the list of the first build was never held"
+        elif ! grep -q "cache hit" h2.log; then
+            bad "a list held open while it was moved was lost: the next build missed"
+            grep -E '^\[cache\]|^warning' h1.log h2.log | sed 's/^/        /'
+        else
+            ok "a list another process has open for a moment still reaches its slot"
+        fi
+        AETHER_CACHE_DIR="$TMP/cache"
+    fi
 fi
 
 # A build leaves no manifest of its own behind, whether it worked or not.

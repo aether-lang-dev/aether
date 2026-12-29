@@ -42,7 +42,8 @@ main() {
 AEOF
 
 build() {
-    if ! "$AE" build main.ae -o "./$1" >"$TMP/build.log" 2>&1; then
+    # -v: the log then says why a build missed.
+    if ! "$AE" build -v main.ae -o "./$1" >"$TMP/build.log" 2>&1; then
         echo "  [FAIL] cache_build_second_hit: build failed"
         sed 's/^/        /' "$TMP/build.log" | head -10
         exit 1
@@ -65,10 +66,14 @@ if grep -q "cache hit" "$TMP/build.log"; then
     exit 1
 fi
 
+cp "$TMP/build.log" "$TMP/first.log"
 build out2
 if ! grep -q "cache hit" "$TMP/build.log"; then
     echo "  [FAIL] cache_build_second_hit: the second identical build missed the cache"
-    sed 's/^/        /' "$TMP/build.log" | head -5
+    for log in first build; do
+        echo "      $log:"
+        grep -E '^\[cache\]|^warning' "$TMP/$log.log" | sed 's/^/        /'
+    done
     exit 1
 fi
 
