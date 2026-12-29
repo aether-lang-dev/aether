@@ -1,0 +1,146 @@
+// Regression: a closure captures an enclosing parameter or local spelled
+// like a built-in function.
+//
+// Capture discovery skipped every name on the built-ins' list without asking
+// whether the enclosing scope has a variable of that name. `map`, `each`,
+// `append` and `clock_ns` were then undeclared in the closure's C body, and
+// `sleep`, `free`, `exit` and `atoi`, which libc has, compiled and read the
+// function's address. Reported by slint-ports.
+
+extern exit(code: int)
+
+check(what: string, got: int, want: int) {
+    if got != want {
+        println("  FAIL: ${what}: got ${got}, want ${want}")
+        exit(1)
+    }
+}
+
+read_sleep(sleep: int) -> int {
+    g = | k: int | { return k + sleep }
+    int v = call(g, 2)
+    return v
+}
+
+read_free(free: int) -> int {
+    g = | k: int | { return k + free }
+    int v = call(g, 3)
+    return v
+}
+
+read_map(map: int) -> int {
+    g = | k: int | { return k + map }
+    int v = call(g, 4)
+    return v
+}
+
+read_local() -> int {
+    atoi = 40
+    clock_ns = 2
+    g = | k: int | { return k + atoi + clock_ns }
+    int v = call(g, 0)
+    return v
+}
+
+twice(map: fn) -> float {
+    again = | f: float | {
+        float s = call(map, f)
+        return s
+    }
+    float v = call(again, 2.0)
+    return v
+}
+
+direct(filter: fn) -> int {
+    g = | k: int | { return filter(k) + 1 }
+    int v = call(g, 5)
+    return v
+}
+
+// A write reaches the enclosing variable, as for any other name.
+count_up() -> int {
+    each = 0
+    bump = | by: int | { each = each + by }
+    call(bump, 2)
+    call(bump, 5)
+    return each
+}
+
+last_set() -> int {
+    append = 1
+    put = | v: int | { append = v }
+    call(put, 9)
+    return append
+}
+
+// Through two closures.
+nested(exit: int) -> int {
+    outer = | a: int | {
+        inner = | b: int | { return a + b + exit }
+        int v = call(inner, 10)
+        return v
+    }
+    int v = call(outer, 100)
+    return v
+}
+
+actor Sum {
+    state sleep = 0
+    state done = 0
+    receive {
+        Add(map) -> {
+            g = | k: int | { return k + map }
+            sleep = sleep + call(g, 1)
+            h = | k: int | { return k + sleep }
+            done = call(h, 100)
+        }
+    }
+}
+message Add { map: int }
+
+// A closure's parameter, and its own local, still hide the outer name.
+own_names(sleep: int) -> int {
+    g = | sleep: int | { return sleep * 2 }
+    h = | k: int | {
+        free = k + 1
+        return free
+    }
+    int a = call(g, 4)
+    int b = call(h, 6)
+    return a + b + sleep
+}
+
+// Where nothing hides it, the built-in is still the built-in; also when the
+// local of that name comes after the closure.
+still_builtin() -> int {
+    g = | k: int | {
+        println("  from the closure: ${k}")
+        return k
+    }
+    int v = call(g, 6)
+    println = v + 1
+    return println
+}
+
+main() {
+    println("=== test_closure_captures_builtin_named_variable ===")
+    check("parameter sleep", read_sleep(3), 5)
+    check("parameter free", read_free(3), 6)
+    check("parameter map", read_map(3), 7)
+    check("locals atoi and clock_ns", read_local(), 42)
+    float t = twice(| x: float | { return x * 2.0 })
+    check("fn parameter map", t as int, 4)
+    check("fn parameter filter, called directly", direct(| x: int | { return x * 3 }), 16)
+    check("read and written each", count_up(), 7)
+    check("written append", last_set(), 9)
+    check("two closures deep", nested(1000), 1110)
+    check("names of the closure's own", own_names(1), 16)
+    check("println before a local println", still_builtin(), 7)
+
+    a = spawn(Sum())
+    a ! Add { map: 4 }
+    wait_for_idle()
+    check("an actor's message field and state", a.done, 105)
+
+    println("  PASS: closures capture variables named like built-ins")
+}

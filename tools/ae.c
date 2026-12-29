@@ -3960,7 +3960,9 @@ static const char* manifest_spelling(const char* path, char* buf, size_t buf_siz
  *   2. the project manifest's [patch] -- the consumer wins over any
  *      dependency's patch for the same package;
  *   3. the [patch] of the manifest that declares the dependency, a path
- *      relative to THAT package's root;
+ *      relative to THAT package's root, when a package is there: a patch to
+ *      a submodule names an empty directory once the package comes from a
+ *      forge's archive, which holds no submodules;
  *   4. the installed package under ~/.aether/packages.
  *
  * One package resolving to two places is an error naming both paths and
@@ -4004,6 +4006,13 @@ static const char* dep_patch_in(TomlDocument* doc, const char* name, char* buf, 
     return dep_unwrap_patch_value(p, buf, bsz, name);
 }
 
+/* Does the directory `root` hold a package, that is, an aether.toml? */
+static int dep_root_is_package(const char* root) {
+    char manifest[2112];
+    snprintf(manifest, sizeof(manifest), "%s/aether.toml", root);
+    return path_exists(manifest);
+}
+
 /* Queue every [dependencies] entry of `doc`. `pkg_root` is the declaring
  * package's root, NULL for the project manifest itself (`root_doc`).
  * Returns -1 when a package resolves to two places, else 0. */
@@ -4022,7 +4031,7 @@ static int dep_graph_enqueue(DepNode* nodes, int* count, TomlDocument* root_doc,
         char root[2048];
         char rel[2048];
         char unwrapped[1024];
-        int overridden = 1;
+        int overridden = 0;
         int from_manifest = 0;
         const char* ovr = dep_override_for(root_doc, name, &from_manifest);
         if (ovr) {
@@ -4031,14 +4040,20 @@ static int dep_graph_enqueue(DepNode* nodes, int* count, TomlDocument* root_doc,
              * a --override path is the one the user typed at the cwd. */
             snprintf(root, sizeof(root), "%s",
                      from_manifest ? manifest_relative(ovr, rel, sizeof(rel)) : ovr);
+            overridden = 1;
         } else if (pkg_root &&
                    (ovr = dep_patch_in(doc, name, unwrapped, sizeof(unwrapped))) != NULL) {
             if (path_is_absolute_any(ovr)) snprintf(root, sizeof(root), "%s", ovr);
             else snprintf(root, sizeof(root), "%s/%s", pkg_root, ovr);
-        } else {
-            overridden = 0;
-            snprintf(root, sizeof(root), "%s/%s", pkgroot, name);
+            overridden = dep_root_is_package(root);
+            if (!overridden) {
+                fprintf(stderr,
+                    "Note: %s patches %s to %s,\n"
+                    "      which holds no package (a forge's archive leaves a submodule\n"
+                    "      empty); using the installed one.\n", via, name, root);
+            }
         }
+        if (!overridden) snprintf(root, sizeof(root), "%s/%s", pkgroot, name);
 
         int seen = -1;
         for (int j = 0; j < *count; j++) {
@@ -11243,10 +11258,11 @@ static void add_usage(FILE* out) {
     fprintf(out, "  ae add github.com/user/repo\n");
     fprintf(out, "  ae add github.com/user/repo@v1.2.0\n");
     fprintf(out, "  ae add gitlab.com/user/repo\n");
+    fprintf(out, "  ae add github.com/user/repo@<full commit id>\n");
     fprintf(out, "  ae add github.com/user/repo@v1.3.0 --update\n");
     fprintf(out, "  ae add github.com/user/repo@v1.2.0 --target macos-arm64\n");
-    fprintf(out, "\nThe package's source is the archive its forge serves for the tag (or\n");
-    fprintf(out, "for its default branch, without @version); no git is needed. The hash\n");
+    fprintf(out, "\nThe package's source is the archive its forge serves for the tag or\n");
+    fprintf(out, "commit (for its default branch, without @version); no git is needed. The hash\n");
     fprintf(out, "of the tree is pinned in aether.toml's [dependency-hashes]: a later\n");
     fprintf(out, "add must get the same tree, and a build refuses an installed package\n");
     fprintf(out, "that is not it. Without @version, the version aether.toml names is\n");
@@ -16163,6 +16179,14 @@ static int ae_same_version(const char* a, const char* b) {
     return strcmp(a, b) == 0;
 }
 
+/* Is `v` a full commit id: 40 hex digits (SHA-1), or 64 (SHA-256)? A short
+ * one is not taken for a commit: it may come to name two, and a tag can be
+ * spelled the same. */
+static int ae_version_is_commit(const char* v) {
+    size_t n = v ? strspn(v, "0123456789abcdefABCDEF") : 0;
+    return (n == 40 || n == 64) && v[n] == '\0';
+}
+
 /* The package fetcher: AE_FETCH when set, else the one this toolchain built
  * from the fetcher's source, built now when it has not been. Every install
  * ships the source (share/aether/tools/ae-fetch/main.ae), not a binary per
@@ -16276,8 +16300,8 @@ static int ae_host_is_gitea(const char* host) {
            strncmp(host, "gitea.", 6) == 0 || strncmp(host, "forgejo.", 8) == 0;
 }
 
-/* The URLs that serve `package`'s source archive for `ref`, a tag or "HEAD"
- * (the default branch), in each forge's own layout. AE_RELEASE_BASE_URL
+/* The URLs that serve `package`'s source archive for `ref`, a tag, a full
+ * commit id or "HEAD" (the default branch), in each forge's own layout. AE_RELEASE_BASE_URL
  * names a mirror instead, laid out as <mirror>/<package>/archive/<ref>.tar.gz
  * (Gitea's layout): an internal mirror, an air-gapped file:// tree, a test's
  * fixture. A host the table does not know gets Gitea's layout, then
@@ -16295,8 +16319,8 @@ static void ae_archive_urls(const char* package, const char* ref,
     const char* path = slash + 1;
     const char* repo = ae_pkg_basename(package);
     if (strcmp(host, "github.com") == 0) {
-        if (strcmp(ref, "HEAD") == 0)
-            ae_url_push(urls, n, max, "https://codeload.github.com/%s/tar.gz/HEAD", path);
+        if (strcmp(ref, "HEAD") == 0 || ae_version_is_commit(ref))
+            ae_url_push(urls, n, max, "https://codeload.github.com/%s/tar.gz/%s", path, ref);
         else
             ae_url_push(urls, n, max, "https://codeload.github.com/%s/tar.gz/refs/tags/%s", path, ref);
     } else if (strcmp(host, "bitbucket.org") == 0) {
@@ -16392,13 +16416,15 @@ static void ae_fetch_print_tags(const char* tool, const char* package, const cha
 
 /* Fetches `package` at `version` (NULL: its default branch) into `dest`,
  * which must not exist, trying the v-prefixed tag and then the bare one, as
- * `ae add` always has. 0 with ae-fetch's record (url, hash) at `record`;
+ * `ae add` always has. A full commit id is asked for as that commit. 0 with ae-fetch's record (url, hash) at `record`;
  * else -1, the record holding the reason and nothing at `dest`. */
 static int ae_fetch_source(const char* tool, const char* package, const char* version,
                            const char* dest, const char* record) {
     char urls[8][1600];
     int n = 0;
-    if (version) {
+    if (version && ae_version_is_commit(version)) {
+        ae_archive_urls(package, version, urls, &n, 8);
+    } else if (version) {
         const char* bare = (version[0] == 'v') ? version + 1 : version;
         char vtag[128];
         snprintf(vtag, sizeof(vtag), "v%s", bare);
@@ -16619,7 +16645,7 @@ static int cmd_add(int argc, char** argv) {
         return 1;
     }
     if (req_version && !ae_version_ok(req_version)) {
-        fprintf(stderr, "Error: '%s' is not a version: a tag name, of letters, digits, '.', '-', '_' and '+'.\n",
+        fprintf(stderr, "Error: '%s' is not a version: a tag name or a full commit id, of letters, digits, '.', '-', '_' and '+'.\n",
                 req_version);
         return 1;
     }
@@ -16723,8 +16749,9 @@ static int cmd_add(int argc, char** argv) {
     /* Prefer a published release artifact when one matches this host
      * (#1360): faster than building the source, needs no toolchain to
      * consume, and pinned against an immutable asset rather than a movable
-     * tag (its .sha256 verifies it). */
-    if (version && !force_source) {
+     * tag (its .sha256 verifies it). A release is a tag's, so a commit has
+     * none to look for, unless --target asked for one by name. */
+    if (version && !force_source && (target || !ae_version_is_commit(version))) {
         int r = ae_try_release_asset(package, version, dest, target);
         if (r < 0) {                        /* checksum mismatch / target error, reported */
             ae_add_rmrf(dest);

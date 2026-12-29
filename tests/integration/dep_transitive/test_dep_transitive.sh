@@ -14,6 +14,9 @@
 #     who required each, and the command stops
 #   - a diamond (two paths to one place) and a cycle are fine
 #   - a missing transitive dependency names who requires it
+#   - a dependency's [patch] to a directory with no package in it (a
+#     submodule, in a forge's archive) gives way to the installed package,
+#     and says so; the project's own [patch] to one does not
 set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -160,6 +163,52 @@ OUT=$("$AE" run main.ae 2>&1 || true)
 case "$OUT" in
     *"'example.com/nowhere' (required by example.com/pkga) is not installed"*) ;;
     *) fail "a missing transitive dependency does not name its requirer" "$OUT" ;;
+esac
+
+# 7. pkga and pkgc each patch pkgb to their own deps/pkgb submodule, which an
+#    archive leaves empty (pkga) or absent (pkgc). The project uses pkgb too.
+#    All three mean the installed pkgb.
+INST="$T/home/.aether/packages/example.com"
+mkdir -p "$INST" "$T/pkga/deps/pkgb"
+cp -R "$T/pkgb2" "$INST/pkgb"
+for p in pkga pkgc; do
+    printf '[package]\nname = "%s"\nmodules = "."\n\n[dependencies]\n"example.com/pkgb" = "0.1.0"\n\n[patch]\n"example.com/pkgb" = "deps/pkgb"\n' "$p" > "$T/$p/aether.toml"
+done
+APP_EXTRA_DEPS='"example.com/pkgb" = "0.1.0"
+"example.com/pkgc" = "0.1.0"'
+write_app '"example.com/pkgc" = "../pkgc"'
+OUT=$("$AE" run main.ae 2>&1) || fail "an empty submodule in a dependency stopped the build" "$OUT"
+case "$OUT" in *"quad(3) = 27"*) ;; *) fail "did not run the installed pkgb" "$OUT" ;; esac
+for p in pkga pkgc; do
+    case "$OUT" in
+        *"Note: example.com/$p patches example.com/pkgb to"*) ;;
+        *) fail "the build does not say $p's patch was passed over" "$OUT" ;;
+    esac
+done
+
+# ...a checkout that has the submodule still uses it,
+APP_EXTRA_DEPS=""
+printf '[package]\nname = "pkgb"\nmodules = "."\n' > "$T/pkgb/aether.toml"
+cp -R "$T/pkgb/." "$T/pkga/deps/pkgb/"
+write_app ""
+OUT=$("$AE" run main.ae 2>&1) || fail "a filled submodule failed" "$OUT"
+case "$OUT" in *"quad(3) = 12"*) ;; *) fail "did not run pkga's own submodule" "$OUT" ;; esac
+
+# ...with nothing installed, the error says who needs it,
+rm -rf "$T/pkga/deps/pkgb" "$INST/pkgb"
+OUT=$("$AE" run main.ae 2>&1 || true)
+case "$OUT" in
+    *"'example.com/pkgb' (required by example.com/pkga) is not installed"*) ;;
+    *) fail "an empty submodule with nothing installed is not explained" "$OUT" ;;
+esac
+
+# ...and the project's own [patch] to nowhere is still an error.
+cp -R "$T/pkgb2" "$INST/pkgb"
+write_app '"example.com/pkgb" = "../not-there"'
+OUT=$("$AE" run main.ae 2>&1 || true)
+case "$OUT" in
+    *"override path for 'example.com/pkgb' does not exist"*) ;;
+    *) fail "the project's own broken [patch] was passed over" "$OUT" ;;
 esac
 
 echo "  [PASS] dep_transitive: dependencies resolve transitively, the project's patch wins, conflicts stop"

@@ -3997,7 +3997,8 @@ static int is_assigned_to(ASTNode* node, const char* name) {
     return 0;
 }
 
-// Built-in function names that should not be treated as captures
+/* The built-in functions. A name on this list is a capture only when the
+ * enclosing scope binds it: see builtin_is_not_captured. */
 static int is_builtin_name(const char* name) {
     static const char* builtins[] = {
         "print", "println", "make", "spawn", "exit", "sleep", "free",
@@ -4038,6 +4039,21 @@ static int closure_name_is_module_global(CodeGenerator* gen, const char* scope,
                                          const char* name, ASTNode* viewer) {
     if (!is_module_global_var(gen, name)) return 0;
     return enclosing_decl_line(gen->program, scope, name, viewer) != 0;
+}
+
+/* Does `name`, used by the closure `viewer` in scope `scope` (NULL when
+ * unknown), mean the built-in function of that name? A parameter or local
+ * the enclosing scope calls `sleep` or `map` hides the built-in, and the
+ * closure captures it as any other: skipped by its spelling alone, it was
+ * left undeclared in the closure's C body, or, where libc has a function of
+ * the name, read as that function's address. A name the closure only calls
+ * (`only_called`) is still the built-in when the local comes after the
+ * closure, since a local's scope starts at its declaration. */
+static int builtin_is_not_captured(CodeGenerator* gen, const char* scope, const char* name,
+                                   ASTNode* viewer, int only_called) {
+    if (!is_builtin_name(name)) return 0;
+    if (!scope) return 1;
+    return only_called && enclosing_decl_line(gen->program, scope, name, viewer) > viewer->line;
 }
 
 // Internal recursive worker that tracks the enclosing function name.
@@ -4132,7 +4148,7 @@ static void discover_closures_scoped(CodeGenerator* gen, ASTNode* node, const ch
 
         // Filter to captures. A name is a capture iff it:
         //   - is not a parameter of this closure,
-        //   - is not a built-in function,
+        //   - is not a built-in function the enclosing scope leaves unhidden,
         //   - is not declared at top-level of the closure's own body
         //     (implicit local — `x = expr` inside the closure shadows any
         //     same-named outer binding),
@@ -4145,7 +4161,7 @@ static void discover_closures_scoped(CodeGenerator* gen, ASTNode* node, const ch
             int is_cap = 0;
             if (!is_discard_name(all_ids[i]) &&
                 !is_closure_param(node, all_ids[i]) &&
-                !is_builtin_name(all_ids[i]) &&
+                !builtin_is_not_captured(gen, enclosing_func, all_ids[i], node, i >= first_callee) &&
                 !is_local_var(body, all_ids[i])) {
                 if (enclosing_func) {
                     is_cap = is_declared_in_function(gen->program, enclosing_func, all_ids[i]) &&
@@ -4196,9 +4212,10 @@ static void discover_closures_scoped(CodeGenerator* gen, ASTNode* node, const ch
                     if (strcmp(captures[k], writes[i]) == 0) { already = 1; break; }
                 }
                 if (already) { free(writes[i]); continue; }
-                // Skip the discard `_`, closure params and builtins.
-                if (is_discard_name(writes[i]) ||
-                    is_closure_param(node, writes[i]) || is_builtin_name(writes[i])) {
+                // Skip the discard `_` and closure params. A built-in's name
+                // needs no test of its own: a write is to a variable, and
+                // the position check below finds whose.
+                if (is_discard_name(writes[i]) || is_closure_param(node, writes[i])) {
                     free(writes[i]);
                     continue;
                 }

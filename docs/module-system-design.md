@@ -702,7 +702,7 @@ Each package resolves through the first of these that names it:
 
 1. `--override` on the command line;
 2. the **project's** `[patch]`, so the consumer always has the last word;
-3. the `[patch]` of the manifest that declares the dependency, a path relative to **that package's** root (an engine patching its physics to its own `deps/physics` submodule works from any consumer);
+3. the `[patch]` of the manifest that declares the dependency, a path relative to **that package's** root (an engine patching its physics to its own `deps/physics` submodule works from any consumer). It counts only when that directory holds an `aether.toml`: the archive `ae add` fetches leaves a submodule's directory empty, so the build says so and goes on to 4;
 4. the installed package.
 
 A package reached twice at the same place (a diamond) and a cycle are both fine. A package that resolves to two **different** places is an error. The error names both paths and who required each, and the command stops instead of building against whichever was reached first:

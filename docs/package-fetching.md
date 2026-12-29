@@ -43,8 +43,8 @@ find . \( -type f -o -type l \) | sed 's|^\./||' | LC_ALL=C sort |
 
 ## Where the bytes come from
 
-Every forge serves an archive of a tag, and of its default branch, over
-HTTPS. `ae add` asks for that archive, never for a clone:
+Every forge serves an archive of a tag, of a commit, and of its default
+branch, over HTTPS. `ae add` asks for that archive, never for a clone:
 
 | Host | Archive of a tag | Tag list |
 | --- | --- | --- |
@@ -56,7 +56,17 @@ HTTPS. `ae add` asks for that archive, never for a clone:
 
 The default branch is the ref `HEAD` in each layout. A version is tried as
 `v<version>` and then as written, so `@1.2.0` and `@v1.2.0` both find a tag
-named either way. When no archive answers, `ae add` prints why for each URL
+named either way.
+
+A version of 40 hex digits (or 64, in a SHA-256 repository) is a full commit
+id, for a repository with no tags: `ae add github.com/acme/widget@<commit>`.
+It takes the tag's place in each URL above, except that GitHub's has no
+`refs/tags/`. No tag and no release artifact is looked for. A shortened id is
+taken for a tag name. GitHub also serves, under a repository's name, commits
+that exist only in a fork of it, so copy the id from the repository's own
+history.
+
+When no archive answers, `ae add` prints why for each URL
 and lists the tags the forge has.
 
 `AE_RELEASE_BASE_URL` replaces the forge with a mirror laid out as Gitea's

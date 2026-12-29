@@ -20,7 +20,10 @@
 #   3. a nonexistent tag exits 1, LISTS the available tags, and leaves NO
 #      directory in the cache,
 #   4. a valid pin records the dependency and its hash in aether.toml,
-#   5. git is never run.
+#   5. git is never run,
+#   6. a full commit id installs that commit's tree, asking for no tag; a
+#      short one is a tag name,
+#   7. GitHub's URL for a commit has no refs/tags/, and a tag's has.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -44,7 +47,8 @@ fail() {
 PKG="example.com/acme/widget"
 ARCH="$TMP/mirror/$PKG/archive"
 mkdir -p "$ARCH" "$TMP/src"
-for spec in v0.1.0:v1 v0.2.0:v2 v0.2.1:v3 HEAD:past-the-tag; do
+COMMIT=0123456789abcdef0123456789abcdef01234567
+for spec in v0.1.0:v1 v0.2.0:v2 v0.2.1:v3 HEAD:past-the-tag $COMMIT:a-commit; do
     tag=${spec%%:*}
     mkdir -p "$TMP/src/widget-$tag"
     printf '%s\n' "${spec#*:}" > "$TMP/src/widget-$tag/f.txt"
@@ -120,7 +124,50 @@ grep -q "v0.2.1" "$TMP/bad.log" \
 grep -q "$PKG" "$CONS/aether.toml" \
     && fail "a failed pin was recorded in aether.toml" "$CONS/aether.toml"
 
+# --- 6. a commit ---------------------------------------------------------
+CONS="$(new_project commit)"
+( cd "$CONS" && "$AE" add "$PKG@$COMMIT" ) > "$TMP/commit.log" 2>&1 \
+    || fail "@<commit> exited non-zero" "$TMP/commit.log"
+got=$(cat "$CACHE/f.txt" 2>/dev/null)
+[ "$got" = "a-commit" ] || fail "@<commit> landed '$got', not the commit's tree" "$TMP/commit.log"
+grep -q "\"$PKG\" = \"$COMMIT\"" "$CONS/aether.toml" \
+    || fail "the commit was not written to [dependencies]" "$CONS/aether.toml"
+rm -rf "$CACHE" "$CACHE.fetched"
+CONS="$(new_project nocommit)"
+GONE=ffffffffffffffffffffffffffffffffffffffff
+( cd "$CONS" && "$AE" add "$PKG@$GONE" ) > "$TMP/gone.log" 2>&1 \
+    && fail "a commit the forge does not have exited 0" "$TMP/gone.log"
+[ ! -e "$CACHE" ] || fail "a failed commit LEFT a tree in the cache" "$TMP/gone.log"
+grep -q "v$GONE" "$TMP/gone.log" && fail "a commit was also asked for as a tag" "$TMP/gone.log"
+( cd "$CONS" && "$AE" add "$PKG@0123456" ) > "$TMP/short.log" 2>&1 \
+    && fail "a shortened commit id was accepted" "$TMP/short.log"
+grep -q "v0123456" "$TMP/short.log" || fail "a shortened id was not taken for a tag name" "$TMP/short.log"
+
+# --- 7. GitHub's URLs, from a fetcher that only prints what it is asked ----
+cat > "$TMP/bin/print-fetch" <<'SH'
+#!/bin/sh
+echo "ASKED $*"
+exit 1
+SH
+chmod +x "$TMP/bin/print-fetch"
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) ;;    # ae.exe cannot start a shell script
+    *)
+        asked=$( cd "$CONS" && unset AE_RELEASE_BASE_URL && \
+                 AE_FETCH="$TMP/bin/print-fetch" "$AE" add "github.com/acme/widget@$COMMIT" 2>&1 )
+        case "$asked" in
+            *"https://codeload.github.com/acme/widget/tar.gz/$COMMIT"*) ;;
+            *) echo "$asked"; fail "GitHub was not asked for the commit's archive" ;;
+        esac
+        asked=$( cd "$CONS" && unset AE_RELEASE_BASE_URL && \
+                 AE_FETCH="$TMP/bin/print-fetch" "$AE" add "github.com/acme/widget@v1.0.0" --source 2>&1 )
+        case "$asked" in
+            *"https://codeload.github.com/acme/widget/tar.gz/refs/tags/v1.0.0"*) ;;
+            *) echo "$asked"; fail "GitHub was not asked for the tag's archive" ;;
+        esac ;;
+esac
+
 # --- 5. no git ---------------------------------------------------------
 [ ! -e "$TMP/git-ran" ] || fail "ae add ran git"
 
-echo "  [PASS] ae_add_tag_pin: tags pin exactly, with their hash; a failed pin lists versions and leaves nothing; no git"
+echo "  [PASS] ae_add_tag_pin: tags and full commit ids pin exactly, with their hash; a failed pin lists versions and leaves nothing; no git"
