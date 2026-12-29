@@ -62,6 +62,12 @@ int aether_audio_sample_rate(void* sound);
 int    aether_audio_set_pan(void* sound, double pan);
 double aether_audio_get_pan(void* sound);
 
+/* Glide the pan from where it is to `pan` over `ms`, starting at the next
+ * mixed frame, at equal power all along (#4288). A set_pan just before it
+ * says where it starts. 0 ms is set_pan; a negative `ms` or a NaN pan is
+ * refused. get_pan reads the pan it glides to. */
+int    aether_audio_pan_ms(void* sound, double pan, int64_t ms);
+
 /* Playback-rate ratio (> 0): 2.0 plays an octave up at double speed, 0.5 an
  * octave down at half. A ratio <= 0 is refused. */
 int    aether_audio_set_pitch(void* sound, double ratio);

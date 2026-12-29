@@ -35,6 +35,7 @@
     <li><a href="#volume">volume</a></li>
     <li><a href="#get_volume">get_volume</a></li>
     <li><a href="#pan">pan</a></li>
+    <li><a href="#pan_ms">pan_ms</a></li>
     <li><a href="#get_pan">get_pan</a></li>
     <li><a href="#pitch">pitch</a></li>
     <li><a href="#get_pitch">get_pitch</a></li>
@@ -304,13 +305,19 @@
       <h3 class="function-name">pan <span class="kind">fn</span></h3>
       <pre class="usage"><code>pan(src, p) <span class="arrow">-&gt;</span> bool</code></pre>
       <p class="signature"><span class="sig-params">src: ptr, p: float</span></p>
-      <p class="doc">Set the stereo pan in [-1.0, 1.0] (clamped): -1 wholly left, 0 centre, 1 wholly right. Equal-power, the Web Audio StereoPannerNode law, so a source keeps its loudness as it moves: a mono source at 0 sits at cos(pi/4) in each ear and at -1 at full gain in the left alone; a stereo source passes through unchanged at 0 and folds its far channel into the near one as it moves. The engine computes `p` from the listener's frame each tick and calls this. Returns true on success.</p>
+      <p class="doc">Set the stereo pan in [-1.0, 1.0] (clamped): -1 wholly left, 0 centre, 1 wholly right. Equal-power, the Web Audio StereoPannerNode law, so a source keeps its loudness as it moves: a mono source at 0 sits at cos(pi/4) in each ear and at -1 at full gain in the left alone; a stereo source passes through unchanged at 0 and folds its far channel into the near one as it moves. The engine computes `p` from the listener's frame each tick and calls this. Returns true on success. It is set in one sample, at the next mixed block. A source that sounds while it moves is heard to step: give the move a length with `pan_ms`.</p>
+    </div>
+    <div class="function" id="pan_ms" data-name="pan_ms">
+      <h3 class="function-name">pan_ms <span class="kind">fn</span></h3>
+      <pre class="usage"><code>pan_ms(src, p, ms) <span class="arrow">-&gt;</span> bool</code></pre>
+      <p class="signature"><span class="sig-params">src: ptr, p: float, ms: long</span></p>
+      <p class="doc">Glide the pan from where it is to `p` (clamped, as `pan`) over `ms` milliseconds, starting at the next mixed block (#4288). Each sample turns the angle a little, so the source keeps its loudness all along and does not tick, on either side of the middle and across it. A program that says where a source is once a frame gives the frame's length. A glide asked during another starts from where that one is. To say where it starts, call `pan` first, whether or not the source has sounded yet: _ = audio.pan(src, -1.0)          // from the left _ = audio.pan_ms(src, 1.0, 200)   // to the right in 200 ms 0 ms is `pan`. A negative `ms`, or a `p` that is not a number, is refused (false, see `last_error`).</p>
     </div>
     <div class="function" id="get_pan" data-name="get_pan">
       <h3 class="function-name">get_pan <span class="kind">fn</span></h3>
       <pre class="usage"><code>get_pan(src) <span class="arrow">-&gt;</span> float</code></pre>
       <p class="signature"><span class="sig-params">src: ptr</span></p>
-      <p class="doc">The pan last applied, in [-1.0, 1.0].</p>
+      <p class="doc">The pan last set, in [-1.0, 1.0]: during a glide, the one it goes to.</p>
     </div>
     <div class="function" id="pitch" data-name="pitch">
       <h3 class="function-name">pitch <span class="kind">fn</span></h3>

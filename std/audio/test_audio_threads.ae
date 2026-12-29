@@ -50,6 +50,7 @@ actor Player {
                 if err == "" {
                     _ = audio.play(src)
                     _ = audio.pan(src, 0.5)
+                    _ = audio.pan_ms(src, -0.5, 5)
                     _ = audio.render(64)
                     _ = audio.played_frames(src)
                     audio.unload(src)
