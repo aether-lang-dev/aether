@@ -141,7 +141,13 @@ EOF
 fi
 
 # --- 4. flags of a package that is gone ---
-if command -v pkg-config >/dev/null 2>&1; then
+# Not on Windows, where an MSYS2 pkg-config does not take this package's
+# directory from a native ae (as in module_build_flags).
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*|Windows_NT) have_pkg=0 ;;
+    *) have_pkg=1; command -v pkg-config >/dev/null 2>&1 || have_pkg=0 ;;
+esac
+if [ "$have_pkg" = 1 ]; then
     mkdir -p "$TMP/p4/pc" "$TMP/p4/lib/pk"
     cd "$TMP/p4" || exit 1
     printf 'Name: aecachepk\nDescription: x\nVersion: 1\nCflags: -DAECACHEPK\nLibs:\n' > pc/aecachepk.pc
@@ -163,7 +169,7 @@ if command -v pkg-config >/dev/null 2>&1; then
         fi
     fi
 else
-    echo "  [SKIP] cache_own_manifest: no pkg-config"
+    echo "  [SKIP] cache_own_manifest: no pkg-config to ask here, the removed package is not tried"
 fi
 
 # A build leaves no manifest of its own behind, whether it worked or not.
