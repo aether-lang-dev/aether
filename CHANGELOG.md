@@ -14,6 +14,141 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1043.0]
+
+### Added
+
+- **`audio.twin(src)` plays a source a second time, from the same sample
+  on.** It is a source of its own, with its own volume, fade, pan, pitch,
+  filter, taps and group, so one engine note can be heard from two cameras
+  during a cut. It works for loaded sources, streams and generators, which
+  share their bytes, queue or generated frames (#4220).
+
+- **`audio.group_filter` filters everything routed through a group**, with
+  the two stages a source has. A low-pass on the world's group is what it
+  sounds like from under water. `FILTER_HIGH_PASS` joins the low-pass and the
+  high-shelf, for groups and sources (#3816).
+
+- **A library exports functions that return a fixed array.** `three(n: int)
+  -> int[3]` was left out of an `--emit=lib` library with a warning, so an
+  importer had no such function. It crosses now, alone or in a tuple, with
+  any element type a parameter's array may have, and an `--emit=csrc` header
+  declares the struct a C caller gets it in (#4258).
+
+- **A compiled package's enums reach its importer.** A call of an export with
+  an enum in its signature was refused (E0302), and one with an array of
+  enums, or indexed by one, was left out of the library. The library's
+  catalog now records its enums (schema 1.18), so a program uses
+  `core.Color.Red` against the library as against the source: in arrays,
+  structs, tuples, defaults, bit sets and `match` (#4260). An `ae` older than
+  this refuses a library whose signatures or fields name an enum.
+- **An enum member's value may name a constant** (`High = FIRST * 4`), in a
+  program and in a module. It was an error in the generated C, or an
+  undefined variable. An array indexed by an enum also takes its size from
+  such a value now; `B = 2 * 4` counted as 0.
+
+### Fixed
+
+- **A library exports functions that take a fixed array.** `at: float[4]` in
+  an exported signature left the function out of an `--emit=lib` library with
+  a warning, so a program that linked the library could not call it. It now
+  crosses as a C array parameter, for numbers, vectors, structs, strings and
+  the other types that cross on their own, and a package's builder may take
+  one too (#4247).
+- **The `--emit=csrc` header compiles by itself.** It used `size_t`,
+  `AetherValue` and the four-lane 64-bit vectors without declaring them, so a
+  C file that included nothing else before it failed to build.
+
+- **One export that passes a C header's struct by value no longer breaks every
+  importer of a compiled package.** A program that does not have the header's
+  module got an error in the library's generated interface, whichever function
+  it called. That export is now left out for it, and a call of it says which
+  type is missing (#4112).
+- **`ae check` and `ae inspect` read a compiled package as `ae build` does.**
+  The check reported errors for a package's C header types that the build
+  accepts, and the inspection called the import unresolved.
+
+- **contrib.d3d12 and contrib.vulkan give a software device 60 seconds, not
+  5, before they call it hung.** WARP and lavapipe run on the CPU, and on a
+  busy machine one small dispatch could pass 5 seconds and be reported as a
+  lost device (#4253).
+- **contrib.d3d12 no longer reports work as done after the device was
+  removed.** A removed device marks everything finished, so a wait returned
+  `OK` for work that never ran. It returns `ERR_DEVICE_LOST`, and
+  `last_error()` gives the reason Windows reports.
+
+- **A default argument is checked where it is written.** One was checked
+  only in the calls that took it, so `f(n: int = no_such_name)` compiled
+  until a program left `n` out, and was then refused at every such call. It
+  is now refused once, at the declaration, whether or not a call takes it.
+  A number in a default had no type when it was checked:
+  `p: *Point = 1.5 as *Point` was accepted, and `p: ptr = 5 as ptr` was
+  refused as "cannot cast unknown to ptr".
+- **A call that names its arguments takes its left-out defaults from the
+  function's scope**, as a call by position does since #4083. They were
+  resolved in the caller's: `lib.f(1, d: 4)` was an error when a default
+  named something only `lib` sees, and read the caller's local when it had
+  one of that name.
+
+- **`std.audio`: a setting refused for a null source or group says so in
+  `last_error`** (`filter`, `tap`, `tap_filter`, `group_filter`, `pitch`,
+  `looping`, `fade_ms`, `seek_ms`). They returned false and left the last
+  error as it was.
+
+- **`ae test` runs a test that imports a compiled package.** It never looked
+  for the library, so the import was unresolved and the test failed to
+  compile, though `ae run` ran it. Each test now links the compiled packages
+  and host bridges it imports, and no other test's. A library that is refused
+  fails its own test, with the reason (#4261).
+
+- **A default argument may be written on any clause of a function.** Only the
+  last clause's was read, so `f(0, b: int = 7)` beside `f(a: int, b: int)`
+  refused `f(0)`. Where two clauses give different defaults the later one is
+  used, as before, and the other is now a warning (W1009) (#4262).
+- **A compiled package gives an export in several clauses the default a source
+  build does.** Its catalog recorded the first clause's, so `pick(1)` could
+  give one value from source and another from the library. Rebuild such a
+  library to correct it.
+- **A parameter with no written type takes its default's type.** It was an
+  `int` when no call gave it one, so `f(a, b = 2.5)` read 2 and a string
+  default was an error in the generated C. A default also widens a type the
+  calls give, as another call does. A `none` default on a parameter that
+  nothing types is refused with a message.
+
+- **`ae lib-info libfoo.so` reads the library in the current directory.** On
+  Linux a name with no directory was looked up in the system loader's search
+  path, so it was reported as not there unless written `./libfoo.so`.
+
+- **A qualified name is the module the import names.** With `import std.math as
+  sm` and `import shapes.math (vec3)`, `sm.sqrt` was looked up in
+  `shapes.math`, and where both modules export the name the wrong function was
+  called and nothing was said. `import std.math` beside `import shapes.math
+  (vec3)` had the same fault. The prefixes a file writes are now resolved
+  once, together. Where two imports write one prefix and both export the name,
+  the module imported whole is meant, ahead of one imported for selected names
+  (#4259).
+- A module reaches itself by its own name also when another loaded module ends
+  the same way, and a local with a field spelled like a function of the module
+  it is named like is read as the local (it was an undeclared name in the C).
+
+- **A program's `var` no longer reaches into a module's quote.** A program with
+  `var frame` could not import a module whose quote has a local `frame`: the
+  quote was refused for writing a variable it captures (E0803, #4250).
+
+- **An integer in one body is an integer there, though another body binds the
+  name to a float.** After `b = 7` in such a body `b / 2` printed 3 and `half =
+  b / 2` stored 3.5, and which of the two a name bound from it became depended
+  on which body was written first. Every read is now the integer, and `%`,
+  `&`, `|`, `^`, `<<`, `>>`, `~` and `switch`, which were refused, work. A
+  program that relied on the 3.5 writes `b / 2.0` (#4252).
+
+### Performance
+
+- **`RESAMPLER_SINC` costs a half to a ninth of what it did.** One mono source in
+  the mix takes 9 ns a frame at a pitch of 1 (81 before), 22 below it (87), 40
+  just above it (88) and 154 at 8 (658). What it plays differs from before by
+  less than -130 dB, and by nothing at a pitch of exactly 1 (#4265).
+
 ## [0.1042.0]
 
 ### Fixed
