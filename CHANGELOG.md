@@ -14,6 +14,12 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1045.0]
+
+### Fixed
+
+- **A panic caught after `x = f(g())` no longer destroys what `g` returned a second time.** Where `g` returns a struct (or an optional of one) that owns something, the statement keeps it in a temporary and destroyed it without telling the unwind journal, so while a `try` was live its entry outlasted the function. The next panic then destroyed whatever other calls had left at that address: most often a crash in place of the `catch`. A function that declares, assigns, destructures or unwraps such a value leaves the journal as it found it now. Found by Schevana.
+
 ## [0.1044.0]
 
 ### Fixed
