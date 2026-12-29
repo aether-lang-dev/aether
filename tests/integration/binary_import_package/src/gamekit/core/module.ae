@@ -3,7 +3,7 @@
 
 import gamekit.math
 
-exports(create, count, position_of, label, MAX_ENTITIES)
+exports(create, count, position_of, label, grid, MAX_ENTITIES)
 
 const MAX_ENTITIES = 64
 const HIDDEN_LIMIT = 9
@@ -39,4 +39,9 @@ secret() -> int {
 // aether_gamekit_core__label, that takes the trailing block's config (#2349).
 builder label(text: string) {
     return text
+}
+
+// One with a fixed array parameter, whose wrapper was not valid C (#4247).
+builder grid(cells: int[2], k: int) {
+    return cells[0] * 10 + cells[1] + k
 }

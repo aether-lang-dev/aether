@@ -260,7 +260,7 @@ static char* tc_lib_flags(void) {
 static char g_with_caps[128] = "";
 /* " --binimport-stub-dir=<dir>" for each binary-import stub directory this
  * build generated (defined with the stub bookkeeping below). */
-static void ae_binimport_stub_flags(char* out, size_t cap);
+static char* ae_binimport_stub_flags(void);
 /* The --target of the current build, for the compile-time `target.os` /
  * `target.arch` aetherc reports to `when` (cross_target_os_arch). NULL for a
  * native build. Set by cmd_build before build_aetherc_cmd runs. */
@@ -531,6 +531,11 @@ typedef struct {
     int         embedded_count;            /* schema >= 1.15 (#4097): modules whose state it holds */
     const char* const* embedded_modules;   /* schema >= 1.15 */
     const char* const* quote_trees;        /* schema >= 1.16 (#4138): per function, or NULL */
+    int         enum_count;                /* schema >= 1.18 (#4260): its enums */
+    const char* const* enum_names;         /* schema >= 1.18 */
+    const char* const* enum_modules;       /* schema >= 1.18, parallel to enum_names */
+    const char* const* enum_source_names;  /* schema >= 1.18, parallel to enum_names */
+    const char* const* enum_members;       /* schema >= 1.18, parallel to enum_names */
 } _AeLibInfoMeta;
 
 /* The catalog's schema minor ("1.<minor>"). A reader may touch a field only
@@ -568,9 +573,11 @@ static const char* const k_ae_import_duties[] = {
     "package_names",    /* 1.17: a struct's field names its distinct type,
                          * which the stub declares, and a call default a
                          * function of another module of the package */
+    "enums",            /* 1.18: a signature or a field names an enum, which
+                         * its module's stub declares (#4260) */
 };
 
-#define AE_CATALOG_MINOR_KNOWN 17
+#define AE_CATALOG_MINOR_KNOWN 18
 
 #if !defined(_WIN32) && !defined(__APPLE__)
 /* An unsigned field of n bytes of an ELF file, in its byte order. */
@@ -901,8 +908,7 @@ void build_aetherc_cmd(char* cmd, size_t cmd_size, const char* input, const char
     /* The modules ae generated for binary imports bind another library's
      * exports with externs; aetherc's --emit=lib extern gate trusts those
      * directories, and only because ae names them here. */
-    char stub_flags[1600] = "";
-    ae_binimport_stub_flags(stub_flags, sizeof(stub_flags));
+    char* stub_flags = ae_binimport_stub_flags();
     /* A cross build tells aetherc what it is building for, so a `when
      * target.os / target.arch` arm is chosen for the target, not the host. */
     const char* t_os = NULL;
@@ -943,6 +949,7 @@ void build_aetherc_cmd(char* cmd, size_t cmd_size, const char* input, const char
                      lib_actors_flag, defines_flags(), lib_flags, deps_flag,
                      report_flags(), input, output);
     free(lib_flags);
+    free(stub_flags);
     if (w >= (int)cmd_size) cmd_too_long(cmd, cmd_size, w);
 }
 
@@ -8863,7 +8870,7 @@ static int build_wasm_cmd(char* cmd, size_t size,
  * need not be findable at build time). aether_lib_meta() only returns the
  * address of relocated static data, which that mapping provides. */
 #ifdef _WIN32
-static void* ae_lib_open(const char* path) {
+static void* ae_lib_map(const char* path) {
     return (void*)LoadLibraryExA(path, NULL, DONT_RESOLVE_DLL_REFERENCES);
 }
 static void* ae_lib_sym(void* h, const char* name) {
@@ -8875,7 +8882,7 @@ static void ae_lib_why(const char* path) {
             path, (unsigned long)GetLastError());
 }
 #else
-static void* ae_lib_open(const char* path) { return dlopen(path, RTLD_LAZY | RTLD_LOCAL); }
+static void* ae_lib_map(const char* path) { return dlopen(path, RTLD_LAZY | RTLD_LOCAL); }
 static void* ae_lib_sym(void* h, const char* name) { return dlsym(h, name); }
 static void ae_lib_close(void* h) { dlclose(h); }
 static void ae_lib_why(const char* path) {
@@ -8883,6 +8890,17 @@ static void ae_lib_why(const char* path) {
     fprintf(stderr, "note: %s is there to import, but could not be loaded: %s\n", path, e ? e : "(no reason given)");
 }
 #endif
+
+/* The loader takes a name with no directory for one to look up in its own
+ * search path, so `ae lib-info libx.so` did not find the file next to it.
+ * One that is a file here is that file. */
+static void* ae_lib_open(const char* path) {
+    if (strpbrk(path, "/\\") || !path_exists(path)) return ae_lib_map(path);
+    char* here = ae_path_printf("./%s", path);
+    void* h = ae_lib_map(here);
+    free(here);
+    return h;
+}
 
 /* The directories of the binary libraries this build links, for staging
  * the DLLs next to a Windows output and for `ae run`'s PATH. ';'-joined,
@@ -8895,6 +8913,11 @@ static int g_binimport_static_rt = 0;
 static char g_binimport_static_names[1024] = "";
 /* Those of them that run actors (catalog >= 1.7). */
 static char g_binimport_static_actor_names[1024] = "";
+/* An import, and not --shared-runtime, chose the shared runtime. */
+static bool g_binimport_chose_shared = false;
+/* A library this build imports was refused, and said why: the build stops
+ * there, and under `ae test` that test alone does (#4261). */
+static bool g_binimport_refused = false;
 
 // The argument list ("a, b") that forwards a parameter list ("a: A, b: B").
 /* `params` (`name: T, ...`, `len` bytes of it) with each name written as a
@@ -9113,11 +9136,14 @@ static void ae_emit_string_export(FILE* out, const char* kind, const char* with,
 static const char* ae_result_attr(const char* ret) {
     if (!ret) return "";
     if (strcmp(ret, "fn") == 0) return " @heap";
+    if (strncmp(ret, "fn(", 3) == 0) return strchr(ret, '@') ? " @heap" : "";
     /* #4158: a slice result is the AetherSlice the export returns, its
-     * length with it, not C's bare element pointer. */
+     * length with it, not C's bare element pointer. #4258: and a fixed
+     * array, alone or in a tuple, is in the struct the export returns.
+     * `bit_set[E]` ends in a bracket and is a plain word. */
+    if (ret[0] == '(') return strchr(ret, '[') ? " @aether" : "";
     size_t n = strlen(ret);
-    if (n > 2 && strcmp(ret + n - 2, "[]") == 0) return " @aether";
-    if (strncmp(ret, "fn(", 3) == 0 && strchr(ret, '@')) return " @heap";
+    if (n > 2 && ret[n - 1] == ']' && strncmp(ret, "bit_set[", 8) != 0) return " @aether";
     return "";
 }
 
@@ -9339,7 +9365,10 @@ static char* ae_binimport_qualify(const char* text, const char* module) {
             while (isalnum((unsigned char)*q) || *q == '_') q++;
             size_t n = (size_t)(q - p);
             const AeQualStruct* hit = NULL;
-            if (p == text || p[-1] != '.') {
+            /* `state: state` names a parameter, then its type. */
+            const char* after = q;
+            while (*after == ' ') after++;
+            if (*after != ':' && (p == text || p[-1] != '.')) {
                 for (int i = 0; i < s_qs_count && !hit; i++)
                     if (strlen(s_qs[i].cname) == n && strncmp(s_qs[i].cname, p, n) == 0)
                         hit = &s_qs[i];
@@ -9385,6 +9414,10 @@ static int ae_lib_provides_module(const char* so_path, const char* module) {
             found = m->function_modules[i] && strcmp(m->function_modules[i], module) == 0;
         for (int i = 0; !found && m->constant_modules && i < m->constant_count; i++)
             found = m->constant_modules[i] && strcmp(m->constant_modules[i], module) == 0;
+    }
+    if (m && ae_lib_meta_minor(m) >= 18) {
+        for (int i = 0; !found && i < m->enum_count; i++)
+            found = strcmp(m->enum_modules[i], module) == 0;
     }
     if (m && ae_lib_meta_minor(m) >= 12 && m->struct_modules) {
         for (int i = 0; !found && i < m->struct_count; i++)
@@ -9572,6 +9605,16 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
         s_qs_count++;
     }
 
+    /* 1.18 (#4260): and an enum's. */
+    for (int i = 0; module && minor >= 18 && i < m->enum_count; i++) {
+        if (!m->enum_modules[i][0]) continue;
+        s_qs = realloc(s_qs, (size_t)(s_qs_count + 1) * sizeof(AeQualStruct));
+        s_qs[s_qs_count].cname = strdup(m->enum_names[i]);
+        s_qs[s_qs_count].module = strdup(m->enum_modules[i]);
+        s_qs[s_qs_count].name = strdup(m->enum_source_names[i]);
+        s_qs_count++;
+    }
+
     /* 1.17: a call default may name a function of another module of the
      * package, by its symbol without `aether_`. */
     for (int i = 0; module && minor >= 17 && m->function_modules && i < m->function_count && m->functions; i++) {
@@ -9592,6 +9635,7 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
         g_binimport_shared_rt++;
         if (!g_shared_runtime && tc.verbose)
             fprintf(stderr, "ae: %s links the shared runtime; so will this build\n", so_path);
+        if (!g_shared_runtime) g_binimport_chose_shared = true;
         g_shared_runtime = true;
     } else {
         g_binimport_static_rt++;
@@ -9616,6 +9660,13 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
                      sizeof(g_binimport_static_actor_names) - ol,
                      "%s%s", ol ? ", " : "", base);
         }
+    }
+
+    /* #4260 (schema >= 1.18): the enums, first: a struct's field may be one.
+     * One of another module of the package is declared in that module's stub. */
+    for (int i = 0; minor >= 18 && i < m->enum_count; i++) {
+        if (module && m->enum_modules[i][0] && strcmp(m->enum_modules[i], module) != 0) continue;
+        fprintf(out, "enum %s { %s }\n", m->enum_names[i], m->enum_members[i]);
     }
 
     // Struct records (schema >= 1.3, #2297) → the struct declarations the
@@ -10027,8 +10078,7 @@ static char* ae_abspath(const char* path) {
  * read by the compile ae runs next and by nothing after. Left behind, every
  * build that imported a binary package added one to the temp directory for
  * good (889 on one Windows CI machine). */
-#define AE_BINIMPORT_STUBDIRS_MAX 8
-static char g_binimport_stubdirs[AE_BINIMPORT_STUBDIRS_MAX][256];
+static char** g_binimport_stubdirs = NULL;
 static int g_binimport_stubdir_count = 0;
 
 void ae_remove_tree(const char* path) {
@@ -10085,25 +10135,36 @@ void ae_remove_tree(const char* path) {
 #endif
 }
 
-static void ae_binimport_stub_flags(char* out, size_t cap) {
-    size_t off = 0;
-    out[0] = '\0';
-    for (int i = 0; i < g_binimport_stubdir_count && off < cap; i++)
-        off += (size_t)snprintf(out + off, cap - off, " \"--binimport-stub-dir=%s\"",
-                                g_binimport_stubdirs[i]);
+/* One for each of them, whole however long the paths; the caller frees it. */
+static char* ae_binimport_stub_flags(void) {
+    char* out = ae_path_printf("%s", "");
+    for (int i = 0; i < g_binimport_stubdir_count; i++) {
+        char* more = ae_path_printf("%s \"--binimport-stub-dir=%s\"", out, g_binimport_stubdirs[i]);
+        free(out);
+        out = more;
+    }
+    return out;
 }
 
 static void ae_remove_binimport_stubdirs(void) {
-    for (int i = 0; i < g_binimport_stubdir_count; i++)
+    for (int i = 0; i < g_binimport_stubdir_count; i++) {
         ae_remove_tree(g_binimport_stubdirs[i]);
+        free(g_binimport_stubdirs[i]);
+    }
+    free(g_binimport_stubdirs);
+    g_binimport_stubdirs = NULL;
     g_binimport_stubdir_count = 0;
 }
 
 static void ae_note_binimport_stubdir(const char* stubdir) {
-    if (g_binimport_stubdir_count == 0) atexit(ae_remove_binimport_stubdirs);
-    if (g_binimport_stubdir_count < AE_BINIMPORT_STUBDIRS_MAX)
-        snprintf(g_binimport_stubdirs[g_binimport_stubdir_count++],
-                 sizeof(g_binimport_stubdirs[0]), "%s", stubdir);
+    static bool at_exit = false;
+    if (!at_exit) atexit(ae_remove_binimport_stubdirs);
+    at_exit = true;
+    char** grown = realloc(g_binimport_stubdirs,
+                           sizeof(char*) * (size_t)(g_binimport_stubdir_count + 1));
+    if (!grown) { fprintf(stderr, "Error: out of memory.\n"); exit(1); }
+    g_binimport_stubdirs = grown;
+    g_binimport_stubdirs[g_binimport_stubdir_count++] = ae_path_printf("%s", stubdir);
 }
 
 /* #4097: the libraries this build links, by path, so a module one of
@@ -10244,7 +10305,10 @@ static int ae_emit_binimport_stub(const char* mod, const char* so_path,
         remove(stub_path);
         for (int i = 0; i < needed_count; i++) free(needed[i]);
     }
-    if (rc == 2) exit(1);   /* refused, and said why; atexit removes the stub dir */
+    if (rc == 2) {   /* refused, and said why */
+        g_binimport_refused = true;
+        return -1;
+    }
     if (rc != 0) return 0;
     /* The stubs of the modules this one's structs come from, when the
      * program does not import them itself. Each exists before its own
@@ -10254,11 +10318,13 @@ static int ae_emit_binimport_stub(const char* mod, const char* so_path,
         for (char* p = rel; *p; p++) if (*p == '.') *p = '/';
         char* other = ae_path_printf("%s/%s/module.ae", stubdir, rel);
         struct stat ost;
-        if (stat(other, &ost) != 0) ae_emit_binimport_stub(needed[i], so_path, stubdir, stubdir_cap);
+        if (!g_binimport_refused && stat(other, &ost) != 0)
+            ae_emit_binimport_stub(needed[i], so_path, stubdir, stubdir_cap);
         free(other);
         free(rel);
         free(needed[i]);
     }
+    if (g_binimport_refused) return -1;
 
     // Make the stub resolvable and link the artifact (absolute path +
     // rpath so the produced binary finds it at run time). The .so runs on
@@ -10369,7 +10435,7 @@ static void ae_scan_binary_imports(const char* file, char* stubdir,
     char* names = NULL;
     size_t names_cap = 0;
     int first_line = 1;
-    while (ae_read_line(f, &line, &line_cap) > 0) {
+    while (!g_binimport_refused && ae_read_line(f, &line, &line_cap) > 0) {
         /* #2999: a byte order mark starting the file is no part of it. */
         size_t bom = first_line ? aether_source_bom_length(line) : 0;
         first_line = 0;
@@ -10474,19 +10540,66 @@ static void ae_scan_binary_imports(const char* file, char* stubdir,
     fclose(f);
 }
 
-static void prepare_binary_imports(const char* main_file) {
+/* Forget the libraries of the build before this one in the process: `ae
+ * test` builds one program per test, and one that imports a compiled package
+ * must not link it into the next (#4261). */
+static void ae_forget_binary_imports(void) {
+    for (int i = 0; i < g_binimport_stubdir_count; i++) {
+        char* dir = aether_lib_path_normalize(g_binimport_stubdirs[i]);
+        for (int k = 0; dir && k < tc.lib_dir_count; k++) {
+            if (strcmp(tc.lib_dirs[k], dir) != 0) continue;
+            free(tc.lib_dirs[k]);
+            tc.lib_dir_count--;
+            memmove(&tc.lib_dirs[k], &tc.lib_dirs[k + 1],
+                    sizeof(tc.lib_dirs[0]) * (size_t)(tc.lib_dir_count - k));
+            break;
+        }
+        free(dir);
+    }
+    ae_remove_binimport_stubdirs();
+    free(g_binimport_link);
+    g_binimport_link = NULL;
+    free(g_binimport_dirs);
+    g_binimport_dirs = NULL;
+    g_binimport_shared_rt = 0;
+    g_binimport_static_rt = 0;
+    g_binimport_static_names[0] = '\0';
+    g_binimport_static_actor_names[0] = '\0';
+    g_binimport_actors = false;
+    g_binimport_refused = false;
+    if (g_binimport_chose_shared) g_shared_runtime = false;
+    g_binimport_chose_shared = false;
+    while (g_bound_lib_count > 0) free(g_bound_libs[--g_bound_lib_count]);
+    while (g_unbound_mod_count > 0) free(g_unbound_mods[--g_unbound_mod_count]);
+    while (g_embedded_count > 0) {
+        g_embedded_count--;
+        free(g_embedded[g_embedded_count].module);
+        free(g_embedded[g_embedded_count].so_path);
+    }
+}
+
+/* Find the compiled packages the program `main_file` imports, write their
+ * interface stubs and record what the build links for them. Returns false
+ * when one was refused, which has said why. */
+static bool prepare_binary_imports(const char* main_file) {
+    ae_forget_binary_imports();
     char stubdir[256] = "";
     BinimportVisited visited = { NULL, 0, 0 };
     ae_scan_binary_imports(main_file, stubdir, sizeof(stubdir), &visited);
     /* #4097: a dotted import neither source nor a library of its own name
      * provides, from a library the build links (`--package host,shared`
      * exports shared.counter from libhost). Its stub may import more. */
-    for (int u = 0; u < g_unbound_mod_count; u++) {
+    for (int u = 0; !g_binimport_refused && u < g_unbound_mod_count; u++) {
         for (int b = 0; b < g_bound_lib_count; b++) {
             if (!ae_lib_provides_module(g_bound_libs[b], g_unbound_mods[u])) continue;
             ae_emit_binimport_stub(g_unbound_mods[u], g_bound_libs[b], stubdir, sizeof(stubdir));
             break;
         }
+    }
+    if (g_binimport_refused) {
+        for (int i = 0; i < visited.count; i++) free(visited.paths[i]);
+        free(visited.paths);
+        return false;
     }
     /* #4097: one module's state twice. A library compiled it in, and the
      * program compiles it from source as well, or another library also
@@ -10551,6 +10664,7 @@ static void prepare_binary_imports(const char* main_file) {
             "         `ae build --emit=lib --shared-runtime` to run them on the program's.\n",
             g_binimport_static_actor_names);
     }
+    return true;
 }
 
 /* #2297: Windows has no rpath. After a link that names DLLs (binary imports,
@@ -10631,16 +10745,16 @@ static void ae_windows_dll_path_for_run(void) {
         if (ae_shared_runtime(dir, sizeof(dir)))
             ae_path_appendf(&dirs, "%s%s", dirs[0] ? ";" : "", dir);
     }
-    if (!dirs[0]) { free(dirs); return; }
-    const char* old = getenv("PATH");
-    size_t need = strlen(dirs) + (old ? strlen(old) : 0) + 8;
-    char* env = malloc(need);
-    if (!env) { free(dirs); return; }
-    snprintf(env, need, "PATH=%s%s%s", dirs, old ? ";" : "", old ? old : "");
+    if (dirs[0]) {
+        const char* old = getenv("PATH");
+        char* path = ae_path_printf("%s%s%s", dirs, old ? ";" : "", old ? old : "");
+        ae_set_env("PATH", path);
+        free(path);
+    }
     free(dirs);
-    _putenv(env);   /* the CRT keeps the string: it is not freed */
 #endif
 }
+
 /* ---- #2297: a package's modules ----
  *
  * A package `<pkg>` lives in `<root>/<pkg as path>/`, where root is `.`,
@@ -10899,9 +11013,12 @@ static bool host_bridge_a_path(const char* lang, char* out, size_t outsz) {
     return false;
 }
 
-static void prepare_host_bridge_imports(const char* main_file) {
+/* Returns false when a bridge the program imports is not there, which has
+ * said so. */
+static bool prepare_host_bridge_imports(const char* main_file) {
+    g_host_bridge_link[0] = '\0';   /* of this build alone (#4261) */
     FILE* f = fopen(main_file, "r");
-    if (!f) return;
+    if (!f) return true;
 
     // Track which languages we've already queued so the same import
     // appearing twice doesn't double-link the .a (gcc would tolerate
@@ -10948,7 +11065,7 @@ static void prepare_host_bridge_imports(const char* main_file) {
                 "  or `make install-contrib` (installed layout); the .a is\n"
                 "  expected next to libaether.a or in a sibling contrib/ dir.\n",
                 lang, lang, main_file);
-            exit(1);
+            return false;
         }
 
         // Append the .a as a direct file path (more deterministic than
@@ -10966,6 +11083,7 @@ static void prepare_host_bridge_imports(const char* main_file) {
         }
     }
     fclose(f);
+    return true;
 }
 
 // --------------------------------------------------------------------------
@@ -11369,7 +11487,7 @@ static int cmd_run(int argc, char** argv) {
     // it on the link line. No-op for all-source programs. Before the cache
     // check (#2297): the libraries it finds, and whether one of them links
     // the shared runtime, are part of the cache key.
-    prepare_binary_imports(file);
+    if (!prepare_binary_imports(file)) return 1;
 
     // --- Cache check ---
     // ae run uses -O0 (fast dev builds). Check if we have a cached exe for
@@ -11452,7 +11570,7 @@ static int cmd_run(int argc, char** argv) {
     // libaether_host_<lang>.a onto the link line. Import-driven so a
     // pure-Aether program doesn't gain libtcl et al. as runtime
     // dependencies it doesn't use.
-    prepare_host_bridge_imports(file);
+    if (!prepare_host_bridge_imports(file)) return 1;
 
     // Step 1: Compile .ae to .c
     if (tc.verbose) printf("Compiling %s...\n", file);
@@ -11626,16 +11744,20 @@ static int cmd_check(int argc, char** argv) {
     /* A binary import resolves to the stub its library's catalog gives, as
      * for `ae build` and `ae run` (#3013): without it the check refused the
      * import as unresolved. */
-    prepare_binary_imports(file);
+    if (!prepare_binary_imports(file)) return 1;
+    /* Named as such, as a build names them (#4112): what a stub declares of
+     * a type the program has not got is settled only there. */
+    char* stub_flags = ae_binimport_stub_flags();
 
     /* Build the same `--lib X --lib Y …` flag sequence the compile
      * path uses (cc_command_build); one flag per entry sidesteps
      * shell quoting on cmd.exe + MSYS2. Issue #413. */
     char* lib_flags = tc_lib_flags();
-    char* cmd = ae_strdup_printf("\"%s\"%s%s --check%s \"%s\"",
+    char* cmd = ae_strdup_printf("\"%s\"%s%s --check%s%s \"%s\"",
                                  tc.compiler, defines_flags(), lib_flags,
-                                 report_flags(), file);
+                                 stub_flags, report_flags(), file);
     free(lib_flags);
+    free(stub_flags);
     if (!cmd) {
         fprintf(stderr, "Error: out of memory building the compiler command.\n");
         return 1;
@@ -11676,11 +11798,15 @@ static int cmd_inspect(int argc, char** argv) {
 
     /* One `--lib X` per entry, same as cmd_check — keeps import
      * resolution consistent so the reported imports resolve the way a
-     * build would. Issue #413. */
+     * build would. Issue #413. A compiled package's resolves to its stub
+     * (#4112), as cmd_check's does. */
+    if (!prepare_binary_imports(file)) return 1;
+    char* stub_flags = ae_binimport_stub_flags();
     char* lib_flags = tc_lib_flags();
-    char* cmd = ae_strdup_printf("\"%s\" --emit=inspect%s \"%s\"",
-                                 tc.compiler, lib_flags, file);
+    char* cmd = ae_strdup_printf("\"%s\" --emit=inspect%s%s \"%s\"",
+                                 tc.compiler, lib_flags, stub_flags, file);
     free(lib_flags);
+    free(stub_flags);
     if (!cmd) {
         fprintf(stderr, "Error: out of memory building the compiler command.\n");
         return 1;
@@ -14520,7 +14646,7 @@ static int cmd_build(int argc, char** argv) {
     // `import foo` resolving to a precompiled libfoo.so, link it in. Before
     // the cache check (#2297): the libraries it finds, and whether one of
     // them links the shared runtime, are part of the cache key.
-    prepare_binary_imports(file);
+    if (!prepare_binary_imports(file)) return 1;
 
     bool cache_eligible = !is_wasm && !is_cross && g_emit_exe && !g_emit_lib &&
                           !g_coverage && !g_bce_lines && !g_contract_lines;
@@ -14602,7 +14728,7 @@ static int cmd_build(int argc, char** argv) {
 
     // Host-bridge prepass: queue libaether_host_<lang>.a for any
     // `import contrib.host.<lang>` in the entry file. See cmd_run.
-    prepare_host_bridge_imports(file);
+    if (!prepare_host_bridge_imports(file)) return 1;
 
     // Step 1: .ae to .c
     build_aetherc_cmd(cmd, sizeof(cmd), file, c_file);
@@ -15020,9 +15146,10 @@ static int cmd_init(int argc, char** argv) {
 // Mirrors the AETHER_HOME pattern above; overrides any existing value.
 static void ae_set_env(const char* name, const char* value) {
 #ifdef _WIN32
-    char buf[2200];
-    snprintf(buf, sizeof(buf), "%s=%s", name, value);
-    _putenv(buf);
+    /* Whole, however long: PATH goes through here (#4261). */
+    char* set = ae_path_printf("%s=%s", name, value);
+    _putenv(set);   /* the CRT copies it */
+    free(set);
 #else
     setenv(name, value, 1);
 #endif
@@ -15365,6 +15492,13 @@ static int cmd_test(int argc, char** argv) {
 
     for (int i = 0; i < test_count; i++) {
         const char* test = test_files[i];
+        /* What the test imports in compiled form is linked into it alone, as
+         * `ae run` links it (#4261). A library refused fails this test and
+         * says why above its line; a host bridge that is not there is left
+         * to the link, which the project's own link flags may satisfy. */
+        fflush(stdout);
+        bool imports_ok = prepare_binary_imports(test);
+        (void)prepare_host_bridge_imports(test);
         if (!report_format) {
             printf("  %-45s ", test);
             fflush(stdout);
@@ -15411,7 +15545,7 @@ static int cmd_test(int argc, char** argv) {
 #if defined(__GNUC__) && !defined(__clang__)
 #  pragma GCC diagnostic pop
 #endif
-        if (run_cmd_quiet(cmd) != 0) {
+        if (!imports_ok || run_cmd_quiet(cmd) != 0) {
             if (!report_format) printf("FAIL (compile)\n");
             child_rc[i] = -1;
             failed++;
@@ -15444,7 +15578,17 @@ static int cmd_test(int argc, char** argv) {
             snprintf(cmd, sizeof(cmd), "%s%s\"%s\"",
                      runner, *runner ? " " : "", exe_file);
         }
+#ifdef _WIN32
+        /* The libraries' directories, for this test's run alone. */
+        const char* path_was = getenv("PATH");
+        char* saved_path = path_was ? ae_path_printf("%s", path_was) : NULL;
+        ae_windows_dll_path_for_run();
+#endif
         int rc = run_cmd_quiet(cmd);
+#ifdef _WIN32
+        if (saved_path) ae_set_env("PATH", saved_path);
+        free(saved_path);
+#endif
         child_rc[i] = rc;
         if (rc == 0) {
             if (!report_format) printf("PASS\n");
@@ -17551,6 +17695,14 @@ static int cmd_lib_info(int argc, char** argv) {
                    m->distinct_bases[i] ? m->distinct_bases[i] : "?",
                    (dm && dm[0]) ? "  module: " : "", (dm && dm[0]) ? dm : "");
         }
+    }
+
+    /* Enum records (schema >= 1.18, #4260). */
+    if (minor >= 18 && m->enum_count > 0) {
+        printf("\n  Enums:\n");
+        for (int i = 0; i < m->enum_count; i++)
+            printf("  - enum %s { %s }%s%s\n", m->enum_source_names[i], m->enum_members[i],
+                   m->enum_modules[i][0] ? "  module: " : "", m->enum_modules[i]);
     }
 
     /* Modules whose state it compiled in (schema >= 1.15, #4097). */

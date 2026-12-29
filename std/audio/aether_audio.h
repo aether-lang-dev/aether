@@ -89,6 +89,16 @@ double aether_audio_group_get_volume(void* group);
 /* Route `sound` through `group`; NULL routes it straight to the output. */
 int    aether_audio_set_group(void* sound, void* group);
 
+/* A second sound over what `sound` plays (#4220), from the same sample on:
+ * the same bytes or the same queue, with a volume, fade, pan, pitch, filter,
+ * taps and group of its own. It is made stopped, and takes the first's place
+ * at the first pass of the mix it plays in, to the bit (a play, a mix, both
+ * heard as one). After that the two are apart, and either can be unloaded.
+ * A queue's frame is let go once every sound playing it has. It starts with
+ * the first's pitch and looping, and everything else as a new sound's.
+ * NULL, with last_error set, on a refusal. */
+void*  aether_audio_twin(void* sound);
+
 /* Queue source: a bounded ring of PCM the program pushes into as the sound
  * plays (music from a decoder, a procedural wind). `capacity_frames` bounds
  * the ring. Reads past what has been pushed play silence and are counted as
@@ -172,7 +182,7 @@ int aether_audio_period(void);
  * gain, a pan and a one-stage filter of its own, summed into the source's
  * group. `kind` is 0 (off), 1 (low-pass) or 2 (high-shelf), RBJ cookbook
  * forms at `hz` (in (0, rate / 2)), `q` (> 0) and, for the shelf, `gain_db`
- * (in [-96, 24]). A tap's `delay_ms` is in [0, 2000]; its gain is any
+ * (in [-96, 24]); and 3 (high-pass, #3816). A tap's `delay_ms` is in [0, 2000]; its gain is any
  * finite number, 0 turning it off. Every setting glides to its new value
  * over 50 ms on the mixer's side; a silent tap takes a new delay at once.
  * A source with taps keeps rendering them after a stop or its end, until
@@ -184,6 +194,9 @@ int aether_audio_filter(void* sound, int stage, int kind, double hz, double q,
 int aether_audio_tap(void* sound, int index, double delay_ms, double gain, double pan);
 int aether_audio_tap_filter(void* sound, int index, int kind, double hz, double q,
                             double gain_db);
+/* The same two stages on a group: everything routed through it (#3816). */
+int aether_audio_group_filter(void* group, int stage, int kind, double hz, double q,
+                              double gain_db);
 /* 1 while the source plays or its taps are still draining. */
 int aether_audio_is_sounding(void* sound);
 

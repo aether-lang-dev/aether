@@ -1,0 +1,11 @@
+exports(first, last, spread)
+
+// The default is on the first clause, the last, and one on each.
+first(0, b: int = 7) -> b
+first(a: int, b: int) -> a + b
+
+last(0, b: int) -> b
+last(a: int, b: int = 9) -> a + b
+
+spread(0, b: int = 1, c: int) -> b * 10 + c
+spread(a: int, b: int, c: int = 5) -> a * 100 + b * 10 + c

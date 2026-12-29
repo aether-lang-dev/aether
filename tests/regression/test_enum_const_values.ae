@@ -1,0 +1,21 @@
+// An enum member's value may be any constant expression. One that named a
+// `const` built C that used the constant before declaring it, and an array
+// indexed by the enum took its size from the expression's first digits:
+// `B = 2 * 4` counted as 0, so the array had one slot.
+extern exit(code: int)
+
+const FIRST = 2
+
+enum Step { Low = -FIRST, Mid, High = FIRST * 4, Top }
+
+enum Slot { A, B = 1 + 2, C }
+
+main() {
+    if (Step.Low as int) != -2 || (Step.Mid as int) != -1 { exit(1) }
+    if (Step.High as int) != 8 || (Step.Top as int) != 9 { exit(2) }
+    var t: [Slot]int = [10, 11, 12, 13, 14]
+    if t[Slot.A] != 10 || t[Slot.B] != 13 || t[Slot.C] != 14 { exit(3) }
+    t[Slot.C] = 5
+    if t[Slot.C] != 5 { exit(4) }
+    println("enum const values: ok")
+}

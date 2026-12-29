@@ -1,0 +1,12 @@
+// Its own enum, and signatures that name another module's.
+import palette.core
+exports(Mode, flip, last)
+
+enum Mode { Off, On }
+
+flip(m: Mode, c: core.Color) -> Mode {
+    if m == Mode.Off && c == core.Color.Red { return Mode.On }
+    return Mode.Off
+}
+
+last(cs: core.Color[2]) -> core.Color { return cs[1] }

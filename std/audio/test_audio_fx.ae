@@ -14,6 +14,9 @@
 //   - after `stop` the taps drain for the longest delay, then the source is
 //     silent and `is_sounding` false;
 //   - a moved delay glides: no click.
+//
+// And of a group's filter (#3816): the same numbers on everything routed
+// through the group, the same glide, and a group without one mixes exactly.
 
 import std.audio
 import std.bytes
@@ -99,6 +102,13 @@ fn rbj_mag(kind: int, fc: float, q: float, gain_db: float, f: float) -> float {
         b0 = (1.0 - cw) / 2.0
         b1 = 1.0 - cw
         b2 = (1.0 - cw) / 2.0
+        a0 = 1.0 + alpha
+        a1 = -2.0 * cw
+        a2 = 1.0 - alpha
+    } else if kind == 3 {
+        b0 = (1.0 + cw) / 2.0
+        b1 = -1.0 - cw
+        b2 = (1.0 + cw) / 2.0
         a0 = 1.0 + alpha
         a1 = -2.0 * cw
         a2 = 1.0 - alpha
@@ -220,6 +230,10 @@ fn test_magnitudes() -> int {
         got = db(rms(hs, from, n) / r_dry)
         want = db(rbj_mag(2, 2000.0, 0.7071, -20.0, f))
         fails = fails + ck(math.abs_float(got - want) < 0.05, "high-shelf 2 kHz -20 dB at ${f} Hz: ${got} dB, RBJ ${want} dB")
+        hp = render_sine(frames, f, audio.FILTER_HIGH_PASS, 2000.0, 0.7071, 0.0)
+        got = db(rms(hp, from, n) / r_dry)
+        want = db(rbj_mag(3, 2000.0, 0.7071, 0.0, f))
+        fails = fails + ck(math.abs_float(got - want) < 0.05, "high-pass 2 kHz at ${f} Hz: ${got} dB, RBJ ${want} dB")
         k = k + 1
     }
     // Both stages in series multiply.
@@ -504,6 +518,107 @@ fn test_delay_glide() -> int {
     return ck(across <= steady * 1.05, "a moved delay glides: largest step ${across} against the steady ${steady}")
 }
 
+// ---- a group's filter (#3816) ----
+
+// Channel 0 of a mono sine through a group at volume 0.5, the group's stage
+// 1 set to `kind` (0: none, and with `off` set to off by a call).
+fn render_group(frames: int, freq: float, kind: int, fc: float, off: bool) -> float[] {
+    open_engine()
+    src = load_mono(frames, freq, 16000.0)
+    g, gerr = audio.group_new()
+    if gerr != "" { println("FAIL: group_new: ${gerr}"); exit(1) }
+    _ = audio.group_volume(g, 0.5)
+    _ = audio.set_group(src, g)
+    if kind != 0 || off {
+        if !audio.group_filter(g, 1, kind, fc, 0.7071, 0.0) { println("FAIL: group_filter: ${audio.last_error()}"); exit(1) }
+    }
+    _ = audio.play(src)
+    _ = audio.render(frames)
+    out = grab(0, frames, 0)
+    audio.unload(src)
+    audio.group_free(g)
+    audio.close()
+    return out
+}
+
+fn test_group_filter() -> int {
+    fails = 0
+    frames = 24000
+    from = 9600
+    n = 14400
+
+    // None, or one set to off: exactly half the source.
+    direct = render_sine(frames, 1000.0, 0, 0.0, 0.0, 0.0)
+    plain = render_group(frames, 1000.0, 0, 0.0, false)
+    off = render_group(frames, 1000.0, audio.FILTER_OFF, 0.0, true)
+    same = 0
+    i = 0
+    while i < frames {
+        if plain[i] == direct[i] * 0.5 && off[i] == plain[i] { same = same + 1 }
+        i = i + 1
+    }
+    fails = fails + ck(same == frames, "a group with no filter: ${same} of ${frames} frames exact")
+
+    // The world from under water: 600 Hz.
+    freqs = [250.0, 1000.0, 4000.0]
+    k = 0
+    while k < 3 {
+        f = freqs[k]
+        r_dry = rms(render_group(frames, f, 0, 0.0, false), from, n)
+        got = db(rms(render_group(frames, f, audio.FILTER_LOW_PASS, 600.0, false), from, n) / r_dry)
+        want = db(rbj_mag(1, 600.0, 0.7071, 0.0, f))
+        fails = fails + ck(math.abs_float(got - want) < 0.05, "a group's low-pass 600 Hz at ${f} Hz: ${got} dB, RBJ ${want} dB")
+        if f == 4000.0 { fails = fails + ck(got < -20.0, "4 kHz loses 20 dB and more under 600 Hz (${got})") }
+        got = db(rms(render_group(frames, f, audio.FILTER_HIGH_PASS, 600.0, false), from, n) / r_dry)
+        want = db(rbj_mag(3, 600.0, 0.7071, 0.0, f))
+        fails = fails + ck(math.abs_float(got - want) < 0.05, "a group's high-pass 600 Hz at ${f} Hz: ${got} dB, RBJ ${want} dB")
+        k = k + 1
+    }
+
+    // It works on what is routed through it and on nothing else, and its
+    // cutoff moves without a click.
+    open_engine()
+    src = load_mono(19200, 1000.0, 16000.0)
+    g, gerr = audio.group_new()
+    fails = fails + ck(gerr == "", "group_new")
+    _ = audio.set_group(src, g)
+    other = load_mono(19200, 4000.0, 16000.0)
+    _ = audio.pan(src, -1.0)
+    _ = audio.pan(other, 1.0)
+    fails = fails + ck(audio.group_filter(g, 0, audio.FILTER_LOW_PASS, 8000.0, 0.7071, 0.0), "a group's low-pass")
+    _ = audio.play(src)
+    _ = audio.play(other)
+    _ = audio.render(9600)
+    before = grab(0, 9600, 0)
+    beside = rms(grab(0, 9600, 1), 0, 9600)
+    fails = fails + ck(audio.group_filter(g, 0, audio.FILTER_LOW_PASS, 300.0, 0.7071, 0.0), "moved to 300 Hz")
+    _ = audio.render(9600)
+    after = grab(0, 9600, 0)
+    steady = max_step(before, 4800, 9600)
+    across = max_step(after, 1, 4800)
+    edge = math.abs_float(after[0] - before[9599])
+    if edge > across { across = edge }
+    fails = fails + ck(across <= steady * 1.05, "a group's sweep does not click: largest step ${across} against the sine's ${steady}")
+    lost = db(rms(grab(0, 9600, 1), 0, 9600) / beside)
+    fails = fails + ck(math.abs_float(lost) < 0.001, "a source outside the group keeps its 4 kHz (${lost} dB)")
+
+    // Refused as a source's is.
+    fails = fails + ck(!audio.group_filter(g, 2, audio.FILTER_LOW_PASS, 600.0, 0.7071, 0.0), "a group's stage 2 is refused")
+    fails = fails + ck(audio.last_error() == "audio: filter stage must be 0 or 1", "the group's stage error (got '${audio.last_error()}')")
+    fails = fails + ck(!audio.group_filter(g, 0, audio.FILTER_HIGH_PASS, 24000.0, 0.7071, 0.0), "a group's cutoff at the Nyquist frequency is refused")
+    fails = fails + ck(!audio.group_filter(null, 0, audio.FILTER_LOW_PASS, 600.0, 0.7071, 0.0), "no group is refused")
+    fails = fails + ck(audio.last_error() == "audio: null group", "and last_error says so")
+    fails = fails + ck(!audio.filter(null, 0, audio.FILTER_LOW_PASS, 600.0, 0.7071, 0.0), "no source is refused")
+    fails = fails + ck(audio.last_error() == "audio: null source", "and last_error says so")
+    fails = fails + ck(!audio.pitch(null, 1.0) && audio.last_error() == "audio: null source", "nor a pitch for none")
+    audio.unload(src)
+    audio.unload(other)
+    audio.close()
+    fails = fails + ck(!audio.group_filter(g, 0, audio.FILTER_LOW_PASS, 600.0, 0.7071, 0.0), "a closed engine's group is refused")
+    audio.group_free(g)
+    return fails
+}
+
 // ---- refusals ----
 
 fn test_refusals() -> int {
@@ -513,7 +628,7 @@ fn test_refusals() -> int {
     fails = fails + ck(!audio.filter(src, 2, audio.FILTER_LOW_PASS, 1000.0, 0.7, 0.0), "stage 2 is refused")
     fails = fails + ck(audio.last_error() == "audio: filter stage must be 0 or 1", "the stage error (got '${audio.last_error()}')")
     fails = fails + ck(!audio.filter(src, 0, 7, 1000.0, 0.7, 0.0), "kind 7 is refused")
-    fails = fails + ck(audio.last_error() == "audio: unknown filter kind (0 off, 1 low-pass, 2 high-shelf)", "the kind error")
+    fails = fails + ck(audio.last_error() == "audio: unknown filter kind (0 off, 1 low-pass, 2 high-shelf, 3 high-pass)", "the kind error")
     fails = fails + ck(!audio.filter(src, 0, audio.FILTER_LOW_PASS, 24000.0, 0.7, 0.0), "the Nyquist frequency is refused")
     fails = fails + ck(audio.last_error() == "audio: filter frequency must be in (0, sample_rate / 2)", "the frequency error")
     fails = fails + ck(!audio.filter(src, 0, audio.FILTER_LOW_PASS, 1000.0, 0.0, 0.0), "q 0 is refused")
@@ -538,6 +653,7 @@ main() {
     fails = fails + test_off_is_exact()
     fails = fails + test_magnitudes()
     fails = fails + test_filter_glide()
+    fails = fails + test_group_filter()
     fails = fails + test_tap_delay_gain_pan()
     fails = fails + test_tap_filter()
     fails = fails + test_tail_after_stop()

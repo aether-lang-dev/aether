@@ -1,0 +1,58 @@
+// The enums of a package, and every way an export passes one (#4260).
+exports(
+    Color, Level, Part, name, next, count, paint, level, set_of, has, mixed, weight, tint,
+    Mode, speed
+)
+
+const FIRST = 2
+
+enum Color { Red, Green = 5, Blue }
+
+// Values written as expressions, one over the module's constant.
+enum Level { Low = -3, Mid, High = FIRST * 4 }
+
+struct Part {
+    c: Color
+    set: bit_set[Color]
+    n: int
+}
+
+name(c: Color) -> string {
+    if c == Color.Green { return "green" }
+    return "other"
+}
+
+next(c: Color = Color.Green) -> Color {
+    if c == Color.Green { return Color.Blue }
+    return Color.Red
+}
+
+count(cs: Color[3]) -> int { return (cs[0] as int) * 100 + (cs[2] as int) }
+
+paint() -> Color[2] { return [Color.Blue, Color.Green] }
+
+level(l: Level) -> int { return l as int }
+
+set_of(c: Color) -> bit_set[Color] {
+    if c == Color.Blue { return bit_set[Color] { Color.Red, Color.Blue } }
+    return bit_set[Color] { Color.Red }
+}
+
+has(s: bit_set[Color], c: Color) -> bool { return c in s }
+
+mixed(c: Color) -> (Color, string) { return (c, "m") }
+
+weight(w: [Color]int) -> int { return w[Color.Red] + w[Color.Blue] }
+
+tint(p: *Part) -> Color {
+    p.n = p.n + 1
+    return p.c
+}
+
+// The other module has a `Mode` of its own.
+enum Mode { Slow, Fast }
+
+speed(m: Mode) -> int {
+    if m == Mode.Fast { return 9 }
+    return 1
+}

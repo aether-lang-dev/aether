@@ -560,6 +560,9 @@ target_set_readback(t: ptr, on: int) -> int { return aedx_ae_target_set_readback
 target_readback(t: ptr) -> int { return aedx_ae_target_readback(t) }
 target_set_frames(t: ptr, count: int) -> int { return aedx_ae_target_set_frames(t, count) }
 target_frames(t: ptr) -> int { return aedx_ae_target_frames(t) }
+// How long a wait for the target's frame gives the GPU before it is called
+// lost: a hang detector, not a frame budget. 5000 by default, 60000 on WARP,
+// which runs on the CPU.
 target_set_timeout_ms(t: ptr, ms: int) -> int { return aedx_ae_target_set_timeout_ms(t, ms) }
 rgba_size(t: ptr) -> int { return aedx_ae_rgba_size(t) }
 
@@ -945,6 +948,7 @@ compute_set_texture(c: ptr, binding: int, tex: ptr) -> int { return aedx_ae_comp
 compute_set_push(c: ptr, data: ptr, len: int) -> int { return aedx_ae_compute_set_push(c, data, len) }
 compute_push_float(c: ptr, slot: int, value: float) -> int { return aedx_ae_compute_push_float(c, slot, value) }
 compute_push_int(c: ptr, slot: int, value: int) -> int { return aedx_ae_compute_push_int(c, slot, value) }
+// As target_set_timeout_ms, for a dispatch.
 compute_set_timeout_ms(c: ptr, ms: int) -> int { return aedx_ae_compute_set_timeout_ms(c, ms) }
 dispatch(c: ptr, gx: int, gy: int, gz: int) -> int { return aedx_ae_dispatch(c, gx, gy, gz) }
 dispatch_async(c: ptr, gx: int, gy: int, gz: int) -> int { return aedx_ae_dispatch_async(c, gx, gy, gz) }

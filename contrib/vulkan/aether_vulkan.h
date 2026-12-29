@@ -424,8 +424,9 @@ int aevk_draw(AevkTarget* t, AevkPipeline* pipe,
 int aevk_target_set_frames(AevkTarget* t, int count);
 int aevk_target_frames(const AevkTarget* t);
 
-/* The fence wait in milliseconds; the default 5000 is a hang detector rather
- * than a frame budget. */
+/* The fence wait in milliseconds; the default is a hang detector rather
+ * than a frame budget: 5000, or 60000 on a software device (lavapipe), which
+ * has only the CPU time left to it (#4253). */
 int aevk_target_set_timeout_ms(AevkTarget* t, int ms);
 
 /* Records and submits one frame without waiting. Returns the slot used, or a

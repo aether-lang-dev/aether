@@ -1,0 +1,10 @@
+is_set(a, b = none) -> {
+    if b == none {
+        return 0
+    }
+    return a
+}
+
+main() {
+    println("${is_set(1)} ${is_set(2)}")
+}

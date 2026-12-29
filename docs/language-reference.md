@@ -1067,6 +1067,17 @@ Rules:
   and unexported functions, whatever the caller imports. A default cannot
   read the function's other parameters or the caller's locals; naming one
   is an error at the default, in the file that declares it.
+- A default is checked where it is declared, whether or not a call takes
+  it: a name that does not exist, or a value of another type than the
+  parameter's, is an error there.
+- A parameter with no written type takes the type of the arguments its calls
+  give it, and its default counts as one of them: `f(a, b = 2.5)` has a
+  `float` there, though every other call passes an `int`. `none` has no type
+  of its own, so a parameter that no call gives a type needs one written
+  (`b: int? = none`).
+- A function in several clauses is one function, so a default written on any
+  of its clauses is the function's ([How a Clause Set
+  Runs](#how-a-clause-set-runs)).
 - The default is filled in at type-check time, so code generation sees a
   call with every argument.
 
@@ -1396,6 +1407,24 @@ main() {
 ```output
 zero
 n7
+```
+
+A default argument belongs to the function, whichever clause it is written
+on: the clause that runs is chosen after the arguments are known. One clause is
+enough to give it. Where two clauses give a parameter different defaults, the
+later clause's is used and the other is reported
+([W1009](#two-defaults-for-one-parameter-w1009)).
+
+```aether,run
+clause(0, b: int = 7) -> b
+clause(a: int, b: int) -> a + b
+
+main() {
+    println("${clause(0)} ${clause(4)} ${clause(4, 1)}")
+}
+```
+```output
+7 11 5
 ```
 
 A clause set is one function with one result, decided over every clause. A
@@ -3066,6 +3095,7 @@ enum Direction { North, East, South, West }        // implicit 0, 1, 2, 3
 enum Errno { Ok = 0, NotFound = 2, Perm = 13 }      // explicit values
 ```
 
+A value is any constant expression, a `const` in it included (`High = FIRST * 4`).
 A member with no `= value` is the previous member's value plus one (the first
 defaults to `0`), matching C. Members are separated by commas and/or newlines.
 
@@ -6072,6 +6102,20 @@ index_of(xs: int[], x: int) -> int
     // warning[W1008]: this return always breaks `ensures result >= 0` of
     // 'index_of'
 }
+```
+
+### Two Defaults for One Parameter [W1009]
+
+A function in several clauses is one function, so a parameter has one default
+argument. Where two clauses write different ones, a call that leaves the
+parameter out takes the later clause's, whichever clause it runs, and the other
+is reported. The same default written on each clause is not.
+
+```aether,fragment
+pick(0, b: int = 7) -> b
+// warning[W1009]: the clauses of 'pick' give its parameter 'b' two defaults:
+// a call that leaves it out takes the one at line 4, whichever clause it runs
+pick(a: int, b: int = 9) -> a + b
 ```
 
 ## Match Expressions

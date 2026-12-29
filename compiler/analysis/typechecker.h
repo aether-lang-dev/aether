@@ -216,6 +216,11 @@ int is_builtin_call_name(const char* name, int args);
 
 // Type checking functions
 int typecheck_program(ASTNode* program);
+/* #4112: `decl`, of a compiled package's stub, is off the tree: it holds by
+ * value the type `missing`, which the program does not declare. `module` is
+ * the stub's module, or NULL for the copy merged into the program. Keeps the
+ * node, so a call of it says why it is not there. */
+void typecheck_note_unavailable(ASTNode* decl, const char* module, const char* missing);
 int typecheck_node(ASTNode* node, SymbolTable* table);
 int typecheck_actor_definition(ASTNode* actor, SymbolTable* table);
 int typecheck_function_definition(ASTNode* func, SymbolTable* table);

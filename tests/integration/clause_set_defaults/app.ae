@@ -1,0 +1,7 @@
+import cl
+
+main() {
+    println("${cl.first(0)} ${cl.first(1)} ${cl.first(1, 2)}")
+    println("${cl.last(0)} ${cl.last(1)}")
+    println("${cl.spread(0)} ${cl.spread(2)} ${cl.spread(2, 3)} ${cl.spread(2, c: 4)}")
+}

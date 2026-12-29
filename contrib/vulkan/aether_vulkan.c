@@ -269,6 +269,7 @@ struct AevkDevice {
     uint32_t         queue_family;
     VkCommandPool    pool;
     VkPhysicalDeviceMemoryProperties mem_props;
+    int              software;     /* a CPU implementation, as lavapipe */
     uint32_t         max_dim;
     uint32_t         max_dim_3d;   /* a 3D texture's largest side (#2198) */
     uint32_t         max_dim_cube; /* a cube face's largest side (#2387) */
@@ -319,6 +320,12 @@ struct AevkDevice {
     int              can_present;
     char             name[256];
 };
+
+/* How long a wait gives the device before it calls it hung, unless a program
+ * sets its own: a software one has only the CPU time left to it (#4253). */
+static uint64_t aevk_default_timeout_ns(const AevkDevice* d) {
+    return d->software ? 60000000000ull : 5000000000ull;
+}
 
 /* Caller-described vertex input. Fixed capacity rather than a growable
  * array: a pipeline with more than this many streams or attributes is past
@@ -1074,6 +1081,7 @@ AevkDevice* aevk_device_create(void) {
 
     VkPhysicalDeviceProperties props;
     d->ia.vkGetPhysicalDeviceProperties(d->phys, &props);
+    d->software = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
     d->max_dim = props.limits.maxImageDimension2D;
     d->max_dim_3d = props.limits.maxImageDimension3D;
     d->max_dim_cube = props.limits.maxImageDimensionCube;
@@ -2224,7 +2232,7 @@ static AevkTarget* aevk_target_create_mrt_impl(AevkDevice* d, int width, int hei
     t->layered = layers ? 1 : 0;
     t->layers = layers ? layers : 1;
     t->cube = cube;
-    t->timeout_ns = 5000000000ull;
+    t->timeout_ns = aevk_default_timeout_ns(d);
     t->instance_count = 1;
     t->gpu_ms = -1.0;
     t->sampleable = sampleable;
@@ -5635,7 +5643,7 @@ AevkCompute* aevk_compute_create(AevkDevice* d, const void* spv, size_t len,
     if (!c) { aevk_fail(AEVK_ERR_OOM, "out of memory"); return NULL; }
     c->dev = d;
     c->push_bytes = (uint32_t)push_bytes;
-    c->timeout_ns = 5000000000ull;
+    c->timeout_ns = aevk_default_timeout_ns(d);
     c->gpu_ms = -1.0;
 
     VkShaderModuleCreateInfo smi = {0};
@@ -6560,7 +6568,7 @@ AevkSwapchain* aevk_swapchain_create(AevkDevice* d, int kind, void* display,
     sc->want_w = (uint32_t)width;
     sc->want_h = (uint32_t)height;
     sc->vsync = 1;
-    sc->timeout_ns = 5000000000ull;
+    sc->timeout_ns = aevk_default_timeout_ns(d);
 
     if (aevk_make_surface(d, kind, display, window, &sc->surface) != AEVK_OK) {
         free(sc);

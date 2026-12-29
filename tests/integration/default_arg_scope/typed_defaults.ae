@@ -1,0 +1,73 @@
+import std.string
+
+enum Color { Red, Green, Blue }
+
+struct P {
+    x: int
+    y: int
+}
+
+type Meters = distinct float
+
+const LIM = 4
+
+two() -> int {
+    return 2
+}
+
+member(c: Color = Green) -> int {
+    return c as int
+}
+
+empty(o: int? = none) -> bool {
+    return o == none
+}
+
+filled(o: int? = 5) -> bool {
+    return o == none
+}
+
+record(p: P = P { x: 1, y: 2 }) -> int {
+    return p.x + p.y
+}
+
+pointer(p: *P = null) -> bool {
+    return p == null
+}
+
+widened(f: float = 1) -> float {
+    return f / 2.0
+}
+
+unit(m: Meters = 2.5 as Meters) -> float {
+    return m as float
+}
+
+closure(f: fn = | x: int | -> x + 1) -> int {
+    return call(f, 3)
+}
+
+computed(n: int = LIM * two()) -> int {
+    return n
+}
+
+text(s: string = "a${LIM}") -> string {
+    return string.concat(s, "!")
+}
+
+// A default in a clause, which no call of the set can stand in for.
+clause(0, b: int = 1) -> b
+clause(a: int, b: int = 1) -> a + b
+
+// The function its own body calls with the default left out.
+total(n: int, acc: int = 0) -> int {
+    if n == 0 {
+        return acc
+    }
+    return n + total(n - 1)
+}
+
+main() {
+    println("${member()} ${empty()} ${filled()} ${record()} ${pointer()} ${widened()} ${unit()}")
+    println("${closure()} ${computed()} ${text()} ${clause(0)} ${clause(4)} ${total(4)}")
+}

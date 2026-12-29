@@ -1,0 +1,27 @@
+import palette.core
+import palette.top
+
+main() {
+    println("${core.name(core.Color.Green)} ${core.name(core.Color.Blue)}")
+    println("${core.next() as int} ${core.next(core.Color.Red) as int}")
+    core.Color[3] cs = [core.Color.Blue, core.Color.Red, core.Color.Green]
+    println(core.count(cs))
+    p = core.paint()
+    println("${p[0] as int} ${p[1] == core.Color.Green}")
+    println("${core.level(core.Level.Low)} ${core.level(core.Level.Mid)} ${core.level(core.Level.High)}")
+    s = core.set_of(core.Color.Blue)
+    println("${core.has(s, core.Color.Blue)} ${core.has(s, core.Color.Green)}")
+    c, m = core.mixed(core.Color.Green)
+    println("${c as int} ${m}")
+    var w: [core.Color] int = [1, 2, 3, 4, 5, 6, 7]
+    println(core.weight(w))
+    part = core.Part { c: core.Color.Blue, set: s, n: 1 }
+    println("${core.tint(&part) as int} ${part.n} ${core.has(part.set, core.Color.Red)}")
+    println("${top.flip(top.Mode.Off, core.Color.Red) as int} ${top.last([core.Color.Red, core.Color.Blue]) as int}")
+    println("${core.speed(core.Mode.Fast)} ${top.flip(top.Mode.On, core.Color.Red) as int}")
+    match core.next(core.Color.Green) {
+        Red -> { println("red") }
+        Green -> { println("green") }
+        Blue -> { println("blue") }
+    }
+}

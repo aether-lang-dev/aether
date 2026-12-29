@@ -25,6 +25,7 @@
 #include "parser/lexer.h"
 #include "ast.h"
 #include "parser/parser.h"
+#include "analysis/actor_protocol.h"
 #include "analysis/typechecker.h"
 #include "analysis/derive.h"
 #include "analysis/quote.h"
@@ -480,6 +481,60 @@ static void plain_unknown_struct_ptrs_in(const ASTNode* program, ASTNode* n) {
     for (int i = 0; i < n->child_count; i++) plain_unknown_struct_ptrs_in(program, n->children[i]);
 }
 
+/* The type `t` holds by value (itself, an element's, a tuple's, a function
+ * type's) that nothing in the program declares, or NULL. A qualified name is
+ * the module checks' to resolve, and `actor_ref[P]` names a protocol. */
+static const char* undeclared_value_type(const ASTNode* program, const Type* t) {
+    if (!t || t->kind == TYPE_PTR) return NULL;
+    if (t->kind == TYPE_STRUCT && t->struct_name && !strchr(t->struct_name, '.') &&
+        !aether_protocol_lookup(t->struct_name) && !program_declares_type(program, t->struct_name))
+        return t->struct_name;
+    const char* u = undeclared_value_type(program, t->element_type);
+    for (int i = 0; !u && t->tuple_types && i < t->tuple_count; i++)
+        u = undeclared_value_type(program, t->tuple_types[i]);
+    for (int i = 0; !u && t->param_types && i < t->param_count; i++)
+        u = undeclared_value_type(program, t->param_types[i]);
+    return u ? u : undeclared_value_type(program, t->return_type);
+}
+
+/* Take out of `ast` each stub declaration, of a function when `functions`
+ * and of a struct otherwise, that holds by value a type the program does not
+ * declare. Each is kept, off the tree, for the error a use of it gets
+ * (typecheck_note_unavailable). Returns how many went. */
+static int drop_undeclared_values(const ASTNode* program, ASTNode* ast, const char* module,
+                                  int functions) {
+    int kept = 0;
+    int n = ast->child_count;
+    for (int i = 0; i < n; i++) {
+        ASTNode* c = ast->children[i];
+        int fn = c && (c->type == AST_FUNCTION_DEFINITION || c->type == AST_EXTERN_FUNCTION ||
+                       c->type == AST_BUILDER_FUNCTION);
+        int st = c && c->type == AST_STRUCT_DEFINITION;
+        const char* u = NULL;
+        if ((functions ? fn : st) && (module || in_binimport_stub_dir(c->source_file))) {
+            u = fn ? undeclared_value_type(program, c->node_type) : NULL;
+            for (int k = 0; !u && k < c->child_count; k++) {
+                const ASTNode* p = c->children[k];
+                if (p && p->type != AST_BLOCK) u = undeclared_value_type(program, p->node_type);
+            }
+        }
+        if (u) typecheck_note_unavailable(c, module, u);
+        else ast->children[kept++] = c;
+    }
+    ast->child_count = kept;
+    return n - kept;
+}
+
+static int drop_undeclared_values_all(ASTNode* program, int functions) {
+    int gone = drop_undeclared_values(program, program, NULL, functions);
+    for (int i = 0; global_module_registry && i < global_module_registry->module_count; i++) {
+        AetherModule* m = global_module_registry->modules[i];
+        if (m && m->ast && in_binimport_stub_dir(m->file_path))
+            gone += drop_undeclared_values(program, m->ast, m->name, functions);
+    }
+    return gone;
+}
+
 /* #4196: a library's catalog leaves out a struct a C header defines, having no
  * layout to carry, and a signature still names it, `*VkMemoryRequirements`.
  * An importer that has the header's module keeps the typed pointer. In one
@@ -487,9 +542,17 @@ static void plain_unknown_struct_ptrs_in(const ASTNode* program, ASTNode* n) {
  * definition though the program never called the function: there it is `ptr`,
  * which is what the catalog's own signature says it is. Both copies of a
  * declaration are settled: the one merged into the program and the module's
- * own, whose externs codegen declares. */
-static void settle_stub_pointer_types(ASTNode* program) {
+ * own, whose externs codegen declares.
+ *
+ * #4112: held by value, such a struct has no stand-in, and one export that
+ * passes it stopped every program that imports the library. The export is
+ * left out instead, as is a library struct with a field of one, and a call
+ * says which type is missing. */
+static void settle_stub_types(ASTNode* program) {
     if (binimport_stub_dir_count == 0) return;
+    while (drop_undeclared_values_all(program, 0) > 0)
+        ;   /* a struct that goes may be a field of another */
+    drop_undeclared_values_all(program, 1);
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* c = program->children[i];
         if (c && in_binimport_stub_dir(c->source_file)) plain_unknown_struct_ptrs_in(program, c);
@@ -1926,7 +1989,7 @@ int compile_source(const char* input_path, const char* output_path) {
     /* #2976: --emit=short-names lists the calls that name their module
      * twice, and --check warns on them (W1006). */
     if (emit_short_names_mode || check_only_mode) typecheck_report_short_names(input_path);
-    settle_stub_pointer_types(program);
+    settle_stub_types(program);
     if (!typecheck_program(program)) {
         report_compilation_failure(input_path);
         // Cleanup

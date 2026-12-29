@@ -172,7 +172,7 @@ Three rules, stated as the module contract:
    executes on the realtime thread. `audio.generator_open` (#4074) is this
    rule built: the program's `fill` closure runs on a worker the runtime
    owns (on `render`'s thread for a headless engine) and writes in place
-   into a stream's ring, miniaudio's lock-free `ma_pcm_rb`; the mixer's read
+   into a stream's ring, one writer and lock-free on the mixer's side; the mixer's read
    wakes the worker with one semaphore post when the ring is half empty,
    which takes no lock (`sem_post`, `dispatch_semaphore_signal`,
    `ReleaseSemaphore`).
@@ -188,6 +188,17 @@ the set it took. Neither side ever waits on the other, and the mixer
 always holds a whole set, the newest one. The delay line the first tap
 needs is allocated by the program's call and published with release
 order before the set that turns the tap on, so the mixer never allocates.
+
+**One ring, several readers** (#4220). A stream and its twins read one
+ring, each at its own rate, so `ma_pcm_rb`'s one read pointer is not enough.
+Places are 64-bit counts of frames since the ring was made: `written` is the
+writer's and each reader has its own. The writer finds the reader furthest
+behind by walking the readers under a lock the mixer never takes, and writes
+up to a ring's length past it. A twin takes its place from the source it
+copies at the start of a mixer pass, before either is read, so both go
+on from the same frame; the device's pass tries that lock once and
+takes the twin at the next pass when it is held. Everything a twin needs is
+allocated by the program's call.
 
 **When a source falls silent.** miniaudio processes a node with any input
 attached on every block, even after its sound stops or ends: the input bus

@@ -1,0 +1,10 @@
+// Two defaults for `b`: the later clause's is used, and the compiler says so.
+pick(0, b: int = 7) -> b
+pick(a: int, b: int = 9) -> a + b
+
+same(0, b: int = 3 * 2) -> b
+same(a: int, b: int = 3 * 2) -> a + b
+
+main() {
+    println("${pick(0)} ${pick(1)} ${same(0)} ${same(1)}")
+}

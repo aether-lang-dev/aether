@@ -61,6 +61,10 @@ using this module:
   still renders, which is how the Windows CI leg runs every test.
   `AETHER_D3D12_ADAPTER=warp` selects WARP on a machine that has a GPU, so the
   two can be compared; `device_is_warp(dev)` says which one a device is.
+  A wait calls the device lost after 5 s, or 60 s on WARP, which has only the
+  CPU time left to it (`target_set_timeout_ms`, `compute_set_timeout_ms`).
+  `last_error()` then says whether it was that or a removed device, and why
+  Windows removed it (#4253).
 
 ## Shaders and registers
 

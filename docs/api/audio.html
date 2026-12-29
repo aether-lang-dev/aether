@@ -83,6 +83,9 @@
     <li><a href="#FILTER_OFF">FILTER_OFF</a></li>
     <li><a href="#FILTER_LOW_PASS">FILTER_LOW_PASS</a></li>
     <li><a href="#FILTER_HIGH_SHELF">FILTER_HIGH_SHELF</a></li>
+    <li><a href="#FILTER_HIGH_PASS">FILTER_HIGH_PASS</a></li>
+    <li><a href="#group_filter">group_filter</a></li>
+    <li><a href="#twin">twin</a></li>
     <li><a href="#filter">filter</a></li>
     <li><a href="#tap">tap</a></li>
     <li><a href="#tap_filter">tap_filter</a></li>
@@ -562,7 +565,7 @@
     <div class="function" id="FILTER_OFF" data-name="FILTER_OFF">
       <h3 class="function-name">FILTER_OFF <span class="kind">const</span></h3>
       <pre class="usage"><code>FILTER_OFF = 0</code></pre>
-      <p class="doc">The kinds of a filter stage: off, and the RBJ cookbook's low-pass and high-shelf (Robert Bristow-Johnson's &quot;Audio EQ Cookbook&quot;).</p>
+      <p class="doc">The kinds of a filter stage: off, and the RBJ cookbook's low-pass, high-shelf and high-pass (Robert Bristow-Johnson's &quot;Audio EQ Cookbook&quot;).</p>
     </div>
     <div class="function" id="FILTER_LOW_PASS" data-name="FILTER_LOW_PASS">
       <h3 class="function-name">FILTER_LOW_PASS <span class="kind">const</span></h3>
@@ -572,11 +575,27 @@
       <h3 class="function-name">FILTER_HIGH_SHELF <span class="kind">const</span></h3>
       <pre class="usage"><code>FILTER_HIGH_SHELF = 2</code></pre>
     </div>
+    <div class="function" id="FILTER_HIGH_PASS" data-name="FILTER_HIGH_PASS">
+      <h3 class="function-name">FILTER_HIGH_PASS <span class="kind">const</span></h3>
+      <pre class="usage"><code>FILTER_HIGH_PASS = 3</code></pre>
+    </div>
+    <div class="function" id="group_filter" data-name="group_filter">
+      <h3 class="function-name">group_filter <span class="kind">fn</span></h3>
+      <pre class="usage"><code>group_filter(group, stage, kind, hz, q, gain_db) <span class="arrow">-&gt;</span> bool</code></pre>
+      <p class="signature"><span class="sig-params">group: ptr, stage: int, kind: int, hz: float, q: float, gain_db: float</span></p>
+      <p class="doc">Set stage 0 or 1 of the group's filter, as `filter` sets a source's: it works on everything routed through the group, after the group's volume (#3816). A low-pass at 600 Hz is the world heard from under water or through a wall; FILTER_OFF takes it off. It glides to a new setting over 50 ms, so a cutoff can move while sources play. Returns false (with `last_error`) on a refused setting.</p>
+    </div>
+    <div class="function" id="twin" data-name="twin">
+      <h3 class="function-name">twin <span class="kind">fn</span></h3>
+      <pre class="usage"><code>twin(src) <span class="arrow">-&gt;</span> ptr!</code></pre>
+      <p class="signature"><span class="sig-params">src: ptr</span></p>
+      <p class="doc">Make a TWIN of a source (#4220): a second source that plays what `src` is playing, from the same sample on, with a volume, fade, pan, pitch, filter, taps and group of its own. It is how one source is heard from two places at once: a cut between two cameras mixed over half a second, two players on one screen. The twin is made stopped. When played, it takes `src`'s place at the next mix, to the sample: with both at volume 0.5 the mix is what `src` alone at 1.0 gives. So set it up, then `play` it. It starts with `src`'s pitch and looping, and all else as a new source has it (volume 1.0, pan 0, no filter, no group). Until it is played, `position_ms` and `stream_queued` say where `src` is; a `seek_ms` or `stop` gives it a place of its own instead. From there the two are apart: each has its own pitch, pause and end, and either can be unloaded, in any order. * Loaded sources share their bytes, freed with the last of them. * Streams share their queue. A frame is let go once every one of them has played it, so `stream_push`, to any of them, takes what the furthest behind has room for, and `stream_queued` is each one's own. * Generators share the frames `fill` makes, kept while the two are up to 10 seconds apart. So a paused twin of a stream or a generator holds the frames it has yet to play, and the other runs dry after a queue's length (10 seconds for a generator): unload the one you are done with. Returns (src, &quot;&quot;) on success, (null, reason) on failure.</p>
+    </div>
     <div class="function" id="filter" data-name="filter">
       <h3 class="function-name">filter <span class="kind">fn</span></h3>
       <pre class="usage"><code>filter(src, stage, kind, hz, q, gain_db) <span class="arrow">-&gt;</span> bool</code></pre>
       <p class="signature"><span class="sig-params">src: ptr, stage: int, kind: int, hz: float, q: float, gain_db: float</span></p>
-      <p class="doc">Set stage 0 or 1 of the source's own filter. `hz` is the cutoff or the shelf's corner, in (0, sample_rate / 2); `q` is above 0 (0.7071 is a Butterworth low-pass and a shelf with no bump); `gain_db` is the shelf's gain above `hz`, in [-96, 24] (a low-pass ignores it). FILTER_OFF turns the stage off. Returns false (with `last_error`) on a refused setting.</p>
+      <p class="doc">Set stage 0 or 1 of the source's own filter. `hz` is the cutoff or the shelf's corner, in (0, sample_rate / 2); `q` is above 0 (0.7071 is a Butterworth low-pass and a shelf with no bump); `gain_db` is the shelf's gain above `hz`, in [-96, 24] (the passes ignore it). FILTER_OFF turns the stage off. Returns false (with `last_error`) on a refused setting.</p>
     </div>
     <div class="function" id="tap" data-name="tap">
       <h3 class="function-name">tap <span class="kind">fn</span></h3>

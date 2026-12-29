@@ -1,0 +1,524 @@
+// std.audio twins (#4220): a second source that plays what a first is
+// playing, from the same sample on.
+//
+// Every check holds a mix against the same source played alone, frame by
+// frame, on a headless engine:
+//   - both at volume 0.5, the two give what one gives at 1.0, for a loaded
+//     clip, one at another rate and pitch, a WAV, an OGG, a stream and a
+//     generator, under either resampler;
+//   - with the first unloaded, the twin goes on as the first would have;
+//   - at a pitch of its own the twin leaves the first, which plays on as if
+//     alone: no frame of a shared queue is lost to either, and neither runs
+//     dry while the queue has frames for it;
+//   - it takes its place when it is played, not when it is made, and what a
+//     program asks of it before then answers for where the first is.
+
+import std.audio
+import std.bytes
+import std.fs
+import std.math
+import std.mem
+
+extern exit(code: int)
+extern malloc(n: int) -> ptr
+extern free(p: ptr)
+
+const RATE = 48000
+const OGG = "tests/vectors/audio/tone440_22050_mono.ogg"
+
+// The kinds of source under test.
+const CLIP = 0 // 16-bit mono at the engine's rate
+const PITCHED = 1 // the same at 44.1 kHz, looping, pitch 1.3
+const WAV = 2 // a WAV file, decoded as it plays
+const VORBIS = 3 // an OGG file, decoded as it plays
+const STREAM = 4
+const GENERATOR = 5
+const KINDS = 6
+
+fn kind_name(kind: int) -> string {
+    if kind == CLIP { return "clip" }
+    if kind == PITCHED { return "clip at 44.1 kHz and pitch 1.3" }
+    if kind == WAV { return "WAV" }
+    if kind == VORBIS { return "OGG" }
+    if kind == STREAM { return "stream" }
+    return "generator"
+}
+
+fn ck(cond: bool, msg: string) -> int {
+    if !cond { println("FAIL: ${msg}"); return 1 }
+    return 0
+}
+
+fn open_engine(resampler: int) {
+    _ = audio.set_resampler(resampler)
+    if !audio.open_headless(RATE, 2) { println("FAIL: open_headless: ${audio.last_error()}"); exit(1) }
+}
+
+// Frame `k` of the signal: two tones and a chirp, so no two places in it
+// are alike.
+fn sig(k: long) -> int {
+    t = k as float
+    return (9000.0 * math.sin(0.05 * t) + 6000.0 * math.sin(0.331 * t) + 5000.0 * math.sin(0.000002 * t * t)) as int
+}
+
+fn put_pcm(b: ptr, at: int, from: long, frames: int) {
+    i = 0
+    while i < frames {
+        bytes.set_le16(b, at + i * 2, sig(from + i) & 65535)
+        i = i + 1
+    }
+}
+
+// Frames [from, from + frames) as 16-bit mono PCM.
+fn pcm(from: long, frames: int) -> (string, int) {
+    b = bytes.new(frames * 2)
+    put_pcm(b, 0, from, frames)
+    return bytes.finish(b, frames * 2), frames * 2
+}
+
+fn wav(frames: int, rate: int) -> (string, int) {
+    n = 44 + frames * 2
+    b = bytes.new(n)
+    bytes.set_le32(b, 0, 0x46464952) // RIFF
+    bytes.set_le32(b, 4, n - 8)
+    bytes.set_le32(b, 8, 0x45564157) // WAVE
+    bytes.set_le32(b, 12, 0x20746d66) // fmt
+    bytes.set_le32(b, 16, 16)
+    bytes.set_le16(b, 20, 1)
+    bytes.set_le16(b, 22, 1)
+    bytes.set_le32(b, 24, rate)
+    bytes.set_le32(b, 28, rate * 2)
+    bytes.set_le16(b, 32, 2)
+    bytes.set_le16(b, 34, 16)
+    bytes.set_le32(b, 36, 0x61746164) // data
+    bytes.set_le32(b, 40, frames * 2)
+    put_pcm(b, 44, 0, frames)
+    return bytes.finish(b, n), n
+}
+
+fn sig_fill(st: ptr, out: ptr, frames: int) {
+    o = out as f32[]
+    k = mem.get_long(st, 0)
+    i = 0
+    while i < frames {
+        o[i] = ((sig(k + i) as float) / 32768.0) as f32
+        i = i + 1
+    }
+    _ = mem.set_long(st, 0, k + frames)
+}
+
+// Pushes frames [from, from + frames); every one must be taken.
+fn push(src: ptr, from: long, frames: int) -> int {
+    data, n = pcm(from, frames)
+    got, err = audio.stream_push(src, data, n)
+    if err != "" || got != frames { println("FAIL: push of ${frames} took ${got} (${err})"); return 1 }
+    return 0
+}
+
+// A source of `kind`, not started. `st` is a generator's state.
+fn source(kind: int, st: ptr) -> ptr {
+    ptr src = null
+    err = ""
+    if kind == CLIP {
+        data, n = pcm(0, 24000)
+        src, err = audio.load_pcm(data, n, RATE, 1, audio.FORMAT_S16)
+    } else if kind == PITCHED {
+        data, n = pcm(0, 5000)
+        src, err = audio.load_pcm(data, n, 44100, 1, audio.FORMAT_S16)
+        if err == "" {
+            _ = audio.pitch(src, 1.3)
+            _ = audio.looping(src, true)
+        }
+    } else if kind == WAV {
+        data, n = wav(24000, 44100)
+        src, err = audio.load_wav(data, n)
+    } else if kind == VORBIS {
+        data, n, ferr = fs.read_binary(OGG)
+        if ferr != "" { println("FAIL: read ${OGG}: ${ferr}"); exit(1) }
+        src, err = audio.load_wav(data, n)
+    } else if kind == STREAM {
+        src, err = audio.stream_open(RATE, 1, audio.FORMAT_S16, 16000)
+        if err == "" && push(src, 0, 16000) != 0 { exit(1) }
+    } else {
+        _ = mem.set_long(st, 0, 0)
+        src, err = audio.generator_open(RATE, 1, | s: ptr, o: ptr, n: int | { sig_fill(s, o, n) }, st)
+    }
+    if err != "" { println("FAIL: a ${kind_name(kind)}: ${err}"); exit(1) }
+    return src
+}
+
+fn make_twin(src: ptr) -> ptr {
+    t, err = audio.twin(src)
+    if err != "" { println("FAIL: twin: ${err}"); exit(1) }
+    return t
+}
+
+// Both channels of the last render.
+fn grab(frames: int) -> float[] {
+    out = make([]float, frames * 2)
+    i = 0
+    while i < frames {
+        out[i * 2] = audio.rendered_sample(i, 0)
+        out[i * 2 + 1] = audio.rendered_sample(i, 1)
+        i = i + 1
+    }
+    return out
+}
+
+// The largest difference between two mixes.
+fn apart(a: float[], b: float[]) -> float {
+    m = 0.0
+    i = 0
+    while i < a.len {
+        d = math.abs_float(a[i] - b[i])
+        if d > m { m = d }
+        i = i + 1
+    }
+    return m
+}
+
+fn loudest(a: float[]) -> float {
+    m = 0.0
+    i = 0
+    while i < a.len {
+        d = math.abs_float(a[i])
+        if d > m { m = d }
+        i = i + 1
+    }
+    return m
+}
+
+const SAME = 0.000001
+
+// The source alone at volume 1: 1000 frames, then 2000 and 3000.
+fn alone(kind: int, resampler: int, st: ptr) -> (float[], float[]) {
+    open_engine(resampler)
+    src = source(kind, st)
+    _ = audio.play(src)
+    _ = audio.render(1000)
+    _ = audio.render(2000)
+    a = grab(2000)
+    _ = audio.render(3000)
+    b = grab(3000)
+    audio.unload(src)
+    audio.close()
+    return a, b
+}
+
+fn test_two_as_one(kind: int, resampler: int, st: ptr) -> int {
+    fails = 0
+    what = "${kind_name(kind)}, resampler ${resampler}"
+    ref_a, ref_b = alone(kind, resampler, st)
+    open_engine(resampler)
+    src = source(kind, st)
+    _ = audio.play(src)
+    _ = audio.render(1000)
+    t = make_twin(src)
+    fails = fails + ck(!audio.is_playing(t), "${what}: a twin is made stopped")
+    fails = fails + ck(audio.position_ms(t) == audio.position_ms(src), "${what}: it stands where the first is")
+    _ = audio.volume(src, 0.5)
+    _ = audio.volume(t, 0.5)
+    fails = fails + ck(audio.play(t) && audio.is_playing(t), "${what}: played, it plays")
+    _ = audio.render(2000)
+    a = grab(2000)
+    fails = fails + ck(loudest(ref_a) > 0.1, "${what}: the reference sounds")
+    d = apart(a, ref_a)
+    fails = fails + ck(d < SAME, "${what}: the two at 0.5 are one at 1 (apart by ${d})")
+    fails = fails + ck(audio.played_frames(t) == 2000, "${what}: the twin's own frames (${audio.played_frames(t)})")
+
+    // The first goes; the twin plays what it would have.
+    audio.unload(src)
+    _ = audio.volume(t, 1.0)
+    _ = audio.render(3000)
+    b = grab(3000)
+    d = apart(b, ref_b)
+    fails = fails + ck(d < SAME, "${what}: the first unloaded, the twin goes on as it (apart by ${d})")
+    audio.unload(t)
+    audio.close()
+    return fails
+}
+
+// `src` alone, for 1000 frames at pitch 1 and `frames` at `ratio`, in blocks
+// of 1000, the stream's queue topped up between them.
+fn alone_at(kind: int, ratio: float, frames: int, st: ptr) -> float[] {
+    open_engine(audio.RESAMPLER_LINEAR)
+    src = source(kind, st)
+    _ = audio.play(src)
+    _ = audio.render(1000)
+    _ = audio.pitch(src, ratio)
+    out = make([]float, frames)
+    pushed = 16000 as long
+    k = 0
+    while k < frames {
+        if kind == STREAM {
+            room = audio.stream_capacity(src) - audio.stream_queued(src)
+            if push(src, pushed, room) != 0 { exit(1) }
+            pushed = pushed + room
+        }
+        _ = audio.render(1000)
+        i = 0
+        while i < 1000 { out[k + i] = audio.rendered_sample(i, 0); i = i + 1 }
+        k = k + 1000
+    }
+    audio.unload(src)
+    audio.close()
+    return out
+}
+
+// A source at pitch 1 in the left ear and its twin at `ratio` in the right,
+// each against itself alone. A mono source at pan -1 or 1 is at full gain in
+// its ear; alone at pan 0 it is at cos(pi/4).
+fn test_apart(kind: int, ratio: float, frames: int, st: ptr) -> int {
+    fails = 0
+    what = "${kind_name(kind)} and its twin at ${ratio}"
+    ref_1 = alone_at(kind, 1.0, frames, st)
+    ref_r = alone_at(kind, ratio, frames, st)
+    open_engine(audio.RESAMPLER_LINEAR)
+    src = source(kind, st)
+    _ = audio.play(src)
+    _ = audio.render(1000)
+    t = make_twin(src)
+    _ = audio.pan(src, -1.0)
+    _ = audio.pan(t, 1.0)
+    _ = audio.pitch(t, ratio)
+    _ = audio.play(t)
+    centre = math.cos(3.141592653589793 / 4.0)
+    pushed = 16000 as long
+    worst_1 = 0.0
+    worst_r = 0.0
+    k = 0
+    while k < frames {
+        if kind == STREAM {
+            // Room is what the one furthest behind has played: pushed
+            // through either, the same queue.
+            behind = audio.stream_queued(src)
+            if audio.stream_queued(t) > behind { behind = audio.stream_queued(t) }
+            room = audio.stream_capacity(src) - behind
+            to = src
+            if (k / 1000) % 2 == 1 { to = t }
+            fails = fails + push(to, pushed, room)
+            pushed = pushed + room
+            _, perr = audio.stream_push(src, "ab", 2)
+            fails = fails + ck(perr == "", "${what}: a push to a full queue is no error")
+        }
+        _ = audio.render(1000)
+        i = 0
+        while i < 1000 {
+            d = math.abs_float(audio.rendered_sample(i, 0) * centre - ref_1[k + i])
+            if d > worst_1 { worst_1 = d }
+            d = math.abs_float(audio.rendered_sample(i, 1) * centre - ref_r[k + i])
+            if d > worst_r { worst_r = d }
+            i = i + 1
+        }
+        k = k + 1000
+    }
+    fails = fails + ck(worst_1 < SAME, "${what}: the first plays as if alone (apart by ${worst_1})")
+    fails = fails + ck(worst_r < SAME, "${what}: the twin plays as one alone at its pitch (apart by ${worst_r})")
+    fails = fails + ck(audio.stream_underruns(src) == 0 && audio.stream_underruns(t) == 0,
+        "${what}: neither ran dry (${audio.stream_underruns(src)}, ${audio.stream_underruns(t)})")
+    if kind == GENERATOR { fails = fails + ck(audio.is_generator(t), "a generator's twin is one") }
+    audio.unload(t)
+    audio.unload(src)
+    audio.close()
+    return fails
+}
+
+// It joins when it is played: whatever the first played in between is
+// skipped, and a twin of a twin that waits joins the same sound.
+fn test_joins_when_played(st: ptr) -> int {
+    fails = 0
+    kind = 0
+    while kind < KINDS {
+        what = kind_name(kind)
+        _ref_a, ref_b = alone(kind, audio.RESAMPLER_LINEAR, st)
+        open_engine(audio.RESAMPLER_LINEAR)
+        src = source(kind, st)
+        t = make_twin(src) // before the first has played at all
+        u = make_twin(t)
+        _ = audio.play(src)
+        _ = audio.render(1000)
+        _ = audio.render(2000)
+        fails = fails + ck(audio.position_ms(u) == audio.position_ms(src), "${what}: a waiting twin is where the first is now")
+        if kind == STREAM {
+            fails = fails + ck(audio.stream_queued(u) == audio.stream_queued(src), "${what}: and has as much queued")
+        }
+        _ = audio.volume(src, 0.5)
+        _ = audio.volume(t, 0.25)
+        _ = audio.volume(u, 0.25)
+        _ = audio.play(t)
+        _ = audio.play(u)
+        _ = audio.render(3000)
+        d = apart(grab(3000), ref_b)
+        fails = fails + ck(d < SAME, "${what}: played 3000 frames later, all three are together (apart by ${d})")
+        audio.unload(t)
+        audio.unload(src)
+        audio.unload(u)
+        audio.close()
+        kind = kind + 1
+    }
+    return fails
+}
+
+// The first goes while its twin waits: the twin has its place, held, and
+// plays on from there.
+fn test_first_goes_first(st: ptr) -> int {
+    fails = 0
+    kind = 0
+    while kind < KINDS {
+        what = kind_name(kind)
+        ref_a, _ref_b = alone(kind, audio.RESAMPLER_LINEAR, st)
+        open_engine(audio.RESAMPLER_LINEAR)
+        src = source(kind, st)
+        _ = audio.play(src)
+        _ = audio.render(1000)
+        t = make_twin(src)
+        audio.unload(src)
+        _ = audio.render(500) // silence: nothing plays
+        fails = fails + ck(audio.rendered_peak(0) == 0.0, "${what}: silent with the first gone")
+        _ = audio.play(t)
+        _ = audio.render(2000)
+        d = apart(grab(2000), ref_a)
+        fails = fails + ck(d < SAME, "${what}: the twin takes up where the first left (apart by ${d})")
+        audio.unload(t)
+        audio.close()
+        kind = kind + 1
+    }
+    return fails
+}
+
+// What a waiting twin answers and takes.
+fn test_waiting(st: ptr) -> int {
+    fails = 0
+    open_engine(audio.RESAMPLER_LINEAR)
+    src = source(CLIP, st)
+    _ = audio.play(src)
+    _ = audio.render(4800)
+
+    // Paused before it joined: it waits on, and joins where the first is.
+    t = make_twin(src)
+    _ = audio.play(t)
+    _ = audio.pause(t)
+    fails = fails + ck(!audio.is_playing(t), "a pause takes the play back")
+    _ = audio.render(100)
+    fails = fails + ck(audio.played_frames(t) == 0, "paused, it did not join")
+    audio.unload(t)
+
+    // A seek or a stop gives it a place of its own.
+    t = make_twin(src)
+    fails = fails + ck(audio.seek_ms(t, 100), "a waiting twin seeks")
+    _ = audio.pause(src)
+    _ = audio.play(t)
+    _ = audio.render(480)
+    at_seek = grab(480)
+    _ = audio.stop(t)
+    _ = audio.seek_ms(src, 100)
+    audio.unload(t)
+    alone_src = source(CLIP, st)
+    _ = audio.seek_ms(alone_src, 100)
+    _ = audio.play(alone_src)
+    _ = audio.render(480)
+    d = apart(at_seek, grab(480))
+    fails = fails + ck(d < SAME, "it plays from where it was sent (apart by ${d})")
+    audio.unload(alone_src)
+
+    // Of a source at its end: a play starts at the start, as any source's.
+    _ = audio.play(src)
+    _ = audio.seek_ms(src, 499)
+    _ = audio.render(4800)
+    _ = audio.render(480)
+    fails = fails + ck(!audio.is_playing(src), "the first has ended")
+    t = make_twin(src)
+    _ = audio.play(t)
+    _ = audio.render(4800)
+    fails = fails + ck(audio.played_frames(t) == 4800, "a twin of an ended source plays from the start (${audio.played_frames(t)})")
+    audio.unload(t)
+
+    // Closed over a waiting twin; both can still be unloaded.
+    t = make_twin(src)
+    nothing, err = audio.twin(null)
+    fails = fails + ck(nothing == null && err == "audio: null source", "a twin of nothing is refused (${err})")
+    audio.close()
+    nothing, err = audio.twin(src)
+    fails = fails + ck(nothing == null && err == "audio: engine not open", "a twin with no engine is refused (${err})")
+    audio.unload(src)
+    audio.unload(t)
+
+    // A paused twin holds the queue; unloading it frees the room.
+    open_engine(audio.RESAMPLER_LINEAR)
+    src = source(STREAM, st)
+    _ = audio.play(src)
+    _ = audio.render(1000)
+    t = make_twin(src)
+    _ = audio.play(t)
+    _ = audio.render(1000)
+    _ = audio.pause(t)
+    held = audio.stream_queued(t)
+    _ = audio.render(4000)
+    fails = fails + ck(audio.stream_queued(t) == held, "a paused twin's queue stays")
+    data, n = pcm(16000, 16000)
+    got, _ = audio.stream_push(src, data, n)
+    fails = fails + ck(got == 16000 - held, "a push has the room the paused twin leaves (${got}, ${16000 - held})")
+    audio.unload(t)
+    room = 16000 - audio.stream_queued(src)
+    got, _ = audio.stream_push(src, data, n)
+    fails = fails + ck(got == room && got > 0, "unloaded, its room is free (${got} of ${room})")
+    audio.unload(src)
+    audio.close()
+    return fails
+}
+
+// On a device engine (a real one, or the null backend) the twin joins on the
+// device's own thread.
+fn test_device() -> int {
+    _ = audio.set_resampler(audio.RESAMPLER_LINEAR)
+    if !audio.open() {
+        println("  (no device engine here: ${audio.last_error()}; the device part is skipped)")
+        return 0
+    }
+    fails = 0
+    data, n = pcm(0, 24000)
+    src, err = audio.load_pcm(data, n, RATE, 1, audio.FORMAT_S16)
+    fails = fails + ck(err == "", "load on a device engine (${err})")
+    _ = audio.volume(src, 0.0) // silent on a machine with a real device
+    _ = audio.looping(src, true)
+    _ = audio.play(src)
+    t = make_twin(src)
+    _ = audio.volume(t, 0.0)
+    _ = audio.play(t)
+    waited = 0
+    while waited < 5000 && audio.played_frames(t) == 0 {
+        sleep(10)
+        waited = waited + 10
+    }
+    fails = fails + ck(audio.played_frames(t) > 0, "the device's pass took the twin in (${waited} ms)")
+    audio.unload(src)
+    audio.unload(t)
+    audio.close()
+    return fails
+}
+
+main() {
+    fails = 0
+    st = malloc(8)
+    kind = 0
+    while kind < KINDS {
+        fails = fails + test_two_as_one(kind, audio.RESAMPLER_LINEAR, st)
+        fails = fails + test_two_as_one(kind, audio.RESAMPLER_SINC, st)
+        kind = kind + 1
+    }
+    fails = fails + test_apart(STREAM, 1.05, 48000, st)
+    // Two seconds at twice the pitch: two seconds apart at the end, far over
+    // the ring a generator starts with.
+    fails = fails + test_apart(GENERATOR, 1.05, 48000, st)
+    fails = fails + test_apart(GENERATOR, 2.0, 96000, st)
+    fails = fails + test_joins_when_played(st)
+    fails = fails + test_first_goes_first(st)
+    fails = fails + test_waiting(st)
+    fails = fails + test_device()
+    free(st)
+    if fails > 0 {
+        println("audio twin: ${fails} failure(s)")
+        exit(1)
+    }
+    println("PASS: test_audio_twin")
+}

@@ -14,6 +14,7 @@
 #include "aether_stdlib_symbols.h"   /* #1366: generated */
 #include "../aether_module.h"
 #include "../aether_error.h"
+#include "../analysis/contract_eval.h"
 #include "../aether_lib_strings.h"   /* #3481: what a library value holds, read as `ae` reads it */
 #include "../analysis/actor_reply.h"
 #include "../analysis/sandbox_trust.h"
@@ -3365,10 +3366,13 @@ static const char* get_abi_type(Type* type) {
  * AetherSlice itself, which an Aether importer's `@aether T[]` passes, and
  * a slice result too (#4158), which its `-> T[] @aether` takes. Only an
  * Aether importer declares either (abi_is_struct_value). */
+static int abi_fixed_array_crosses(Type* t);
+
 static int abi_tuple_crosses(Type* t) {
     if (!t || t->c_alias || t->kind != TYPE_TUPLE || t->tuple_count <= 0) return 0;
     for (int i = 0; i < t->tuple_count; i++) {
         Type* e = t->tuple_types[i];
+        if (abi_fixed_array_crosses(e)) continue;   /* #4258 */
         const char* abi = e && !type_is_slice(e) && e->kind != TYPE_TUPLE ? get_abi_type(e) : NULL;
         if (!abi || strcmp(abi, "void") == 0) return 0;
     }
@@ -3382,10 +3386,27 @@ static int abi_slice_crosses(Type* t) {
     return abi && strcmp(abi, "void") != 0;
 }
 
+static const char* cg_type_source(const Type* t);
+
+/* #4247: a fixed array parameter (`at: float[4]`) crosses as every C array
+ * parameter does, by a pointer to the caller's elements: the generated
+ * function takes it that way and copies the elements on entry, so the
+ * library's writes stay its own. #4258: a result crosses in the struct the
+ * generated function returns it in (c_result_type). Its elements cross when
+ * each would on its own. */
+static int abi_fixed_array_crosses(Type* t) {
+    if (!t || t->c_alias || t->kind != TYPE_ARRAY || t->array_size <= 0 || !t->element_type) return 0;
+    Type* e = t->element_type;
+    const char* abi = e->kind != TYPE_ARRAY && e->kind != TYPE_TUPLE ? get_abi_type(e) : NULL;
+    return abi && strcmp(abi, "void") != 0 && cg_type_source(t) != NULL;
+}
+
 /* #2297: does `t` cross the lib ABI as a by-value struct? A closure is
  * one too: an _AeClosure, whose layout and calling convention only an
- * Aether importer knows; and so are a tuple and a slice (#4100). */
+ * Aether importer knows; and so are a tuple and a slice (#4100), and a
+ * fixed array of any of these (#4247). */
 static int abi_is_struct_value(Type* t) {
+    if (abi_fixed_array_crosses(t)) return abi_is_struct_value(t->element_type);
     if (t && !t->c_alias && t->kind == TYPE_FUNCTION && !t->is_fnptr) return 1;
     if (abi_tuple_crosses(t) || abi_slice_crosses(t)) return 1;
     return t && !t->c_alias && t->kind == TYPE_STRUCT && t->struct_name;
@@ -3416,7 +3437,7 @@ static int lib_fn_is_export_head(ASTNode* program, ASTNode* fn) {
 typedef struct {
     int count;
     Type** ptypes;
-    const char** types;   /* the ABI spelling */
+    const char** types;   /* the ABI spelling; a fixed array's is its element's */
     const char** names;
     const char** casts;   /* the real `Struct*` a typed pointer is cast to, or NULL */
     Type* result;         /* NULL: returns nothing */
@@ -3478,7 +3499,9 @@ static int lib_fn_signature(CodeGenerator* gen, ASTNode* fn, LibSig* sig, const 
             list = p && (p->type == AST_PATTERN_LIST || p->type == AST_PATTERN_CONS);
         }
         Type* t = fn_param_type_at(gen, fn, pos);
-        const char* abi = abi_slice_crosses(t) ? "AetherSlice" : get_abi_type(t);
+        const char* abi = abi_slice_crosses(t) ? "AetherSlice"
+                          : abi_fixed_array_crosses(t) ? get_abi_type(t->element_type)
+                                                       : get_abi_type(t);
         if (list || !abi || strcmp(abi, "void") == 0) {
             *why = "param";
             return 0;
@@ -3503,7 +3526,7 @@ static int lib_fn_signature(CodeGenerator* gen, ASTNode* fn, LibSig* sig, const 
      * An untyped result keeps the int32_t fallback. */
     if (sig->result && sig->result->kind != TYPE_UNKNOWN && sig->result->kind != TYPE_VOID &&
         sig->result->kind != TYPE_TUPLE && !abi_slice_crosses(sig->result) &&
-        !get_abi_type(sig->result)) {
+        !abi_fixed_array_crosses(sig->result) && !get_abi_type(sig->result)) {
         *why = "result";
         return 0;
     }
@@ -3822,9 +3845,24 @@ static void emit_lib_stub_return(CodeGenerator* gen, Type* result, const char* r
             fprintf(o, "        string_seq_free((StringSeq*)(void*)_aether_r);\n");
     } else if (result && !result->c_alias && own_part_owns(gen, result)) {
         fprintf(o, "    ");
-        own_emit_part(gen, result, "_aether_r", OWN_DROP);
+        own_emit_part(gen, result, type_is_sized_array(result) ? "_aether_r.a" : "_aether_r",
+                      OWN_DROP);
     }
     fprintf(o, "        return (%s){0};\n    }\n    return _aether_r;\n}\n", ret_abi);
+}
+
+/* Parameter `k` of `sig` declared: `double at[4]` for a fixed array
+ * (#4247), whose elements the stub spells as the function it calls does
+ * (`own`): a `ptr[2]` is a `void*` array there, and an array of
+ * AetherValue* is another type to C. */
+static void emit_lib_param(FILE* o, const LibSig* sig, int k, int own) {
+    Type* t = sig->ptypes[k];
+    if (!abi_fixed_array_crosses(t))
+        fprintf(o, "%s %s", sig->types[k], sig->names[k]);
+    else if (own)
+        fprintf(o, "%s", c_member_decl(t, sig->names[k]));
+    else
+        fprintf(o, "%s %s[%d]", sig->types[k], sig->names[k], t->array_size);
 }
 
 static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
@@ -3848,7 +3886,12 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
                 "/* Auto-generated by aetherc --emit=csrc. The public C ABI of\n"
                 " * this Aether library: aether_<name> catalog exports. */\n"
                 "#ifndef AETHER_EMIT_CSRC_H\n#define AETHER_EMIT_CSRC_H\n"
+                /* What the prototypes below name, so the header compiles by
+                 * itself (#4247): size_t, which glibc's stdint.h does not
+                 * declare, and the handle a `ptr` crosses as. */
+                "#include <stddef.h>\n"
                 "#include <stdint.h>\n"
+                "typedef struct AetherValue AetherValue;  /* opaque */\n"
                 /* #2146: a lane type in an exported signature names a
                  * vector typedef; the header must define it, or the
                  * consumer cannot compile the prototypes it was handed.
@@ -3865,9 +3908,13 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
                 "    !defined(__clang__) && !defined(__OPTIMIZE__))\n"
                 "typedef float   AeF32x8 __attribute__((vector_size(32), aligned(16)));\n"
                 "typedef int32_t AeI32x8 __attribute__((vector_size(32), aligned(16)));\n"
+                "typedef double  AeF64x4 __attribute__((vector_size(32), aligned(16)));\n"
+                "typedef int64_t AeI64x4 __attribute__((vector_size(32), aligned(16)));\n"
                 "#else\n"
                 "typedef struct { AeF32x4 lo, hi; } AeF32x8;\n"
                 "typedef struct { AeI32x4 lo, hi; } AeI32x8;\n"
+                "typedef struct { AeF64x2 lo, hi; } AeF64x4;\n"
+                "typedef struct { AeI64x2 lo, hi; } AeI64x4;\n"
                 "#endif\n"
                 "#endif\n"
                 "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
@@ -4026,7 +4073,6 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
         LibSig sig;
         const char* why = NULL;
         int ok = lib_fn_signature(gen, fn, &sig, &why);
-        const char** param_types = sig.types;
         const char** param_names = sig.names;
         const char** param_casts = sig.casts;
         int param_count = sig.count;
@@ -4036,7 +4082,7 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
                      "function '%s' has a parameter type that isn't representable in the --emit=lib ABI; skipping alias stub",
                      fn->value);
             AetherError w = {NULL, NULL, fn->line, fn->column, msg,
-                             "use int, long, uint64, float, bool, byte, string, ptr, a *Struct, a struct by value, or a fn(...) -> R function pointer in public API functions",
+                             "use int, long, uint64, float, bool, byte, string, ptr, a *Struct, a struct by value, a slice, a fixed array of these, or a fn(...) -> R function pointer in public API functions",
                              NULL, AETHER_ERR_NONE};
             aether_warning_report(&w);
             lib_sig_free(&sig);
@@ -4058,6 +4104,7 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
         const char* ret_abi = result && result->kind == TYPE_STRING ? "const void*"
                               : abi_tuple_crosses(result) ? get_c_type(result)
                               : abi_slice_crosses(result) ? "AetherSlice"   /* #4158 */
+                              : abi_fixed_array_crosses(result) ? c_result_type(result)   /* #4258 */
                                                           : get_abi_type(result);
         int returns_value = result != NULL;
         if (!ok && strcmp(why, "result") == 0) {
@@ -4067,7 +4114,8 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
                      "skipping alias stub", fn->value);
             AetherError w = {NULL, NULL, fn->line, fn->column, msg,
                              "return int, long, uint64, float, bool, byte, string, ptr, a *Struct, a "
-                             "struct by value, a tuple, a slice, or a fn(...) -> R function pointer "
+                             "struct by value, a tuple, a slice, a fixed array, or a fn(...) -> R "
+                             "function pointer "
                              "from public API functions",
                              NULL, AETHER_ERR_NONE};
             aether_warning_report(&w);
@@ -4110,13 +4158,21 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
                     " * Aether importer declares (struct layouts are in the catalog's\n"
                     " * struct records); it is not in this header. */\n", alias);
         } else if (gen->csrc_header_file) {
+            /* #4258: the struct an array result is returned in, once for
+             * all the headers a C file includes. */
+            if (abi_fixed_array_crosses(result))
+                fprintf(gen->csrc_header_file,
+                        "#ifndef AETHER_RESULT%s\n#define AETHER_RESULT%s\n"
+                        "typedef struct { %s a[%d]; } %s;\n#endif\n",
+                        ret_abi, ret_abi, get_abi_type(result->element_type), result->array_size,
+                        ret_abi);
             fprintf(gen->csrc_header_file, "%s %s(", ret_abi, alias);
             if (param_count == 0) {
                 fprintf(gen->csrc_header_file, "void");
             } else {
                 for (int k = 0; k < param_count; k++) {
                     if (k > 0) fprintf(gen->csrc_header_file, ", ");
-                    fprintf(gen->csrc_header_file, "%s %s", param_types[k], param_names[k]);
+                    emit_lib_param(gen->csrc_header_file, &sig, k, 0);
                 }
             }
             fprintf(gen->csrc_header_file, ");\n");
@@ -4135,7 +4191,7 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
         } else {
             for (int k = 0; k < param_count; k++) {
                 if (k > 0) fprintf(gen->output, ", ");
-                fprintf(gen->output, "%s %s", param_types[k], param_names[k]);
+                emit_lib_param(gen->output, &sig, k, 1);
             }
         }
         fprintf(gen->output, ") {\n");
@@ -4239,8 +4295,7 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
             if (is_fnptr_type(c->node_type)) {
                 emit_fnptr_decl(gen, c->node_type, c->value);
             } else {
-                generate_type(gen, c->node_type);
-                fprintf(gen->output, " %s", c->value);
+                fprintf(gen->output, "%s", c_member_decl(c->node_type, c->value));
             }
         }
         /* In an execution frame, as the alias stubs (#2955, #2956). */
@@ -4325,12 +4380,13 @@ static size_t cg_type_source_bound(const Type* t) {
     size_t n = 48;
     if (t->c_alias) n += strlen(t->c_alias);
     if (t->struct_name) n += strlen(t->struct_name);
+    if (t->index_enum_name) n += strlen(t->index_enum_name);
     switch (t->kind) {
         case TYPE_PTR:
             if (t->element_type && t->element_type->struct_name)
                 n += strlen(t->element_type->struct_name);
             break;
-        case TYPE_ARRAY: case TYPE_OPTIONAL: case TYPE_ISOLATED:
+        case TYPE_ARRAY: case TYPE_OPTIONAL: case TYPE_ISOLATED: case TYPE_BITSET:
             n += cg_type_source_bound(t->element_type);
             break;
         case TYPE_FUNCTION:
@@ -4753,7 +4809,7 @@ static int lib_struct_recordable(ASTNode* sd, const char** why) {
             return 0;
         }
         if (!cg_type_source(fld->node_type)) {
-            *why = "a field's type has no source spelling (an enum or sum type)";
+            *why = "a field's type has no source spelling (a sum type)";
             return 0;
         }
     }
@@ -4800,6 +4856,75 @@ static void lib_struct_collect(ASTNode* program, const char* name,
         if (fld && fld->type == AST_STRUCT_FIELD)
             lib_struct_collect_type(program, fld->node_type, out, count, cap);
     }
+}
+
+/* #4260: an enum a library's catalog records, `members` as Aether source
+ * with every value written out (`Red = 0, Green = 1`). */
+typedef struct {
+    const char* cname;
+    const char* name;
+    const char* module;   /* "" outside a package */
+    const char* members;
+} LibEnum;
+
+typedef struct { LibEnum* v; int count, cap; } LibEnums;
+
+/* The members of `def` with their values, or NULL when one's value is not
+ * known here. */
+static const char* lib_enum_members(ASTNode* program, ASTNode* def) {
+    CgText b = {NULL, 0, 0};
+    cg_text_put(&b, "");
+    int64_t next = 0;
+    int n = 0;
+    for (int i = 0; i < def->child_count; i++) {
+        ASTNode* m = def->children[i];
+        if (!m || m->type != AST_ENUM_MEMBER || !m->value) continue;
+        if (m->child_count > 0 && m->children[0] &&
+            !contract_eval_int64(m->children[0], program, &next)) {
+            free(b.s);
+            return NULL;
+        }
+        cg_text_put(&b, cg_internf("%s%s = %lld", n++ ? ", " : "", m->value, (long long)next));
+        next++;
+    }
+    const char* r = cg_intern(b.s);
+    free(b.s);
+    return r;
+}
+
+static void lib_enum_add(ASTNode* program, const char* cname, LibEnums* out) {
+    for (int i = 0; i < out->count; i++)
+        if (strcmp(out->v[i].cname, cname) == 0) return;
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* d = program->children[i];
+        if (d && d->type == AST_EXPORT_STATEMENT && d->child_count > 0) d = d->children[0];
+        if (!d || d->type != AST_ENUM_DEFINITION || !d->value || strcmp(d->value, cname) != 0) continue;
+        const char* members = lib_enum_members(program, d);
+        if (!members) return;
+        if (out->count == out->cap) {
+            out->cap = out->cap ? out->cap * 2 : 8;
+            out->v = aether_xrealloc(out->v, (size_t)out->cap * sizeof(LibEnum));
+        }
+        const char* name = d->value;
+        const char* owner = module_lib_package() ? module_enum_owner(d->value, &name) : NULL;
+        LibEnum e = { d->value, owner ? name : d->value, owner ? owner : "", members };
+        out->v[out->count++] = e;
+        return;
+    }
+}
+
+/* Every enum type `t` names. */
+static void lib_enum_collect(ASTNode* program, const Type* t, LibEnums* out) {
+    if (!t) return;
+    if (t->kind == TYPE_ENUM && t->struct_name) lib_enum_add(program, t->struct_name, out);
+    if (t->index_enum_name) lib_enum_add(program, t->index_enum_name, out);
+    if (t->kind == TYPE_PTR) return;   /* `*T` names a struct, collected as one */
+    lib_enum_collect(program, t->element_type, out);
+    lib_enum_collect(program, t->return_type, out);
+    for (int i = 0; i < t->param_count && t->param_types; i++)
+        lib_enum_collect(program, t->param_types[i], out);
+    for (int i = 0; i < t->tuple_count && t->tuple_types; i++)
+        lib_enum_collect(program, t->tuple_types[i], out);
 }
 
 /* `(name: T, ...) -> R` in Aether source, or NULL when a type has no
@@ -4978,10 +5103,19 @@ static int lib_default_call_put(CodeGenerator* gen, ASTNode* fn, ASTNode* e, CgT
     return 1;
 }
 
-static char* lib_param_default_source(CodeGenerator* gen, ASTNode* fn, ASTNode* param) {
-    if (!param || !annotation_has_marker(param->annotation, "has_default") ||
-        param->child_count < 1 || !param->children[0])
-        return NULL;
+/* The parameter whose default position `pos` of the export `fn` takes, and
+ * its clause (#4262): the one a call in the source is given. */
+static ASTNode* lib_default_param_at(CodeGenerator* gen, ASTNode* fn, int pos, ASTNode** owner) {
+    const DefClauses* dc = fn_def_clause_set(gen->program, fn);
+    return dc ? clause_set_default_param(dc->nodes, dc->count, pos, owner)
+              : clause_set_default_param(&fn, 1, pos, owner);
+}
+
+static char* lib_param_default_source(CodeGenerator* gen, ASTNode* export_fn, int pos) {
+    ASTNode* fn = export_fn;
+    ASTNode* param = lib_default_param_at(gen, export_fn, pos, &fn);
+    if (!param) return NULL;
+    Type* pt = fn_param_type_at(gen, export_fn, pos);
     if (param->children[0]->type == AST_FUNCTION_CALL) {
         CgText cb = {NULL, 0, 0};
         if (lib_default_call_put(gen, fn, param->children[0], &cb, 0)) return cb.s;
@@ -5001,7 +5135,7 @@ static char* lib_param_default_source(CodeGenerator* gen, ASTNode* fn, ASTNode* 
     if (lit && lit->type == AST_LITERAL && lit->value) {
         /* The parameter's declared type: the default's own node may not
          * have been given one yet. */
-        Type* t = param->node_type ? param->node_type : lit->node_type;
+        Type* t = pt ? pt : lit->node_type;
         if (t && t->kind == TYPE_STRING && !negative) {
             CgText b = {NULL, 0, 0};
             cg_text_put(&b, "\"");
@@ -5031,11 +5165,20 @@ static char* lib_param_default_source(CodeGenerator* gen, ASTNode* fn, ASTNode* 
             else strcpy(r, v);
         }
     }
-    Type* pt = param->node_type;
     if (!r && folded && folded->type == AST_NULL_LITERAL && pt &&
         (pt->kind == TYPE_PTR || pt->kind == TYPE_FUNCTION || pt->kind == TYPE_ACTOR_REF)) {
         r = (char*)aether_xrealloc(NULL, 5);
         strcpy(r, "null");
+    }
+    /* #4260: an enum's member, by the name the catalog has the enum under:
+     * `Color.Green`, the constant it becomes, or its bare name. */
+    if (!r && pt && pt->kind == TYPE_ENUM && pt->struct_name) {
+        ASTNode* d = param->children[0];
+        size_t en = strlen(pt->struct_name);
+        const char* m = NULL;
+        if (d->type == AST_MEMBER_ACCESS || d->type == AST_IDENTIFIER) m = d->value;
+        if (m && strncmp(m, pt->struct_name, en) == 0 && m[en] == '_') m += en + 1;
+        if (m) r = strdup(cg_internf("%s.%s", pt->struct_name, m));
     }
     int nf = 0;
     long long ni = 0;
@@ -5082,7 +5225,7 @@ static char* fn_source_signature_string(CodeGenerator* gen, ASTNode* fn) {
          * parameter (`density: float = 1.0`), so a call that leaves it out
          * reads as it does against the source: Ae3D's
          * physics.box_collider(o, half, m) was refused as 3 arguments of 5. */
-        char* dflt = lib_param_default_source(gen, fn, fn_param_at(fn, pos));
+        char* dflt = lib_param_default_source(gen, fn, pos);
         if (dflt) {
             cg_text_put(&b, " = ");
             cg_text_put(&b, dflt);
@@ -5279,6 +5422,29 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         }
     }
     free(st_all);
+    /* #4260 (schema 1.18): the enums the exports' signatures and the
+     * recorded structs' fields name, which the importer must declare; then
+     * the library's others, whose members its program may use. */
+    LibEnums enums = { NULL, 0, 0 };
+    for (int i = 0; i < fn_count; i++) {
+        for (int pos = 0; pos < fn_param_count(fns[i]); pos++)
+            lib_enum_collect(program, fn_param_type_at(gen, fns[i], pos), &enums);
+        lib_enum_collect(program, fn_result_type(gen, fns[i]), &enums);
+    }
+    int enums_in_sigs = enums.count;
+    for (int i = 0; i < struct_count; i++)
+        for (int k = 0; k < structs[i]->child_count; k++)
+            if (structs[i]->children[k]) lib_enum_collect(program, structs[i]->children[k]->node_type, &enums);
+    int enums_needed = enums.count;
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* d = program->children[i];
+        if (d && d->type == AST_EXPORT_STATEMENT && d->child_count > 0) d = d->children[0];
+        const char* en_name = NULL;
+        if (d && d->type == AST_ENUM_DEFINITION && d->value &&
+            (!d->is_imported || (module_enum_owner(d->value, &en_name) &&
+                                 module_lib_package_module_of(d))))
+            lib_enum_add(program, d->value, &enums);
+    }
     /* Source signatures, parallel to fns[]. Emitted only when the artifact
      * has struct records or some export's source spelling differs from its
      * display signature (a typed pointer, a struct, a function pointer, a
@@ -5361,7 +5527,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         if (qtrees[i]) qtree_count++;
     }
     char** src_sigs = (char**)calloc((size_t)(fn_count > 0 ? fn_count : 1), sizeof(char*));
-    int src_sig_needed = struct_count > 0;
+    int src_sig_needed = struct_count > 0 || enums_in_sigs > 0;
     for (int i = 0; i < fn_count; i++) {
         src_sigs[i] = fn_source_signature_string(gen, fns[i]);
         if (!src_sig_needed && src_sigs[i]) {
@@ -5369,17 +5535,17 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
             Type* rt = fn_result_type(gen, fn);
             if (rt && ((rt->kind == TYPE_PTR && rt->element_type) || rt->kind == TYPE_STRUCT ||
                        rt->kind == TYPE_FUNCTION || rt->kind == TYPE_TUPLE ||
-                       type_is_slice(rt))) src_sig_needed = 1;   /* #4158 */
+                       rt->kind == TYPE_ARRAY))   /* #4158, #4258 */
+                src_sig_needed = 1;
             for (int pos = 0; pos < fn_param_count(fn) && !src_sig_needed; pos++) {
                 Type* t = fn_param_type_at(gen, fn, pos);
                 if (t && ((t->kind == TYPE_PTR && t->element_type) ||
                           t->kind == TYPE_STRUCT || t->kind == TYPE_FUNCTION ||
-                          type_is_slice(t)))   /* #4100 */
+                          t->kind == TYPE_ARRAY))   /* #4100, #4247 */
                     src_sig_needed = 1;
                 if (fn_param_mode_at(gen, fn, pos)[0]) src_sig_needed = 1;
                 /* A default only the source signature carries. */
-                ASTNode* pn = fn_param_at(fn, pos);
-                if (pn && annotation_has_marker(pn->annotation, "has_default")) src_sig_needed = 1;
+                if (lib_default_param_at(gen, fn, pos, NULL)) src_sig_needed = 1;
             }
         }
     }
@@ -5438,7 +5604,10 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         "    int distinct_count; const char* const* distinct_names;\n"
         "    const char* const* distinct_bases; const char* const* distinct_modules;\n"
         "    int embedded_count; const char* const* embedded_modules;\n"
-        "    const char* const* quote_trees; };\n\n");
+        "    const char* const* quote_trees;\n"
+        "    int enum_count; const char* const* enum_names;\n"
+        "    const char* const* enum_modules; const char* const* enum_source_names;\n"
+        "    const char* const* enum_members; };\n\n");
 
     fprintf(gen->output,
         "static const struct _AetherLibFn _aether_lib_fns[] = {\n");
@@ -5904,6 +6073,20 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         fprintf(gen->output, "};\n\n");
     }
 
+    /* #4260 (schema 1.18): the enum records. */
+    for (int c = 0; c < 4 && enums.count > 0; c++) {
+        static const char* const col_names[4] = { "names", "modules", "source_names", "members" };
+        fprintf(gen->output, "static const char* const _aether_lib_enum_%s[] = {\n", col_names[c]);
+        for (int k = 0; k < enums.count; k++) {
+            const LibEnum* e = &enums.v[k];
+            fprintf(gen->output, "    ");
+            emit_lib_metadata_c_string_literal(gen->output, c == 0 ? e->cname : c == 1 ? e->module
+                                                            : c == 2 ? e->name : e->members);
+            fprintf(gen->output, ",\n");
+        }
+        fprintf(gen->output, "};\n%s", c == 3 ? "\n" : "");
+    }
+
     const char* primary_src = "";
     for (int i = 0; i < fn_count; i++) {
         if (fns[i]->source_file) { primary_src = fns[i]->source_file; break; }
@@ -6039,13 +6222,17 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
      * default that names a function of another module of the package. A
      * duty: an older importer declares neither where its stub needs it. */
     int package_names = fields_distinct || s_lib_default_across;
-    const char* schema = package_names ? "1.17"
+    /* "1.18": the enums (enum_names, enum_members, ..., #4260). A duty when
+     * a signature or a struct's field names one: an older importer does not
+     * declare it. */
+    const char* schema = enums.count > 0 ? "1.18"
+                         : package_names ? "1.17"
                          : qtree_count > 0 ? "1.16"
                          : em_count > 0 ? "1.15"
                          : (dt_count > 0 || distinct_named) ? "1.14"
                          : factories_any ? "1.13" : struct_modules ? "1.12" : "1.11";
     char requires[208];
-    snprintf(requires, sizeof(requires), "outcome_check%s%s%s%s%s%s%s%s",
+    snprintf(requires, sizeof(requires), "outcome_check%s%s%s%s%s%s%s%s%s",
              strings_returned ? ",string_release" : "",
              gen->lib_shared_runtime ? ",shared_runtime,runtime_abi" : "",
              lib_runs_actors ? ",actors" : "",
@@ -6053,7 +6240,8 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
              factories_any ? ",builder_factory" : "",
              distinct_named ? ",distinct_types" : "",
              qtree_count > 0 ? ",quote_trees" : "",
-             package_names ? ",package_names" : "");
+             package_names ? ",package_names" : "",
+             enums_needed > 0 ? ",enums" : "");
     fprintf(gen->output, "    \"%s\", \"", schema);
     fprintf(gen->output, "%s", AETHER_VERSION);   /* the aetherc that wrote it */
     fprintf(gen->output, "\", ");
@@ -6101,6 +6289,11 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
     else
         fprintf(gen->output, "    , 0, NULL\n");
     fprintf(gen->output, "    , %s\n", qtree_count > 0 ? "_aether_lib_quote_trees" : "NULL");
+    if (enums.count > 0)
+        fprintf(gen->output, "    , %d, _aether_lib_enum_names, _aether_lib_enum_modules,"
+                " _aether_lib_enum_source_names, _aether_lib_enum_members\n", enums.count);
+    else
+        fprintf(gen->output, "    , 0, NULL, NULL, NULL, NULL\n");
     fprintf(gen->output, "};\n\n");
 
     /* #996 --emit=csrc: serialize the identical catalog as JSON alongside the
@@ -6170,6 +6363,20 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
                 fputs("\"name\": ", j); emit_json_string(j, dt_names[k]);
                 fputs(", \"base\": ", j); emit_json_string(j, dt_bases[k]);
                 fputs(", \"module\": ", j); emit_json_string(j, dt_modules[k]);
+                fputs("}", j);
+            }
+            fputs("\n  ],\n", j);
+        }
+
+        /* enums (schema 1.18, #4260), only when there are any */
+        if (enums.count > 0) {
+            fputs("  \"enums\": [", j);
+            for (int k = 0; k < enums.count; k++) {
+                fputs(k ? ",\n    {" : "\n    {", j);
+                fputs("\"name\": ", j); emit_json_string(j, enums.v[k].cname);
+                fputs(", \"module\": ", j); emit_json_string(j, enums.v[k].module);
+                fputs(", \"aether_name\": ", j); emit_json_string(j, enums.v[k].name);
+                fputs(", \"members\": ", j); emit_json_string(j, enums.v[k].members);
                 fputs("}", j);
             }
             fputs("\n  ],\n", j);
@@ -6332,6 +6539,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
     free(src_sigs);
     s_lib_distinct_names = NULL;
     s_lib_distinct_count = 0;
+    free(enums.v);
     free(dt_names);
     free(dt_bases);
     free(dt_modules);
@@ -6813,12 +7021,19 @@ static void ensure_result_typedef(CodeGenerator* gen, Type* t) {
 }
 
 /* Every array a function returns (closures and function types return
- * none: the type checker refuses them). */
+ * none: the type checker refuses them), and an extern declared `-> T[N]
+ * @aether` (#4258). */
 void collect_result_typedefs(CodeGenerator* gen, ASTNode* node) {
     if (!node) return;
-    if ((node->type == AST_FUNCTION_DEFINITION || node->type == AST_BUILDER_FUNCTION) &&
-        node->node_type)
+    if ((node->type == AST_FUNCTION_DEFINITION || node->type == AST_BUILDER_FUNCTION ||
+         node->type == AST_EXTERN_FUNCTION) && node->node_type)
         ensure_result_typedef(gen, node->node_type);
+    if (node->type == AST_IMPORT_STATEMENT && node->value) {
+        AetherModule* m = module_find(node->value);
+        for (int i = 0; m && m->ast && i < m->ast->child_count; i++)
+            if (m->ast->children[i] && m->ast->children[i]->type == AST_EXTERN_FUNCTION)
+                ensure_result_typedef(gen, m->ast->children[i]->node_type);
+    }
     for (int i = 0; i < node->child_count; i++) collect_result_typedefs(gen, node->children[i]);
 }
 
@@ -6936,8 +7151,14 @@ void emit_enum_typedef(CodeGenerator* gen, ASTNode* def) {
         if (!m || m->type != AST_ENUM_MEMBER || !m->value) continue;
         fprintf(gen->output, "%s %s_%s", n > 0 ? "," : "", name, m->value);
         if (m->child_count > 0 && m->children[0]) {
+            /* The value itself when it is known here: the constants an
+             * expression names are declared after this. */
+            int64_t v;
             fprintf(gen->output, " = ");
-            generate_expression(gen, m->children[0]);
+            if (contract_eval_int64(m->children[0], gen->program, &v))
+                fprintf(gen->output, "%lld", (long long)v);
+            else
+                generate_expression(gen, m->children[0]);
         }
         n++;
     }

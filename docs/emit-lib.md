@@ -145,8 +145,9 @@ content-addressable. Fields:
 | `host_abi` | Schema 1.11: the host ABI level of `libaether.h` the library was built at ([abi-policy.md](abi-policy.md)) |
 | `runtime_abi` | Schema 1.11: the runtime ABI it was compiled for (`AETHER_RUNTIME_ABI_ID`, such as `"0.856.0/abi1"`) |
 | `distinct_types[]` | Schema 1.14: the distinct types the library declares and exports, `name`, `base` (as Aether source) and `module` (`""` outside a package); present only when there are any |
+| `enums[]` | Schema 1.18: the library's enums and those its signatures and struct fields name, `name` (as they spell it), `module` (`""` outside a package), `aether_name` and `members` (`"Red = 0, Green = 1"`); present only when there are any |
 | `embedded_modules[]` | Schema 1.15: the modules outside the package whose state (a module `var`) the library compiled in, std's aside; present only when there are any. A program that compiles one of them too has its own copy of that state, which its importer warns of (#4097) |
-| `requires[]` | Schema 1.11: what its importer must do (`outcome_check`, `string_release`, `shared_runtime`, `runtime_abi`, `actors`, `module_structs` from 1.12, `builder_factory` from 1.13, `distinct_types` from 1.14, `quote_trees` from 1.16, `package_names` from 1.17, and on ELF `own_runtime`); an importer that does not know one refuses the library |
+| `requires[]` | Schema 1.11: what its importer must do (`outcome_check`, `string_release`, `shared_runtime`, `runtime_abi`, `actors`, `module_structs` from 1.12, `builder_factory` from 1.13, `distinct_types` from 1.14, `quote_trees` from 1.16, `package_names` from 1.17, `enums` from 1.18, and on ELF `own_runtime`); an importer that does not know one refuses the library |
 
 ```json
 {
@@ -332,7 +333,7 @@ public ABI:
 | `float` | `double` | IEEE 754 binary64, as everywhere in Aether |
 | `f32` | `float` | IEEE 754 binary32 |
 | `bool` | `int32_t` | `0` = false, `1` = true |
-| an enum | `int32_t` | Its members' values |
+| an enum | `int32_t` | Its members' values. An Aether importer gets the enum itself, from the catalog's enum records (#4260) |
 | `bit_set[E]` | `uint64_t` | One bit per member, at the member's value (#3808: it was cut to 32 bits) |
 | a bitstruct | its backing word | `uint8_t` to `uint64_t`, as declared |
 | `string` (parameter) | `const char*` | Borrowed for the call |
@@ -343,6 +344,8 @@ public ABI:
 | `fn(A, B) -> R` | `void*` | A C function pointer |
 | `(A, B)` (a tuple result) | its `_tuple_A_B` struct, by value | Only an Aether importer declares it; an `--emit=csrc` header leaves these prototypes out, as for a struct by value (#4100) |
 | `T[]` (a slice parameter or result) | `AetherSlice` | The slice itself, pointer and length, so the export's bounds checks still see the length; the importer's interface declares the parameter `@aether T[]` (#4100) and the result `-> T[] @aether` (#4158). Only an Aether importer declares it. A slice result hands over the reference its buffer's count gives it, so only a `--shared-runtime` library returns one to its importer |
+| `T[N]` (a fixed array parameter) | `T name[N]`, a pointer to the caller's elements | As C passes an array; the export copies the elements on entry, so its writes stay its own (#4247). Its elements are of any type above. One indexed by an enum (`[E]T`) crosses the same way, with a slot for each value up to the largest (#4260) |
+| `T[N]` (a fixed array result) | `struct { T a[N]; }`, by value | The struct Aether's own functions return an array in, named `_ae_res_N_T`; an `--emit=csrc` header declares it, so a C caller reads `aether_three(1).a[2]` (#4258). The importer's interface declares the result `-> T[N] @aether`. In a tuple result it is a member of the tuple's struct |
 | `fn` (a closure) | `_AeClosure` | Its function and captured environment, by value. Both ways: a library calls the closure a program passes, and a program calls one the library returns, captures included. Only an Aether importer declares `_AeClosure` and its calling convention, so an `--emit=csrc` header leaves these prototypes out, as for a struct by value (#2297) |
 
 ### Strings an export returns
@@ -1239,7 +1242,7 @@ typedef struct {
   export's signature reaches (through fields, transitively), including
   one merged in from a module the library imports. A struct that cannot be
   re-declared (an opaque or header-defined `extern` type, a union or
-  bit-width field, a field of enum, sum or distinct type) is left out with
+  bit-width field, a field of a sum type) is left out with
   a compile-time warning naming why.
 - A struct's C name. Struct types are module-scoped, and an executable
   emits a module's struct as `<ns>_<Name>`. A single-module library keeps
@@ -1316,6 +1319,12 @@ Scope of the current implementation:
   reaches its fields (`m.position.x`), and a struct with a
   function-pointer field keeps its layout. The importer declares each
   struct from the catalog, so its layout is the library's.
+- **A struct a C header defines** (`extern struct T @c_import`) has no
+  layout in the catalog. An importer that also imports the module declaring
+  it uses it as from source. In one that does not, a `*T` in a signature is
+  a plain `ptr` (#4196), and an export that passes a `T` by value, or a
+  library struct holding one, is not there: a call of it says which type is
+  missing, and every other export works (#4112).
 - **Tuples and slices** cross (#4100): an export returning a tuple
   (`-> (string, int)`) is called and destructured as from source, and one
   taking a slice (`xs: int[]`) is passed the slice itself, a view
@@ -1326,6 +1335,11 @@ Scope of the current implementation:
   refused at the import when a tuple or slice it passes holds strings, as
   for a struct, and when an export returns a slice: a buffer's count is
   that runtime's, and the program's cannot give its reference back.
+- **Fixed arrays** cross as parameters (#4247): `at: float[4]` takes an
+  array of exactly that length, as from source, with any element type that
+  crosses on its own (numbers, vectors, structs, strings with a shared
+  runtime). They cross as results too (#4258), alone (`-> int[3]`) or in a
+  tuple (`-> (float[2], int)`).
 - **Long signatures** are carried whole (#4107): an export of any number of
   parameters is declared in full.
 - **Module state lives once, in the library.** A module-level `var` of a
@@ -1543,6 +1557,15 @@ ae build --emit=lib --package ae3d --lib src -o libae3d.so
   A library whose signatures name a distinct type names the
   `distinct_types` duty in `requires`, so an older `ae`, whose interface
   would not declare the type, refuses it.
+- **Enums** (schema 1.18, #4260). The catalog records the library's enums and
+  any other its signatures or struct fields name: the name, the module, and
+  every member with its value (`enum_names`, `enum_modules`,
+  `enum_source_names`, `enum_members`; the `Enums:` section of
+  `ae lib-info`). Each module's interface declares its own, so a program
+  writes `core.Color.Red`, matches on a `Color`, and passes one in an array,
+  a struct, a tuple or a `bit_set` as it does against the source. A library
+  whose signatures or fields name an enum has the duty `enums`, so an older
+  `ae`, whose interface would not declare it, refuses it.
 - **`@quotable` functions** (schema 1.16, #4138). A quote in the program
   that calls a package's `@quotable` function gets the tree, helpers and
   hash a build against the package's source gives it. The catalog carries
@@ -1640,6 +1663,8 @@ The integration suite under `tests/integration/` covers:
 | `emit_lib_swig/` | SWIG Python round-trip (skips if `swig` missing) |
 | `emit_lib_with_capability/` | `--with=fs,net,os` opt-ins; `--with=first-party` and `--with=all` aliases |
 | `lib_meta/` | `aether_lib_meta` + `ae lib-info` round-trip, schema, source, function count, three signatures, c_symbol gating, source refs |
+| `clause_set_defaults/` | An export in several clauses has one default argument per parameter, the one a source build uses, whichever clause it is written on (#4262) |
+| `ae_test_compiled_package/` | `ae test` links each test the compiled packages it imports and no other test's; a refused library fails its own test (#4261) |
 | `binary_import_package/` | `--package` builds two modules into one library: stable `aether_<module>__<name>` symbols, schema 1.4 module records, export-list and `_`-suffix privacy, a host importing both modules by name from the binary (#2297) |
 | `binary_import_structs/` | Schema 1.3 struct records and source signatures: a struct by value, `*Struct` field access, a function-pointer field, closures both ways with their captures, one module state shared by a host and a second binary library; static runtime (the import refused on every platform, since `*Model` holds a string, #3481) and `--shared-runtime` (a library panic caught everywhere, schema 1.5), Windows included (#2297) |
 | `binary_import_ownership/` | Strings an export or a builder returns are given back to the library's runtime: 0 growth and no leaks(1) findings for a binary import (static and shared runtime) and a C host releasing through the catalog's `string_release`; a struct holding a string and a builder freeing its config run on one runtime and are refused across two (#2931, #2861) |

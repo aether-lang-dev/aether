@@ -11,4 +11,6 @@ main() {
     println("extern ${lib.extern_default(1)}")
     println("const ${lib.const_default(1)} local ${BASE} ${half}")
     println("explicit ${lib.scaled(2.0, 3.0)} ${lib.const_default(1, 2)}")
+    // By name, the ones left out are the function's too.
+    println("named ${lib.several(1, d: 4)} ${lib.several(1, c: 3)}")
 }
