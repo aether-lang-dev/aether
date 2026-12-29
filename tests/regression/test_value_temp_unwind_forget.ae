@@ -1,0 +1,68 @@
+// A struct a call returns, passed on in a statement that keeps a value, is let
+// go of by the unwind journal when the statement destroys it.
+//
+// `x = wide(ink("a"))` holds what ink() returned in a temporary of the
+// statement (`_ae_vtmp`), journaled while the call runs, since a panic in it
+// skips the destroy. The statement's end destroyed it and left it in the
+// journal: while a `try` was live its entry named a slot of a frame that was
+// gone, and a panic caught later destroyed whatever other calls had written
+// there, most often a crash (SIGSEGV in string_release under
+// aether_unwind_drain_current). Measured exactly, as the journal's size
+// before and after a function that has returned.
+
+extern exit(code: int)
+extern aether_unwind_journal_size() -> int
+
+import std.string
+
+struct Ink { r: float, key: string }
+
+ink(key: string) -> Ink { return Ink { r: 0.5, key: string.concat(key, "!") } }
+maybe(key: string) -> Ink? { return ink(key) }
+wide(i: Ink) -> float { return i.r }
+pair(a: float) -> (float, float) { return a, a }
+
+declares() -> float {
+    a = wide(ink("one"))
+    return a
+}
+assigns() -> float {
+    a = 0.0
+    a = wide(ink("two")) + wide(ink("three"))
+    return a
+}
+in_a_block(on: bool) {
+    if on { _a = wide(ink("four")) }
+}
+destructures() -> float {
+    a, b = pair(wide(ink("five")))
+    return a + b
+}
+unwraps() -> float {
+    a = maybe("six")!.r
+    return a
+}
+returns() -> float { return wide(ink("seven")) }
+
+main() {
+    left = 0
+    sum = 0.0
+    try {
+        was = aether_unwind_journal_size()
+        sum = declares() + assigns() + destructures() + unwraps() + returns()
+        in_a_block(true)
+        left = aether_unwind_journal_size() - was
+    } catch why {
+        println("FAIL: ${why}")
+        exit(1)
+    }
+    if left != 0 {
+        println("FAIL: ${left} left in the journal by functions that returned")
+        exit(1)
+    }
+    if sum != 3.5 {
+        println("FAIL: the sum is ${sum}")
+        exit(1)
+    }
+    println("PASS")
+}
