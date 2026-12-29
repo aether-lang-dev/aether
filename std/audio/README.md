@@ -270,9 +270,20 @@ _ = audio.open()
 - **A source at the engine's rate and a pitch of 1** passes unchanged
   either way. The sinc plays it on time; the linear resampler one frame
   late.
-- **Cost.** The sinc takes 32 multiplies a channel a frame at a pitch of 1
-  or below, and more as the pitch rises (64 at 2, up to 256 at 8; above 8
-  it keeps the cutoff of 8).
+- **Cost.** The sinc reads 32 source frames for each frame it makes at a
+  pitch of 1 or below, and more as the pitch rises (64 at 2, up to 256 at
+  8; above 8 it keeps the cutoff of 8). A source at the engine's rate and a
+  pitch of exactly 1 is copied. One mono source in the mix of a headless
+  48 kHz engine, in ns a frame on an i7-13700K:
+
+  | pitch | linear | sinc | sinc before #4265 |
+  | --- | --- | --- | --- |
+  | 0.7 | 8 | 22 | 87 |
+  | 1 | 7 | 9 | 81 |
+  | 1.01 | 8 | 40 | 88 |
+  | 2 | 12 | 57 | 184 |
+  | 4 | 15 | 91 | 344 |
+  | 8 | 29 | 154 | 658 |
 
 An engine that is open refuses `set_resampler` (each source takes the
 engine's resampler when it is made), as does a kind that is not one of the

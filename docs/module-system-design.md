@@ -45,6 +45,19 @@ module's imports resolve in that module, by full path or alias, never
 program-wide by last segment; `import X as Y` works in a library module
 exactly as it does in a program.
 
+Each prefix is looked up once, as the source writes it, among the imports of
+the file it is written in (#4259):
+
+- An alias is the module it was given to, whatever else is imported: after
+  `import std.math as sm`, `sm.floor` is std.math's beside any `shapes.math`.
+- Two imports may write one prefix, as `import std.math` and `import
+  shapes.math (vec3)` do. `math.name` is then the one that exports `name`.
+  Where both do, it is the module imported whole, ahead of one imported for
+  selected names, and between two of a kind the first import.
+- A module's own last segment is the module itself, inside it (#1780).
+- A local or parameter of that name is a value where it has fields: `sm.sqrt`
+  on `sm = Holder { sqrt: 9.0 }` reads the field.
+
 One kind of module cannot move: one whose externs carry its last segment as
 a prefix. std.math declares `extern math_floor`, and `math.floor` reaches it
 as `<namespace>_floor`, so only the namespace `math` finds it. Such a module

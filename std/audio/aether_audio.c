@@ -493,7 +493,16 @@ static void limiter_free_locked(void) {
  * asking get_required_input_frame_count first. Time is kept exactly, as
  * the linear resampler keeps it: a whole part, an index into the history,
  * and a remainder over the output rate. The history keeps SINC_WMAX
- * frames behind t for the widest kernel. */
+ * frames behind t for the widest kernel.
+ *
+ * The weights are most of the time (#4265). At a ratio of 1 or below, tap k
+ * is k whole crossings from tap 0, so all of a frame's taps stand at one
+ * place between two entries: g_sinc_rows holds the table by that place, the
+ * 32 taps of each side by side, and a frame's weights are a line between
+ * two rows. Above 1 the taps are SINC_PHASES / s entries apart, a step
+ * kept in fixed point. Both are done four at a time, and the four sums of a
+ * frame are added in one order on every target, so a render is the same
+ * bits on each. */
 #define SINC_HALF        16
 #define SINC_PHASES      512
 #define SINC_MAX_STRETCH 8
@@ -501,7 +510,14 @@ static void limiter_free_locked(void) {
 #define SINC_CAP         (2 * SINC_WMAX + 256)   /* history frames a channel */
 #define SINC_BETA        9.0
 
-static float g_sinc_table[SINC_HALF * SINC_PHASES + 2];
+#define SINC_TAPS        (2 * SINC_HALF)         /* at a ratio of 1 or below */
+
+/* The kernel's right half, then zeros for as far past its end as a frame's
+ * last taps are read (sinc_weights). */
+static float g_sinc_table[(SINC_HALF + 5) * SINC_PHASES];
+/* Row p: the weights at p / SINC_PHASES past a source frame, the tap
+ * SINC_HALF - 1 frames behind it first. */
+static float g_sinc_rows[SINC_PHASES + 1][SINC_TAPS];
 static aether_once_t g_sinc_table_once = AETHER_ONCE_INIT;
 
 /* I0, the modified Bessel function of order 0, by its series. */
@@ -530,7 +546,11 @@ static void sinc_table_make(void) {
         double w = sinc_bessel_i0(SINC_BETA * sqrt(u < 1.0 ? 1.0 - u * u : 0.0)) / i0b;
         g_sinc_table[i] = (float)(s * w);
     }
-    g_sinc_table[n + 1] = 0.0f;
+    for (int p = 0; p <= SINC_PHASES; p++)
+        for (int k = 0; k < SINC_HALF; k++) {
+            g_sinc_rows[p][SINC_HALF - 1 - k] = g_sinc_table[k * SINC_PHASES + p];
+            g_sinc_rows[p][SINC_HALF + k] = g_sinc_table[(k + 1) * SINC_PHASES - p];
+        }
     aether_once_done(&g_sinc_table_once);
 }
 
@@ -621,33 +641,187 @@ static void sinc_compact(SincResampler* r) {
     r->t_int -= drop;
 }
 
-static void sinc_frame(const SincResampler* r, ma_uint32 reach, float* out) {
-    float wts[2 * SINC_WMAX + 2];
+/* Four floats, and four uint32_t. */
+#if defined(__SSE2__)
+#include <emmintrin.h>
+typedef __m128  Sinc4;
+typedef __m128i Sinc4u;
+#define SINC4_SET(x)       _mm_set1_ps(x)
+#define SINC4_LOAD(p)      _mm_loadu_ps(p)
+#define SINC4_STORE(p, v)  _mm_storeu_ps((p), (v))
+#define SINC4_ADD(a, b)    _mm_add_ps((a), (b))
+#define SINC4_SUB(a, b)    _mm_sub_ps((a), (b))
+#define SINC4_MUL(a, b)    _mm_mul_ps((a), (b))
+#define SINC4U_SET(x)      _mm_set1_epi32((int)(x))
+#define SINC4U_OF(a, b, c, d) _mm_set_epi32((int)(d), (int)(c), (int)(b), (int)(a))
+#define SINC4U_STORE(p, v) _mm_storeu_si128((__m128i*)(p), (v))
+#define SINC4U_ADD(a, b)   _mm_add_epi32((a), (b))
+#define SINC4U_AND(a, b)   _mm_and_si128((a), (b))
+#define SINC4U_SHR(v, n)   _mm_srli_epi32((v), (n))
+#define SINC4U_FLOAT(v)    _mm_cvtepi32_ps(v)       /* values under 2^31 */
+/* The entries at t[i[0..3]], and the ones after them. */
+static inline void sinc4_pairs(const float* t, const uint32_t* i, Sinc4* at, Sinc4* next) {
+    __m128 a = _mm_loadl_pi(_mm_setzero_ps(), (const __m64*)(const void*)(t + i[0]));
+    __m128 b = _mm_loadl_pi(_mm_setzero_ps(), (const __m64*)(const void*)(t + i[2]));
+    a = _mm_loadh_pi(a, (const __m64*)(const void*)(t + i[1]));
+    b = _mm_loadh_pi(b, (const __m64*)(const void*)(t + i[3]));
+    *at   = _mm_shuffle_ps(a, b, _MM_SHUFFLE(2, 0, 2, 0));
+    *next = _mm_shuffle_ps(a, b, _MM_SHUFFLE(3, 1, 3, 1));
+}
+#elif defined(__ARM_NEON) && defined(__aarch64__)
+#include <arm_neon.h>
+typedef float32x4_t Sinc4;
+typedef uint32x4_t  Sinc4u;
+#define SINC4_SET(x)       vdupq_n_f32(x)
+#define SINC4_LOAD(p)      vld1q_f32(p)
+#define SINC4_STORE(p, v)  vst1q_f32((p), (v))
+#define SINC4_ADD(a, b)    vaddq_f32((a), (b))
+#define SINC4_SUB(a, b)    vsubq_f32((a), (b))
+#define SINC4_MUL(a, b)    vmulq_f32((a), (b))
+#define SINC4U_SET(x)      vdupq_n_u32(x)
+#define SINC4U_STORE(p, v) vst1q_u32((p), (v))
+#define SINC4U_ADD(a, b)   vaddq_u32((a), (b))
+#define SINC4U_AND(a, b)   vandq_u32((a), (b))
+#define SINC4U_SHR(v, n)   vshrq_n_u32((v), (n))
+#define SINC4U_FLOAT(v)    vcvtq_f32_u32(v)
+static inline uint32x4_t SINC4U_OF(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    const uint32_t v[4] = { a, b, c, d };
+    return vld1q_u32(v);
+}
+static inline void sinc4_pairs(const float* t, const uint32_t* i, Sinc4* at, Sinc4* next) {
+    float32x4_t a = vcombine_f32(vld1_f32(t + i[0]), vld1_f32(t + i[1]));
+    float32x4_t b = vcombine_f32(vld1_f32(t + i[2]), vld1_f32(t + i[3]));
+    *at   = vuzp1q_f32(a, b);
+    *next = vuzp2q_f32(a, b);
+}
+#else
+typedef struct { float v[4]; }    Sinc4;
+typedef struct { uint32_t v[4]; } Sinc4u;
+#define SINC4_EACH(T, e) T r; for (int i = 0; i < 4; i++) r.v[i] = (e); return r
+static inline Sinc4 SINC4_SET(float x)            { SINC4_EACH(Sinc4, x); }
+static inline Sinc4 SINC4_LOAD(const float* p)    { SINC4_EACH(Sinc4, p[i]); }
+static inline void  SINC4_STORE(float* p, Sinc4 v) { for (int i = 0; i < 4; i++) p[i] = v.v[i]; }
+static inline Sinc4 SINC4_ADD(Sinc4 a, Sinc4 b)   { SINC4_EACH(Sinc4, a.v[i] + b.v[i]); }
+static inline Sinc4 SINC4_SUB(Sinc4 a, Sinc4 b)   { SINC4_EACH(Sinc4, a.v[i] - b.v[i]); }
+static inline Sinc4 SINC4_MUL(Sinc4 a, Sinc4 b)   { SINC4_EACH(Sinc4, a.v[i] * b.v[i]); }
+static inline Sinc4u SINC4U_SET(uint32_t x)       { SINC4_EACH(Sinc4u, x); }
+static inline Sinc4u SINC4U_OF(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    Sinc4u r = { { a, b, c, d } };
+    return r;
+}
+static inline void  SINC4U_STORE(uint32_t* p, Sinc4u v) { for (int i = 0; i < 4; i++) p[i] = v.v[i]; }
+static inline Sinc4u SINC4U_ADD(Sinc4u a, Sinc4u b) { SINC4_EACH(Sinc4u, a.v[i] + b.v[i]); }
+static inline Sinc4u SINC4U_AND(Sinc4u a, Sinc4u b) { SINC4_EACH(Sinc4u, a.v[i] & b.v[i]); }
+static inline Sinc4u SINC4U_SHR(Sinc4u a, int n)  { SINC4_EACH(Sinc4u, a.v[i] >> n); }
+static inline Sinc4 SINC4U_FLOAT(Sinc4u a)        { SINC4_EACH(Sinc4, (float)a.v[i]); }
+static inline void sinc4_pairs(const float* t, const uint32_t* i, Sinc4* at, Sinc4* next) {
+    for (int k = 0; k < 4; k++) { at->v[k] = t[i[k]]; next->v[k] = t[i[k] + 1]; }
+}
+#endif
+
+/* The sum of w[k] * h[k], as eight running sums. */
+static float sinc_sum(const float* w, const float* h, ma_uint32 taps) {
+    Sinc4 a = SINC4_SET(0.0f), b = SINC4_SET(0.0f);
+    ma_uint32 k = 0;
+    for (; k + 8 <= taps; k += 8) {
+        a = SINC4_ADD(a, SINC4_MUL(SINC4_LOAD(w + k), SINC4_LOAD(h + k)));
+        b = SINC4_ADD(b, SINC4_MUL(SINC4_LOAD(w + k + 4), SINC4_LOAD(h + k + 4)));
+    }
+    if (k + 4 <= taps) {
+        a = SINC4_ADD(a, SINC4_MUL(SINC4_LOAD(w + k), SINC4_LOAD(h + k)));
+        k += 4;
+    }
+    float four[4];
+    SINC4_STORE(four, SINC4_ADD(a, b));
+    float sum = (four[0] + four[1]) + (four[2] + four[3]);
+    for (; k < taps; k++) sum += w[k] * h[k];
+    return sum;
+}
+
+/* A place in the table, in entries: 14 bits of index and 18 between that
+ * entry and the next. */
+#define SINC_FX_BITS 18
+#define SINC_FX_ONE  (1u << SINC_FX_BITS)
+
+/* w[k]: the table at `from` + k * `by`, for k < n, four at a time: up to
+ * three past w[n - 1] are written. */
+static void sinc_weights(float* w, uint32_t from, uint32_t by, ma_uint32 n) {
+    uint32_t i[4];
+    Sinc4u at = SINC4U_OF(from, from + by, from + 2u * by, from + 3u * by);
+    const Sinc4u by4 = SINC4U_SET(4u * by), frac = SINC4U_SET(SINC_FX_ONE - 1u);
+    const Sinc4 unit = SINC4_SET(1.0f / (float)SINC_FX_ONE);
+    for (ma_uint32 k = 0; k < n; k += 4) {
+        Sinc4 lo, hi;
+        SINC4U_STORE(i, SINC4U_SHR(at, SINC_FX_BITS));
+        sinc4_pairs(g_sinc_table, i, &lo, &hi);
+        Sinc4 a = SINC4_MUL(SINC4U_FLOAT(SINC4U_AND(at, frac)), unit);
+        SINC4_STORE(w + k, SINC4_ADD(lo, SINC4_MUL(a, SINC4_SUB(hi, lo))));
+        at = SINC4U_ADD(at, by4);
+    }
+}
+
+/* What a run of frames at one ratio shares. */
+typedef struct {
+    double unit;        /* 1 / rate_out */
+    int stretched;
+    double step;        /* above 1: table entries from tap to tap */
+    uint32_t step_fx;
+    float gain;         /* 1 / s */
+} SincRate;
+
+static SincRate sinc_rate(const SincResampler* r) {
+    SincRate q;
     double s = sinc_stretch(r);
-    double f = (double)r->t_frac / (double)r->rate_out;
-    double step = (double)SINC_PHASES / s;
-    const int last = SINC_HALF * SINC_PHASES;
-    ma_uint64 j0 = r->t_int + 1 - reach;
-    ma_uint32 taps = 2 * reach;
-    for (ma_uint32 k = 0; k < taps; k++) {
-        ma_uint64 j = j0 + k;   /* |t - j|, in source frames */
-        double d = j <= r->t_int ? (double)(r->t_int - j) + f : (double)(j - r->t_int) - f;
-        double x = d * step;
-        int i = (int)x;
-        float w = 0.0f;
-        if (i < last) {
-            float a = (float)(x - i);
-            w = g_sinc_table[i] + a * (g_sinc_table[i + 1] - g_sinc_table[i]);
+    q.unit = 1.0 / (double)r->rate_out;
+    q.stretched = s > 1.0;
+    q.step = (double)SINC_PHASES / s;
+    q.step_fx = (uint32_t)(q.step * SINC_FX_ONE + 0.5);
+    q.gain = (float)(1.0 / s);
+    return q;
+}
+
+static void sinc_frame(const SincResampler* r, const SincRate* q, ma_uint32 reach, float* out) {
+    const ma_uint32 ch = r->channels;
+    if (!q->stretched) {
+        const float* h = r->hist + (size_t)(r->t_int + 1 - SINC_HALF);
+        if (r->t_frac == 0) {
+            /* On a source frame every tap but its own is an exact zero. The
+             * sum it stands for has no negative zero. */
+            for (ma_uint32 c = 0; c < ch; c++)
+                out[c] = h[(size_t)c * SINC_CAP + SINC_HALF - 1] + 0.0f;
+            return;
         }
-        wts[k] = w;
+        double x = (double)r->t_frac * q->unit * SINC_PHASES;
+        int p = (int)x;
+        if (p >= SINC_PHASES) p = SINC_PHASES - 1;
+        const float* w0 = g_sinc_rows[p];
+        const float* w1 = g_sinc_rows[p + 1];
+        const Sinc4 a = SINC4_SET((float)(x - p));
+        float wts[SINC_TAPS];
+        for (int k = 0; k < SINC_TAPS; k += 4) {
+            Sinc4 lo = SINC4_LOAD(w0 + k);
+            SINC4_STORE(wts + k, SINC4_ADD(lo, SINC4_MUL(a, SINC4_SUB(SINC4_LOAD(w1 + k), lo))));
+        }
+        for (ma_uint32 c = 0; c < ch; c++)
+            out[c] = sinc_sum(wts, h + (size_t)c * SINC_CAP, SINC_TAPS);
+        return;
     }
-    float g = (float)(1.0 / s);
-    for (ma_uint32 c = 0; c < r->channels; c++) {
-        const float* h = r->hist + (size_t)c * SINC_CAP + j0;
-        float acc = 0.0f;
-        for (ma_uint32 k = 0; k < taps; k++) acc += wts[k] * h[k];
-        out[c] = acc * g;
-    }
+    /* The taps behind t, the farthest first, and those ahead of it. As many
+     * on every frame of a run: a count that followed the kernel's end went
+     * from one to the next and back, and the loops' ends were mispredicted.
+     * Past the kernel's end a weight is 0, for up to a tap past it at the
+     * reach and three more to a round four: the history has those behind t
+     * (SINC_WMAX is a round four), and those ahead are not summed. */
+    float wl[SINC_WMAX], wr[SINC_WMAX];
+    const ma_uint32 behind = (reach + 3u) & ~3u;
+    double f = (double)r->t_frac * q->unit;
+    uint32_t left  = (uint32_t)(f * q->step * SINC_FX_ONE + 0.5);
+    uint32_t right = (uint32_t)((1.0 - f) * q->step * SINC_FX_ONE + 0.5);
+    sinc_weights(wl, left + (behind - 1) * q->step_fx, 0u - q->step_fx, behind);
+    sinc_weights(wr, right, q->step_fx, reach);
+    const float* h = r->hist + (size_t)(r->t_int + 1);
+    for (ma_uint32 c = 0; c < ch; c++, h += SINC_CAP)
+        out[c] = (sinc_sum(wl, h - behind, behind) + sinc_sum(wr, h, reach)) * q->gain;
 }
 
 static ma_result sinc_on_process(void* ud, ma_resampling_backend* b, const void* in_,
@@ -659,6 +833,8 @@ static ma_result sinc_on_process(void* ud, ma_resampling_backend* b, const void*
     ma_uint64 cap_in = *n_in, cap_out = *n_out, used = 0, made = 0;
     ma_uint32 ch = r->channels;
     ma_uint32 reach = sinc_reach(r);
+    const SincRate q = sinc_rate(r);
+    const ma_uint64 whole = r->rate_in / r->rate_out, part = r->rate_in % r->rate_out;
     while (made < cap_out) {
         while (r->count < r->t_int + reach + 1 && used < cap_in) {
             if (r->count == SINC_CAP) sinc_compact(r);
@@ -674,11 +850,14 @@ static ma_result sinc_on_process(void* ud, ma_resampling_backend* b, const void*
             used++;
         }
         if (r->count < r->t_int + reach + 1) break;   /* out of source */
-        if (out) sinc_frame(r, reach, out + made * ch);
+        if (out) sinc_frame(r, &q, reach, out + made * ch);
         made++;
-        r->t_frac += r->rate_in;
-        r->t_int += r->t_frac / r->rate_out;
-        r->t_frac %= r->rate_out;
+        r->t_int += whole;
+        r->t_frac += part;
+        if (r->t_frac >= r->rate_out) {
+            r->t_frac -= r->rate_out;
+            r->t_int++;
+        }
     }
     *n_in = used;
     *n_out = made;

@@ -4127,12 +4127,30 @@ typedef struct PrefixScope {
     const struct PrefixScope* outer;
 } PrefixScope;
 
+/* Is `name` bound under `n` to a value that shows it has fields: a struct
+ * literal, or a struct or `*T` written as its type? Closures are scopes of
+ * their own. */
+static int binds_with_fields(const ASTNode* n, const char* name) {
+    if (!n) return 0;
+    if ((ast_is_param_node(n) || n->type == AST_VARIABLE_DECLARATION) && n->value &&
+        strcmp(n->value, name) == 0) {
+        const Type* t = n->node_type;
+        if (t && (t->kind == TYPE_STRUCT || (t->kind == TYPE_PTR && t->element_type))) return 1;
+        if (n->type == AST_VARIABLE_DECLARATION && n->child_count > 0 && n->children[0] &&
+            n->children[0]->type == AST_STRUCT_LITERAL) return 1;
+    }
+    for (int i = 0; i < n->child_count; i++)
+        if (n->children[i] && n->children[i]->type != AST_CLOSURE &&
+            binds_with_fields(n->children[i], name)) return 1;
+    return 0;
+}
+
 /* #3545: whether a scope around binds `name`, however many names it binds
  * (its locals were read into 128 slots, and one past them was not seen to
- * shadow the module). */
+ * shadow the module): 0 no, 1 to something, 2 to a value with fields. */
 static int prefix_is_shadowed(const PrefixScope* in, const char* name) {
     for (; in; in = in->outer)
-        if (scope_binds_name(in->node, name)) return 1;
+        if (scope_binds_name(in->node, name)) return binds_with_fields(in->node, name) ? 2 : 1;
     return 0;
 }
 
@@ -4149,7 +4167,9 @@ static int prefix_is_shadowed(const PrefixScope* in, const char* name) {
  * typechecker apply, unless the module exports a member of that name:
  * `region.LIVE_RASTER` with `region: ptr` a parameter can't be a field of
  * an opaque pointer, and is how a qualified constant is spelled through a
- * same-named wrapper. */
+ * same-named wrapper. A local seen to have fields is read as itself: `sm.sqrt`
+ * on `sm = Holder { sqrt: 9.0 }` became std.math's function under `import
+ * std.math as sm`, an undeclared name in the C. */
 static void import_prefixes_rewrite_in(const ImportPrefixes* ip, ASTNode* node,
                                        const PrefixScope* in) {
     if (!node) return;
@@ -4172,8 +4192,9 @@ static void import_prefixes_rewrite_in(const ImportPrefixes* ip, ASTNode* node,
         ASTNode* base = node->children[0];
         if (base && base->type == AST_IDENTIFIER && base->value &&
             import_prefixes_write(ip, base->value)) {
-            const char* to = import_prefix_target(ip, base->value, strlen(base->value),
-                                                  node->value, prefix_is_shadowed(in, base->value));
+            int shadowed = prefix_is_shadowed(in, base->value);
+            const char* to = shadowed == 2 ? NULL
+                : import_prefix_target(ip, base->value, strlen(base->value), node->value, shadowed);
             if (to) {
                 char* renamed = strdup(to);
                 free(base->value);

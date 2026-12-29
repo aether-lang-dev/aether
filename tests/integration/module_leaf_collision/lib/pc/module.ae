@@ -1,8 +1,8 @@
 // The same imports inside a library module (#4259).
 import std.math as sm
-import shapes.math (vec3)
+import shapes.math(vec3)
 
-exports (root_of_y, floors)
+exports(root_of_y, floors)
 
 root_of_y() -> float {
     v = vec3(1.0, 4.0, 3.0)

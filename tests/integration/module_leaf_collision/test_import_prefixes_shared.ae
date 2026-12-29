@@ -1,7 +1,7 @@
 // #4259: two imports that both write `math`. The one that exports the name
 // is meant, and where both do, the module imported whole, whatever the
 // order: a selective import names what it brings in.
-import shapes.math (vec3)
+import shapes.math(vec3)
 import std.math
 
 main() {

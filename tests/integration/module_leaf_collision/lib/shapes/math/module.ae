@@ -1,5 +1,5 @@
 // A library's own `math`, beside std.math: both have a `floor`.
-exports (Vec3, vec3, floor, down)
+exports(Vec3, vec3, floor, down)
 
 struct Vec3 { x: float, y: float, z: float }
 
