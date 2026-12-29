@@ -1290,10 +1290,13 @@ static AetherModule* module_find_by_name_or_leaf(const char* name);
 // list was advisory, and `mem.long_to_ptr` was called all over the tree
 // while missing from std.mem's. User modules register under the name they
 // are used by, which is why they were enforced all along.
-static int is_export_blocked(const char* namespace, const char* symbol) {
-    /* #2631: the checked module's own name, held to its own exports list
-     * as a build holds it (`selfq.hidden()` is E0303 in both). */
-    if (entry_self_reference(namespace, symbol)) return entry_export_blocked(symbol);
+static int is_export_blocked(const char* namespace, const char* symbol, SymbolTable* table) {
+    /* #2631, #4275: the checked/run module's own name, held to its own
+     * exports list as a build holds it (`selfq.hidden()` is E0303 in both).
+     * Only for entry-file scopes (not merged module bodies or glob scans of
+     * an imported module). */
+    if (table && !table->merged_from && entry_self_reference(namespace, symbol))
+        return entry_export_blocked(symbol);
     if (!global_module_registry) return 0;
     AetherModule* mod = module_find_by_name_or_leaf(namespace);
     return (mod && mod->export_count > 0 && !module_exports_symbol(mod, symbol));
@@ -1425,9 +1428,21 @@ Symbol* lookup_qualified_symbol(SymbolTable* table, const char* qualified_name) 
         // Convert string.new -> string_new
         if (is_visible_namespace(prefix, table)) {
             // Enforce export visibility
-            if (is_export_blocked(prefix, suffix)) {
+            if (is_export_blocked(prefix, suffix, table)) {
                 if (name_heap) free(name_copy);
                 return NULL;
+            }
+            /* #2631, #4275: the checked/run module file's own definition
+             * wins for its own prefix ahead of any imported module that
+             * shares the leaf (including a pinned stdlib module); a name it
+             * does not define falls through to the import (#1780). */
+            if (!(table && table->merged_from) &&
+                entry_self_reference(prefix, suffix)) {
+                Symbol* own = entry_self_symbol(table, suffix);
+                if (own) {
+                    if (name_heap) free(name_copy);
+                    return own;
+                }
             }
             // #878: no selective-import gate here — the qualified `X.fn()`
             // surface is available whenever the namespace is visible, in any
@@ -1459,13 +1474,6 @@ Symbol* lookup_qualified_symbol(SymbolTable* table, const char* qualified_name) 
                     module_is_exported(mod, suffix)) {
                     sym = lookup_member_symbol(table, suffix);
                 }
-            }
-            /* #2631: the checked module file's own definition, which a
-             * build would have merged as `<prefix>_<suffix>`. The caller
-             * rewrites the call to the bare name it carries, as #1035. */
-            if (!sym && !(table && table->merged_from) &&
-                entry_self_reference(prefix, suffix)) {
-                sym = entry_self_symbol(table, suffix);
             }
             if (name_heap) free(name_copy);
             return sym;
@@ -1964,7 +1972,7 @@ static const char* enum_prefix_blocked(SymbolTable* table, const char* prefix) {
 static int report_missing_member(const char* ns, const char* name, SymbolTable* table,
                                  int is_call, int line, int column) {
     AetherModule* m = global_module_registry ? module_find_by_namespace(ns) : NULL;
-    int own = entry_self_reference(ns, name);
+    int own = !(table && table->merged_from) && entry_self_reference(ns, name);
     if (!own && !m) return 0;
     const char* alias = m && !own ? import_alias_of_module(m, table) : NULL;
     const char* as = alias ? aether_internf(" (imported as '%s')", alias) : "";
@@ -5801,13 +5809,16 @@ static Type* infer_member_access(ASTNode* expr, SymbolTable* table, Type* obj) {
         /* Past hide / seal, as typecheck_expression's member access looks
          * it up: a seal admitting `mm` left `mm.K as uint32` "unknown". */
         const char* qualified = aether_internf("%s_%s", expr->children[0]->value, expr->value);
-        Symbol* sym = lookup_member_symbol(table, qualified);
-        /* #2631: the checked module file's own constant, which a
-         * build merges as `<ns>_<name>`: the bare one it carries. */
-        if ((!sym || !sym->type) && !(table && table->merged_from) &&
+        Symbol* sym = NULL;
+        /* #2631, #4275: the entry module file's own constant wins for its
+         * own prefix ahead of any imported module sharing the leaf (#1780). */
+        if (!(table && table->merged_from) &&
             entry_self_reference(expr->children[0]->value, expr->value)) {
             sym = entry_self_symbol(table, expr->value);
-            qualified = aether_intern(expr->value);
+            if (sym && sym->type) qualified = aether_intern(sym->name ? sym->name : expr->value);
+        }
+        if (!sym || !sym->type) {
+            sym = lookup_member_symbol(table, qualified);
         }
         if (sym && sym->type) {
             // Rewrite node in-place for codegen
@@ -6574,7 +6585,7 @@ Type* infer_type(ASTNode* expr, SymbolTable* table) {
                 expr->children[0]->type == AST_IDENTIFIER && expr->children[0]->value &&
                 !value_hides_namespace(table, expr->children[0]->value) &&
                 is_visible_namespace(expr->children[0]->value, table) && expr->value &&
-                is_export_blocked(expr->children[0]->value, expr->value)) {
+                is_export_blocked(expr->children[0]->value, expr->value, table)) {
                 report_missing_member(expr->children[0]->value, expr->value, table, 0,
                                       expr->line, expr->column);
                 return create_type(TYPE_UNKNOWN);
@@ -10098,7 +10109,7 @@ static int typecheck_program_checked(ASTNode* program) {
                  * reaches it: a module's private `var text` was bound
                  * too, and an importer's own loop variable or local
                  * `text` became the module's cell. */
-                if (is_export_blocked(ns, tail)) continue;
+                if (is_export_blocked(ns, tail, NULL)) continue;
                 if (glob_count >= glob_cap) {
                     glob_cap = glob_cap == 0 ? 16 : glob_cap * 2;
                     glob_names = (const char**)aether_xrealloc(
@@ -22059,7 +22070,7 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                     return 0;
                 }
                 // Enforce export visibility for constants
-                if (is_export_blocked(expr->children[0]->value, expr->value)) {
+                if (is_export_blocked(expr->children[0]->value, expr->value, table)) {
                     report_missing_member(expr->children[0]->value, expr->value, table, 0,
                                           expr->line, expr->column);
                     return 0;
@@ -22071,7 +22082,20 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                  * every `mm.K` as "no export 'K'". */
                 const char* qualified =
                     aether_internf("%s_%s", expr->children[0]->value, expr->value);
-                Symbol* sym = lookup_member_symbol(table, qualified);
+                Symbol* sym = NULL;
+                /* #2631, #4275: the entry module file's own constant wins
+                 * for its own prefix ahead of any imported module sharing
+                 * the leaf (#1780). */
+                if (!table->merged_from &&
+                    entry_self_reference(expr->children[0]->value, expr->value)) {
+                    sym = entry_self_symbol(table, expr->value);
+                    if (sym && sym->type) {
+                        qualified = aether_intern(sym->name ? sym->name : expr->value);
+                    }
+                }
+                if (!sym || !sym->type) {
+                    sym = lookup_member_symbol(table, qualified);
+                }
                 /* #924 re-export: `hub.X` where hub lists X in `exports` but
                  * imports it from another module. The local `hub_X` symbol
                  * doesn't exist; redirect to the defining module's symbol
@@ -22084,13 +22108,6 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                                                    expr->value);
                         sym = lookup_member_symbol(table, qualified);
                     }
-                }
-                /* #2631: the checked module file's own constant, which a
-                 * build merges as `<ns>_<name>`: the bare one it carries. */
-                if ((!sym || !sym->type) && !table->merged_from &&
-                    entry_self_reference(expr->children[0]->value, expr->value)) {
-                    sym = entry_self_symbol(table, expr->value);
-                    qualified = aether_intern(expr->value);
                 }
                 if (sym && sym->type) {
                     // Rewrite node in-place
@@ -25776,12 +25793,14 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
         char* dot = strchr(call->value, '.');
         if (dot && dot != call->value && !strchr(dot + 1, '.')) {
             const char* hubname = aether_intern_n(call->value, (size_t)(dot - call->value));
-            AetherModule* hub = module_find(hubname);
-            AetherModule* origin = module_resolve_reexport(hub, dot + 1);
-            if (origin && origin->name && strcmp(origin->name, hubname) != 0) {
-                const char* rewritten = aether_internf("%s.%s", origin->name, dot + 1);
-                free(call->value);
-                call->value = strdup(rewritten);
+            if (!(!table->merged_from && entry_self_reference(hubname, dot + 1))) {
+                AetherModule* hub = module_find(hubname);
+                AetherModule* origin = module_resolve_reexport(hub, dot + 1);
+                if (origin && origin->name && strcmp(origin->name, hubname) != 0) {
+                    const char* rewritten = aether_internf("%s.%s", origin->name, dot + 1);
+                    free(call->value);
+                    call->value = strdup(rewritten);
+                }
             }
         }
     }
@@ -25796,7 +25815,11 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
      * codegen reaches the extern from the qualified one (call_c_name). */
     if (symbol && call->value && symbol->name) {
         char* dot = strchr(call->value, '.');
-        if (dot && strcmp(symbol->name, dot + 1) == 0 &&
+        const char* prefix = dot ? aether_intern_n(call->value, (size_t)(dot - call->value)) : NULL;
+        int own_hit = dot && !table->merged_from &&
+                      entry_self_reference(prefix, dot + 1) &&
+                      entry_self_symbol(table, dot + 1) == symbol;
+        if (dot && (own_hit || strcmp(symbol->name, dot + 1) == 0) &&
             strcmp(symbol->name, call->value) != 0 &&
             lookup_symbol(table, symbol->name) == symbol) {
             char* bare = strdup(symbol->name);
@@ -26106,7 +26129,7 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
             AetherModule* named = is_visible_namespace(tmp, table) &&
                                           !value_hides_namespace(table, tmp)
                 ? module_find_by_namespace(tmp) : NULL;
-            if ((is_export_blocked(tmp, dot + 1) ||
+            if ((is_export_blocked(tmp, dot + 1, table) ||
                  (named && named->ast && !module_declares_name(named, dot + 1))) &&
                 report_missing_member(tmp, dot + 1, table, 1, call->line, call->column)) {
                 free(tmp);

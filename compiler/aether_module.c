@@ -587,22 +587,47 @@ static int module_pins_leaf(AetherModule* m) {
     return 0;
 }
 
+/* #4275: a module file run or checked as the entry file carries an
+ * `exports(...)` list; its own namespace is the leaf a build gives it. */
+static int program_has_exports_list(const ASTNode* program) {
+    if (!program) return 0;
+    for (int i = 0; i < program->child_count; i++) {
+        if (program->children[i] && program->children[i]->type == AST_EXPORTS_LIST) return 1;
+    }
+    return 0;
+}
+
+static char* program_entry_leaf(const ASTNode* program) {
+    if (!program || !program->source_file || !program_has_exports_list(program)) return NULL;
+    size_t cap = strlen(program->source_file) + 4096;
+    char* leaf = malloc(cap);
+    if (!leaf) {
+        fprintf(stderr, "Fatal: out of memory\n");
+        exit(1);
+    }
+    if (!module_leaf_of_file(program->source_file, leaf, cap)[0]) {
+        free(leaf);
+        return NULL;
+    }
+    return leaf;
+}
+
 /* #2209: two modules whose paths end in the same segment (`mine.vk` and
  * `contrib.vulkan.vk`) used to share the namespace `vk`, so their merged
  * symbols were both `vk_<name>`, `module_find_by_name_or_leaf("vk")` returned
  * whichever loaded first, and the other's exports were reported as missing.
  * A module keeps the short last-segment namespace unless another loaded
- * module ends the same way; then it gets its full path, dots as underscores
- * (`mine_vk`). Written `vk.` / alias prefixes are rewritten to these
- * namespaces by the merger, in the scope that wrote them, so nothing
- * downstream sees the collision.
+ * module (or, #4275, the entry module file itself) ends the same way; then
+ * it gets its full path, dots as underscores (`mine_vk`). Written `vk.` /
+ * alias prefixes are rewritten to these namespaces by the merger, in the
+ * scope that wrote them, so nothing downstream sees the collision.
  *
  * #2190: a module whose externs need its leaf (module_pins_leaf) keeps it
  * whatever collides with it, so when a program's own `pkg.math` collides
  * with std.math, pkg.math is the one that moves. #2255: two pure-Aether
  * modules that happen to share a leaf, such as std.jsonpath.parser and
  * contrib.jq.parser, both move, shipped or not. */
-void module_assign_namespaces(void) {
+static void module_assign_namespaces_for(const char* entry_ns) {
     if (!global_module_registry) return;
     module_index_drop();   /* its namespaces are the ones assigned before */
     ModuleRegistry* reg = global_module_registry;
@@ -610,7 +635,7 @@ void module_assign_namespaces(void) {
         AetherModule* m = reg->modules[i];
         if (!m || !m->name) continue;
         const char* leaf = module_last_segment(m->name);
-        int shared = 0;
+        int shared = (entry_ns && entry_ns[0] && strcmp(entry_ns, leaf) == 0);
         for (int j = 0; j < reg->module_count && !shared; j++) {
             AetherModule* o = reg->modules[j];
             if (j == i || !o || !o->name) continue;
@@ -623,6 +648,10 @@ void module_assign_namespaces(void) {
             for (char* p = m->ns; *p; p++) if (*p == '.') *p = '_';
         }
     }
+}
+
+void module_assign_namespaces(void) {
+    module_assign_namespaces_for(NULL);
 }
 
 const char* module_namespace_of(const char* module_path) {
@@ -2680,10 +2709,13 @@ int module_orchestrate(ASTNode* program) {
 
     dependency_graph_free(graph);
 
-    /* #2209: every module is loaded, so each can be given a namespace no
-     * other loaded module shares. Before the collision check below, which
-     * builds the `<ns>_<name>` symbols the merge will emit. */
-    module_assign_namespaces();
+    /* #2209, #4275: every module is loaded, so each can be given a namespace
+     * no other loaded module — or the entry module file itself, when it has
+     * an `exports(...)` list — shares. Before the collision check below,
+     * which builds the `<ns>_<name>` symbols the merge will emit. */
+    char* entry_ns = program_entry_leaf(program);
+    module_assign_namespaces_for(entry_ns);
+    free(entry_ns);
 
     /* All imports are now registered, but merge hasn't run yet — so the
      * program's top-level functions are still exactly the user's. Reject
@@ -4081,12 +4113,35 @@ typedef struct {
      * one prefix in the order they are tried. */
     ImportPrefix* items;
     int n, cap;
+    /* #4275: when rewriting the entry file of a module (has `exports(...)`),
+     * its own leaf and AST so own definitions win over a same-leaf import. */
+    char* entry_self_leaf;
+    const ASTNode* entry_program;
 } ImportPrefixes;
 
 static void import_prefixes_free(ImportPrefixes* ip) {
     free(ip->items);
     ip->items = NULL;
     ip->n = ip->cap = 0;
+    free(ip->entry_self_leaf);
+    ip->entry_self_leaf = NULL;
+    ip->entry_program = NULL;
+}
+
+static int entry_program_defines_own(const ASTNode* program, const char* name) {
+    if (!program || !name) return 0;
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* d = program->children[i];
+        if (d && d->type == AST_EXPORT_STATEMENT && d->child_count > 0) d = d->children[0];
+        if (!d || !d->value || d->is_imported || d->origin_module) continue;
+        int reachable = d->type == AST_FUNCTION_DEFINITION ||
+                        d->type == AST_BUILDER_FUNCTION ||
+                        d->type == AST_CONST_DECLARATION ||
+                        (d->type == AST_EXTERN_FUNCTION && d->annotation &&
+                         strncmp(d->annotation, "c_symbol:", 9) == 0);
+        if (reachable && strcmp(ast_written_name(d), name) == 0) return 1;
+    }
+    return 0;
 }
 
 static void import_prefixes_add(ImportPrefixes* ip, const char* written, AetherModule* mod,
@@ -4106,6 +4161,8 @@ static void import_prefixes_collect(ImportPrefixes* ip, ASTNode* scope_ast,
                                     const char* self_name) {
     ip->items = NULL;
     ip->n = ip->cap = 0;
+    ip->entry_self_leaf = self_name ? NULL : program_entry_leaf(scope_ast);
+    ip->entry_program = ip->entry_self_leaf ? scope_ast : NULL;
     /* #3546: a module's imports from its index (a module's top level does
      * not change while it merges); the program's, which the merge inserts
      * into, are read in program order. */
@@ -4139,6 +4196,16 @@ static void import_prefixes_collect(ImportPrefixes* ip, ASTNode* scope_ast,
  * is a local too. */
 static const char* import_prefix_target(const ImportPrefixes* ip, const char* written,
                                         size_t len, const char* name, int must_export) {
+    /* #4275: in an entry module file, a prefix written as its own leaf keeps
+     * its own definitions un-rewritten; names it does not define still reach
+     * a same-leaf import (#1780). */
+    if (ip->entry_self_leaf && strncmp(written, ip->entry_self_leaf, len) == 0 &&
+        ip->entry_self_leaf[len] == '\0') {
+        char* own_sym = mod_strf("%.*s", (int)strcspn(name, "."), name);
+        int is_own = entry_program_defines_own(ip->entry_program, own_sym);
+        free(own_sym);
+        if (is_own) return NULL;
+    }
     const ImportPrefix* first = NULL;
     const ImportPrefix* hit = NULL;
     int several = 0;
