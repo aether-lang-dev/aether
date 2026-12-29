@@ -1,0 +1,39 @@
+// #4259: `sm` is std.math, whatever else is imported. The prefixes were
+// rewritten import by import, so `sm.floor` became `math.floor`, which the
+// next import, a `shapes.math`, then took for its own: with both modules
+// exporting `floor`, the wrong one was called and nothing was said.
+import std.math as sm
+import shapes.math(vec3)
+import shapes.math as pm
+import pc
+
+height(p: pm.Vec3) -> float { return p.y }
+
+// A field read on a local named like an import stays one, a field that is
+// spelled like one of the module's functions too.
+struct Holder { sqrt: float }
+
+local_wins() -> float {
+    sm = Holder { sqrt: 9.0 }
+    return sm.sqrt
+}
+
+param_wins(sm: Holder) -> float { return sm.sqrt }
+
+pointer_wins(sm: *Holder) -> float { return sm.sqrt }
+
+main() {
+    v = vec3(1.0, 4.0, 3.0)
+    if sm.sqrt(v.y) != 2.0 { println("sm.sqrt") exit(1) }
+    if sm.floor(2.5) != 2.0 { println("sm.floor") exit(1) }
+    if pm.floor(2.5) != -1.0 { println("pm.floor") exit(1) }
+    if pm.down(2.5) != -1.0 { println("pm.down") exit(1) }
+    if height(v) != 4.0 { println("pm.Vec3") exit(1) }
+    if pc.root_of_y() != 2.0 { println("pc.root_of_y") exit(1) }
+    if pc.floors() != 2.0 { println("pc.floors") exit(1) }
+    if local_wins() != 9.0 { println("local_wins") exit(1) }
+    h = Holder { sqrt: 4.0 }
+    if param_wins(h) != 4.0 { println("param_wins") exit(1) }
+    if pointer_wins(&h) != 4.0 { println("pointer_wins") exit(1) }
+    println("All alias cases pass")
+}

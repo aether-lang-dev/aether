@@ -32,6 +32,9 @@
 #                       from the function: taken for the program's global, the
 #                       local was not kept for the quote, which read a dead
 #                       stack frame
+#   probe_quote_write   a program's `var frame` and a module's quote with a
+#                       local `frame`: the quote was refused for writing "a
+#                       variable it captures" (E0803, #4250)
 #
 # Each probe must print exactly the program's values unchanged. And a
 # module that stores a borrowed `ptr` in its OWN var (lib/gk_own) is still
@@ -81,6 +84,7 @@ check probe_slice_local "nested=6 plain=1 opened=4
 looped=6 closed=5
 own=1:9"
 check probe_quote_local "a=6 b=10 own=7 k=60301"
+check probe_quote_write "captures=0 frame=42 scale=2.5"
 
 # Written here, not kept beside the other probes: the bulk .ae sweep would
 # build it, and it is meant to be refused.

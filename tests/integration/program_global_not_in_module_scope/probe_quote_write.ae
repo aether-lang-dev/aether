@@ -1,0 +1,12 @@
+import gq
+import std.quote
+
+var frame = 40
+var scale = 2.5
+
+main() {
+    t = gq.frame_quote()
+    defer quote.free(t)
+    frame = frame + 2
+    println("captures=${quote.capture_count(t)} frame=${frame} scale=${scale}")
+}

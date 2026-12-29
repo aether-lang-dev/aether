@@ -44,6 +44,13 @@ typedef struct InferenceContext {
      * a local (see bind_untyped_walk_local). Built once by infer_all_types
      * and shared by each pass's context; not owned here. */
     const StrMap* module_vars;
+    /* #4252: the names bound first in the blocks being walked, innermost
+     * last, and the id of the innermost block (0 outside one). A name is
+     * open in the block that bound it first (Symbol.open_in) until that
+     * block ends; see bind_in_body. */
+    struct BodyName* body_names;
+    int body_count, body_capacity;
+    unsigned body_id, next_body_id;
 } InferenceContext;
 
 // Main API

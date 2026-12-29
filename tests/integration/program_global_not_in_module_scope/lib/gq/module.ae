@@ -1,7 +1,7 @@
 // A quote that outlives the function whose local `own` it captures.
 import std.quote
 
-exports(make_quote, captured, Gain)
+exports(make_quote, captured, frame_quote, Gain)
 
 struct Gain {
     v: float
@@ -18,4 +18,15 @@ make_quote(n: float) -> quote.Tree {
 captured(t: quote.Tree) -> float {
     cell = quote.cell(quote.capture_named(t, "own")) as *Gain
     return cell.v
+}
+
+// A quote with locals of its own that a program may name its `var`s like
+// (#4250): one it writes, one it reads and writes.
+frame_quote() -> quote.Tree {
+    return keep() quote | x: float | {
+        frame = x + 1.0
+        scale = frame * 2.0
+        scale = scale + frame
+        return scale
+    }
 }

@@ -292,10 +292,14 @@ static void push_local(Lower* L, const char* name) {
 
 /* Where the quote's scope resolves `name`, when it is not one of the
  * quote's own: 1 for a local of an enclosing function (a capture), 2 for a
- * program-level name, 0 for nothing. */
+ * program-level name, 0 for nothing. A program-level name is the checker's
+ * answer: a quote in a module's function sees no name of the importing
+ * program, so a program's `var frame` is not what the quote's `frame = ...`
+ * binds (#4250). */
 static Symbol* outer_symbol(Lower* L, const char* name, int* is_local_scope) {
     for (SymbolTable* t = L->outer; t; t = t->parent) {
-        Symbol* s = lookup_symbol_local(t, name);
+        Symbol* s = t->parent ? lookup_symbol_local(t, name)
+                              : tc_file_symbol(L->outer, t, name);
         /* A bare write to a program-level `var` binds the name in the
          * function's scope, but the variable is still the global. */
         if (s && t->parent && s->global_write) continue;

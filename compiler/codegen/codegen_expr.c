@@ -7393,67 +7393,24 @@ static void generate_read(CodeGenerator* gen, ASTNode* e) {
     gen->generating_lvalue = saved;
 }
 
-/* #4248: the local that makes `e`, an integer to the checker, a floating
- * value in C, or NULL. A local first bound inside a branch or loop body is
- * one C variable of the type all its bindings join to, so where another
- * body binds it to a float it is a double here too, while this body's reads
- * have the type of this body's binding. */
-static const char* float_held_local(CodeGenerator* gen, const ASTNode* e) {
-    if (!e || !e->node_type) return NULL;
+/* Does `e` name a local that is an integer to the checker and a floating
+ * value in C? A local first bound inside a branch or loop body is one C
+ * variable of the type all its bindings join to, so where another body
+ * binds it to a float it is a double here too, while this body's reads have
+ * the type of this body's binding. Every such read converts to that type:
+ * as the double it was, `b / 2` under `b = 7` was 3.5 where it was stored
+ * and 3 where it was printed (#4252), and an index, `%`, `&` or a `switch`
+ * did not compile (#4248). */
+int reads_float_held(CodeGenerator* gen, const ASTNode* e) {
+    if (!e || e->type != AST_IDENTIFIER || !e->value || !e->node_type) return 0;
     switch (e->node_type->kind) {
         case TYPE_INT: case TYPE_INT64: case TYPE_UINT64: case TYPE_UINT32:
         case TYPE_UINT16: case TYPE_UINT8: case TYPE_BYTE: break;
-        default: return NULL;
+        default: return 0;
     }
-    if (e->type == AST_IDENTIFIER && e->value) {
-        Type* t = declared_var_type(gen, e->value);
-        return t && (t->kind == TYPE_FLOAT || t->kind == TYPE_FLOAT32 ||
-                     t->kind == TYPE_LONGDOUBLE) ? e->value : NULL;
-    }
-    if (e->type == AST_BINARY_EXPRESSION || e->type == AST_UNARY_EXPRESSION)
-        for (int i = 0; i < e->child_count; i++) {
-            const char* name = float_held_local(gen, e->children[i]);
-            if (name) return name;
-        }
-    return NULL;
-}
-
-/* Is `op` (or the `op=` of a compound assignment) one C has for integers
- * only? */
-static int op_takes_integers(const char* op) {
-    if (!op) return 0;
-    if (op[0] == '%' || op[0] == '^') return 1;
-    if (op[0] == '&' || op[0] == '|') return op[1] != op[0];
-    return (op[0] == '<' || op[0] == '>') && op[1] == op[0];
-}
-
-/* #4248: refuse `e` where C takes an integer only (`use`: an operator, or
- * "switch") when a local in it is held as a float. The C compiler refused
- * it before, in C's terms. Returns 1 when it did. */
-int refuse_float_held(CodeGenerator* gen, const ASTNode* at, const char* use, const ASTNode* e) {
-    if (!op_takes_integers(use) && strcmp(use, "~") != 0 && strcmp(use, "switch") != 0) return 0;
-    const char* name = float_held_local(gen, e);
-    if (!name) return 0;
-    static const ASTNode* told = NULL;   /* an expression may be emitted twice */
-    if (told == at) return 1;
-    told = at;
-    AetherError err = { at->source_file, NULL, at->line, at->column,
-        aether_internf("'%s' needs an integer, and '%s' is a float: another branch or loop body "
-                       "of this function binds it to one, and a local first bound inside a branch "
-                       "or loop body is one variable for the whole function", use, name),
-        aether_internf("use a new name for the integer '%s'", name),
-        NULL, AETHER_ERR_TYPE_MISMATCH };
-    aether_error_report(&err);
-    return 1;
-}
-
-/* An index C applies itself, with no bounds check to convert it: one in a
- * local that is held as a float is converted here (#4248). */
-static void generate_index(CodeGenerator* gen, ASTNode* e) {
-    int held = float_held_local(gen, e) != NULL;
-    if (held) fprintf(gen->output, "(int64_t)(");
-    generate_read(gen, e);
-    if (held) fprintf(gen->output, ")");
+    Type* t = declared_var_type(gen, e->value);
+    return t && (t->kind == TYPE_FLOAT || t->kind == TYPE_FLOAT32 ||
+                 t->kind == TYPE_LONGDOUBLE);
 }
 
 /* The operand of the unary `expr`. `++` and `--` store into it, so an
@@ -7470,7 +7427,8 @@ static void generate_step_operand(CodeGenerator* gen, ASTNode* expr) {
     BoundsReport* report = gen->bounds_report;
     const ASTNode* previous = report ? report->step_target : NULL;
     if (report && step) report->step_target = t;
-    if (store) gen->generating_lvalue = 1;
+    int place = (step || (expr->value && !strcmp(expr->value, "&"))) && reads_float_held(gen, t);
+    if (store || place) gen->generating_lvalue = 1;
     generate_expression(gen, t);
     if (report) report->step_target = previous;
     gen->generating_lvalue = saved;
@@ -11410,6 +11368,14 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
 
         case AST_IDENTIFIER:
             if (!expr->value) { fprintf(gen->output, "/* NULL identifier */0"); break; }
+            if (!gen->generating_lvalue && reads_float_held(gen, expr)) {
+                fprintf(gen->output, "((%s)", get_c_type(expr->node_type));
+                gen->generating_lvalue = 1;   /* the variable itself */
+                generate_expression(gen, expr);
+                gen->generating_lvalue = 0;
+                fprintf(gen->output, ")");
+                break;
+            }
             /* #2799: in a file-scope constant's initializer, a constant it
              * names is written as that constant's own initializer. C's
              * `static const` initializer must be a constant expression, and
@@ -11947,9 +11913,6 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
             break;
             
         case AST_BINARY_EXPRESSION:
-            if (expr->child_count >= 2 && op_takes_integers(expr->value) &&
-                (refuse_float_held(gen, expr, expr->value, expr->children[0]) ||
-                 refuse_float_held(gen, expr, expr->value, expr->children[1]))) break;
             /* #3568: a store into a slice element or an element's slice
              * field (slice ownership's `place = __slice_set(place, v)`,
              * marked `slice_store`) is the intrinsic's whole: it takes the
@@ -12662,8 +12625,6 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
             break;
             
         case AST_UNARY_EXPRESSION:
-            if (expr->child_count >= 1 && expr->value && strcmp(expr->value, "~") == 0 &&
-                refuse_float_held(gen, expr, expr->value, expr->children[0])) break;
             if (expr->child_count >= 1 && expr->value && strcmp(expr->value, "move") == 0) {
                 ASTNode* operand = expr->children[0];
                 if (operand && operand->type == AST_IDENTIFIER && operand->value &&
@@ -15241,7 +15202,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 if (str_base) fprintf(gen->output, ")");
                 fprintf(gen->output, "[");
                 if (sized) fprintf(gen->output, "aether_array_index((int64_t)(");
-                generate_index(gen, expr->children[1]);
+                generate_read(gen, expr->children[1]);
                 if (sized) {
                     fprintf(gen->output, "), %d, ", base->node_type->array_size);
                     emit_slice_diag_file(gen, expr);
