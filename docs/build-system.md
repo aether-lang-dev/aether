@@ -647,13 +647,16 @@ forces the rebuild.
 Both `ae run` and `ae build` cache compiled binaries in `~/.aether/cache/`. The cache key is an FNV64 hash of:
 
 - The source file's content
-- The `aetherc` binary's mtime (recompile invalidates everything)
-- `libaether.a`'s mtime (stdlib rebuild invalidates everything)
+- The content of the `aetherc` and `ae` binaries (a toolchain that changed invalidates everything)
+- `libaether.a`'s content (a stdlib rebuild that changed it invalidates everything)
 - Every `--extra` C file's *content* (editing an FFI shim invalidates the cache, not just touching it)
-- Every imported lib module's *content*: the `.ae`/`.c`/`.h` files under each lib-search directory, walked recursively. This covers both an explicit `--lib`/`$AETHER_LIB_DIR` directory and the **default `lib/`** the compiler searches when neither is set (the `src/main.ae` + `lib/<name>/module.ae` package layout). Because entries are content-hashed rather than keyed on mtime+size, a same-second, same-size edit (a one-character constant flip in an editor-save loop) still invalidates the cache, and a bare `touch` does not. The walk runs on Windows too (`FindFirstFileA`, #1235), with the same depth and entry caps, so a lib-module edit invalidates the cache on every platform.
+- The dependencies of the source, once a build has listed them: the content of every file `aetherc` read and every C file and header the modules name, and whether a file it looked for in vain exists now. The list is a depfile in the cache directory, one for each source and set of lib-search directories.
+- With no such list yet, every lib module's *content*: the `.ae`/`.c`/`.h` files under each lib-search directory, walked recursively. This covers both an explicit `--lib`/`$AETHER_LIB_DIR` directory and the **default `lib/`** the compiler searches when neither is set (the `src/main.ae` + `lib/<name>/module.ae` package layout). Because entries are content-hashed rather than keyed on mtime+size, a same-second, same-size edit (a one-character constant flip in an editor-save loop) still invalidates the cache, and a bare `touch` does not. The walk runs on Windows too (`FindFirstFileA`, #1235), with the same depth and entry caps, so a lib-module edit invalidates the cache on every platform.
 - The optimisation level (`-O0` for `ae run` and `ae build --quick`, `-O2` for default `ae build`)
 - The C compiler: `$AE_CC` / `$CC` as written, each program it names (its path and content), and the first line of the command's `--version`, asked of the command as written (`zig cc --version`, zig's clang, where `zig --version` is refused alike by every zig, #3814). A `--version` run that cannot be started, dies on a signal or prints nothing is tried again, up to three times, and how it ended is part of the key, so a compiler that never answers `--version` (tcc) keys the same every time (#3707). One that still has not answered after three tries leaves the build uncached; `ae build -v` prints each run's outcome on its `[cache] ccid:` line.
 - `libaether.crt` beside the archive, the C runtime it was built against, which with the compiler decides whether the archive is linked or the runtime is compiled from source (#3813)
+
+A program is stored only under a key that names what it was built from. Each build keys on the list its own `aetherc` wrote, so two builds of one source at once do not store under each other's dependencies. A build during which one of its files is edited gives its program and stores nothing (`ae build -v` says so), and the next build compiles again (#4269).
 
 `ae run` and `ae build` use separate cache slots so toggling between them doesn't churn one entry back and forth.
 
@@ -676,9 +679,10 @@ used*, not least recently built: when a publish takes the cache over the cap,
 the oldest-used builds are removed until it is under 90% of it. The scan runs
 at most once per ten minutes per cache directory (a `gc.stamp` file), and
 the build just published is never evicted, so one binary larger than the cap
-still runs. Depfiles (`*.deps`) are small and keyed by source path; they are
-not counted against the cap, and one not rewritten for 30 days (its source is
-no longer being built) is removed by the same scan. Before this bound existed
+still runs. Depfiles (`*.deps`) are small and keyed by source path and
+lib-search directories; they are not counted against the cap, and one not
+rewritten for 30 days (its source is no longer being built) is removed by the
+same scan. Before this bound existed
 a machine that ran the test sweep accumulated 26,000 builds and 12.7 GB.
 
 Wasm builds, `--emit=lib`, and `--namespace` SDK generation skip the cache (different artefact shapes; each will get its own cache layout when measurement justifies it).

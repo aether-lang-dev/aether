@@ -762,9 +762,37 @@ static bool g_size = false;
 
 // Build an aetherc command string with optional --lib flag
 /* #1882: when a cached build is in flight, ae points aetherc's --emit-deps at
- * the source's stable depfile slot so the NEXT run can key on it. Set by the
- * build/run sites right before build_aetherc_cmd; empty (skip) otherwise. */
-static char g_emit_deps_path[1200] = "";
+ * a manifest of this build's own (cache_manifest_begin), which moves to the
+ * source's stable depfile slot once the program is built, so the NEXT run can
+ * key on it. Set by the build/run sites right before build_aetherc_cmd; empty
+ * (skip) otherwise. */
+static char g_emit_deps_path[1300] = "";
+
+/* The key to store the program under, asked once aetherc has written this
+ * build's manifest: 0 when there is none, or when a file changed after
+ * aetherc read it (#4269). */
+static unsigned long long cache_store_key(const char* file, const char* extra_files,
+                                          const char* opt_level, const char* salt) {
+    unsigned long long k = compute_cache_key(file, extra_files, opt_level, salt);
+    return k != 0 && cache_manifest_is_current() ? k : 0;
+}
+
+/* Once the program is linked: whether `key` still names what it was built
+ * from. The C compiler reads the extra C files, a module's @source files and
+ * their headers after the key was made; one edited in between is in the
+ * program and not in the key, and the program was then handed out again when
+ * the file went back to what it had been (#4269). Also ends the manifest's
+ * part in this build: it moves to the source's slot. */
+static bool cache_store_key_holds(unsigned long long key, const char* file,
+                                  const char* extra_files, const char* opt_level,
+                                  const char* salt) {
+    bool holds = key != 0 && compute_cache_key(file, extra_files, opt_level, salt) == key;
+    if (key != 0 && !holds && tc.verbose)
+        fprintf(stderr, "[cache] not stored: a file changed during the build\n");
+    if (g_emit_deps_path[0]) cache_manifest_place();
+    g_emit_deps_path[0] = '\0';
+    return holds;
+}
 
 /* #2297: `ae build --emit=lib --package <pkg>`: the package being built as
  * one library, and the aetherc flag that says so. */
@@ -926,7 +954,7 @@ void build_aetherc_cmd(char* cmd, size_t cmd_size, const char* input, const char
      * other shell quoting without depending on `;` or `:`
      * preservation inside double quotes. Issue #413. */
     char* lib_flags = tc_lib_flags();
-    char deps_flag[1240] = "";
+    char deps_flag[1340] = "";
     if (g_emit_deps_path[0]) {
         snprintf(deps_flag, sizeof(deps_flag), " --emit-deps=%s", g_emit_deps_path);
     }
@@ -11503,7 +11531,6 @@ static int cmd_run(int argc, char** argv) {
     unsigned long long cache_key = 0;
     if (!cache_lookup_can_hit(file)) {
         if (tc.verbose) fprintf(stderr, "[cache] miss: no depfile yet, nothing to look up\n");
-        cache_depfile_path(file, g_emit_deps_path, sizeof(g_emit_deps_path));
     } else {
         cache_key = compute_cache_key(file, extra_files, "O0", run_key_salt);
     }
@@ -11531,14 +11558,17 @@ static int cmd_run(int argc, char** argv) {
         if (tc.verbose) fprintf(stderr, "[cache] miss: %016llx\n", cache_key);
         using_cache = true;
         /* #1882: on this (cold) build, have aetherc write the dependency
-         * manifest to the source's stable depfile slot, so the next run keys
-         * on exact deps rather than the conservative tree walk. */
-        cache_depfile_path(file, g_emit_deps_path, sizeof(g_emit_deps_path));
-    } else if (cache_key_walk_incomplete()) {
-        /* #2538: no key, because a tree walk could not see every file. The
-         * manifest needs no walk, so ask for it anyway; the key recomputed
-         * from it below is one this build can publish under. */
-        cache_depfile_path(file, g_emit_deps_path, sizeof(g_emit_deps_path));
+         * manifest, which goes to the source's stable depfile slot, so the
+         * next run keys on exact deps rather than the conservative tree
+         * walk. */
+        cache_manifest_begin(file, g_emit_deps_path, sizeof(g_emit_deps_path));
+    } else {
+        /* #2538: no key, because a tree walk could not see every file, or
+         * because the last build's module flags no longer resolve (a package
+         * removed since, with the module that asked for it). The manifest
+         * needs neither, so ask for it anyway; the key recomputed from it
+         * below is one this build can publish under. */
+        cache_manifest_begin(file, g_emit_deps_path, sizeof(g_emit_deps_path));
     }
 
     // Determine temp .c file path and exe path
@@ -11598,20 +11628,20 @@ static int cmd_run(int argc, char** argv) {
      * this time compute_cache_key folds the exact deps and yields the SAME key
      * the next run will compute. Publish the artifact under THAT key, not the
      * cold tree-walk key, or every warm run would miss (the artifact would sit
-     * under a key nobody computes again). Only when we were already caching and
-     * the recompute succeeds; otherwise keep the original slot. A build that
-     * had no key (an incomplete walk, #2538) starts caching here when the
-     * depfile gives it one. */
+     * under a key nobody computes again). A build that had no key (an
+     * incomplete walk, #2538) starts caching here when the depfile gives it
+     * one. With no key now, nothing is stored: the lookup's key may come from
+     * the dependencies of another build of this source, and an entry under it
+     * outlives an edit to a module of this one (#4269). */
     cache_note_module_flags(c_file);
     if (g_emit_deps_path[0]) {
         /* The same salt as the lookup (#2500): a bare "run" here dropped the
          * binary-import part, so a program with one published under a key
          * its next run never computes. */
-        unsigned long long dk = compute_cache_key(file, extra_files, "O0", run_key_salt);
-        if (dk != 0) {
-            if (!using_cache) init_cache_dir();
-            using_cache = true;
-            cache_key = dk;
+        cache_key = cache_store_key(file, extra_files, "O0", run_key_salt);
+        using_cache = cache_key != 0;
+        if (using_cache) {
+            init_cache_dir();
             snprintf(cached_exe, sizeof(cached_exe), "%s/%016llx" EXE_EXT, s_cache_dir, cache_key);
             snprintf(exe_file, sizeof(exe_file), "%s.tmp.%d", cached_exe, (int)getpid());
         }
@@ -11643,6 +11673,9 @@ static int cmd_run(int argc, char** argv) {
         return 1;
     }
     remove(glog);
+
+    if (!cache_store_key_holds(cache_key, file, extra_files, "O0", run_key_salt))
+        using_cache = false;
 
     // Clean up temp .c file (exe stays in cache if caching, else clean up too)
     remove(c_file);
@@ -14650,6 +14683,9 @@ static int cmd_build(int argc, char** argv) {
 
     bool cache_eligible = !is_wasm && !is_cross && g_emit_exe && !g_emit_lib &&
                           !g_coverage && !g_bce_lines && !g_contract_lines;
+    /* A build before this one in the same command that failed left these. */
+    cache_manifest_drop();
+    g_emit_deps_path[0] = '\0';
     char cached_exe[1024] = "";
     unsigned long long cache_key = 0;
     /* Outlives the cache check: the key is computed again once aetherc has
@@ -14684,7 +14720,6 @@ static int cmd_build(int argc, char** argv) {
         if (!cache_lookup_can_hit(file)) {
             cache_key = 0;
             if (tc.verbose) fprintf(stderr, "[cache] miss: no depfile yet, nothing to look up\n");
-            cache_depfile_path(file, g_emit_deps_path, sizeof(g_emit_deps_path));
         } else {
             cache_key = compute_cache_key(file, extra_files, quick ? "O0" : "O2",
                                           build_key_salt);
@@ -14705,15 +14740,18 @@ static int cmd_build(int argc, char** argv) {
             } else if (tc.verbose) {
                 fprintf(stderr, "[cache] miss: %016llx\n", cache_key);
             }
-            /* #1882: cold build — aetherc writes the dep manifest to the
-             * source's stable slot for the next run's exact key. Set whether
+            /* #1882: cold build — aetherc writes the dep manifest,
+             * which goes to the source's stable slot for the next run's exact
+             * key. Set whether
              * or not the copy above failed; a rebuild still wants the deps. */
-            cache_depfile_path(file, g_emit_deps_path, sizeof(g_emit_deps_path));
-        } else if (cache_key_walk_incomplete()) {
-            /* #2538: no key, because a tree walk could not see every file.
-             * The manifest needs no walk, so ask for it anyway; the key
-             * recomputed from it below is one this build can publish under. */
-            cache_depfile_path(file, g_emit_deps_path, sizeof(g_emit_deps_path));
+            cache_manifest_begin(file, g_emit_deps_path, sizeof(g_emit_deps_path));
+        } else {
+            /* #2538: no key, because a tree walk could not see every file, or
+             * because the last build's module flags no longer resolve (a
+             * package removed since, with the module that asked for it). The
+             * manifest needs neither, so ask for it anyway; the key recomputed
+             * from it below is one this build can publish under. */
+            cache_manifest_begin(file, g_emit_deps_path, sizeof(g_emit_deps_path));
         }
     }
 
@@ -14760,12 +14798,14 @@ static int cmd_build(int argc, char** argv) {
     if (cache_eligible && g_emit_deps_path[0]) {
         /* A build that had no key (an incomplete walk, #2538) starts caching
          * here when the depfile gives it one. */
-        unsigned long long dk = compute_cache_key(file, extra_files, quick ? "O0" : "O2",
-                                                  build_key_salt);
-        if (dk != 0 && dk != cache_key) {
-            if (tc.verbose) fprintf(stderr, "[cache] publish key: %016llx\n", dk);
-            if (cache_key == 0) init_cache_dir();
-            cache_key = dk;
+        unsigned long long dk = cache_store_key(file, extra_files, quick ? "O0" : "O2",
+                                                build_key_salt);
+        if (dk != 0 && dk != cache_key && tc.verbose)
+            fprintf(stderr, "[cache] publish key: %016llx\n", dk);
+        /* None: nothing is stored, as in `ae run` (#4269). */
+        cache_key = dk;
+        if (cache_key != 0) {
+            init_cache_dir();
             snprintf(cached_exe, sizeof(cached_exe), "%s/%016llx" EXE_EXT,
                      s_cache_dir, cache_key);
         }
@@ -14898,6 +14938,10 @@ static int cmd_build(int argc, char** argv) {
         }
         remove(blog);
     }
+
+    if (cache_eligible &&
+        !cache_store_key_holds(cache_key, file, extra_files, quick ? "O0" : "O2", build_key_salt))
+        cache_key = 0;
 
     // Clean up intermediate C file — ae build produces a binary, not C source
     /* AE_KEEP_C=1 keeps it, beside the output as <output>.c, for a look at

@@ -1,4 +1,5 @@
 #include "aether_module.h"
+#include "aether_text_hash.h"
 #include "codegen/optimizer.h"   // resolve_when_statements (#2275)
 #include "aether_error.h"
 #include "aether_strmap.h"
@@ -106,7 +107,14 @@ static char* dots_to_slashes(const char* module_path) {
  * the resolver probed (found or absent) and every file it parsed. Deduped by
  * exact path. Kept deliberately simple — a build resolves a few dozen paths,
  * not thousands, so a linear-scan dedupe over a growable array is ample. */
-typedef struct { char* path; int found; int is_read; } DepEntry;
+typedef struct {
+    char* path;
+    int found;
+    int is_read;
+    int has_text;                   /* `text_hash` is what was compiled from it */
+    int text_changed;               /* read twice, with another text the second time */
+    unsigned long long text_hash;
+} DepEntry;
 static DepEntry* g_deps = NULL;
 static int g_dep_count = 0, g_dep_cap = 0;
 static int g_dep_recording = 0;
@@ -148,6 +156,9 @@ static void dep_record(const char* path, int found, int is_read) {
     g_deps[g_dep_count].path = copy;
     g_deps[g_dep_count].found = found;
     g_deps[g_dep_count].is_read = is_read;
+    g_deps[g_dep_count].has_text = 0;
+    g_deps[g_dep_count].text_changed = 0;
+    g_deps[g_dep_count].text_hash = 0;
     g_dep_count++;
 }
 
@@ -158,6 +169,17 @@ int module_probe(const char* path) {
 }
 
 void module_dep_record_read(const char* path) { dep_record(path, 1, 1); }
+
+void module_dep_record_text(const char* path, const char* text, size_t len) {
+    if (!g_dep_recording) return;
+    dep_record(path, 1, 1);
+    DepEntry* e = path ? dep_find(path) : NULL;
+    if (!e) return;
+    unsigned long long h = aether_text_hash(text, len);
+    if (e->has_text && e->text_hash != h) e->text_changed = 1;
+    e->has_text = 1;
+    e->text_hash = h;
+}
 
 /* On any failure (an incomplete recording, a file that cannot be opened or
  * written in full) there is no manifest at `out_path` afterwards, not even
@@ -174,10 +196,17 @@ int module_dep_write(const char* out_path) {
         remove(out_path);
         return 1;
     }
-    /* v1 header lets the reader reject a format it doesn't understand and fall
-     * back to the tree hash rather than trust a stale/foreign layout. */
-    fprintf(f, "# aether-deps v1\n");
+    /* The version in the header lets the reader reject a format it doesn't
+     * understand and fall back to the tree hash rather than trust a
+     * stale/foreign layout. v2 (#4269) has the `text` lines: the hash of the
+     * text a `read` file held when it was compiled, `changed` for one that
+     * held two. */
+    fprintf(f, "# aether-deps v2\n");
     for (int i = 0; i < g_dep_count; i++) {
+        if (g_deps[i].text_changed)
+            fprintf(f, "text changed %s\n", g_deps[i].path);
+        else if (g_deps[i].has_text)
+            fprintf(f, "text %016llx %s\n", g_deps[i].text_hash, g_deps[i].path);
         if (g_deps[i].is_read)      fprintf(f, "read %s\n", g_deps[i].path);
         else if (!g_deps[i].found)  fprintf(f, "absent %s\n", g_deps[i].path);
         /* a probed-and-found path that was never parsed (e.g. a directory
@@ -1545,7 +1574,7 @@ static ASTNode* module_load_artifact(const char* file_path, const char* source,
         size_t len = 0;
         char* data = module_read_file(artifact, "rb", &len);
         if (data) {
-            module_dep_record_read(artifact);
+            module_dep_record_text(artifact, data, len);
             AeaConsumer consumer = {
                 AETHER_VERSION, aea_frontend_id(), source_rel,
                 source, source_len, aether_define_is_set
@@ -1672,7 +1701,7 @@ ASTNode* module_parse_file(const char* file_path) {
     /* This file's CONTENTS drive codegen, so a `read` entry (content-hashed on
      * a warm run) is the correct dependency, upgrading whatever `probe` the
      * resolver already recorded for it. */
-    module_dep_record_read(file_path);
+    module_dep_record_text(file_path, source, size);
 
     ASTNode* ast = module_load_artifact(file_path, source, size);
     if (!ast) ast = module_parse_source(file_path, source);

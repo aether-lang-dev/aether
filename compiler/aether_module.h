@@ -262,6 +262,10 @@ char* module_build_artifact(const char* source_path, const char* source_rel,
 void module_dep_recording_enable(void);
 int  module_probe(const char* path);            // access(F_OK)==0, and record
 void module_dep_record_read(const char* path);  // a file whose CONTENTS matter
+/* The same for a file aetherc compiles from `text`, which the manifest names
+ * by its hash as well (aether_text_hash.h), so that ae can tell whether the
+ * file still holds what was compiled (#4269). */
+void module_dep_record_text(const char* path, const char* text, size_t len);
 // Write the manifest: two sections, "read <path>" (content-hashed on reuse) and
 // "absent <path>" (a newly-present file busts the cache). Returns 0 on success;
 // otherwise no manifest is left at out_path, so the next build keys on the

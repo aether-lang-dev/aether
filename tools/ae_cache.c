@@ -6,6 +6,7 @@
 
 #include "ae_internal.h"
 #include "ae_line.h"
+#include "../compiler/aether_text_hash.h"   /* #4269: a manifest's text hashes */
 
 #include <errno.h>
 #include <stdarg.h>
@@ -152,7 +153,7 @@ int cache_publish(const char* tmp_path, const char* final_path) {
  * mean one scan-and-evict per build). The scan is rate-limited by a stamp
  * file to once per ten minutes per cache directory, and the slot just
  * published is never evicted, so a single binary larger than the cap still
- * runs. Depfiles (`*.deps`, keyed by SOURCE path, a few hundred bytes) and
+ * runs. Depfiles (`*.deps`, one a source, a few KB) and
  * in-flight `*.tmp.*` slots are not counted or evicted. */
 #define AETHER_CACHE_DEFAULT_MAX_MB 5120ULL
 
@@ -887,6 +888,13 @@ static int cache_path_is_absolute(const char* p) {
 // slot for a shorter path keeps its name. On Windows a drive or backslash
 // path is absolute too (#2538); it used to get the cwd in front, so one file
 // had a slot per directory it was built from.
+//
+// The --lib directories are hashed in too (#4269): they decide which modules
+// the source's imports name, so two builds that differ in them have two
+// lists of dependencies, and sharing one slot each build missed after the
+// other. So is the manifest's format, so that an older ae and this one, on
+// one cache directory, do not take turns replacing a file the other cannot
+// read.
 void cache_depfile_path(const char* ae_file, char* out, size_t outsz) {
     const char* p = ae_file ? ae_file : "";
     unsigned long long h;
@@ -897,8 +905,142 @@ void cache_depfile_path(const char* ae_file, char* out, size_t outsz) {
     } else {
         h = fnv64_str(p);
     }
+    tc_lib_dirs_seed_from_env();
+    h = fnv64_more(h, "|deps v2");
+    for (int i = 0; i < tc.lib_dir_count; i++)
+        h = fnv64_more(fnv64_more(h, "|"), tc.lib_dirs[i]);
     init_cache_dir();
     snprintf(out, outsz, "%s/%016llx.deps", s_cache_dir, h);
+}
+
+/* ---- This build's own manifest (#4269) --------------------------------------
+ *
+ * aetherc used to write the manifest straight to the source's slot, and the
+ * key the program was stored under was made from whatever the slot held by
+ * then. Two builds of one source at once, with other --lib directories, wrote
+ * the same slot, so one stored its program under the other's dependencies:
+ * a key that does not change when a module of its own does, and every later
+ * build was handed that program.
+ *
+ * So aetherc writes a file of this process's own (`<slot>.tmp.<pid>`), the
+ * key is made from that, and it moves to the slot when the build is done. A
+ * lookup may still find another build's list in the slot. It then looks for a
+ * key no build has stored under, unless one with that very list did. */
+static char s_own_manifest[1300] = "";
+static char s_own_slot[1200] = "";
+/* The module flags' part of the key, asked of pkg-config once for the keys
+ * made from this build's manifest (-2: not asked yet). */
+static int s_own_mflags_state = -2;
+static unsigned long long s_own_mflags = 0;
+
+void cache_manifest_drop(void) {
+    if (!s_own_manifest[0]) return;
+    char flags[1320];
+    snprintf(flags, sizeof(flags), "%s.flags", s_own_manifest);
+    remove(s_own_manifest);
+    remove(flags);
+    s_own_manifest[0] = '\0';
+}
+
+void cache_manifest_begin(const char* ae_file, char* out, size_t outsz) {
+    static int registered = 0;
+    cache_manifest_drop();
+    cache_depfile_path(ae_file, s_own_slot, sizeof(s_own_slot));
+    snprintf(s_own_manifest, sizeof(s_own_manifest), "%s.tmp.%d", s_own_slot, (int)getpid());
+    s_own_mflags_state = -2;
+    /* A build that fails leaves by many paths; none of them leaves the file. */
+    if (!registered) registered = atexit(cache_manifest_drop) == 0;
+    snprintf(out, outsz, "%s", s_own_manifest);
+}
+
+/* The manifest a key is made from: this build's own from the moment aetherc
+ * is asked for it, before that the source's slot. */
+static void key_manifest_path(const char* ae_file, char* out, size_t outsz) {
+    if (s_own_manifest[0]) snprintf(out, outsz, "%s", s_own_manifest);
+    else cache_depfile_path(ae_file, out, outsz);
+}
+
+/* `from` moved over the file `to`; 0 when it could not be. */
+static int manifest_move(const char* from, const char* to) {
+#ifdef _WIN32
+    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return rename(from, to) == 0;
+#endif
+}
+
+void cache_manifest_place(void) {
+    if (!s_own_manifest[0]) return;
+    char from[1320], to[1220];
+    snprintf(from, sizeof(from), "%s.flags", s_own_manifest);
+    snprintf(to, sizeof(to), "%s.flags", s_own_slot);
+    if (access(from, F_OK) != 0 || !manifest_move(from, to)) remove(to);
+    if (access(s_own_manifest, F_OK) != 0) {
+        /* aetherc wrote none and said so; an older one must not stand for it. */
+        remove(s_own_slot);
+    } else if (!manifest_move(s_own_manifest, s_own_slot) && !slot_is_file(s_own_slot)) {
+        /* A slot that is a file is one another build has open (Windows): it
+         * keeps the list it has, and the next build here writes its own. */
+        fprintf(stderr, "warning: could not write the dependency manifest '%s'; "
+                        "the build cache keys on the source tree instead\n", s_own_slot);
+    }
+    cache_manifest_drop();
+}
+
+/* The hash aetherc gives the text of `path` (aether_text_hash.h); 0 with
+ * `*ok` cleared when it cannot be read. */
+static unsigned long long text_hash_of_file(const char* path, int* ok) {
+    *ok = 0;
+    FILE* f = fopen(path, "rb");
+    if (!f) return 0;
+    char* data = NULL;
+    size_t len = 0, cap = 0, n = 0;
+    do {
+        if (cap - len < 65536) {
+            size_t ncap = cap ? cap * 2 : 131072;
+            char* grown = realloc(data, ncap);
+            if (!grown) { free(data); fclose(f); return 0; }
+            data = grown;
+            cap = ncap;
+        }
+        n = fread(data + len, 1, cap - len, f);
+        len += n;
+    } while (n > 0);
+    *ok = !ferror(f);
+    fclose(f);
+    unsigned long long h = *ok ? aether_text_hash(data, len) : 0;
+    free(data);
+    return h;
+}
+
+int cache_manifest_is_current(void) {
+    FILE* f = s_own_manifest[0] ? fopen(s_own_manifest, "r") : NULL;
+    if (!f) return 0;
+    char* line = NULL;
+    size_t cap = 0;
+    int got, current = 1;
+    while (current && (got = ae_read_line(f, &line, &cap)) > 0) {
+        size_t n = strlen(line);
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
+        const char* path = NULL;
+        if (strncmp(line, "absent ", 7) == 0) {
+            path = line + 7;
+            if (access(path, F_OK) == 0) current = 0;
+        } else if (strncmp(line, "text ", 5) == 0) {
+            char* sp = strchr(line + 5, ' ');
+            path = sp ? sp + 1 : "";
+            char* end = NULL;
+            unsigned long long was = strtoull(line + 5, &end, 16);
+            int ok = 0;
+            /* `text changed`: not a number, so never current. */
+            if (!sp || end != sp || text_hash_of_file(path, &ok) != was || !ok) current = 0;
+        }
+        if (!current && tc.verbose)
+            fprintf(stderr, "[cache] not stored: %s changed during the build\n", path);
+    }
+    free(line);
+    fclose(f);
+    return current;
 }
 
 /* #2577: the headers a header pulls in with `#include "..."`, found beside
@@ -1005,7 +1147,7 @@ static int fold_depfile(const char* depfile, unsigned long long* acc) {
     if (!f) return 0;
     char* line = NULL;
     size_t cap = 0;
-    if (ae_read_line(f, &line, &cap) <= 0 || strncmp(line, "# aether-deps v1", 16) != 0) {
+    if (ae_read_line(f, &line, &cap) <= 0 || strncmp(line, "# aether-deps v2", 16) != 0) {
         free(line);
         fclose(f);
         return 0;   /* unknown/foreign format: do not trust it */
@@ -1026,6 +1168,8 @@ static int fold_depfile(const char* depfile, unsigned long long* acc) {
         *sp = '\0';
         const char* kind = line;
         const char* path = sp + 1;
+        /* For cache_manifest_is_current: the file has a `read` line too. */
+        if (strcmp(kind, "text") == 0) continue;
         *acc ^= fnv64_str(path);
         if (strcmp(kind, "read") == 0) {
             *acc = (*acc * 1099511628211ULL) ^ file_hash(path);
@@ -1905,13 +2049,6 @@ static void key_append(KeyText* k, const char* fmt, ...) {
     }
 }
 
-/* Set when the last compute_cache_key made no key only because a source
- * tree walk could not see every file (#2538). The build can still have
- * aetherc write a depfile, and the next key comes from that, with no walk. */
-static int s_key_walk_incomplete = 0;
-
-int cache_key_walk_incomplete(void) { return s_key_walk_incomplete; }
-
 /* #3599: whether the last compute_cache_key folded the entry's depfile, so
  * that its key is the one a build publishes under, rather than walking the
  * entry's and the working directory's trees. */
@@ -1950,7 +2087,6 @@ static int key_hash_tree(const char* root, unsigned long long* acc, int* count) 
     const char* why = hash_tree(root, acc, count);
     if (!why) return 1;
     if (tc.verbose) fprintf(stderr, "[cache] no key: %s %s\n", root, why);
-    s_key_walk_incomplete = 1;
     return 0;
 }
 
@@ -1958,7 +2094,6 @@ unsigned long long compute_cache_key(const char* ae_file,
                                             const char* extra_files,
                                             const char* opt_level,
                                             const char* extra_salt) {
-    s_key_walk_incomplete = 0;
     s_key_from_depfile = 0;
     /* A salt that could not be built (out of memory) would leave part of
      * the build's identity out of the key: no key, as for an unread file. */
@@ -2013,8 +2148,8 @@ unsigned long long compute_cache_key(const char* ae_file,
     unsigned long long dep_acc = 1469598103934665603ULL;
     int dep_folded;
     {
-        char depfile[1200];
-        cache_depfile_path(ae_file, depfile, sizeof(depfile));
+        char depfile[1300];
+        key_manifest_path(ae_file, depfile, sizeof(depfile));
         dep_folded = fold_depfile(depfile, &dep_acc);
     }
 
@@ -2169,13 +2304,23 @@ unsigned long long compute_cache_key(const char* ae_file,
      * (ae_module_flags_key): the generated C is not written yet, so the
      * last build left its flag lines beside the depfile. */
     {
-        char depfile[1200];
-        cache_depfile_path(ae_file, depfile, sizeof(depfile));
-        char* flags_file = str_join4(depfile, strlen(depfile), ".flags", "", "");
-        if (!flags_file) key.oom = 1;
+        char depfile[1300];
+        key_manifest_path(ae_file, depfile, sizeof(depfile));
         unsigned long long mh = 0;
-        int mk = flags_file ? ae_module_flags_key(flags_file, &mh) : -1;
-        free(flags_file);
+        int mk = -1;
+        if (s_own_manifest[0] && s_own_mflags_state != -2) {
+            mk = s_own_mflags_state;
+            mh = s_own_mflags;
+        } else {
+            char* flags_file = str_join4(depfile, strlen(depfile), ".flags", "", "");
+            if (!flags_file) key.oom = 1;
+            else mk = ae_module_flags_key(flags_file, &mh);
+            free(flags_file);
+            if (s_own_manifest[0]) {
+                s_own_mflags_state = mk;
+                s_own_mflags = mh;
+            }
+        }
         if (mk == 0) {
             if (tc.verbose) fprintf(stderr, "[cache] no key: the module flags do not resolve\n");
             complete = 0;
@@ -2251,7 +2396,6 @@ unsigned long long compute_cache_key(const char* ae_file,
             /* Not knowing the cwd is not knowing what resolves from it. */
             if (tc.verbose)
                 fprintf(stderr, "[cache] no key: the working directory could not be read\n");
-            s_key_walk_incomplete = 1;
             complete = 0;
         }
         if (cwd) {
@@ -2308,10 +2452,9 @@ unsigned long long compute_cache_key(const char* ae_file,
         /* The lib-dir PATH IDENTITY (paths + order) is always part of the key,
          * depfile or not: two builds with different --lib sets or a different
          * --override (overrides join as lib dirs) are materially different even
-         * when the resolved files hash the same, and the depfile is keyed only
-         * on the entry source, so it cannot carry this distinction. Dropping it
-         * on the depfile path let an `--override` build reuse the
-         * non-overridden slot (#1882 depfile regression). */
+         * when the resolved files hash the same, and the depfile does not name
+         * the directories. Dropping it on the depfile path let an `--override`
+         * build reuse the non-overridden slot (#1882 depfile regression). */
         key_append(&key, ":lib[%d]=%s", i, tc.lib_dirs[i]);
         struct stat lst;
         if (stat(tc.lib_dirs[i], &lst) == 0) {

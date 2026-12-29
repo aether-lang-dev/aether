@@ -279,13 +279,10 @@ int  tc_lib_chain(const char** out);
 void cache_ccid_start(void);
 /* 0 means do not cache this build: the source cannot be read, memory ran
  * out (a NULL `extra_salt` included, #2546), or a source tree walk could not
- * see every file (#2538). */
+ * see every file (#2538). The build still has aetherc write its manifest,
+ * and the key made from that needs no walk. */
 unsigned long long compute_cache_key(const char* ae_file, const char* extra_files,
                                      const char* opt_level, const char* extra_salt);
-/* Whether the last compute_cache_key made no key only because a tree walk
- * could not see every file. The build then still asks aetherc for a depfile,
- * and the key recomputed from it (no walk) is the one it publishes under. */
-int cache_key_walk_incomplete(void);
 /* #3599: whether looking `ae_file` up in the build cache can find anything.
  * A build publishes under the key its depfile gives (#2500), so the key a
  * source with no depfile yet makes by walking directory trees names no entry,
@@ -372,10 +369,22 @@ const char* get_aether_include_flags(const char* c_file);
 /* The toolchain's runtime and std include flags (tc.include_flags), built
  * on first use (#3834). Never NULL. */
 const char* tc_include_flags(void);
-/* #1882: the stable depfile slot for an entry source, under the cache dir.
- * ae asks aetherc to write it (--emit-deps) on a cached build; compute_cache_key
- * folds it on the next run for exact, tree-walk-free invalidation. */
+/* #1882: the stable depfile slot for an entry source and the --lib
+ * directories, under the cache dir. compute_cache_key folds it for exact,
+ * tree-walk-free invalidation. */
 void cache_depfile_path(const char* ae_file, char* out, size_t outsz);
+/* #4269: the manifest of the build under way. _begin names the file aetherc
+ * is to write it to (--emit-deps), this process's own, and keys are made from
+ * that file until _place moves it to the source's slot, or _drop or the end
+ * of the process removes it. */
+void cache_manifest_begin(const char* ae_file, char* out, size_t outsz);
+void cache_manifest_place(void);
+void cache_manifest_drop(void);
+/* Whether every file this build's manifest names still holds the text aetherc
+ * compiled, and none it looked for in vain has appeared. Asked after the key
+ * is made: a key made from an edited file must not name a program compiled
+ * from the file as it was. */
+int cache_manifest_is_current(void);
 
 /* ae_cross.c — cross-compilation via the zig cc backend (#1105), plus the
  * Xcode/xcrun backend for Apple targets that zig cannot serve. */
