@@ -435,6 +435,8 @@ void add_symbol(SymbolTable* table, const char* name, Type* type, int is_actor, 
     symbol->type_inferred = 0;
     symbol->width_explicit = 0;
     symbol->inferred_in = NULL;
+    symbol->open_in = 0;
+    symbol->open_narrowed = 0;
     symbol->walk_id = 0;
     symbol->branch_hoisted = 0;
     symbol->hoist_written = 0;
@@ -877,6 +879,10 @@ static Symbol* lookup_symbol_in(SymbolTable* table, const char* name, const char
     return NULL;
 }
 
+Symbol* tc_file_symbol(const SymbolTable* from, SymbolTable* file, const char* name) {
+    return lookup_symbol_in(file, name, from ? from->merged_from : NULL, 0, 0, NULL);
+}
+
 /* Issue #333 (typechecker.h): is `name` bound by the program itself where
  * `table` is, so that a DSL block's receiver does not resolve it? */
 int dsl_name_is_programs(SymbolTable* table, const char* name) {
@@ -929,6 +935,8 @@ void add_module_alias(SymbolTable* table, const char* alias, const char* module_
     symbol->type_inferred = 0;
     symbol->width_explicit = 0;
     symbol->inferred_in = NULL;
+    symbol->open_in = 0;
+    symbol->open_narrowed = 0;
     symbol->walk_id = 0;
     symbol->branch_hoisted = 0;
     symbol->hoist_written = 0;
@@ -944,10 +952,15 @@ void add_module_alias(SymbolTable* table, const char* alias, const char* module_
 
 Symbol* resolve_module_alias(SymbolTable* table, const char* name) {
     Symbol* symbol = lookup_symbol(table, name);
-    if (symbol && symbol->is_module_alias) {
-        return symbol;
-    }
-    return NULL;
+    if (!symbol || !symbol->is_module_alias) return NULL;
+    /* The merge has rewritten every prefix the source wrote to a module's
+     * namespace, so where another module's namespace is spelled like the
+     * alias (`import std.math as shapes_math` beside a `shapes.math` that
+     * had to take its full path), the name is that module (#4259). */
+    AetherModule* m = module_find_by_namespace(name);
+    if (m && m->ns && m->name && strcmp(m->ns, name) == 0 &&
+        !(symbol->alias_target && strcmp(m->name, symbol->alias_target) == 0)) return NULL;
+    return symbol;
 }
 
 // Track imported namespaces for qualified function calls.

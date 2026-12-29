@@ -38,6 +38,9 @@ InferenceContext* create_inference_context(SymbolTable* table, const StrMap* mod
     ctx->dsl_depth = 0;
     strmap_init(&ctx->hoist_joins);
     ctx->module_vars = module_vars;
+    ctx->body_names = NULL;
+    ctx->body_count = ctx->body_capacity = 0;
+    ctx->body_id = ctx->next_body_id = 0;
     return ctx;
 }
 
@@ -47,6 +50,7 @@ void free_inference_context(InferenceContext* ctx) {
     for (int i = 0; i < strmap_count(&ctx->hoist_joins); i++)
         hoist_joins_free((HoistJoins*)strmap_value_at(&ctx->hoist_joins, i));
     strmap_free(&ctx->hoist_joins);
+    free(ctx->body_names);
 
     for (int i = 0; i < ctx->constraint_count; i++) {
         if (ctx->constraints[i].required_type) {
@@ -665,6 +669,81 @@ static HoistJoins* body_joins(InferenceContext* ctx, ASTNode* owner) {
     return j;
 }
 
+/* #4252: a name bound first in one branch or loop body and again in another
+ * is, inside each of them, what that body bound it to, as the checker's
+ * scopes have it, and the join of its bindings only after them. This
+ * table is flat, so a body's narrower type is put on the entry for as long
+ * as the block runs. Left at the join there, `b = 7` in a body after one
+ * that bound `b` to a float made `half = b / 2` a float, where the checker
+ * and the same two bodies written the other way round have an int.
+ *
+ * Only an integer beside a join that is a float: between integers a wider
+ * type holds the same value, and that is what it has always been. */
+typedef struct BodyName {
+    const char* name;
+    unsigned body;
+} BodyName;
+
+static int is_integer_kind(TypeKind k) {
+    return k == TYPE_INT || k == TYPE_INT64 || k == TYPE_UINT64 || k == TYPE_UINT32 ||
+           k == TYPE_UINT16 || k == TYPE_UINT8 || k == TYPE_BYTE;
+}
+
+static int is_floating_kind(TypeKind k) {
+    return k == TYPE_FLOAT || k == TYPE_FLOAT32 || k == TYPE_LONGDOUBLE;
+}
+
+/* `decl` binds the local `sym` in the block being walked; `joined` (taken)
+ * is the join of the name's bindings where it was bound before, or NULL.
+ * The type the entry has from here on, NULL for the declaration's own. */
+static Type* bind_in_body(InferenceContext* ctx, Symbol* sym, const ASTNode* decl, Type* joined) {
+    int narrows = joined && is_floating_kind(joined->kind) && is_integer_kind(decl->node_type->kind);
+    if (sym->open_in) {
+        /* Bound again in the body that bound it first, or in one inside
+         * it: the local keeps its first type. */
+        if (!narrows || !sym->type || !is_integer_kind(sym->type->kind)) return joined;
+        sym->open_narrowed = 1;
+        free_type(joined);
+        return clone_type(sym->type);
+    }
+    if (ctx->body_id == 0) return joined;
+    if (ctx->body_count == ctx->body_capacity) {
+        ctx->body_capacity = ctx->body_capacity ? ctx->body_capacity * 2 : 32;
+        ctx->body_names = (BodyName*)aether_xrealloc(
+            ctx->body_names, (size_t)ctx->body_capacity * sizeof(BodyName));
+    }
+    BodyName* b = &ctx->body_names[ctx->body_count++];
+    b->name = decl->value;
+    b->body = sym->open_in = ctx->body_id;
+    sym->open_narrowed = narrows;
+    if (!narrows) return joined;
+    free_type(joined);
+    return clone_type(decl->node_type);
+}
+
+static void collect_block_constraints(ASTNode* block, InferenceContext* ctx) {
+    unsigned outer = ctx->body_id;
+    int mark = ctx->body_count;
+    unsigned id = ctx->body_id = ++ctx->next_body_id;
+    for (int i = 0; i < block->child_count; i++) collect_constraints(block->children[i], ctx);
+    for (int i = mark; i < ctx->body_count; i++) {
+        BodyName* b = &ctx->body_names[i];
+        /* Gone already when the walk that added it has ended (a closure's,
+         * a DSL block's local). */
+        Symbol* sym = ctx->symbols ? lookup_symbol_local(ctx->symbols, b->name) : NULL;
+        if (!sym || sym->open_in != id) continue;
+        sym->open_in = 0;
+        if (!sym->open_narrowed) continue;
+        sym->open_narrowed = 0;
+        Type* joined = hoist_joins_get(body_joins(ctx, ctx->scope_owner), b->name);
+        if (!joined) continue;
+        if (sym->type) free_type(sym->type);
+        sym->type = joined;
+    }
+    ctx->body_count = mark;
+    ctx->body_id = outer;
+}
+
 // Collect constraints from expressions
 void collect_expression_constraints(ASTNode* node, InferenceContext* ctx) {
     if (!node) return;
@@ -894,6 +973,7 @@ void collect_expression_constraints(ASTNode* node, InferenceContext* ctx) {
                                                      node->value);
                         }
                     }
+                    joined = bind_in_body(ctx, existing, node, joined);
                     if (existing->type) free_type(existing->type);
                     existing->type = joined ? joined : clone_type(node->node_type);
                     existing->inferred_in = ctx->scope_owner;
@@ -901,7 +981,10 @@ void collect_expression_constraints(ASTNode* node, InferenceContext* ctx) {
                     // Add new symbol
                     add_walk_symbol(ctx, node->value, clone_type(node->node_type));
                     Symbol* fresh = lookup_symbol_local(ctx->symbols, node->value);
-                    if (fresh) fresh->inferred_in = ctx->scope_owner;
+                    if (fresh) {
+                        fresh->inferred_in = ctx->scope_owner;
+                        bind_in_body(ctx, fresh, node, NULL);
+                    }
                 }
                 /* #2745: a local of a function, main or closure remembers
                  * the closure literal it is bound to, as the checker's does
@@ -1790,6 +1873,10 @@ void collect_constraints(ASTNode* node, InferenceContext* ctx) {
     if (!node) return;
     
     switch (node->type) {
+        case AST_BLOCK:
+            collect_block_constraints(node, ctx);
+            break;
+
         case AST_LITERAL:
             collect_literal_constraints(node, ctx);
             break;

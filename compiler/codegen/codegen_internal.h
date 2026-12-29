@@ -340,7 +340,7 @@ void exit_scope(CodeGenerator* gen);
 
 /* Expression generation (codegen_expr.c) */
 void generate_expression(CodeGenerator* gen, ASTNode* expr);
-int refuse_float_held(CodeGenerator* gen, const ASTNode* at, const char* use, const ASTNode* e);
+int reads_float_held(CodeGenerator* gen, const ASTNode* e);
 
 /* Message field helpers (codegen_expr.c) — shared with codegen_stmt.c */
 MessageFieldDef* find_msg_field(MessageDef* msg_def, const char* name);

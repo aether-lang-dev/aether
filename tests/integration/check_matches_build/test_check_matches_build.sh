@@ -67,35 +67,6 @@ main() { println("${spawn_Counter()}") }
 E
 refused spawn_name "spawn"
 
-# An integer whose name another body binds to a float (#4248): one double in
-# C, which has no `&` for it. The C compiler said so, and check did not.
-# body_use <name> <statement>
-body_use() {
-    cat > "$1.ae" <<E
-one() -> float { return 1.5 }
-main() {
-    if 1 == 1 {
-        b = one()
-        println("\${b}")
-    }
-    k = 0
-    while k < 1 {
-        b = 1
-        $2
-        k = k + 1
-    }
-}
-E
-}
-body_use bit_and 'println("${b & 1}")'
-refused bit_and "'&' needs an integer, and 'b' is a float"
-body_use bit_not 'println("${~b}")'
-refused bit_not "'~' needs an integer, and 'b' is a float"
-body_use remainder 'b %= 2'
-refused remainder "'%=' needs an integer, and 'b' is a float"
-body_use switched 'switch b { case 1: println("one") default: println("other") }'
-refused switched "'switch' needs an integer, and 'b' is a float"
-
 # A file the build takes is OK, and leaves nothing behind.
 mkdir clean
 echo 'main() { println("fine") }' > clean/fine.ae

@@ -18,7 +18,13 @@
 # exercised, plus alias-in-library, program-level alias, and a local that
 # shadows an alias.
 #
-# Acceptance: both drivers compile, link, run, and print their final
+# The test_import_prefixes drivers (#4259) import std.math and shapes.math
+# (lib/shapes/math), which writes `math` too: by alias beside a selective
+# import, both writing `math`, and with an alias spelled like the other's
+# full name. The prefixes were rewritten one import after another, so a
+# name one import had resolved was resolved again by the next.
+#
+# Acceptance: every driver compiles, link, run, and print their final
 # "All ... pass" line with exit 0. Run from this directory so `./lib`
 # is on the module search path.
 
@@ -27,7 +33,8 @@ ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 AE="$ROOT/build/ae"
 
 fail=0
-for t in test_module_leaf_collision test_module_leaf_collision_order; do
+for t in test_module_leaf_collision test_module_leaf_collision_order \
+         test_import_prefixes_alias test_import_prefixes_shared test_import_prefixes_taken; do
     out=$( cd "$SCRIPT_DIR" && AETHER_HOME="" "$AE" run "$t.ae" 2>&1 )
     rc=$?
     if [ "$rc" -ne 0 ]; then

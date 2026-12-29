@@ -1,0 +1,13 @@
+// #4259: two imports that both write `math`. The one that exports the name
+// is meant, and where both do, the module imported whole, whatever the
+// order: a selective import names what it brings in.
+import shapes.math (vec3)
+import std.math
+
+main() {
+    v = vec3(1.0, 4.0, 3.0)
+    if math.sqrt(v.y) != 2.0 { println("math.sqrt") exit(1) }
+    if math.floor(2.5) != 2.0 { println("math.floor") exit(1) }
+    if math.down(2.5) != -1.0 { println("math.down") exit(1) }
+    println("All shared-prefix cases pass")
+}

@@ -1,0 +1,11 @@
+// #4259: an alias spelled like the full name another module goes by.
+import std.math as shapes_math
+import shapes.math as math
+
+main() {
+    v = math.vec3(1.0, 4.0, 3.0)
+    if shapes_math.sqrt(v.y) != 2.0 { println("shapes_math.sqrt") exit(1) }
+    if shapes_math.floor(2.5) != 2.0 { println("shapes_math.floor") exit(1) }
+    if math.floor(2.5) != -1.0 { println("math.floor") exit(1) }
+    println("All taken-name cases pass")
+}

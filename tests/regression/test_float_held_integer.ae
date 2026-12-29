@@ -1,0 +1,136 @@
+// A name one body binds to a float and another to an int is one C double.
+// In the int body it is an int all the same, whichever body is written
+// first: an index with it reached the C compiler as a subscript that is not
+// an integer (#4248), and `b / 2` was 3 where it was printed and 3.5 where
+// it was stored (#4252).
+import std.string
+
+pick() -> (float, string) { return 1.5, "" }
+
+one() -> float { return 2.5 }
+
+same(at: string, got: string, want: string) {
+    if string.equals(got, want) == 0 {
+        println("${at}: got ${got}, want ${want}")
+        exit(1)
+    }
+}
+
+sum_after_tuple(xs: int[3]) -> int {
+    i = 0
+    while i < 1 {
+        if i == 0 {
+            b, _e = pick()
+            if b != 1.5 { return -1 }
+        }
+        i = i + 1
+    }
+    total = 0
+    k = 0
+    while k < 1 {
+        b = 0
+        while b < 3 {
+            total = total + xs[b]
+            b = b + 1
+        }
+        k = k + 1
+    }
+    return total
+}
+
+indexed() {
+    xs = [10, 20, 30]
+    same("sum", "${sum_after_tuple(xs)}", "60")
+    if xs[0] == 10 {
+        n = one()
+        same("float body", "${n}", "2.5")
+    }
+    k = 0
+    while k < 1 {
+        n = 1
+        same("index", "${xs[n]} ${xs[n + 1]}", "20 30")
+        xs[n] = 21
+        k = k + 1
+    }
+    same("stored", "${xs[1]}", "21")
+}
+
+// Every operator reads the int, and what is bound from it is an int.
+operators(two: int) {
+    if two == 2 {
+        b = one()
+        same("float body", "${b / 2}", "1.25")
+    }
+    k = 0
+    while k < 1 {
+        b = 7
+        half = b / 2
+        by_name = b / two
+        copy = b
+        chosen = if two == 2 { b } else { 9 }
+        same("divide", "${b / 2} ${half} ${by_name} ${copy / 2} ${chosen / 2}", "3 3 3 3 3")
+        same("next", "${(b + 1) / 3} ${half / 2} ${b * 0.5}", "2 1 3.5")
+        same("bits", "${b % 4} ${b & 5} ${b | 8} ${b ^ 1} ${b << 1} ${b >> 1} ${~b} ${-b}",
+            "3 5 15 6 14 3 -8 -7")
+        b /= 2
+        same("/=", "${b}", "3")
+        b += 5
+        b -= 1
+        b *= 3
+        same("arithmetic", "${b} ${b / 2}", "21 10")
+        b %= 5
+        same("%=", "${b}", "1")
+        b <<= 3
+        b |= 1
+        b &= 13
+        b ^= 4
+        b >>= 1
+        same("bits=", "${b}", "6")
+        b++
+        same("++", "${b++} ${b} ${b--} ${b}", "7 8 8 7")
+        b = b / 3
+        third = b / 2
+        same("bound again", "${b} ${third}", "2 1")
+        said = "other"
+        switch b {
+            case 2: said = "two"
+            default: said = "not two"
+        }
+        same("switch", said, "two")
+        f = || { return b / 2 + two }
+        same("closure", "${call(f)}", "3")
+        k = k + 1
+    }
+}
+
+// The int body first, and the float one after it.
+int_first() {
+    k = 0
+    while k < 1 {
+        b = 7
+        b = b + 1
+        t = b / 3
+        same("int first", "${t} ${t / 2} ${b / 3}", "2 1 2")
+        k = k + 1
+    }
+    if k == 1 {
+        b = one()
+        t = b * 2.0
+        same("float after", "${t} ${b / 2}", "5 1.25")
+    }
+}
+
+// After the bodies the name is the join of its bindings, as ever.
+joined(c: bool) -> float {
+    if c { f = 1.5 } else { f = 2 }
+    g = f / 4
+    return g
+}
+
+main() {
+    indexed()
+    operators(2)
+    int_first()
+    same("joined", "${joined(true)} ${joined(false)}", "0.375 0.5")
+    println("float-held integer: ok")
+}
