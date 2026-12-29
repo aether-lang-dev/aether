@@ -7471,8 +7471,12 @@ static void temps_close(CodeGenerator* gen, ValueTemps* vt, int destroy) {
             }
         }
         if (destroy) {
+            /* As the deferred destroy does, the journal lets go of it first: a
+             * panic caught further up would else destroy it again, out of a
+             * frame that other calls have since written over. */
             print_indent(gen);
-            fprintf(gen->output, "%s;\n",
+            fprintf(gen->output, "aether_unwind_forget((const void*)%s%s); %s;\n",
+                    vt->nodes[i]->node_type->kind == TYPE_ARRAY ? "" : "&", vt->names[i],
                     value_temp_drop(gen, vt->nodes[i]->node_type, vt->names[i]));
         }
     }
