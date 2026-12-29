@@ -268,6 +268,7 @@ tests/integration/module_leaf_collision/
 tests/integration/std_leaf_collision/
 tests/integration/module_name_local_shadow/
 tests/integration/module_reexport/
+tests/integration/module_reexport_named_import/
 tests/integration/module_token_cap/
 tests/integration/module_var_cross_import/
 tests/integration/multi_tu_import_link/

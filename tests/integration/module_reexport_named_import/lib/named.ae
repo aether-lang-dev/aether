@@ -1,0 +1,10 @@
+// The plain import comes first; the one that names the symbols is meant.
+// Neither import names `first`, so it is the first import's.
+import ui
+import jobs(undo, redo, LIMIT)
+
+exports(undo, redo, LIMIT, first, other)
+
+other() -> string {
+    return ui.label()
+}

@@ -1,0 +1,20 @@
+exports(undo, redo, LIMIT, label, first)
+
+const LIMIT = 1
+
+undo(a: int) -> string {
+    return "ui.undo ${a}"
+}
+
+// No arguments: resolving to this one is refused, not run.
+redo() -> string {
+    return "ui.redo"
+}
+
+label() -> string {
+    return "ui"
+}
+
+first() -> string {
+    return "ui.first"
+}

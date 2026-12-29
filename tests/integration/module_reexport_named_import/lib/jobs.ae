@@ -1,0 +1,17 @@
+import ui
+
+exports(undo, redo, LIMIT, first)
+
+const LIMIT = 2
+
+undo(a: int) -> string {
+    return "${ui.label()}+jobs.undo ${a}"
+}
+
+redo(a: int) -> string {
+    return "jobs.redo ${a}"
+}
+
+first() -> string {
+    return "jobs.first"
+}

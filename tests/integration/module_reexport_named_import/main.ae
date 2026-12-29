@@ -1,0 +1,19 @@
+import ui
+import named
+import globbed
+import aliased
+import over_glob
+import chain
+
+main() {
+    println("direct ${ui.undo(0)}")
+    println("named ${named.undo(1)}")
+    println("arity ${named.redo(2)}")
+    println("const ${named.LIMIT}")
+    println("unnamed ${named.first()}")
+    println("other ${named.other()}")
+    println("glob ${globbed.undo(3)}")
+    println("alias ${aliased.undo(4)} ${aliased.both()}")
+    println("over_glob ${over_glob.undo(6)}")
+    println("chain ${chain.undo(7)}")
+}

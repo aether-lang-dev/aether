@@ -863,22 +863,57 @@ int module_declares_name(AetherModule* module, const char* name) {
     return found;
 }
 
+/* How `module` brings the bare name `symbol` in from `imp_name`: 2 when an
+ * import picks it by name (`import m (symbol)`), 1 by a glob (`import m (*)`),
+ * 0 when no import of that module binds it (`import m`, another selection, or
+ * the name picked under an alias). */
+static int import_binds_symbol(AetherModule* module, const char* imp_name,
+                               const char* symbol) {
+    int best = 0;
+    if (!module->ast) return 0;
+    for (int i = 0; i < module->ast->child_count; i++) {
+        ASTNode* imp = module->ast->children[i];
+        if (!imp || imp->type != AST_IMPORT_STATEMENT || !imp->value ||
+            strcmp(imp->value, imp_name) != 0) continue;
+        if (imp->annotation && strcmp(imp->annotation, "glob_import") == 0) {
+            best = 1;
+            continue;
+        }
+        for (int k = 0; k < imp->child_count; k++) {
+            ASTNode* sel = imp->children[k];
+            /* An annotated child is the module's alias or an aliased pick. */
+            if (sel && sel->type == AST_IDENTIFIER && sel->value &&
+                !sel->annotation && strcmp(sel->value, symbol) == 0) return 2;
+        }
+    }
+    return best;
+}
+
+/* The import a re-export of `symbol` means is the one that brings the bare
+ * name into `module`: one that picks it by name, else a glob. Only when none
+ * does is it the first import that exports it. Taking the first in every case
+ * sent `import ui` + `import jobs (undo)` + `exports (undo)` to ui's undo. */
 static AetherModule* resolve_reexport_rec(AetherModule* module,
                                           const char* symbol, int depth) {
     if (!module || depth > 64) return NULL;
     if (!module_is_exported(module, symbol)) return NULL;
     /* A locally-defined export is not a re-export — resolve it in place. */
     if (module_defines_symbol(module, symbol)) return NULL;
-    for (int i = 0; i < module->import_count; i++) {
+    AetherModule* origin = NULL;
+    int best = -1;
+    for (int i = 0; i < module->import_count && best < 2; i++) {
         AetherModule* imp = module_find(module->imports[i]);
-        if (!imp || imp == module) continue;
-        if (module_is_exported(imp, symbol)) {
-            /* Follow transitively: imp might itself be re-exporting. */
-            AetherModule* deeper = resolve_reexport_rec(imp, symbol, depth + 1);
-            return deeper ? deeper : imp;
+        if (!imp || imp == module || !module_is_exported(imp, symbol)) continue;
+        int rank = import_binds_symbol(module, module->imports[i], symbol);
+        if (rank > best) {
+            best = rank;
+            origin = imp;
         }
     }
-    return NULL;
+    if (!origin) return NULL;
+    /* Follow transitively: the origin might itself be re-exporting. */
+    AetherModule* deeper = resolve_reexport_rec(origin, symbol, depth + 1);
+    return deeper ? deeper : origin;
 }
 
 AetherModule* module_resolve_reexport(AetherModule* module, const char* symbol) {

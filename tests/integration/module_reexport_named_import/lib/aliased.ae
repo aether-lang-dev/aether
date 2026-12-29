@@ -1,0 +1,9 @@
+// Picked under an alias, ui's `undo` is not the bare name.
+import ui(undo as ui_undo)
+import jobs(undo)
+
+exports(undo, both)
+
+both() -> string {
+    return ui_undo(5)
+}
