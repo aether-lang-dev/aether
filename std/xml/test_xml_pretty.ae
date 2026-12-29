@@ -146,6 +146,45 @@ make_scale_doc(count: int) -> string {
     return strbuilder.finish(b)
 }
 
+// Milliseconds xml.pretty takes over `doc`, or -1 when it refuses it.
+pretty_ms(doc: string) -> long {
+    t0 = time.now_ms()
+    _out, err = xml.pretty(doc, 2)
+    t1 = time.now_ms()
+    if err != "" {
+        println("  FAIL [scale]: ${err}")
+        return -1
+    }
+    return t1 - t0
+}
+
+// A document 16 times the size takes about 16 times as long; work that is
+// quadratic takes about 256 times, so the limit sits between them, at 64.
+// The fastest of three runs of each size counts, and the sizes take turns: a
+// runner that stalls during one run is not a slow formatter.
+check_scale() -> int {
+    small_doc = make_scale_doc(4000) // ~240 KB
+    large_doc = make_scale_doc(64000) // ~4 MB
+    small = 0 as long
+    large = 0 as long
+    round = 0
+    while round < 3 {
+        s = pretty_ms(small_doc)
+        l = pretty_ms(large_doc)
+        if s < 0 || l < 0 { return 1 }
+        if round == 0 || s < small { small = s }
+        if round == 0 || l < large { large = l }
+        round = round + 1
+    }
+    // A run too short for the clock counts as one millisecond.
+    if small < 1 { small = 1 }
+    if large > small * 64 {
+        println("  FAIL [scale timing]: 16 times the document took ${large} ms against ${small} ms (the fastest of three runs)")
+        return 1
+    }
+    return 0
+}
+
 main() {
     println("=== test_xml_pretty ===")
     fails = 0
@@ -267,31 +306,8 @@ main() {
         fails = fails + 1
     }
 
-    // ---- 15. Scale: ~2 MB document and linear performance check ----
-    scale_1x = make_scale_doc(8000) // ~500 KB
-    scale_4x = make_scale_doc(32000) // ~2 MB
-    t0 = time.now_ms()
-    _out_1x, err_1x = xml.pretty(scale_1x, 2)
-    t1 = time.now_ms()
-    dur_1x = t1 - t0
-
-    t2 = time.now_ms()
-    _out_4x, err_4x = xml.pretty(scale_4x, 2)
-    t3 = time.now_ms()
-    dur_4x = t3 - t2
-
-    if err_1x != "" || err_4x != "" {
-        println("  FAIL [scale ~2MB]: error formatting scale doc")
-        fails = fails + 1
-    } else {
-        // In quadratic behavior, 4x input would take ~16x longer.
-        // We assert dur_4x <= dur_1x * 12 + 1000 ms to confirm linear / O(N) scaling.
-        bound = (dur_1x * 12) + 1000
-        if dur_4x > bound {
-            println("  FAIL [scale timing]: potential quadratic behavior, 4x took ${dur_4x} ms vs 1x ${dur_1x} ms")
-            fails = fails + 1
-        }
-    }
+    // ---- 15. Scale: time grows with the document, not with its square ----
+    fails = fails + check_scale()
 
     // ---- 16. Builder pretty mode ----
     // Build SOAP 1.1 with writer_pretty(2) and compare with pretty(writer(), 2)
