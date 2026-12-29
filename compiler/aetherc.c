@@ -1822,7 +1822,7 @@ int compile_source(const char* input_path, const char* output_path) {
      * .c/.o after success; a stray manifest with no artifact is harmless, but
      * keeping them paired is cleaner). */
     if (emit_deps_path) {
-        module_dep_record_read(input_path);
+        module_dep_record_text(input_path, source, bytes_read);
         /* Said whatever the verbosity (#2537): the build is still right, but
          * every cached build of this file walks the source tree until the
          * manifest can be written again. */
