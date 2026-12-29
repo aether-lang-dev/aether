@@ -3430,6 +3430,20 @@ static int bound_module_var(const char* prefix, const ModuleNames* consts, const
     return names_has(consts, name) && name_is_module_global_var(prefix, name);
 }
 
+/* The program whose own names module_name_own_builtins is renaming, NULL while
+ * a module's merged clone is renamed. */
+static const ASTNode* g_own_rename_program = NULL;
+
+/* Does the program import a module whose namespace is `ns`? */
+static int program_imports_namespace(const ASTNode* program, const char* ns) {
+    for (int i = 0; i < program->child_count; i++) {
+        const ASTNode* imp = program->children[i];
+        if (imp && imp->type == AST_IMPORT_STATEMENT && imp->value &&
+            strcmp(module_namespace_of(imp->value), ns) == 0) return 1;
+    }
+    return 0;
+}
+
 // Recursively rename intra-module function calls and constant references in a cloned AST.
 // local_names/local_count: names bound in the enclosing function (params + locals) that shadow constants.
 static void rename_intra_module_refs(ASTNode* node, const char* prefix,
@@ -3474,7 +3488,10 @@ static void rename_intra_module_refs(ASTNode* node, const char* prefix,
         !names_has(consts, node->children[0]->value) &&
         !bound_module_var(prefix, consts, node->children[0]->value) &&
         !names_has(locals, node->children[0]->value)) {
-        AetherModule* self = module_find_by_namespace(prefix);
+        if (g_own_rename_program) {
+            if (program_imports_namespace(g_own_rename_program, node->children[0]->value)) return;
+        }
+        AetherModule* self = g_own_rename_program ? NULL : module_find_by_namespace(prefix);
         if (self && self->name && module_sees_namespace(self->name, node->children[0]->value) &&
             strcmp(module_namespace_of(self->name), node->children[0]->value) != 0)
             return;
@@ -6089,6 +6106,76 @@ void module_merge_into_program(ASTNode* program) {
     }
     /* #3546: the program's index goes with the merge: what comes after it
      * rewrites the top level in place (the prune, the renames off C names). */
+    decl_index_drop(program);
+}
+
+/* Is `prefix` one the program's own `names` can be renamed under: a C
+ * identifier, and no renamed name one that is declared, bound to a C function
+ * or a builtin's already? */
+static int own_prefix_is_free(ASTNode* program, const char* prefix, const ModuleNames* names) {
+    if (!prefix[0] || isdigit((unsigned char)prefix[0])) return 0;
+    for (const char* p = prefix; *p; p++)
+        if (!isalnum((unsigned char)*p) && *p != '_') return 0;
+    for (int i = 0; i < names->count; i++) {
+        char* to = merged_function_name_ns(prefix, names->names[i]);
+        int taken = ast_decl_kinds(program, to) != 0 || is_builtin_function_name(to) ||
+                    c_symbol_bound_by_extern(program, to);
+        free(to);
+        if (taken) return 0;
+    }
+    return 1;
+}
+
+void module_name_own_builtins(ASTNode* program) {
+    if (!program || program->type != AST_PROGRAM) return;
+    int is_module = 0;
+    for (int i = 0; i < program->child_count && !is_module; i++)
+        is_module = program->children[i] && program->children[i]->type == AST_EXPORTS_LIST;
+
+    ModuleNames own = {0};
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* d = program->children[i];
+        if (!d || !d->value || d->is_imported || d->origin_module) continue;
+        int function = d->type == AST_FUNCTION_DEFINITION || d->type == AST_BUILDER_FUNCTION;
+        if (!(function && is_module) && !is_c_symbol_extern(d)) continue;
+        if (definition_takes_builtin_name(d) && !names_has(&own, d->value)) {
+            /* Kept apart from the node, whose name is replaced below. */
+            names_add(&own, aether_intern(d->value));
+        }
+    }
+    if (own.count == 0) {
+        names_free(&own);
+        return;
+    }
+
+    /* The namespace an import would give the file, so a call of its own
+     * `box.release` and a message name what they do in a build. */
+    size_t cap = (program->source_file ? strlen(program->source_file) : 0) + 4096;
+    char* leaf = malloc(cap);
+    if (!leaf) {
+        fprintf(stderr, "Fatal: out of memory\n");
+        exit(1);
+    }
+    const char* prefix = module_leaf_of_file(program->source_file, leaf, cap);
+    if (!own_prefix_is_free(program, prefix, &own)) prefix = "ae_own";
+
+    g_own_rename_program = program;
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* d = program->children[i];
+        if (!d || d->is_imported || d->origin_module || d->type == AST_IMPORT_STATEMENT ||
+            d->type == AST_EXPORTS_LIST) continue;
+        rename_intra_module_refs(d, prefix, &own, NULL, NULL);
+        if ((d->type == AST_FUNCTION_DEFINITION || d->type == AST_BUILDER_FUNCTION ||
+             is_c_symbol_extern(d)) && names_has(&own, d->value)) {
+            char* to = merged_function_name_ns(prefix, d->value);
+            free(d->source_name);
+            d->source_name = d->value;
+            d->value = to;
+        }
+    }
+    g_own_rename_program = NULL;
+    free(leaf);
+    names_free(&own);
     decl_index_drop(program);
 }
 

@@ -115,10 +115,32 @@ static int slot_is_file(const char* path) {
     return stat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG;
 }
 
+#ifdef _WIN32
+/* MoveFileExA, tried again while another process has a file of the move open.
+ * A virus scanner or an indexer opens a file just written, for a moment and
+ * without sharing deletes, and Windows refuses to move it meanwhile: the
+ * dependency list was then lost and the next build of the source missed the
+ * cache. Up to about two seconds; the last error is the caller's to read. */
+static int move_file_waiting(const char* from, const char* to, DWORD flags) {
+    for (DWORD wait = 1, waited = 0;; waited += wait, wait = wait < 128 ? wait * 2 : wait) {
+        if (MoveFileExA(from, to, flags)) return 1;
+        DWORD e = GetLastError();
+        DWORD at = GetFileAttributesA(to);
+        /* A directory in the way is refused too, and stays. */
+        int dir = at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY);
+        if ((e != ERROR_SHARING_VIOLATION && e != ERROR_ACCESS_DENIED) || dir || waited >= 2000) {
+            SetLastError(e);
+            return 0;
+        }
+        Sleep(wait);
+    }
+}
+#endif
+
 int cache_publish(const char* tmp_path, const char* final_path) {
 #ifdef _WIN32
     /* Without MOVEFILE_REPLACE_EXISTING this fails when the slot is taken. */
-    if (MoveFileExA(tmp_path, final_path, 0)) return 0;
+    if (move_file_waiting(tmp_path, final_path, 0)) return 0;
     DWORD e = GetLastError();
     if ((e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS) && slot_is_file(final_path)) {
         DeleteFileA(tmp_path);
@@ -963,7 +985,7 @@ static void key_manifest_path(const char* ae_file, char* out, size_t outsz) {
 /* `from` moved over the file `to`; 0 when it could not be. */
 static int manifest_move(const char* from, const char* to) {
 #ifdef _WIN32
-    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) != 0;
+    return move_file_waiting(from, to, MOVEFILE_REPLACE_EXISTING);
 #else
     return rename(from, to) == 0;
 #endif

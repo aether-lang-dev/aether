@@ -879,6 +879,11 @@ void ast_stamp_source_file(ASTNode* node, const char* path);
  * Diagnostics speak the source language, so they name a definition through
  * this, never through its merged C name. */
 const char* ast_source_name(const ASTNode* def, char* buf, size_t cap);
+/* #4274: the name the program's own function, builder or `@extern` `def` was
+ * written with, where the compiler has given it another in the tree
+ * (module_name_own_builtins, a rename off a C library name): what the program
+ * publishes it as. Any other definition's name is its `value`. */
+const char* ast_written_name(const ASTNode* def);
 /* #2799, #3892: is the file-scope constant `cd` one whose C is `static const T
  * name = (value)`, a scalar or a string (not an array, an optional, a
  * struct, a module `var`, a function or a C header's constant)? A file-scope

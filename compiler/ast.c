@@ -1314,8 +1314,16 @@ void ast_stamp_source_file(ASTNode* node, const char* path) {
     }
 }
 
+const char* ast_written_name(const ASTNode* def) {
+    if (!def) return NULL;
+    int named = def->type == AST_FUNCTION_DEFINITION || def->type == AST_BUILDER_FUNCTION ||
+                def->type == AST_EXTERN_FUNCTION;
+    return named && def->source_name && !def->origin_module && !def->is_imported
+               ? def->source_name : def->value;
+}
+
 const char* ast_source_name(const ASTNode* def, char* buf, size_t cap) {
-    const char* name = (def && def->value) ? def->value : "?";
+    const char* name = (def && def->value) ? ast_written_name(def) : "?";
     if (!def || !def->origin_module || !buf || cap == 0) return name;
     const char* ns = strrchr(def->origin_module, '.');
     ns = ns ? ns + 1 : def->origin_module;

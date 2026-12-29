@@ -29,7 +29,7 @@ int fn_has_internal_linkage(ASTNode* func) {
         size_t n = strlen(func->value);
         if (n > 0 && func->value[n - 1] == '_') return 1;   /* #279 */
         /* --emit=obj with --export: every function but the exported ones. */
-        if (codegen_obj_scope() && !codegen_obj_exported(func->value)) return 1;
+        if (codegen_obj_scope() && !codegen_obj_exported(ast_written_name(func))) return 1;
     }
     return 0;
 }
@@ -163,7 +163,7 @@ const char* fn_own_body_name(ASTNode* func) {
 const char* c_callback_symbol(ASTNode* func) {
     if (!is_c_callback(func)) return NULL;
     const char* tag = func->annotation + 11;
-    return (tag && tag[0]) ? tag : (func->value ? func->value : NULL);
+    return (tag && tag[0]) ? tag : ast_written_name(func);
 }
 
 /* #2664: the @c_callback definition behind the function `fn`: `fn` itself

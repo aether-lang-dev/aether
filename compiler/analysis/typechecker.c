@@ -1143,7 +1143,7 @@ static ASTNode* entry_own_definition(const char* name) {
                         d->type == AST_CONST_DECLARATION ||
                         (d->type == AST_EXTERN_FUNCTION && d->annotation &&
                          strncmp(d->annotation, "c_symbol:", 9) == 0);
-        if (reachable && strcmp(d->value, name) == 0) return d;
+        if (reachable && strcmp(ast_written_name(d), name) == 0) return d;
     }
     return NULL;
 }
@@ -1159,7 +1159,7 @@ static int program_defines_own(ASTNode* program, const char* name) {
         if (!d || !d->value || d->is_imported || d->origin_module) continue;
         if ((d->type == AST_FUNCTION_DEFINITION || d->type == AST_BUILDER_FUNCTION ||
              d->type == AST_CONST_DECLARATION || d->type == AST_EXTERN_FUNCTION) &&
-            strcmp(d->value, name) == 0) return 1;
+            strcmp(ast_written_name(d), name) == 0) return 1;
     }
     return 0;
 }
@@ -1200,7 +1200,8 @@ static int entry_export_blocked(const char* name) {
 static Symbol* entry_self_symbol(SymbolTable* table, const char* name) {
     SymbolTable* root = table;
     while (root && root->parent) root = root->parent;
-    return root ? lookup_symbol_local(root, name) : NULL;
+    ASTNode* own = entry_own_definition(name);
+    return root ? lookup_symbol_local(root, own ? own->value : name) : NULL;
 }
 
 // Gate for qualified-call resolution. A qualified call `mod.fn()` is
@@ -1576,6 +1577,16 @@ static int definition_param_count(ASTNode* def) {
             p->type != AST_REQUIRES_CLAUSE && p->type != AST_ENSURES_CLAUSE) count++;
     }
     return count;
+}
+
+int definition_takes_builtin_name(ASTNode* def) {
+    if (!def || !is_builtin_function_name(def->value)) return 0;
+    /* A trailing default may be left out of a call. */
+    for (int args = definition_param_count(def); args >= 0; args--) {
+        if (is_builtin_call_name(def->value, args)) return 1;
+        if (args == 0 || !clause_set_default_param(&def, 1, args - 1, NULL)) break;
+    }
+    return 0;
 }
 
 /* #698's narrowing message, for the two kinds of value that truncate when

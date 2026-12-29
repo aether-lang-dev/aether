@@ -855,7 +855,7 @@ static void emit_function_list(FILE* out, ASTNode* program) {
         if (fn->value[0] == '_') continue;
         if (fn->is_imported) continue;
 
-        fprintf(out, "%s|%s|", fn->value, aether_type_spelling(fn->node_type));
+        fprintf(out, "%s|%s|", ast_written_name(fn), aether_type_spelling(fn->node_type));
 
         int param_count = 0;
         for (int j = 0; j < fn->child_count; j++) {
@@ -1489,7 +1489,7 @@ static void emit_inspect_report(FILE* out, ASTNode* program, const char* path) {
         for (int i = 0; i < program->child_count; i++) {
             ASTNode* c = program->children[i];
             if (!inspect_is_local(c, path) || c->type != AST_FUNCTION_DEFINITION || !c->value) continue;
-            fprintf(out, "    %s", c->value);
+            fprintf(out, "    %s", ast_written_name(c));
             inspect_print_params(out, c);
             fputs(" -> ", out);
             inspect_print_return_type(out, c->node_type);
@@ -1501,7 +1501,7 @@ static void emit_inspect_report(FILE* out, ASTNode* program, const char* path) {
         for (int i = 0; i < program->child_count; i++) {
             ASTNode* c = program->children[i];
             if (!inspect_is_local(c, path) || c->type != AST_BUILDER_FUNCTION || !c->value) continue;
-            fprintf(out, "    %s", c->value);
+            fprintf(out, "    %s", ast_written_name(c));
             inspect_print_params(out, c);
             fputc('\n', out);
         }
@@ -1916,6 +1916,9 @@ int compile_source(const char* input_path, const char* output_path) {
         return 0;
     }
 
+    // Step 2.69: the file's own functions named as a builtin (#4274).
+    module_name_own_builtins(program);
+
     // Step 2.7: --emit=lib capability-empty check.
     // In lib mode the output is consumed by another process (Java host,
     // Python script, etc.) that owns network/filesystem/process access.
@@ -2186,7 +2189,7 @@ int compile_source(const char* input_path, const char* output_path) {
                 ASTNode* fn = program->children[i];
                 if (fn && fn->type == AST_EXPORT_STATEMENT && fn->child_count > 0) fn = fn->children[0];
                 if (fn && fn->type == AST_FUNCTION_DEFINITION && !fn->is_imported && fn->value &&
-                    strcmp(fn->value, tok) == 0) found = 1;
+                    strcmp(ast_written_name(fn), tok) == 0) found = 1;
             }
             if (!found) {
                 fprintf(stderr, "Error: --export=%s names no top-level function of %s\n", tok, input_path);

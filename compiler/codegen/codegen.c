@@ -2886,9 +2886,19 @@ int is_c_reserved_word(const char* name) {
 // Mangle an Aether name to avoid C reserved word collision.
 // Interned (#2539): one static buffer gave the second of two names in a
 // single printf the first one's spelling.
+/* #4274: a function of the program's own that module_name_own_builtins gave
+ * another name in the tree, by that name, with the one it was written with:
+ * its C name is still made from what was written, for a C host that calls it
+ * and an object that exports it. Filled by note_written_c_names. */
+static StrMap g_written_c_names;
+
 const char* safe_c_name(const char* name) {
     if (!name) return name;
-    if (!is_c_reserved_word(name)) return name;
+    const char* written = strmap_count(&g_written_c_names) > 0
+                              ? (const char*)strmap_get(&g_written_c_names, name) : NULL;
+    if (written) name = written;
+    /* A keyword too: a function named `typeof` was emitted as one. */
+    if (!is_c_reserved_word(name) && !is_c_keyword(name)) return name;
     return cg_internf("ae_%s", name);
 }
 
@@ -3608,10 +3618,20 @@ static int lib_fn_identity(ASTNode* fn, const char** alias,
         *module = m->name;
         return 1;
     }
-    size_t name_len = strlen(fn->value);
-    if (name_len > 0 && fn->value[name_len - 1] == '_') return 0;
-    *alias = cg_internf("aether_%s", fn->value);
-    *name = fn->value;
+    const char* written = ast_written_name(fn);
+    size_t name_len = strlen(written);
+    if (name_len > 0 && written[name_len - 1] == '_') return 0;
+    /* `aether_<name>`, but where that is a function of the runtime's, which
+     * the library's would replace or not compile beside. */
+    static const char* const runtime_names[] = {
+        "clock_ns", "convert_type", "is_type", "sandbox_pop", "sandbox_push",
+        "spawn_sandboxed", "string_length", "typeof", NULL
+    };
+    int runtimes = 0;
+    for (int i = 0; runtime_names[i] && strcmp(written, fn->value) != 0; i++)
+        if (strcmp(written, runtime_names[i]) == 0) runtimes = 1;
+    *alias = cg_internf(runtimes ? "aether_ae_%s" : "aether_%s", written);
+    *name = written;
     *module = "";
     return 1;
 }
@@ -4080,7 +4100,7 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
             const char* msg = "";
             msg = aether_internf(
                      "function '%s' has a parameter type that isn't representable in the --emit=lib ABI; skipping alias stub",
-                     fn->value);
+                     ast_written_name(fn));
             AetherError w = {NULL, NULL, fn->line, fn->column, msg,
                              "use int, long, uint64, float, bool, byte, string, ptr, a *Struct, a struct by value, a slice, a fixed array of these, or a fn(...) -> R function pointer in public API functions",
                              NULL, AETHER_ERR_NONE};
@@ -4111,7 +4131,7 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
             /* #3808: lib_fn_signature refused the result type. */
             const char* msg = aether_internf(
                      "function '%s' returns a type that isn't representable in the --emit=lib ABI; "
-                     "skipping alias stub", fn->value);
+                     "skipping alias stub", ast_written_name(fn));
             AetherError w = {NULL, NULL, fn->line, fn->column, msg,
                              "return int, long, uint64, float, bool, byte, string, ptr, a *Struct, a "
                              "struct by value, a tuple, a slice, a fixed array, or a fn(...) -> R "
@@ -4126,7 +4146,7 @@ static void emit_lib_alias_stubs(CodeGenerator* gen, ASTNode* program) {
             const char* msg = "";
             msg = aether_internf(
                      "function '%s' returns a tuple; --emit=lib alias stub skipped (tuples aren't part of the public ABI)",
-                     fn->value);
+                     ast_written_name(fn));
             AetherError w = {NULL, NULL, fn->line, fn->column, msg,
                              "wrap the tuple-returning function with one that returns a single ABI-safe value if it should be exposed across the library boundary",
                              NULL, AETHER_ERR_NONE};
@@ -8745,6 +8765,21 @@ static void rename_leading_underscore_functions(ASTNode* program) {
     }
 }
 
+static void note_written_c_names(ASTNode* program) {
+    strmap_free(&g_written_c_names);
+    for (int i = 0; program && i < program->child_count; i++) {
+        ASTNode* fn = program->children[i];
+        if (!fn || (fn->type != AST_FUNCTION_DEFINITION && fn->type != AST_BUILDER_FUNCTION)) continue;
+        const char* written = ast_written_name(fn);
+        if (!written || strcmp(written, fn->value) == 0) continue;
+        /* Beside an extern of the name, as rename_extern_colliding_functions
+         * spells one. */
+        strmap_put(&g_written_c_names, fn->value,
+                   (void*)(tu_declares_extern(program, written) ? cg_internf("ae_%s", written)
+                                                               : cg_internf("%s", written)));
+    }
+}
+
 static void rename_extern_colliding_functions(ASTNode* program) {
     if (!program) return;
     for (int i = 0; i < program->child_count; i++) {
@@ -8756,7 +8791,9 @@ static void rename_extern_colliding_functions(ASTNode* program) {
 
         char* renamed = prefixed_name("ae_", fn->value);
         rename_all_refs_to(program, fn->value, renamed);
-        free(fn->value);
+        /* A library publishes it as it was written (ast_written_name). */
+        if (fn->source_name) free(fn->value);
+        else fn->source_name = fn->value;
         fn->value = renamed;
     }
 }
@@ -11506,6 +11543,7 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     // emission, which both key off the identifier names).
     mangle_keyword_value_idents(program);
     mangle_libc_named_globals(program);
+    note_written_c_names(program);
     rename_leading_underscore_functions(program);
     rename_extern_colliding_functions(program);
     /* #2683: after the function renames, so a call's name is the one its

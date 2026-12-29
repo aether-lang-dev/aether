@@ -123,6 +123,14 @@ AetherModule* module_lib_package_module_of(const ASTNode* decl);
  * merge: in an `--emit=lib` build a struct its module exports keeps its
  * plain C name. */
 void module_set_emit_lib(int on);
+/* #4274: name the program's own functions and `@extern`s that share a builtin's
+ * name, and every reference to them, as an import of the file would: codegen
+ * and the checker know a builtin's call by its name, so `release(&h)` beside
+ * the file's own `release(h: *Held)` was the builtin's. The written name is
+ * kept (ast_written_name) for C, the library's interface and messages. A
+ * program's function of such a name is left for the checker, which refuses it
+ * (#2073). After the merge and the `when`s, before the checker. */
+void module_name_own_builtins(ASTNode* program);
 /* A package library's C name for `name` of module `path`:
  * `<path, dots as _>__<name>` (malloc'd). */
 char* module_qualified_cname(const char* path, const char* name);
