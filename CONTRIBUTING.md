@@ -540,6 +540,16 @@ below (#3154). `kill -0 "$pid"` (a liveness probe) is fine; a POSIX-only test
 whose subject is a signal to a process that is no job of the script, or a
 script that never runs under MSYS2, marks that line `kill-ok: <why>`.
 
+### Tests of the build cache
+
+A test that asserts a build was, or was not, served from the cache runs a
+toolchain of its own: `own_toolchain "$TMP/tree"` from
+`tests/lib/own_toolchain.sh`, which sets `AE`, `AETHERC` and `AETHER_HOME`, and
+a cache of its own in `AETHER_CACHE_DIR`. The key covers every archive under
+`build/` and `build/contrib/`, and other tests of the sweep build archives
+there. A build during which one appears is rightly not stored, and a test on
+the shared tree then fails with nothing wrong.
+
 ### Test time limits
 
 Every test the sweep runs has a time limit: 120 s for a `.ae` test

@@ -16,7 +16,11 @@ fi
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT INT TERM
-export AETHER_CACHE_DIR="$tmp/cache" AETHER_HOME="$ROOT"
+export AETHER_CACHE_DIR="$tmp/cache"
+# A toolchain of its own: an archive that another test builds in build/contrib
+# moves the key (tests/lib/own_toolchain.sh).
+. "$ROOT/tests/lib/own_toolchain.sh"
+own_toolchain "$tmp/tree" || { echo "  [FAIL] cache_key_source_includes: could not copy the toolchain"; exit 1; }
 mkdir -p "$tmp/proj/lib/withc/parts" || exit 1
 cd "$tmp/proj" || exit 1
 

@@ -23,6 +23,10 @@ fi
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+# A toolchain of its own: an archive that another test builds in build/contrib
+# moves the key (tests/lib/own_toolchain.sh).
+. "$ROOT/tests/lib/own_toolchain.sh"
+own_toolchain "$TMP/tree" || { echo "  [FAIL] cache_build_flags: could not copy the toolchain"; exit 1; }
 
 # This test asserts HIT and MISS, so it needs a cache no other test is writing
 # to: the shared ~/.aether/cache is keyed on content, and a sibling test
