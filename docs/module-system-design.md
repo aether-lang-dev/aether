@@ -408,6 +408,11 @@ import hub
 x = hub.DERIVED        // resolves to the definition in layout_consts
 ```
 
+When several of the module's imports export that name, the one that names it
+is re-exported (`import jobs (undo)`), then a glob import (`import jobs (*)`),
+whatever order the imports are in. If no import binds the bare name, it is the
+first import that exports it, so name the one you mean.
+
 Re-export is opt-in through the `exports` list, transitive (a hub may
 re-export a symbol another hub re-exports), and cycle-guarded. It is also
 precise: a locally-defined export is never treated as a re-export, so if a
