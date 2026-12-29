@@ -14,6 +14,32 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1046.0]
+
+### Fixed
+
+- **A module's own function named as a builtin is the one its calls reach.** A
+  module may define `release`, `sleep` or `ref_free`, and an importer's build
+  called it, but the same file checked, run or built as a library on its own
+  called the builtin: `ae check` refused `release(&h)` (since 0.1041.0), and in
+  a library the module's `ref_free(h)` was C's `free()`, with no error. So
+  std.csv did not build as a library. An `@extern("sym")` bound under a
+  builtin's name now calls the C function it binds too. (#4274)
+
+- **A library publishes a function under the name it was written with.** One
+  that shares its name with a std library C function (`free`, `exit`) was
+  published as `aether_ae_free` and listed as `ae_free`; it is `aether_free`
+  and `free`, as documented. A C host that linked `aether_ae_free` has to use
+  the documented name. A function named with a C keyword (`typeof`, `alignof`)
+  now compiles.
+
+- **Windows: a build's dependency list is not lost to a virus scanner.** `ae`
+  writes the list to a file of its own and moves it into the cache once the
+  program is built. Windows refuses that while another process has the file
+  open, as a scanner or an indexer does for a moment, and the next build of
+  the source then missed the cache. The move, and that of a program into the
+  cache, is tried again for up to two seconds.
+
 ## [0.1045.0]
 
 ### Fixed
