@@ -222,6 +222,9 @@ int dsl_name_is_programs(SymbolTable* table, const char* name);
 int is_builtin_function_name(const char* name);
 /* Is a call of `name` with `args` arguments lowered as that builtin? */
 int is_builtin_call_name(const char* name, int args);
+/* Would a call of the function, builder or extern `def` by its bare name, with
+ * a number of arguments it takes, be lowered as that builtin? */
+int definition_takes_builtin_name(ASTNode* def);
 
 // Type checking functions
 int typecheck_program(ASTNode* program);

@@ -11468,7 +11468,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 if (fn && fn->value && (fn->type == AST_FUNCTION_DEFINITION ||
                                         fn->type == AST_BUILDER_FUNCTION ||
                                         fn->type == AST_MAIN_FUNCTION)) {
-                    fprintf(gen->output, "\"%s\"", fn->value);
+                    fprintf(gen->output, "\"%s\"", ast_written_name(fn));
                 } else {
                     fprintf(gen->output, "__func__");
                 }
