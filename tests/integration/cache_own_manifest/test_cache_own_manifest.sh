@@ -27,6 +27,10 @@ fi
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+# A toolchain of its own: an archive that another test builds in build/contrib
+# moves the key (tests/lib/own_toolchain.sh).
+. "$ROOT/tests/lib/own_toolchain.sh"
+own_toolchain "$TMP/tree" || { echo "  [FAIL] cache_own_manifest: could not copy the toolchain"; exit 1; }
 fail=0
 AETHER_CACHE_DIR="$TMP/cache"
 export AETHER_CACHE_DIR

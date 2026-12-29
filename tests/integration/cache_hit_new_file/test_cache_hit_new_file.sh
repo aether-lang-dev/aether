@@ -33,6 +33,10 @@ EXE=""
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+# A toolchain of its own: an archive that another test builds in build/contrib
+# moves the key (tests/lib/own_toolchain.sh).
+. "$ROOT/tests/lib/own_toolchain.sh"
+own_toolchain "$TMP/tree" || { echo "  [FAIL] cache_hit_new_file: could not copy the toolchain"; exit 1; }
 
 # Hits are asserted, so the cache must be this test's alone.
 AETHER_CACHE_DIR="$TMP/cache"

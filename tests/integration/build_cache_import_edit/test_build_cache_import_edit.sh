@@ -25,6 +25,10 @@ fi
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+# A toolchain of its own: an archive that another test builds in build/contrib
+# moves the key (tests/lib/own_toolchain.sh).
+. "$ROOT/tests/lib/own_toolchain.sh"
+own_toolchain "$TMP/tree" || { echo "  [FAIL] build_cache_import_edit: could not copy the toolchain"; exit 1; }
 
 # Asserts a cache hit, so it needs a cache no other test is writing to: the key
 # is content-derived, and a sibling test building the same source would answer
