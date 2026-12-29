@@ -14,6 +14,31 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1047.0]
+
+### Added
+
+- **`ae add` takes a full commit id as the version**, for a package whose
+  repository has no tags: `ae add github.com/acme/widget@<40 hex digits>`.
+  The commit's archive is fetched, and the tree's hash is pinned as a tag's is
+  (`docs/package-fetching.md`).
+
+### Fixed
+
+- **A closure captures an enclosing variable spelled like a built-in.** A
+  parameter or local called `map`, `filter`, `each`, `append` or `clock_ns`
+  was undeclared in the closure's C body, and one called `sleep`, `free`,
+  `exit` or `atoi` compiled and read the address of libc's function, a wrong
+  value with only a C warning. The enclosing scope's variable now hides the
+  built-in inside the closure, as it does outside one.
+
+- **A dependency's `[patch]` to an empty submodule gives way to the installed
+  package.** A forge's archive leaves a submodule's directory empty, so two
+  packages from `ae add` that each patch a third to their own `deps/`
+  submodule stopped the build with "resolves to two places". A dependency's
+  `[patch]` now counts only when its directory holds an `aether.toml`, and the
+  build says when it does not. The project's own `[patch]` is unchanged.
+
 ## [0.1046.0]
 
 ### Fixed
