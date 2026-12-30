@@ -25870,7 +25870,109 @@ static int check_select_platforms(ASTNode* call) {
     return 0;
 }
 
+/* Is a value of `t` one its holder gives back or copies in parts, and not a
+ * number, a pointer or a literal's text? */
+static int select_owns(const Type* t, const ASTNode* v) {
+    switch (t->kind) {
+        case TYPE_ARRAY: case TYPE_STRUCT: case TYPE_OPTIONAL: case TYPE_SUM:
+        case TYPE_TUPLE: case TYPE_FUNCTION:
+            return 1;
+        case TYPE_STRING:
+            return v->type != AST_LITERAL;
+        default:
+            return 0;
+    }
+}
+
+/* `v`, chosen where `test` holds, ahead of `rest`. */
+static ASTNode* select_branch(ASTNode* call, const char* test, ASTNode* v, ASTNode* rest) {
+    ASTNode* n = create_ast_node(AST_IF_EXPRESSION, NULL, call->line, call->column);
+    ASTNode* cond = create_ast_node(AST_LITERAL, test, call->line, call->column);
+    cond->node_type = create_type(TYPE_BOOL);
+    if (call->source_file) {
+        n->source_file = strdup(call->source_file);
+        cond->source_file = strdup(call->source_file);
+    }
+    add_child(n, cond);
+    add_child(n, v);
+    add_child(n, rest);
+    return n;
+}
+
+/* #4314: a `select()` of values that own something (slices, structs,
+ * optionals, built strings) is an `if` over the platform: which branch gives
+ * its own value and which one read from a place that goes on holding it is
+ * decided branch by branch, as an `if`'s is. Taken for a call that hands
+ * over a value of its own, the place that took it released what the branch
+ * only read. The condition is a macro of the emitted C, 0 or 1 there
+ * (_AE_ON_WINDOWS), so the C stays one file for every platform. A `select()`
+ * of numbers, pointers or literal strings stays the `#ifdef` it is, which a
+ * constant can be initialized with. Returns 1 when `call` became one, or the
+ * value it holds when it has only one. */
+static int select_as_if(ASTNode* call, SymbolTable* table) {
+    ASTNode* on[3] = { NULL, NULL, NULL };
+    static const char* const keys[3] = { "windows", "macos", "linux" };
+    static const char* const tests[3] = { "_AE_ON_WINDOWS", "_AE_ON_APPLE", "_AE_ON_OTHER" };
+    ASTNode* other = NULL;
+    ASTNode* defined = NULL;
+    int owns = 0;
+    for (int i = 0; i < call->child_count; i++) {
+        ASTNode* arg = call->children[i];
+        if (!arg || arg->type != AST_NAMED_ARG || !arg->value || arg->child_count != 1 ||
+            !arg->children[0]) return 0;
+        ASTNode* v = arg->children[0];
+        Type* t = infer_type(v, table);
+        if (t && t->kind != TYPE_UNKNOWN) {
+            if (owns < 0 || (owns && !select_owns(t, v) && t->kind != TYPE_STRING)) {
+                free_type(t);
+                return 0;
+            }
+            if (select_owns(t, v)) owns = 1;
+            else if (t->kind != TYPE_STRING) owns = -1;
+        }
+        if (t) free_type(t);
+        int p = 0;
+        while (p < 3 && strcmp(arg->value, keys[p]) != 0) p++;
+        if (p < 3) on[p] = v;
+        else if (strcmp(arg->value, "other") == 0) other = v;
+        else if (!defined && aether_define_is_set(arg->value)) defined = v;
+    }
+    /* A platform with no value is E0701 (check_select_platforms). */
+    if (owns <= 0 || (!defined && !other && !(on[0] && on[1] && on[2]))) return 0;
+    ASTNode* rest = other;
+    for (int p = 2; p >= 0; p--) {
+        if (!on[p]) continue;
+        rest = rest ? select_branch(call, tests[p], on[p], rest) : on[p];
+    }
+    if (defined) rest = rest ? select_branch(call, "true", defined, rest) : defined;
+    /* A build symbol that is not defined: checked, never the value. */
+    for (int i = 0; i < call->child_count; i++) {
+        ASTNode* v = call->children[i]->children[0];
+        if (v != on[0] && v != on[1] && v != on[2] && v != other && v != defined)
+            rest = select_branch(call, "false", v, rest);
+    }
+    for (int i = 0; i < call->child_count; i++) {
+        call->children[i]->children[0] = NULL;
+        call->children[i]->child_count = 0;
+        free_ast_node(call->children[i]);
+    }
+    call->child_count = 0;
+    /* In the call's place, whatever points at it. */
+    ASTNode shell = *call;
+    *call = *rest;
+    *rest = shell;
+    free_ast_node(rest);
+    return 1;
+}
+
 int typecheck_function_call(ASTNode* call, SymbolTable* table) {
+    if (call && call->type == AST_FUNCTION_CALL && call->value &&
+        strcmp(call->value, "select") == 0) {
+        Symbol* own = lookup_symbol(table, "select");
+        if (!(own && own->node && own->node->type == AST_FUNCTION_DEFINITION) &&
+            select_as_if(call, table))
+            return typecheck_expression(call, table);
+    }
     int ok = typecheck_function_call_inner(call, table);
     /* A program may define its own `select()` with no parameters (only one
      * with parameters is refused as redefining the builtin), and a call to

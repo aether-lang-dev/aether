@@ -520,6 +520,8 @@ static int is_constant_condition(ASTNode* node, int* is_truthy) {
         if (strcmp(node->value, "false") == 0) { *is_truthy = 0; return 1; }
         // Numeric literals (exclude strings)
         if (node->node_type && node->node_type->kind == TYPE_STRING) return 0;
+        /* A platform's (`_AE_ON_WINDOWS`, #4314) is known to the C compiler. */
+        if (node->value[0] == '_') return 0;
         double val = atof(node->value);
         *is_truthy = (val != 0.0);
         return 1;
