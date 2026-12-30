@@ -9494,6 +9494,29 @@ static const char* ae_signature_string_struct(const _AeLibInfoMeta* m, int minor
     return aether_lib_signature_string_type(sig, ae_lib_field_type, &s, out, cap);
 }
 
+/* A package library imported by its own name, when none of its modules has
+ * that name, is one module of all their functions. Two modules with a
+ * function of one name leave that module with two of it, which was refused
+ * as clauses of a function the program never wrote. Says which to import. */
+static int ae_refuse_package_as_module(const _AeLibInfoMeta* m, const char* so_path) {
+    if (!m->function_modules || !m->functions) return 0;
+    for (int i = 0; i < m->function_count; i++) {
+        const char* a = m->functions[i].aether_name;
+        const char* am = m->function_modules[i];
+        if (!a || !am || !am[0]) continue;
+        for (int k = 0; k < i; k++) {
+            const char* b = m->functions[k].aether_name;
+            const char* bm = m->function_modules[k];
+            if (!b || !bm || !bm[0] || strcmp(a, b) != 0 || strcmp(am, bm) == 0) continue;
+            fprintf(stderr, "Error: %s is a package of several modules, and `%s` is in both `%s` "
+                            "and `%s`: import the modules the program uses, as in `import %s`\n",
+                    so_path, a, bm, am, bm);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* #2931, #2861: two copies of the runtime cannot free each other's counted
  * values. A string crosses as a copy; a struct or tuple holding strings (by
  * value or through a typed pointer, where the program's stores release the
@@ -9780,6 +9803,11 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
 
     /* #2931: a string an export returns is handed over (schema >= 1.9). */
     int shared_rt = minor >= 5 && m->runtime && strcmp(m->runtime, "shared") == 0;
+    if (!module && minor >= 4 && ae_refuse_package_as_module(m, so_path)) {
+        free(params); free(args); free(ret);
+        ae_lib_close(h);
+        return 2;
+    }
     if (!shared_rt && ae_refuse_split_ownership(m, minor, module, so_path)) {
         free(params); free(args); free(ret);
         ae_lib_close(h);

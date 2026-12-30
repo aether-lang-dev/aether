@@ -66,4 +66,32 @@ AETHER_HOME="$ROOT" "$AE" build app.ae -o app >app.log 2>&1 || fail "ae build ap
 OUT2="$(./app$EXE 2>&1)" || { echo "$OUT2"; fail "the built host failed"; }
 echo "$OUT2" | grep -q "^OK" || { echo "$OUT2"; fail "the built host did not pass its checks"; }
 
+# The package by its own name, no module of it having that name: one module of
+# all the functions, while each name is in one of them. A name in two was
+# refused as "this clause of 'pair_get' can never run", at a line the program
+# has not got; it says which modules to import.
+mkdir -p src/pair/a src/pair/b
+printf 'exports (get, only)\n\nget() -> int { return 1 }\n\nonly() -> int { return 11 }\n' > src/pair/a/module.ae
+printf 'exports (other)\n\nother(x: int) -> int { return x }\n' > src/pair/b/module.ae
+printf 'import pair\n\nmain() { println("${pair.get()} ${pair.only()} ${pair.other(5)}") }\n' > whole.ae
+AETHER_HOME="$ROOT" "$AE" build --emit=lib --package pair -o "libpair$SO_EXT" >pair.log 2>&1 \
+    || fail "ae build --emit=lib --package pair" pair.log
+mv src src_
+AETHER_HOME="$ROOT" "$AE" run whole.ae >whole.log 2>&1 || fail "a package imported by its own name" whole.log
+[ "$(tr -d '\r' < whole.log)" = "1 11 5" ] || fail "a package imported by its own name printed something else" whole.log
+mv src_ src
+printf 'exports (get)\n\nget() -> int { return 2 }\n' > src/pair/b/module.ae
+AETHER_HOME="$ROOT" "$AE" build --emit=lib --package pair -o "libpair$SO_EXT" >pair.log 2>&1 \
+    || fail "ae build --emit=lib --package pair, a name in two modules" pair.log
+rm -rf src
+if AETHER_HOME="$ROOT" "$AE" check whole.ae >two.log 2>&1; then
+    fail "a package with a name in two modules was imported by its own name" two.log
+fi
+grep -q '`get` is in both `pair.a` and `pair.b`: import the modules the program uses, as in `import pair.a`' two.log \
+    || fail "the refusal does not say which modules to import" two.log
+if grep -q "clause" two.log; then fail "the refusal still speaks of clauses" two.log; fi
+printf 'import pair.a\nimport pair.b\n\nmain() { println("${a.get()} ${b.get()}") }\n' > each.ae
+AETHER_HOME="$ROOT" "$AE" run each.ae >each.log 2>&1 || fail "the two modules, each by its name" each.log
+[ "$(tr -d '\r' < each.log)" = "1 2" ] || fail "the two modules printed something else" each.log
+
 echo "  [PASS] binary_import_package: a package library serves its modules by name"
