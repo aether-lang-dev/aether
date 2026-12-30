@@ -16,3 +16,6 @@
   `for p in [Pt { x: 1 }] {`, `if (Pt { x: 1 }).x == 1 {` and
   `if a[Pt { x: 1 }.x] == 2 {` were syntax errors.
 - **`none as T?` compiles.** It gave C a cast to a struct.
+- **A list in one arm and `none` in the other fits an optional slice.** `let o:
+  int[]? = if c { [1, 2] } else { none }`, or a `match`, failed in the C
+  compiler.
