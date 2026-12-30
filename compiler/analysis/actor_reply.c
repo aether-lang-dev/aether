@@ -104,8 +104,13 @@ typedef struct {
 
 static void take_reply(const AetherReply* r, void* ctx) {
     Replies* s = (Replies*)ctx;
-    /* `none` and `[]` leave the type to the next reply, if it says more. */
-    if (!s->first.stmt || (s->first.is_zero && type_is_open(s->first.type) && r->type)) {
+    /* `none` and `[]` leave the type to the next reply, if it says more. So
+     * does `null`, a bare pointer, to one of a type it is the zero of: read
+     * as the pointer, a string replied beside it was no one's to release. */
+    if (!s->first.stmt ||
+        (s->first.is_zero && r->type &&
+         (type_is_open(s->first.type) ||
+          (s->first.type->kind == TYPE_PTR && ast_type_takes_null(r->type))))) {
         s->first = *r;
         return;
     }

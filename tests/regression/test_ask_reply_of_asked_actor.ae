@@ -90,7 +90,7 @@ main() {
     m1 = m ? Get { n: 1 }
     check("two messages", "${m0}|${m1}", "short|row 1")
     q1 = q ? Get { n: 1 }
-    check("beside null", "${q ? Get { n: 0 } == null} ${q1 == null}", "true false")
+    check("beside null", "${q ? Get { n: 0 } == null} ${q1}", "true one")
     l0 = l ? Get { n: 0 }
     l1 = l ? Get { n: 2 }
     check("beside []", "${l0.len} ${l1.len} ${l1[1]}", "0 2 x1")

@@ -3933,7 +3933,8 @@ that answers the request.
 
 What an ask reads is checked against what the reply says it is. A number is
 converted to the number the ask reads, and `null`, `none` and `[]` are the zero
-value of any type. A reply of another type is not read: the ask gives the zero
+value of any type. A handler that replies `null` first and a string, a slice, a
+pointer or a closure elsewhere is read as the latter. A reply of another type is not read: the ask gives the zero
 value, and the two-name form below says why. The compiler warns where that can
 happen ([W1010](#replies-of-more-than-one-type-w1010)).
 

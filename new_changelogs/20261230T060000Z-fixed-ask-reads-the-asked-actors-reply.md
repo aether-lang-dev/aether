@@ -5,6 +5,8 @@
   The reply now says what it carries: a number is converted to the one the ask
   reads, `null`, `none` and `[]` are the zero value of any type, and a reply of
   another type gives the zero value, with `the reply is of another type` as the
-  reason in `v, err = actor ? Msg {}`. W1010 warns where that can happen.
+  reason in `v, err = actor ? Msg {}`. W1010 warns where that can happen. Where
+  the first reply is `null`, the ask has the type of the one with a value: it
+  was a `ptr`, and a string replied there leaked.
 - **`reply []` compiles.** It has no element type of its own, and failed in the
   C compiler.
