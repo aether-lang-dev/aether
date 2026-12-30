@@ -1,0 +1,27 @@
+import std.string
+
+wordy(n: int, s: string) -> int {
+    t = "${s}${n}"
+    return 1 + wordy(n + 1, string.substring(t, 0, 5)) + string.length(t)
+}
+
+// The `%` after the call keeps the C compiler from making a loop of the pair.
+ping(n: int) -> int { return pong(n + 1) % 1009 + n }
+pong(n: int) -> int { return ping(n + 1) % 1013 + n }
+
+bounded(n: int) -> int {
+    if n == 0 { return 0 }
+    return 1 + bounded(n - 1) % 1000003
+}
+
+export run_wordy() -> int { return wordy(0, "a") }
+
+main() {
+    int i = 0
+    while i < 3 {
+        try { println("${wordy(0, "a")}") } catch e { println("caught ${e}") }
+        i = i + 1
+    }
+    try { println("${ping(0)}") } catch e { println("caught a stack exhausted in ping or pong") }
+    println("bounded ${bounded(2000)}")
+}

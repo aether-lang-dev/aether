@@ -8,6 +8,7 @@
 #include "aether_frames.h"
 #include "../utils/aether_thread.h"
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -147,12 +148,14 @@ void* aether_context_local(const void* key, size_t size, void (*release)(void*))
     return (void*)l->block;
 }
 
-AetherJmpFrame* aether_try_push(void) {
+/* aether_try_push, a program's `try`, is aether_panic.c's: at the limit it
+ * panics, and this file links none of that. */
+AetherJmpFrame* aether_frame_push(void) {
     AetherFrames* F = &t_frames;
-    if (F->depth >= AETHER_PANIC_MAX_DEPTH) {
+    if (F->depth >= AETHER_FRAMES_MAX) {
         aether_fatal_flush();   /* the program's lines first (#3435, aether_fatal.h) */
         fprintf(stderr, "aether: try/catch nesting exceeded %d, aborting\n",
-                AETHER_PANIC_MAX_DEPTH);
+                AETHER_FRAMES_MAX);
         abort();
     }
     AetherJmpFrame* f = &F->frames[F->depth++];
@@ -194,7 +197,7 @@ AetherJmpFrame* aether_step_push(AetherExecAside* s, int* hid) {
         step_put_aside_execs(F, s);
         *hid |= AETHER_STEP_HID_EXECS;
     }
-    return aether_try_push();
+    return aether_frame_push();
 }
 
 void aether_step_give_back_execs(const AetherExecAside* s) {
@@ -252,8 +255,6 @@ void aether_exec_defer_interruption(void) {
     AetherExecRecord* x = &F->exec[F->exec_depth - 1];
     if (!x->stop) x->stop = why;
 }
-
-static int journal_at(const void* p, AetherUnwindFree free_fn, int depth);
 
 /* The journal and the teardown queue are this thread's, and go back when it
  * ends (#3539). A scheduler thread gives them back itself
@@ -333,13 +334,167 @@ AETHER_DESTRUCTOR static void unwind_exit_key_delete(void) {
 #endif
 #endif /* __APPLE__ */
 
+/* ---- The journal's index ------------------------------------------------
+ *
+ * Tracking a value looks for the entry it may have, and a new value has
+ * none, so a scan of the journal ran to its end: inside a `try`, a recursion
+ * with an owned value a level took time that grew with the square of its
+ * depth. Past JOURNAL_SCAN_MAX entries the search goes through a hash table
+ * of the entries' positions (open addressing, linear probing, at most half
+ * full). It is grown where an entry is added and nowhere else, so a drain
+ * still allocates nothing; with no memory for it the scan is what is left. */
+#define JOURNAL_SCAN_MAX 64
+#define JOURNAL_INDEX_MIN 256   /* a power of two, over 2 * JOURNAL_SCAN_MAX */
+
+static inline unsigned journal_hash(const AetherFrames* F, const void* p) {
+    uint64_t h = (uint64_t)((uintptr_t)p >> 3) * UINT64_C(0x9E3779B97F4A7C15);
+    return (unsigned)(h >> 32) & (unsigned)F->journal_mask;
+}
+
+static void journal_index_put(AetherFrames* F, int i) {
+    unsigned s = journal_hash(F, F->journal[i].ptr);
+    while (F->journal_index[s]) s = (s + 1) & (unsigned)F->journal_mask;
+    F->journal_index[s] = i + 1;
+}
+
+/* The slot of entry `i`, which has one. */
+static unsigned journal_index_slot(const AetherFrames* F, int i) {
+    unsigned s = journal_hash(F, F->journal[i].ptr);
+    while (F->journal_index[s] != i + 1) s = (s + 1) & (unsigned)F->journal_mask;
+    return s;
+}
+
+/* Slot `s` emptied, and the slots its emptiness would hide moved back. */
+static void journal_index_clear(AetherFrames* F, unsigned s) {
+    unsigned mask = (unsigned)F->journal_mask;
+    unsigned next = s;
+    for (;;) {
+        next = (next + 1) & mask;
+        int v = F->journal_index[next];
+        if (!v) break;
+        unsigned home = journal_hash(F, F->journal[v - 1].ptr);
+        if (((next - home) & mask) >= ((next - s) & mask)) {
+            F->journal_index[s] = v;
+            s = next;
+        }
+    }
+    F->journal_index[s] = 0;
+}
+
+static void journal_index_build(AetherFrames* F, int size) {
+    if (size > F->journal_index_size) {
+        int* grown = (int*)realloc(F->journal_index, (size_t)size * sizeof(int));
+        if (!grown) {
+            F->journal_mask = 0;
+            return;
+        }
+        F->journal_index = grown;
+        F->journal_index_size = size;
+    }
+    memset(F->journal_index, 0, (size_t)size * sizeof(int));
+    F->journal_mask = size - 1;
+    for (int i = 0; i < F->journal_count; i++) journal_index_put(F, i);
+}
+
+/* The newest entry for `p`, or -1. */
+static int journal_find(const AetherFrames* F, const void* p) {
+    if (!F->journal_mask) {
+        // Scan newest-first: frees are overwhelmingly LIFO.
+        for (int i = F->journal_count - 1; i >= 0; i--) {
+            if (F->journal[i].ptr == p) return i;
+        }
+        return -1;
+    }
+    int found = -1;
+    for (unsigned s = journal_hash(F, p); F->journal_index[s]; s = (s + 1) & (unsigned)F->journal_mask) {
+        int i = F->journal_index[s] - 1;
+        if (i > found && F->journal[i].ptr == p) found = i;
+    }
+    return found;
+}
+
+/* A new entry for `p` and nothing else set, or NULL: no memory, so what it
+ * would have released leaks at worst. */
+static AetherUnwindEntry* journal_append(AetherFrames* F, const void* p) {
+    if (F->journal_count == F->journal_capacity) {
+        int cap = F->journal_capacity ? F->journal_capacity * 2 : 32;
+        AetherUnwindEntry* grown =
+            (AetherUnwindEntry*)realloc(F->journal, (size_t)cap * sizeof(AetherUnwindEntry));
+        if (!grown) return NULL;
+        if (!F->journal_capacity) unwind_mark_thread();
+        F->journal = grown;
+        F->journal_capacity = cap;
+    }
+    int i = F->journal_count++;
+    AetherUnwindEntry* e = &F->journal[i];
+    memset(e, 0, sizeof(*e));
+    e->ptr = p;
+    if (F->journal_count > JOURNAL_SCAN_MAX) {
+        int size = F->journal_mask ? F->journal_mask + 1 : JOURNAL_INDEX_MIN;
+        while (size / 2 < F->journal_count) size *= 2;
+        if (size != F->journal_mask + 1) journal_index_build(F, size);
+        else journal_index_put(F, i);
+    } else if (F->journal_mask) {
+        journal_index_put(F, i);
+    }
+    return e;
+}
+
+/* The journal is short again: scanned, until it grows. */
+static void journal_shrunk(AetherFrames* F) {
+    if (F->journal_count <= JOURNAL_SCAN_MAX / 4) F->journal_mask = 0;
+}
+
+/* Entry `i` out of the journal, the newest one into its place. */
+static void journal_take(AetherFrames* F, int i) {
+    int last = F->journal_count - 1;
+    if (F->journal_mask) {
+        journal_index_clear(F, journal_index_slot(F, i));
+        if (i != last) F->journal_index[journal_index_slot(F, last)] = i + 1;
+    }
+    F->journal[i] = F->journal[last];
+    F->journal_count = last;
+    journal_shrunk(F);
+}
+
+/* The same, the entries after it moved down: a drain's order is theirs. */
+static void journal_take_in_order(AetherFrames* F, int i) {
+    if (F->journal_mask) {
+        journal_index_clear(F, journal_index_slot(F, i));
+        for (int j = i + 1; j < F->journal_count; j++)
+            F->journal_index[journal_index_slot(F, j)] = j;
+    }
+    memmove(&F->journal[i], &F->journal[i + 1],
+            (size_t)(F->journal_count - i - 1) * sizeof(AetherUnwindEntry));
+    F->journal_count--;
+    journal_shrunk(F);
+}
+
+/* The position plus 1 of the entry for `p`, or 0 when there is no memory for
+ * one. Re-tracking an already-journaled pointer updates in place: the
+ * ownership handoff shapes (callee returns, caller re-arms its own defer)
+ * must never accumulate two entries for one allocation. */
+static int journal_at(AetherFrames* F, const void* p, AetherUnwindFree free_fn, int depth) {
+    int i = journal_find(F, p);
+    if (i >= 0) {
+        F->journal[i].free_fn = free_fn;
+        F->journal[i].depth = depth;
+        return i + 1;
+    }
+    AetherUnwindEntry* e = journal_append(F, p);
+    if (!e) return 0;
+    e->free_fn = free_fn;
+    e->depth = depth;
+    return F->journal_count;
+}
+
 /* 1 when `p` is in the journal, an entry of its own or the one it had
  * updated; 0 when nothing was journaled (no frame is live, or no room), so
  * the place's exit has nothing to forget (#3787). */
 int aether_unwind_track(const void* p, AetherUnwindFree free_fn) {
     AetherFrames* F = &t_frames;
     if (F->depth == 0 || !p || !free_fn) return 0;
-    return journal_at(p, free_fn, F->depth);
+    return journal_at(F, p, free_fn, F->depth) != 0;
 }
 
 /* 1 when `place` is in the journal after the call, 0 when nothing was
@@ -349,15 +504,11 @@ int aether_unwind_track(const void* p, AetherUnwindFree free_fn) {
 int aether_unwind_track_place(const void* place, const void* owned, AetherUnwindFree release) {
     AetherFrames* F = &t_frames;
     if (F->depth == 0 || !place || !release) return 0;
-    if (!journal_at(place, release, F->depth)) return 0;
-    for (int i = F->journal_count - 1; i >= 0; i--) {
-        if (F->journal[i].ptr == place) {
-            F->journal[i].owned = owned;
-            F->journal[i].place = 1;
-            return 1;
-        }
-    }
-    return 0;
+    int at = journal_at(F, place, release, F->depth);
+    if (!at) return 0;
+    F->journal[at - 1].owned = owned;
+    F->journal[at - 1].place = 1;
+    return 1;
 }
 
 /* An owned place is journaled once, where its function or arm begins, at
@@ -368,70 +519,19 @@ int aether_unwind_track_place(const void* place, const void* owned, AetherUnwind
 int aether_unwind_track_owned_place(const void* place, AetherUnwindDropPtr drop) {
     AetherFrames* F = &t_frames;
     if (F->depth == 0 || !place || !drop) return 0;
-    if (F->journal_count == F->journal_capacity) {
-        int cap = F->journal_capacity ? F->journal_capacity * 2 : 32;
-        AetherUnwindEntry* grown =
-            (AetherUnwindEntry*)realloc(F->journal, (size_t)cap * sizeof(AetherUnwindEntry));
-        if (!grown) return 0;   /* no room to journal it: the old leak at worst */
-        if (!F->journal_capacity) unwind_mark_thread();
-        F->journal = grown;
-        F->journal_capacity = cap;
-    }
-    AetherUnwindEntry* e = &F->journal[F->journal_count++];
-    e->ptr = place;
-    e->owned = NULL;
-    e->free_fn = NULL;
+    AetherUnwindEntry* e = journal_append(F, place);
+    if (!e) return 0;
     e->drop_ptr = drop;
     e->depth = F->depth;
     e->place = 1;
-    e->draining = 0;
-    return 1;
-}
-
-static int journal_at(const void* p, AetherUnwindFree free_fn, int depth) {
-    AetherFrames* F = &t_frames;
-    // Re-tracking an already-journaled pointer updates in place: the
-    // ownership handoff shapes (callee returns, caller re-arms its own
-    // defer) must never accumulate two entries for one allocation.
-    for (int i = F->journal_count - 1; i >= 0; i--) {
-        if (F->journal[i].ptr == p) {
-            F->journal[i].free_fn = free_fn;
-            F->journal[i].depth = depth;
-            return 1;
-        }
-    }
-    if (F->journal_count == F->journal_capacity) {
-        int cap = F->journal_capacity ? F->journal_capacity * 2 : 32;
-        AetherUnwindEntry* grown =
-            (AetherUnwindEntry*)realloc(F->journal,
-                                        (size_t)cap * sizeof(AetherUnwindEntry));
-        if (!grown) return 0;  // OOM: skip journaling; worst case is the old leak
-        if (!F->journal_capacity) unwind_mark_thread();
-        F->journal = grown;
-        F->journal_capacity = cap;
-    }
-    F->journal[F->journal_count].ptr = p;
-    F->journal[F->journal_count].owned = NULL;
-    F->journal[F->journal_count].free_fn = free_fn;
-    F->journal[F->journal_count].drop_ptr = NULL;
-    F->journal[F->journal_count].depth = depth;
-    F->journal[F->journal_count].place = 0;
-    F->journal[F->journal_count].draining = 0;
-    F->journal_count++;
     return 1;
 }
 
 void aether_unwind_forget(const void* p) {
     AetherFrames* F = &t_frames;
     if (F->journal_count == 0 || !p) return;
-    // Scan newest-first: frees are overwhelmingly LIFO.
-    for (int i = F->journal_count - 1; i >= 0; i--) {
-        if (F->journal[i].ptr == p) {
-            F->journal[i] = F->journal[F->journal_count - 1];
-            F->journal_count--;
-            return;
-        }
-    }
+    int i = journal_find(F, p);
+    if (i >= 0) journal_take(F, i);
 }
 
 int aether_unwind_journal_size(void) {
@@ -468,9 +568,7 @@ void aether_unwind_drain_current(void) {
         while (i >= 0 && !F->journal[i].draining) i--;
         if (i < 0) break;   /* the rest were forgotten by a release */
         AetherUnwindEntry e = F->journal[i];
-        memmove(&F->journal[i], &F->journal[i + 1],
-                (size_t)(F->journal_count - i - 1) * sizeof(AetherUnwindEntry));
-        F->journal_count--;
+        journal_take_in_order(F, i);
         n--;
         if (!e.place) {
             e.free_fn(e.ptr);
@@ -487,6 +585,20 @@ void aether_unwind_drain_current(void) {
     }
 }
 
+/* The innermost frame's entries out of the journal, with nothing released:
+ * a fault that says nothing about the state of the heap (aether_panic.c's
+ * signal handler) leaks what the frame held. They must not stay: the places
+ * among them are slots of functions the jump leaves. Allocates nothing. */
+void aether_unwind_discard_current(void) {
+    AetherFrames* F = &t_frames;
+    int kept = 0;
+    for (int i = 0; i < F->journal_count; i++) {
+        if (F->journal[i].depth < F->depth) F->journal[kept++] = F->journal[i];
+    }
+    F->journal_count = kept;
+    if (F->journal_mask) journal_index_build(F, F->journal_mask + 1);
+}
+
 // Normal frame exit: surviving entries of the popped depth are owned by
 // C locals that are still live, so they move under the parent frame's
 // protection. With no parent frame nothing can unwind past them; their
@@ -495,6 +607,7 @@ void aether_unwind_exit_frame(void) {
     AetherFrames* F = &t_frames;
     if (F->depth <= 1) {
         F->journal_count = 0;
+        F->journal_mask = 0;
         return;
     }
     for (int i = 0; i < F->journal_count; i++) {
@@ -545,6 +658,10 @@ void aether_frames_release(AetherFrames* F) {
     F->journal = NULL;
     F->journal_count = 0;
     F->journal_capacity = 0;
+    free(F->journal_index);
+    F->journal_index = NULL;
+    F->journal_index_size = 0;
+    F->journal_mask = 0;
     free(F->teardown_queue);
     F->teardown_queue = NULL;
     F->teardown_count = 0;

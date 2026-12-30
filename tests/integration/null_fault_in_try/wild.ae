@@ -1,0 +1,9 @@
+import std.mem
+
+struct Rec { v: int }
+read_it(p: *Rec) -> int { return p.v }
+main() {
+    // Unmapped, and not near null.
+    wild = mem.long_to_ptr(1048576 + 64)
+    try { println("${read_it(wild as *Rec)}") } catch e { println("caught ${e}") }
+}

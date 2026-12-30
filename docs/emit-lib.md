@@ -752,15 +752,20 @@ ends an actor, whose drops run there) goes on as it was, and an ordinary
 panic in a drop is the drop's, reported as any is, so the call still ends
 with the interruption's outcome and a `try` on the way passes it on (#3415).
 
-The safe points are loop heads, and `json.parse`, which checks every 4096
+The safe points are loop heads, the entry of a function that ends in a call
+of itself, and `json.parse`, which checks every 4096
 values it reads and then fails with "stopped: the call's deadline passed or
 it was cancelled" (the export then ends with the outcome). Nothing else
 stops a call, so these are bounded only by their own length:
 
 - straight-line code, however long;
-- recursion without a loop: a safe point at every function's entry would
-  cut it, but it made fib(30) through its stub 1.18 ms against 0.69 ms, so
-  there is none;
+- recursion that uses stack at each level (`fib(n - 1) + fib(n - 2)`, or two
+  functions that call each other): a safe point at every function's entry
+  would cut it, but it made fib(30) through its stub 1.18 ms against
+  0.69 ms, so there is none. A function that ends in one call of itself
+  (`return f(x)`, `return 1 + f(x)`, or `f(x)` as its last statement) has
+  one at its entry: the C compiler makes a loop of it, which uses no stack
+  and may never return;
 - C-backed std operations other than the JSON parse (string split, join and
   replace, `json.stringify`, a regex match, compression), each bounded by
   its input;

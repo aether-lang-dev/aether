@@ -28,6 +28,7 @@
 #include <setjmp.h>
 #include <stdatomic.h>
 #include <stdlib.h>   /* abort(), for the __wasi__ no-unwind arm below */
+#include <stdint.h>
 #include "../utils/aether_compiler.h"
 
 #ifdef __cplusplus
@@ -146,6 +147,13 @@ typedef jmp_buf aether_sigjmp_buf;
 // in TLS without dynamic allocation.
 #define AETHER_PANIC_MAX_DEPTH 32
 
+// Frames past that limit kept for the runtime's own (an actor step's
+// barrier, aether_contain), so code run while a thread is at the limit, a
+// drop function in the drain of its panic say, still has one. A program's
+// `try` never takes them: it panics at the limit (aether_try_push).
+#define AETHER_PANIC_RUNTIME_FRAMES 4
+#define AETHER_FRAMES_MAX (AETHER_PANIC_MAX_DEPTH + AETHER_PANIC_RUNTIME_FRAMES)
+
 typedef struct AetherJmpFrame {
     aether_sigjmp_buf buf;
     const char* reason;   // written by aether_panic() just before siglongjmp
@@ -169,8 +177,12 @@ typedef struct AetherJmpFrame {
 // Push a new frame onto the current thread's stack and return it. The
 // caller is expected to immediately call sigsetjmp(frame->buf, 1). If
 // sigsetjmp returns non-zero, a panic has unwound to this frame; the
-// reason is in frame->reason.
+// reason is in frame->reason. With AETHER_PANIC_MAX_DEPTH frames live it is
+// a panic of the innermost one's, which its catch handles.
 AetherJmpFrame* aether_try_push(void);
+
+// The same for the runtime's own frames, which may use the reserve above.
+AetherJmpFrame* aether_frame_push(void);
 
 // Pop the innermost frame. Call this on both normal exit (no panic) and
 // after handling a caught panic — the frame is consumed either way.
@@ -211,8 +223,15 @@ void aether_out_of_memory(const char* what);
 
 // Install SIGSEGV/SIGFPE/SIGBUS handlers that convert native faults into
 // panics. No-op unless AETHER_CATCH_SIGNALS=1 is set in the environment.
-// Call once at process init.
+// Call once at process init: the scheduler does, and the main() of a program
+// with a `try`.
 void aether_panic_install_signal_handlers(void);
+
+// `--stack-check`: 1 when the calling thread has less than a reserve of its
+// stack left. `*inv_floor` is the caller's thread-local copy of the lowest
+// address it may use, inverted so that 0 is "not asked yet": the generated
+// check is one comparison, and calls this only when that fails.
+int aether_stack_exhausted(uintptr_t* inv_floor);
 
 // Stack-trace capture for the codegen panic path (issue #347). Codegen
 // emits this immediately before `aether_panic(...)` so the trace is

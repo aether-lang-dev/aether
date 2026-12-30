@@ -5669,7 +5669,7 @@ typedef struct {
      * (#3826): a batch opened inside an open one shares the buffer with it.
      * While open_at[d] is not 0, &open_at[d] is the journal's entry for the
      * batches of depth d (scheduler_send_batch_start). */
-    int open_at[AETHER_PANIC_MAX_DEPTH + 1];
+    int open_at[AETHER_FRAMES_MAX + 1];
 } BatchSendBuffer;
 
 static AETHER_TLS BatchSendBuffer* g_batch_buffer = NULL;

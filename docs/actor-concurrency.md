@@ -360,6 +360,39 @@ To suppress the trace block entirely (useful for tests that diff stderr line-for
 
 Available on glibc-Linux and macOS today (uses `<execinfo.h>` `backtrace()` from libc proper, no extra link dependency). On musl, Windows, Emscripten, and freestanding targets the trace block is skipped, `panic`/`try`/`catch` themselves still work.
 
+### Limits: nesting, faults and the stack
+
+A `try` can be nested 32 deep on one thread. One more is a panic
+("try/catch nested deeper than 32 on one thread") that the innermost of
+the 32 catches.
+
+A native fault is not a panic: a read through a null pointer ends the
+program with SIGSEGV. With `AETHER_CATCH_SIGNALS=1` in the environment, on
+Linux, macOS and the BSDs, a fault becomes one:
+
+- inside an actor's step, any SIGSEGV, SIGBUS or SIGFPE;
+- inside a `try` anywhere else, a read or write through a null pointer
+  (up to 64 KB into what it should point at) and an integer division
+  fault. Any other fault still ends the program.
+
+A null access or a division fault runs the frame's defers and releases what
+it held, as `panic()` does. After any other fault the heap cannot be trusted, so nothing
+is run or released, and what the frame held leaks. All of this is best
+effort, for a program that would rather lose one window than all of them: a
+null pointer handed to a C function can fault while that function holds a
+lock.
+
+Running out of stack is never recovered from the signal, which comes at the
+deepest point, often in the middle of `malloc`. Build with
+`ae build --stack-check` instead: each function that calls another compares
+its stack with the thread's limit as it starts, and panics ("stack exhausted
+in f") while 128 KB (a quarter, on a small stack) are left. It works at both
+optimisation levels, on Windows too, and on any thread of the operating
+system's; not on wasm, in a cooperative build, or on a stack the program
+made itself. The check costs little in a function that does some work and most
+in one that only calls: `fib(38)` takes about twice as long with it. C code and closures' bodies are not checked, so a single
+C call that needs more than the reserve still overflows.
+
 ### Heap cleanup on unwind
 
 A caught panic releases what the scopes it leaves hold, as their exits
@@ -398,7 +431,7 @@ RSS flat), `tests/integration/panic_actor_step_drain/` (scheduler barrier).
 Message handlers run to completion. A tight compute loop inside a handler holds its core's scheduler thread until it returns, and the other actors of that core wait for it.
 
 - **Scheduler-side**: always on, and bounded by messages, not time. After a delivery, a core steps one actor at most 64 messages in a row, and stops sooner when messages from other cores are waiting to be delivered. While a core delivers a run of one actor's messages (up to 512 from one pass), it steps the actor each time its mailbox fills, under neither bound, so that run is handled in order before the core goes on. `AETHER_PREEMPT` and `AETHER_PREEMPT_MS` are still read into the runtime's configuration, but nothing has acted on them since the drain loop was rewritten for #3090.
-- **Codegen-side**: `aetherc --preempt` inserts a yield to the operating system (`sched_yield()`, `SwitchToThread` on Windows) at loop back-edges in the generated C, every 10,000 iterations. It lets other threads use the CPU during a long loop; the actors of the same core still wait for the handler to return. Without `--preempt` the code is not generated.
+- **Codegen-side**: `aetherc --preempt` inserts a yield to the operating system (`sched_yield()`, `SwitchToThread` on Windows) at loop back-edges in the generated C, and at the entry of a function that ends in a call of itself (which the C compiler makes a loop of), every 10,000 iterations. It lets other threads use the CPU during a long loop; the actors of the same core still wait for the handler to return. Without `--preempt` the code is not generated.
 
 ## Single-Core Runtime
 

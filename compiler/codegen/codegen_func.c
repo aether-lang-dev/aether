@@ -121,6 +121,79 @@ const char* fn_inline_body_name(ASTNode* func) {
     return cg_internf("%s__aether_inline", cb ? cb : safe_c_name(func->value));
 }
 
+/* How many calls of `name` one evaluation of `n` makes at most: the branches
+ * of an if-expression are alternatives, and a closure's body runs when it is
+ * called. */
+static int calls_in_one_pass(const ASTNode* n, const char* name) {
+    if (!n || n->type == AST_CLOSURE) return 0;
+    int calls = n->type == AST_FUNCTION_CALL && n->value && strcmp(n->value, name) == 0;
+    if (n->type == AST_IF_EXPRESSION && n->child_count > 1) {
+        int most = 0;
+        for (int i = 1; i < n->child_count; i++) {
+            int c = calls_in_one_pass(n->children[i], name);
+            if (c > most) most = c;
+        }
+        return calls_in_one_pass(n->children[0], name) + most;
+    }
+    for (int i = 0; i < n->child_count; i++) calls += calls_in_one_pass(n->children[i], name);
+    return calls;
+}
+
+/* 1 when statement `n`, the last its function runs if `last`, may end the
+ * function in one call of itself: `return f(x)`, `return 1 + f(x)`, or
+ * `f(x)` as the last statement. The C compiler makes a loop of such a
+ * function, one with no loop in the source. Not `return f(a) + f(b)`, which
+ * uses stack whatever the C compiler does. */
+static int ends_in_own_call(const ASTNode* n, const char* name, int last) {
+    if (!n || n->type == AST_CLOSURE) return 0;
+    switch (n->type) {
+        case AST_RETURN_STATEMENT:
+            return calls_in_one_pass(n, name) == 1;
+        case AST_FUNCTION_CALL:
+        case AST_EXPRESSION_STATEMENT:
+            return last && calls_in_one_pass(n, name) == 1;
+        default:
+            break;
+    }
+    for (int i = 0; i < n->child_count; i++) {
+        /* Of a block only the last statement is the function's last; of
+         * the other statements any branch may be. */
+        int is_last = last && (n->type != AST_BLOCK || i == n->child_count - 1);
+        if (ends_in_own_call(n->children[i], name, is_last)) return 1;
+    }
+    return 0;
+}
+
+static int calls_anything(const ASTNode* n) {
+    if (!n) return 0;
+    if (n->type == AST_FUNCTION_CALL) return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (calls_anything(n->children[i])) return 1;
+    return 0;
+}
+
+/* What a function checks before its body runs, beside its `requires`:
+ * whether its stack is nearly used up (--stack-check), and, where it is a
+ * loop in all but its source, what a loop head checks: the yield of
+ * --preempt, and under --emit=lib the safe point that lets a call's deadline
+ * or cancel end it. Outside a library call there is no loop to break out
+ * of, so the poll's answer is not used. */
+static void emit_entry_checks(CodeGenerator* gen, ASTNode* func, ASTNode* body) {
+    if (!body || !func->value) return;
+    if (gen->stack_check && calls_anything(body)) {
+        char shown[256];
+        print_line(gen, "AETHER_STACK_CHECK(\"%s\");", ast_source_name(func, shown, sizeof(shown)));
+    }
+    if ((gen->preempt_loops || gen->emit_lib) && ends_in_own_call(body, func->value, 1)) {
+        if (gen->preempt_loops) {
+            print_line(gen, "if (--_aether_reductions <= 0) { _aether_reductions = 10000; sched_yield(); }");
+        }
+        if (gen->emit_lib) {
+            print_line(gen, "if (AETHER_RT_DATA_PRESENT(aether_caps_armed) && atomic_load_explicit(&aether_caps_armed, memory_order_relaxed)) (void)aether_exec_poll();");
+        }
+    }
+}
+
 /* #4187: a recursive function gains from being private to its unit. C may
  * then give it parameters and registers of its own choosing and unroll it
  * into itself; an external one it must call as any other unit would. On
@@ -2384,6 +2457,7 @@ static void emit_function(CodeGenerator* gen, ASTNode* func, const char* clause_
     if (!gen->no_contracts) {
         emit_contract_preconditions(gen, func);
     }
+    emit_entry_checks(gen, func, body);
 
     // Generate body
     if (body) {

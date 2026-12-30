@@ -2,7 +2,9 @@
 #include "../../runtime/actors/aether_panic.h"
 #include "../../std/string/aether_string.h"
 #include "../../runtime/aether_process_mem.h"
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <stdint.h>
 #include <pthread.h>
 
@@ -264,4 +266,100 @@ TEST_CATEGORY(unwind_journal_goes_back_with_its_thread, TEST_CATEGORY_RUNTIME) {
         grown = aether_heap_in_use() - before;
     }
     ASSERT_EQ(0, grown);
+}
+
+/* The journal past the length it is scanned at: looked up through its index,
+ * which has to agree with a plain list through tracks, forgets, re-tracks and
+ * a drain. The model is that list. */
+#define JOURNAL_CELLS 3000
+static int g_cells[JOURNAL_CELLS];
+static int g_cell_released[JOURNAL_CELLS];
+static int g_release_order_ok;
+static int g_last_released;
+
+static void cell_released(const void* p) {
+    int i = (int)((const int*)p - g_cells);
+    g_cell_released[i]++;
+    if (i > g_last_released) g_release_order_ok = 0;
+    g_last_released = i;
+}
+
+TEST_CATEGORY(unwind_journal_index_agrees_with_a_list, TEST_CATEGORY_RUNTIME) {
+    static unsigned char in[JOURNAL_CELLS];
+    memset(in, 0, sizeof(in));
+    memset(g_cell_released, 0, sizeof(g_cell_released));
+    int live = 0;
+    unsigned r = 12345;
+    AetherJmpFrame* f = aether_try_push();
+    if (AETHER_SIGSETJMP(f->buf, 1) == 0) {
+        for (int step = 0; step < 60000; step++) {
+            r = r * 1103515245u + 12345u;
+            int i = (int)((r >> 8) % JOURNAL_CELLS);
+            /* Mostly tracks, then mostly forgets, so it grows past the
+             * scan's length and comes back under it more than once. */
+            int track = ((r >> 24) & 7) < ((step / 10000) % 2 ? 1u : 6u);
+            if (track) {
+                ASSERT_EQ(1, aether_unwind_track(&g_cells[i], cell_kept));
+                if (!in[i]) { in[i] = 1; live++; }
+            } else {
+                aether_unwind_forget(&g_cells[i]);
+                if (in[i]) { in[i] = 0; live--; }
+            }
+            ASSERT_EQ(live, aether_unwind_journal_size());
+        }
+        for (int i = 0; i < JOURNAL_CELLS; i++) aether_unwind_forget(&g_cells[i]);
+        ASSERT_EQ(0, aether_unwind_journal_size());
+
+        /* A drain releases each once, newest first, and none forgotten. */
+        for (int i = 0; i < JOURNAL_CELLS; i++) aether_unwind_track(&g_cells[i], cell_released);
+        for (int i = JOURNAL_CELLS - 1; i >= JOURNAL_CELLS - 500; i--) aether_unwind_forget(&g_cells[i]);
+        g_release_order_ok = 1;
+        g_last_released = JOURNAL_CELLS;
+        aether_panic("drain");
+    }
+    aether_try_pop();
+    ASSERT_EQ(1, g_release_order_ok);
+    for (int i = 0; i < JOURNAL_CELLS; i++) ASSERT_EQ(i < JOURNAL_CELLS - 500 ? 1 : 0, g_cell_released[i]);
+}
+
+/* 200000 live entries: a search that runs to the journal's end for each new
+ * one takes 20 thousand million comparisons, some ten seconds. */
+TEST_CATEGORY(unwind_journal_does_not_slow_with_its_length, TEST_CATEGORY_RUNTIME) {
+    enum { N = 200000 };
+    char* cells = malloc(N * 16);
+    ASSERT_TRUE(cells != NULL);
+    (void)aether_try_push();
+    clock_t began = clock();
+    for (int i = 0; i < N; i++) aether_unwind_track(cells + (size_t)i * 16, cell_kept);
+    for (int i = 0; i < N; i++) aether_unwind_forget(cells + (size_t)i * 16);   /* oldest first */
+    double took = (double)(clock() - began) / CLOCKS_PER_SEC;
+    ASSERT_EQ(0, aether_unwind_journal_size());
+    aether_try_pop();
+    free(cells);
+    ASSERT_TRUE(took < 4.0);
+}
+
+/* A `try` past the limit is a panic its innermost frame catches, and the
+ * frames the runtime keeps back still work there. */
+static void contained_body(void* arg) { *(int*)arg = 1; }
+
+static int nest_until_panic(int n) {
+    AetherJmpFrame* f = aether_try_push();
+    if (AETHER_SIGSETJMP(f->buf, 1) == 0) {
+        int ran = 0;
+        const char* why = NULL;
+        void (*release)(const void*) = NULL;
+        if (aether_contain(contained_body, &ran, &why, &release) != 0 || !ran) return -1000;
+        int caught = nest_until_panic(n + 1);
+        aether_try_pop();
+        return caught;
+    }
+    int at = strstr(f->reason, "nested deeper than 32") ? aether_try_depth() : -1;
+    aether_try_pop();
+    return at;
+}
+
+TEST_CATEGORY(try_past_the_limit_is_a_panic, TEST_CATEGORY_RUNTIME) {
+    ASSERT_EQ(AETHER_PANIC_MAX_DEPTH, nest_until_panic(0));
+    ASSERT_EQ(0, aether_try_depth());
 }

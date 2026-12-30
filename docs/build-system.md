@@ -309,6 +309,13 @@ and adds only what the profiler needs to attribute it. It works under
 `--coverage` takes precedence if both are passed: gcov's line attribution
 needs `-O0`, which is a correctness requirement rather than a preference.
 
+### `--stack-check` for recursion without end
+
+`ae build --stack-check` makes running out of stack a panic, which `try`
+catches, where it would end the program with a segmentation fault. It costs a
+comparison at the entry of each function that calls another; see
+[actor-concurrency.md](actor-concurrency.md#limits-nesting-faults-and-the-stack).
+
 ### `--size` for shipped artifacts
 
 `--size` compiles with `-Os -g0` (`-Oz` under `--target`) and strips at link
