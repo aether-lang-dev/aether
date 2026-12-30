@@ -14,6 +14,58 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1052.0]
+
+### Added
+
+- **`std.audio`: a generator's ring can be short.** `generator_open(rate,
+  channels, fill, state, ring_frames)` says how many frames may stand made
+  ahead. The default stays a tenth of a second, heard about 78 ms late on
+  average; 2048 frames at 44,100 Hz are 35 ms and 1024 are 23, with no silent
+  frame in 6 seconds on Windows. A length under two passes of the device is
+  raised to that. (#4301)
+
+- **`ae build --jobs=<n>`** runs at most `n` C compilers at once. With
+  `--units=<n>` it bounds a large build's memory: `--units=4 --jobs=1`
+  compiles one unit after the other, each in a part of what the whole program
+  takes (0.7 to 1.2 GB instead of 2.0 GB for 44 MB of C). (#4302)
+
+### Fixed
+
+- **The value an `or` gives is checked, and more of them fit.** In
+  `f() or v`, `v` was not checked: a number given for a string compiled and
+  read memory at that address, and other mismatches failed in the C compiler.
+  Both forms, and `??`, now fit as a returned value does. A list, `[]` or
+  `null` for a slice, a plain value for an optional and `null` for a string or
+  a closure work in each, and a call that returns nothing is refused.
+- **`return o ?? arr` no longer hands out a finished function's array.** A
+  slice of the function's own array given by `??` or `or` was not seen to
+  leave it, and the caller read what had run since. It is refused (E0900), as
+  `return arr` is.
+- **A statement in an actor's body is warned about** (W1012). Nothing runs
+  there, so `println("ready")` was dropped without a word, and a handler that
+  read a name bound there failed in the C compiler. That is now "Undefined
+  variable".
+- **A struct literal inside brackets in a condition parses.**
+  `for p in [Pt { x: 1 }] {`, `if (Pt { x: 1 }).x == 1 {` and
+  `if a[Pt { x: 1 }.x] == 2 {` were syntax errors.
+- **`none as T?` compiles.** It gave C a cast to a struct.
+- **A list in one arm and `none` in the other fits an optional slice.** `let o:
+  int[]? = if c { [1, 2] } else { none }`, or a `match`, failed in the C
+  compiler.
+
+- **A slice made in an inner block keeps its elements outside it.** In a loop,
+  `let row: int[] = [i, 5]` followed by `rows.push(row)`, `last = row`, or the
+  same through a struct, an optional, a tuple or a call, left a view of storage
+  the next turn wrote over: every row read as the last one, and a row of
+  strings was gone. A slice of a fixed array declared in the block (`last =
+  x[..]`) did the same. The literal is now a buffer all its names share, and
+  the slice of an array is copied when it leaves the array's block, or the
+  `match` arm or `or` block that gives it. A slice that stays in its block
+  costs what it did. (#4300)
+- **Two `or { }` blocks beside each other may declare the same name.** The
+  second one's `let q` was left out, and the C did not compile.
+
 ## [0.1051.0]
 
 ### Added
