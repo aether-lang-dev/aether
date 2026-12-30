@@ -1,0 +1,14 @@
+// What stays: a constant at or above zero against an unsigned value, the
+// wide hex literals that name bit patterns among them, and a negative
+// runtime value, which compares by value.
+extern exit(code: int)
+
+fn minus_one() -> long { return 0 - 1 }
+
+main() {
+    uint64 u = 0xFFFFFFFFFFFFFFFF
+    uint32 w = 4
+    ok = u == 0xFFFFFFFFFFFFFFFF && w > 0 && w != 0xFFFFFFFF && u > minus_one()
+    if !ok { exit(1) }
+    println("accepted")
+}

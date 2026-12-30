@@ -8,6 +8,9 @@
   remainder was negative. An `int` beside a `uint32`, and an `int` or `long`
   beside a `uint64`, now compare by value (each operand evaluated once); a
   `long` beside a `uint32` was right already. A constant on either side
-  still takes the other side's type, as in C, so a bit pattern written as a
-  wide hex literal (`get_le64(b, 0) != 0xFFFFFFFFFFFFFFFF`) still compares
-  bits, and `u > -1` is still false for an unsigned `u`.
+  at or above zero still takes the other side's type, as in C, so a bit
+  pattern written as a wide hex literal (`get_le64(b, 0) !=
+  0xFFFFFFFFFFFFFFFF`) still compares bits. A negative constant beside a
+  `uint32` or `uint64` (`u > -1`, `w == -1`) is now a compile error: C read
+  it as a bit pattern while a variable holding -1 compares by value, so one
+  expression had two answers, and either is a bug in the program.

@@ -1,0 +1,14 @@
+// Each comparison below sets a negative constant against a uint32 or a
+// uint64, and each must be refused: by value the answer never changes, and
+// C's reading (the constant as the unsigned type's bit pattern) is not what
+// a negative number says. Four refusals.
+const NONE = -1
+
+main() {
+    uint64 u = 3
+    uint32 w = 4
+    if u > -1 { println("a") }
+    if w == -1 { println("b") }
+    if -5 < u { println("c") }
+    if u != NONE { println("d") }
+}

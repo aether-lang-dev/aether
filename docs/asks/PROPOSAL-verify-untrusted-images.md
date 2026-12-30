@@ -59,10 +59,10 @@ converts the signed side to the unsigned type, so a `uint64` 3 was not
 greater than a `long` -5, with no diagnostic. That is the mistake a reader
 makes when it holds a count read from its input in a `uint64` and compares
 it with a signed remainder. Such a comparison now compares values, each
-operand evaluated once; a constant on either side keeps C's meaning, so a
-wide hex literal still names a bit pattern
-(`tests/regression/test_mixed_sign_compare.ae`). `u > -1` for an unsigned
-`u` is still false, as in C; a warning for it would be a separate change.
+operand evaluated once; a constant at or above zero keeps C's meaning, so
+a wide hex literal still names a bit pattern
+(`tests/regression/test_mixed_sign_compare.ae`), and a negative constant
+beside an unsigned value (`u > -1`) is a compile error.
 
 *What was done.* The cursor is written in Aether, the old lenient reads
 included: the cursor's 275 lines of C (`aether_bytes_cursor.c` and `.h`)
