@@ -1,0 +1,93 @@
+// Regression (#4294): an array literal lasts as long as the slice it is
+// given to, and what its elements hold is released with it.
+//
+// A literal in a slice slot was storage of the block it was written in. A
+// slice bound to one in an inner block, or pushed on every turn of a loop,
+// viewed storage the next use of the stack wrote over: `rows.push([i])` in a
+// loop gave every row the last one's elements. The strings a literal made
+// (`[name(i)]`) were released by no one. A literal stored where it may
+// outlive its block is now a buffer the place holds, and one that makes
+// strings is a buffer whoever takes it, or its block, gives back.
+
+extern exit(code: int)
+
+check(cond: bool, msg: string) {
+    if !cond {
+        println("FAIL #4294: ${msg}")
+        exit(1)
+    }
+}
+
+struct Holder { names: string[] }
+struct Grid { cells: int[] extra: int[]? }
+
+name(i: int) -> string { return "a name long enough to be a string of its own ${i}" }
+count(xs: string[]) -> int { return xs.len }
+same(xs: string[]) -> string[] { return xs }
+first(xs: string[]) -> string { return xs[0] }
+
+// Writes over the stack and the allocator's free blocks.
+churn(a: int) -> int {
+    let x: int[64] = [a]
+    for i in 0..64 { x[i] = a + i }
+    var n = 0
+    for i in 0..64 {
+        n = n + x[i]
+        if name(i + 7000) == "x" { n = 0 }
+    }
+    return n
+}
+
+main() {
+    // Strings: a field, a local, an optional, a row and a call's result.
+    var h = Holder { names: [name(1)] }
+    var xs: string[] = [name(1)]
+    var o: string[]? = none
+    var r: string[] = [name(1)]
+    rows = make([]string[], 0)
+    for i in 0..3 {
+        h = Holder { names: [name(i), "x"] }
+        xs = [name(i + 10)]
+        o = [name(i + 20)]
+        r = same([name(i + 30)])
+        rows.push([name(i + 40)])
+        check(count([name(i), name(i)]) == 2, "a literal argument")
+    }
+    check(churn(1) != 0, "churn")
+    check(h.names[0] == name(2) && h.names[1] == "x", "a struct bound in a loop")
+    check(xs[0] == name(12), "a local bound in a loop")
+    check(o![0] == name(22), "an optional bound in a loop")
+    check(r[0] == name(32), "a literal passed through a call")
+    check(rows[0][0] == name(40) && rows[2][0] == name(42), "rows pushed in a loop")
+    check(first([name(5)]) == name(5), "a string read out of a literal argument")
+
+    // The literal takes a reference to a string it is given by name.
+    s = name(9)
+    h.names = [s, "lit", s]
+    check(h.names[0] == name(9) && s == name(9), "a named string in a literal")
+
+    // Numbers.
+    var g = Grid { cells: [1], extra: none }
+    var u: int[] = [1]
+    nums = make([]int[], 0)
+    for i in 0..3 {
+        g.cells = [i, i + 1]
+        g.cells = [g.cells[1], g.cells[0]] // read before it is written
+        u = [i, 5]
+        nums.push([i, i * 10])
+        if i == 1 { nums.push(g.cells) } // shared: the next store leaves it
+    }
+    g.extra = [7, 8]
+    check(churn(2) != 0, "churn")
+    check(g.cells[0] == 3 && g.cells[1] == 2, "a field stored in a loop")
+    check(g.extra![1] == 8, "an optional field")
+    check(nums[0][1] == 0 && nums[1][1] == 10 && nums[3][1] == 20, "number rows")
+    check(nums[2][0] == 2 && nums[2][1] == 1, "a row another place holds")
+    check(u[0] == 2 && u[1] == 5, "a number slice bound in a loop")
+    u.push(6)
+    check(u.len == 3 && u[2] == 6, "a push onto one")
+    w = u[..]
+    if w.len == 3 { u = [0, 0, 0] }
+    check(w[2] == 6 && u[2] == 0, "a copy keeps its elements")
+    println("PASS #4294")
+}

@@ -25,6 +25,7 @@ typedef struct {
     int nkept, capkept;
     int probe;        /* walking for kept_params: an escape is counted, not reported */
     int probe_hits;
+    StrMap* state;    /* the state fields of the actor whose handler is walked */
 } Esc;
 
 /* Is `name`, bare, a module-level `var` where the walk stands? The
@@ -32,6 +33,7 @@ typedef struct {
  * module binds its own local of that name (as codegen and slice_own have
  * it). */
 static int is_global(const Esc* esc, const char* name) {
+    if (esc->state && strmap_has(esc->state, name)) return 1;
     ASTNode* d = (ASTNode*)strmap_get(&esc->globals, name);
     return d && !(esc->origin && !d->origin_module);
 }
@@ -45,6 +47,7 @@ typedef StrMap Views;
 /* The `break`s and `continue`s of the loop being walked: what holds a view
  * where each leaves the body. */
 typedef struct LoopExits {
+    ASTNode* loop;
     Views exits;
     Views next;
     struct LoopExits* outer;
@@ -335,11 +338,15 @@ static int slice_own_gives(const ASTNode* e) {
             strcmp(e->value, "__slice_set_shared") == 0);
 }
 
+/* Asking what a send views (flow_send): an array literal written in it is
+ * copied into the message, so it is no view. */
+static int g_skip_literals = 0;
+
 /* Is `e` storage of the frame: a non-empty array literal (it lives in the
  * frame as the array it is), or one of the frame's own fixed-size arrays? */
 static int frame_storage(Frame* f, ASTNode* e) {
     if (!e) return 0;
-    if (e->type == AST_ARRAY_LITERAL) return e->child_count > 0;
+    if (e->type == AST_ARRAY_LITERAL) return e->child_count > 0 && !g_skip_literals;
     if (e->type == AST_IDENTIFIER && e->value)
         return strmap_has(&f->arrays, e->value) || (g_with_outer && outer_array(f, e->value));
     return 0;
@@ -568,8 +575,7 @@ static void report(Esc* esc, Frame* f, ASTNode* at, const char* message) {
 }
 
 typedef enum {
-    LEAVES_BY_RETURN, LEAVES_TO_GLOBAL, LEAVES_TO_FIELD, LEAVES_TO_OUTER, LEAVES_TO_CALL,
-    LEAVES_TO_STATE
+    LEAVES_BY_RETURN, LEAVES_TO_GLOBAL, LEAVES_TO_FIELD, LEAVES_TO_OUTER, LEAVES_TO_CALL
 } Leaves;
 
 /* `value`, a view of the frame's storage, leaves the frame. `target` names
@@ -634,12 +640,6 @@ static void report_escape(Esc* esc, Frame* f, ASTNode* value, Leaves how, const 
                      "the module-level `%s` is given a slice of the storage of %s (%s), which "
                      "ends when %s returns, while `%s` lasts as long as the program",
                      target, f->shown, what, f->shown, target);
-            break;
-        case LEAVES_TO_STATE:
-            msg = aether_internf(
-                     "the state field `%s` is given a slice of the storage of %s (%s), which "
-                     "ends when the actor is made, while `%s` lasts as long as the actor",
-                     target, f->shown, what, target);
             break;
         case LEAVES_TO_FIELD:
         default:
@@ -787,6 +787,7 @@ static void flow_loop_walk(Esc* esc, Frame* f, ASTNode* n, Views* v, int rep) {
     LoopExits lx;
     strmap_init(&lx.exits);
     strmap_init(&lx.next);
+    lx.loop = n;
     lx.outer = f->loop;
     f->loop = &lx;
     for (int pass = 0; pass < 32; pass++) {
@@ -1483,6 +1484,62 @@ static void flow_push(Esc* esc, Frame* f, ASTNode* n, Views* v, int rep) {
         report_escape(esc, f, value, LEAVES_TO_FIELD, root ? root->value : NULL);
 }
 
+static int is_under(const ASTNode* n, const ASTNode* what) {
+    if (!n) return 0;
+    if (n == what) return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (is_under(n->children[i], what)) return 1;
+    return 0;
+}
+
+/* The declaration of the array or the local that `e`, a view, is written
+ * from; NULL when it is not one name's. */
+static ASTNode* view_declaration(Frame* f, ASTNode* e) {
+    while (e && (slice_own_gives(e) || e->type == AST_SLICE_FROM_ARRAY ||
+                 e->type == AST_SLICE_EXPR || e->type == AST_MEMBER_ACCESS ||
+                 e->type == AST_ARRAY_ACCESS) && e->child_count > 0)
+        e = slice_own_gives(e) ? e->children[e->child_count - 1] : e->children[0];
+    return e && e->type == AST_IDENTIFIER && e->value ? strmap_get(&f->locals, e->value) : NULL;
+}
+
+/* #4294 [W1011]: `a ! M { data: arr }` with `arr` of this frame. The message
+ * views the array, as a slice of it does anywhere, so what the receiver
+ * stores shows in it, and a sender that waits for the receiver may count on
+ * that. One that does not wait may return first, or start the pass of a loop
+ * that writes the array again. Whether it waits is not known here, so this
+ * is a warning. `main`'s own storage lasts as long as the program. */
+static void flow_send(Esc* esc, Frame* f, ASTNode* n, Views* v) {
+    ASTNode* message = n->child_count > 1 ? n->children[1] : NULL;
+    if (!message || message->type != AST_MESSAGE_CONSTRUCTOR) return;
+    for (int i = 0; i < message->child_count; i++) {
+        ASTNode* fi = message->children[i];
+        ASTNode* value = fi && fi->type == AST_FIELD_INIT && fi->child_count > 0 ? fi->children[0] : NULL;
+        g_skip_literals = 1;
+        int views = value && may_hold_view(value->node_type) && frame_view(f, v, value);
+        g_skip_literals = 0;
+        if (!views) continue;
+        const char* until = aether_internf("%s returns, which ends that storage", f->shown);
+        if (f->owner->type == AST_MAIN_FUNCTION) {
+            ASTNode* decl = view_declaration(f, value);
+            if (!f->loop || !decl || !is_under(f->loop->loop, decl)) continue;
+            until = "the loop's next pass writes that storage again";
+        }
+        char what[200];
+        describe(f, value, what, sizeof(what));
+        AetherError w = {
+            .filename = value->source_file ? value->source_file : n->source_file,
+            .source_code = NULL, .line = node_line(value), .column = node_column(value),
+            .message = aether_internf(
+                "field '%s' of this '%s' is a slice of the storage of %s (%s): the receiver may "
+                "read it after %s", fi->value, message->value, f->shown, what, until),
+            .suggestion = "send a `make([]T, n)` buffer, which the message keeps, or ask (`?`), "
+                          "which waits for the reply",
+            .context = NULL, .code = AETHER_WARN_SENT_FRAME_SLICE
+        };
+        aether_warning_report(&w);
+    }
+}
+
 static void flow(Esc* esc, Frame* f, ASTNode* n, Views* v, int rep) {
     if (!n) return;
     if (n->type == AST_CLOSURE && ast_is_own_function(n)) {
@@ -1494,6 +1551,10 @@ static void flow(Esc* esc, Frame* f, ASTNode* n, Views* v, int rep) {
     }
     if (ast_is_own_function(n)) return;
     switch (n->type) {
+        case AST_SEND_FIRE_FORGET:
+            flow_children(esc, f, n, v, rep, 0);
+            if (rep && !g_probe_param) flow_send(esc, f, n, v);
+            return;
         case AST_BLOCK:
             flow_block(esc, f, n, v, rep, n != frame_body(f->owner));
             return;
@@ -1665,24 +1726,52 @@ static void check_frame(Esc* esc, ASTNode* owner, Frame* parent) {
     frame_free(&f);
 }
 
-/* An actor's slice field given its first value where the actor is spawned:
- * an array literal's storage ends with the spawn. */
-static void check_actor_state(Esc* esc, ASTNode* actor) {
+/* The arms of `actor`'s receives, for what they send (flow_send). What a
+ * handler replies with or stores into the actor's state, a module-level
+ * `var` or a message is copied out of its storage, so it is no escape: the
+ * walk counts those and reports none (`probe`). */
+static void check_handlers(Esc* esc, ASTNode* actor) {
+    StrMap state;
+    strmap_init(&state);
     for (int i = 0; i < actor->child_count; i++) {
         ASTNode* d = actor->children[i];
-        if (!d || d->type != AST_STATE_DECLARATION || d->child_count == 0 ||
-            !type_is_slice(d->node_type))
-            continue;
-        Frame f;
-        frame_init(esc, &f, d, NULL);
-        snprintf(f.shown, sizeof(f.shown), "the spawn");
-        Views v;
-        strmap_init(&v);
-        if (frame_view(&f, &v, d->children[0]))
-            report_escape(esc, &f, d->children[0], LEAVES_TO_STATE, d->value);
-        strmap_free(&v);
-        frame_free(&f);
+        if (d && d->type == AST_STATE_DECLARATION && d->value) strmap_put(&state, d->value, d);
     }
+    esc->state = &state;
+    esc->probe = 1;
+    for (int i = 0; i < actor->child_count; i++) {
+        ASTNode* recv = actor->children[i];
+        for (int j = 0; recv && recv->type == AST_RECEIVE_STATEMENT && j < recv->child_count; j++) {
+            ASTNode* arm = recv->children[j];
+            ASTNode* body = arm && arm->child_count > 0 ? arm->children[arm->child_count - 1] : NULL;
+            if (!body || arm->type == AST_BLOCK) continue;
+            Frame f;
+            frame_init(esc, &f, arm, NULL);
+            ASTNode* pattern = arm->children[0];
+            snprintf(f.shown, sizeof(f.shown), "the handler of '%.120s'",
+                     pattern != body && pattern->value ? pattern->value : "_");
+            for (int k = 0; pattern->type == AST_MESSAGE_PATTERN && k < pattern->child_count; k++) {
+                ASTNode* p = pattern->children[k];
+                if (!p || p->type != AST_PATTERN_FIELD || !p->value) continue;
+                /* `Put(data: xs)` binds `xs`. */
+                ASTNode* b = p->child_count > 0 && p->children[0] && p->children[0]->value
+                                 ? p->children[0] : p;
+                strmap_put(&f.locals, b->value, b);
+                strmap_put(&f.params, b->value, b);
+                if (is_sized_array_type(b->node_type)) strmap_put(&f.arrays, b->value, b);
+            }
+            for (int rep = 0; rep < 2; rep++) {
+                Views v;
+                strmap_init(&v);
+                flow(esc, &f, body, &v, rep);
+                strmap_free(&v);
+            }
+            frame_free(&f);
+        }
+    }
+    esc->probe = 0;
+    esc->state = NULL;
+    strmap_free(&state);
 }
 
 /* The slice parameters each function keeps past its call: walked as if
@@ -1757,7 +1846,7 @@ int check_slice_escapes(ASTNode* program) {
             d->type == AST_MAIN_FUNCTION)
             check_frame(&esc, d, NULL);
         else if (d->type == AST_ACTOR_DEFINITION)
-            check_actor_state(&esc, d);
+            check_handlers(&esc, d);
     }
     esc.origin = NULL;
     free(esc.kept);

@@ -5778,10 +5778,12 @@ void emit_closure_definitions(CodeGenerator* gen) {
             Type** prev_declared_types = gen->declared_var_types;
             int prev_declared_count = gen->declared_var_count;
             StrMap prev_declared_index = gen->declared_index;
+            StrMap prev_static_arrays = gen->static_arrays;
             gen->declared_vars = NULL;
             gen->declared_var_types = NULL;
             gen->declared_var_count = 0;
             strmap_init(&gen->declared_index);
+            strmap_init(&gen->static_arrays);
             /* #2124: the closure body is a C function of its own; its
              * hoisted locals join over ITS bindings, not the enclosing
              * function's. */
@@ -6013,6 +6015,8 @@ void emit_closure_definitions(CodeGenerator* gen) {
             gen->declared_var_types = prev_declared_types;
             gen->declared_var_count = prev_declared_count;
             gen->declared_index = prev_declared_index;
+            strmap_free(&gen->static_arrays);
+            gen->static_arrays = prev_static_arrays;
             gen->hoist_scope_body = prev_hoist_scope;
             // Free this closure body's heap-string set and restore the
             // enclosing scope's (see the matching reset above).
@@ -6158,6 +6162,10 @@ static int lookup_msg_arr_id(const char* field_name) {
 // send-expression block, before emitting the `Msg _msg = {...}` line.
 static Type* msg_array_field(CodeGenerator* gen, const char* msg, const char* name);
 
+static int msg_field_is_slice(const MessageFieldDef* fdef) {
+    return fdef->c_type && strcmp(fdef->c_type, "AetherSlice") == 0;
+}
+
 void emit_message_array_hoists(CodeGenerator* gen, ASTNode* message, MessageDef* msg_def) {
     reset_msg_arr_map();
     if (!message || !msg_def) return;
@@ -6171,7 +6179,9 @@ void emit_message_array_hoists(CodeGenerator* gen, ASTNode* message, MessageDef*
         if (!rhs || rhs->type != AST_ARRAY_LITERAL) continue;
 
         MessageFieldDef* fdef = find_msg_field(msg_def, field_init->value);
-        if (!fdef || !fdef->element_c_type ||
+        /* #4294: a `T[]` field takes a copy of the literal's elements
+         * (emit_message_keeps). */
+        if (!fdef || !fdef->element_c_type || msg_field_is_slice(fdef) ||
             msg_array_field(gen, message->value, field_init->value)) continue;
 
         // Hoist to a static local. Static storage class gives program
@@ -6237,6 +6247,26 @@ const char* message_binding_move_place(CodeGenerator* gen, ASTNode* init) {
     return NULL;
 }
 
+/* #4294: the slices of the reply `lv` that view the handler's frame, given
+ * storage of their own: a reply is read once its handler has ended. What a
+ * send views stays shared, as a slice is anywhere: the receiver's stores show
+ * in the sender's array. */
+static void emit_reply_keeps(CodeGenerator* gen, ASTNode* message, const char* lv, TempSeq* s) {
+    for (int i = 0; i < message->child_count; i++) {
+        ASTNode* fi = message->children[i];
+        if (!fi || fi->type != AST_FIELD_INIT || !fi->value || fi->child_count == 0) continue;
+        Type* ft = message_field_type(gen->program, message->value, fi->value);
+        const char* call = own_keep_call(gen, ft, cg_internf("%s.%s", lv, fi->value));
+        if (!call) continue;
+        if (s) {
+            seq_next(gen, s);
+            fprintf(gen->output, "%s", call);
+        } else {
+            fprintf(gen->output, "%s; ", call);
+        }
+    }
+}
+
 /* The fields of message `lv`, built from the literal `message`, that its
  * sender still holds: every owning one but a string, which is a copy of its
  * own (#466). Each is published (#2919) before the message can reach the
@@ -6246,7 +6276,9 @@ const char* message_binding_move_place(CodeGenerator* gen, ASTNode* init) {
  * time. As emit_message_array_fills does: parts of the sequence `s`, or
  * statements when it is NULL. A closure's environment is counted
  * atomically already. */
-void emit_message_publishes(CodeGenerator* gen, ASTNode* message, const char* lv, TempSeq* s) {
+void emit_message_publishes(CodeGenerator* gen, ASTNode* message, const char* lv, TempSeq* s,
+                            int reply) {
+    if (reply) emit_reply_keeps(gen, message, lv, s);
     for (int i = 0; i < message->child_count; i++) {
         ASTNode* fi = message->children[i];
         if (!fi || fi->type != AST_FIELD_INIT || !fi->value || fi->child_count == 0) continue;
@@ -6596,32 +6628,28 @@ void emit_message_array_fills(CodeGenerator* gen, ASTNode* message, const char* 
     }
 }
 
+static int emit_counted_literal(CodeGenerator* gen, const ASTNode* e, ASTNode* lit, Type* elem);
+static void emit_slice_place(CodeGenerator* gen, ASTNode* a);
+
+/* #4294: the array literal being stored whole into a place reached by no
+ * index, and that place, whose buffer it may be written into. */
+static const ASTNode* g_literal_store = NULL;
+static ASTNode* g_literal_place = NULL;
+
 void emit_message_field_init(CodeGenerator* gen, MessageFieldDef* fdef, ASTNode* rhs) {
     // If this field was hoisted by emit_message_array_hoists, emit the
     // hoisted variable name instead of inlining the compound literal.
     // (Requires the pre-walk to have populated the map for this field.)
     if (rhs && rhs->type == AST_ARRAY_LITERAL && fdef && fdef->element_c_type) {
-        /* #1286: a `T[]` message field is a slice over the hoisted array. */
-        int as_slice = fdef->c_type && strcmp(fdef->c_type, "AetherSlice") == 0;
         int id = lookup_msg_arr_id(fdef->name);
         if (id >= 0) {
-            if (as_slice)   /* #3072: a view of the array, owning nothing */
-                fprintf(gen->output, "aether_slice_borrowed(aether_slice_make(_aether_arr_%d, %d))",
-                        id, rhs->child_count);
-            else
-                fprintf(gen->output, "_aether_arr_%d", id);
+            fprintf(gen->output, "_aether_arr_%d", id);
             return;
         }
         // Fall-through: no hoist set up (e.g. reply statement). Use a
         // compound literal — still wrong for cross-thread sends, but
         // fine for synchronous ask/reply where the sender stays alive.
-        if (as_slice) {
-            fprintf(gen->output, "aether_slice_borrowed(aether_slice_make((%s[])",
-                    fdef->element_c_type);
-            generate_expression(gen, rhs);
-            fprintf(gen->output, ", %d))", rhs->child_count);
-            return;
-        }
+        // (A slice field's literal is the checker's AST_SLICE_FROM_ARRAY.)
         fprintf(gen->output, "(%s[])", fdef->element_c_type);
     }
     /* Cons-cell context: when the target field is `*StringSeq` and the
@@ -7539,7 +7567,8 @@ int is_empty_slice_value(const ASTNode* e) {
 
 void generate_expression_as_slice(CodeGenerator* gen, ASTNode* expr) {
     if (expr && type_is_sized_array(expr->node_type) && expr->node_type->array_size > 0) {
-        fprintf(gen->output, "aether_slice_borrowed(aether_slice_make((void*)(");
+        if (emit_counted_literal(gen, NULL, expr, expr->node_type->element_type)) return;
+        fprintf(gen->output, "%s(void*)(", slice_over_storage(gen, expr));
         /* An array literal is a brace list, which C takes only as an
          * initializer: give it its type, a compound literal, as
          * AST_SLICE_FROM_ARRAY does. `total([1, 2][..])` emitted
@@ -8750,7 +8779,7 @@ static int erased_arg_fit(Type* a, Type* p) {
 static void erased_emit_arg(CodeGenerator* gen, ASTNode* arg, Type* p) {
     Type* a = arg ? arg->node_type : NULL;
     if (a && type_is_sized_array(a) && type_is_slice(p)) {
-        fprintf(gen->output, "aether_slice_borrowed(aether_slice_make((void*)(");
+        fprintf(gen->output, "%s(void*)(", slice_over_storage(gen, arg));
         if (!array_literal_arg_temp(gen, arg)) {
             if (arg->type == AST_ARRAY_LITERAL)
                 fprintf(gen->output, "(%s[])", get_c_type(a->element_type));
@@ -9122,6 +9151,83 @@ static int array_literal_arg_temp(CodeGenerator* gen, ASTNode* arg) {
     emit_array_fill(gen, t, arg, at);
     fprintf(gen->output, ", %s)", t);
     if (owns) push_own_drop_carrier(gen, t, at, 0, 0);
+    return 1;
+}
+
+/* #4294: does writing `e`, an element of an array literal, make a value the
+ * literal is then the only holder of, or one it takes a reference to
+ * (`held`)? A constant holds nothing, and what a place holds is the place's. */
+static int element_makes_value(const ASTNode* e, int held) {
+    if (!e) return 0;
+    switch (e->type) {
+        case AST_LITERAL: case AST_NULL_LITERAL: case AST_NONE_LITERAL:
+            return 0;
+        case AST_IDENTIFIER: case AST_MEMBER_ACCESS: case AST_ARRAY_ACCESS:
+            return held;
+        case AST_STRUCT_LITERAL: case AST_TUPLE_LITERAL: case AST_ARRAY_LITERAL:
+        case AST_SLICE_FROM_ARRAY: case AST_ASSIGNMENT: case AST_FIELD_INIT:
+            for (int i = 0; i < e->child_count; i++)
+                if (element_makes_value(e->children[i], held)) return 1;
+            return 0;
+        default:
+            return 1;
+    }
+}
+
+/* #4294: the array literal `lit` as a slice of `elem` in a counted buffer,
+ * which holds what its elements do. `e`, the slice in the tree, is marked by
+ * slice ownership when a place takes it (`slice_given`): the place then holds
+ * the buffer. Read where it stands, it is a temporary its block gives back.
+ * Returns 0 for a literal that stays on the frame, a C compound literal: one
+ * whose elements hold nothing, unless its place may outlive the block
+ * (`slice_counted`). As a compound literal, `f([name(i)])` left the fresh
+ * string to nobody, and `rows.push([i])` in a loop pushed one storage each
+ * time round. */
+static int emit_counted_literal(CodeGenerator* gen, const ASTNode* e, ASTNode* lit, Type* elem) {
+    if (!lit || lit->type != AST_ARRAY_LITERAL || lit->child_count < 1 || !elem) return 0;
+    int given = e && annotation_has_marker(e->annotation, "slice_given");
+    int counted = e && annotation_has_marker(e->annotation, "slice_counted");
+    if (!counted && !(own_part_owns(gen, elem) && element_makes_value(lit, given))) return 0;
+    const char* ct = get_c_type(elem);
+    if (!own_part_owns(gen, elem)) {
+        /* Numbers and the like: written as the compound literal, copied. */
+        fprintf(gen->output, "aether_slice_of(");
+        if (e && e == g_literal_store) {
+            fprintf(gen->output, "(AetherSlice*)&(");
+            emit_slice_place(gen, g_literal_place);
+            fprintf(gen->output, ")");
+        } else {
+            fprintf(gen->output, "NULL");
+        }
+        fprintf(gen->output, ", (const void*)(%s[])", ct);
+        generate_expression(gen, lit);
+        fprintf(gen->output, ", %d, sizeof(%s))", lit->child_count, ct);
+        return 1;
+    }
+    Type* at = create_array_type(clone_type(elem), lit->child_count);
+    Type* st = create_array_type(clone_type(elem), -1);
+    if (hoist_ready(gen)) {
+        static int seq = 0;
+        const char* t = cg_internf("_ae_lit%d", seq++);
+        hoist_append_text(gen, cg_internf("AetherSlice %s = {0}; int %s_j = 0; ", t, t));
+        fprintf(gen->output, "(");
+        emit_slice_temp_set_open(gen, t);
+        fprintf(gen->output, "aether_slice_alloc(%d, sizeof(%s), %s)", lit->child_count, ct,
+                own_slice_ops(gen, st));
+        emit_slice_temp_set_close(gen, t);
+        fprintf(gen->output, ", ");
+        emit_array_fill(gen, cg_internf("((%s*)%s.ptr)", ct, t), lit, at);
+        if (given) fprintf(gen->output, ", aether_slice_take(&%s))", t);
+        else fprintf(gen->output, ", %s)", t);
+        push_scoped_slice_free(gen, t);
+    } else {
+        fprintf(gen->output, "aether_slice_keep(aether_slice_in_frame(aether_slice_make((void*)((%s[])",
+                ct);
+        generate_expression(gen, lit);
+        fprintf(gen->output, "), %d)), sizeof(%s), %s)", lit->child_count, ct, own_slice_ops(gen, st));
+    }
+    free_type(at);
+    free_type(st);
     return 1;
 }
 
@@ -10008,6 +10114,11 @@ static int emit_slice_own_intrinsic(CodeGenerator* gen, ASTNode* expr) {
     if ((strcmp(f, "__slice_set") == 0 || strcmp(f, "__slice_set_shared") == 0) &&
         expr->child_count == 2) {
         const char* set = strcmp(f, "__slice_set") == 0 ? "aether_slice_set" : "aether_slice_set_shared";
+        /* #4294: an actor's state outlives the handler, so it holds no view
+         * of the handler's storage. */
+        const char* keep_close = "";
+        const char* keep_open = st && place_outlives_handler(gen, a)
+                                    ? own_kept_slice(gen, st, &keep_close) : "";
         if (hoist_ready(gen) && place_has_index(a)) {
             /* #3568: C orders a call's arguments as it likes, and a value
              * made before the place's bounds check panicked was held by
@@ -10028,7 +10139,9 @@ static int emit_slice_own_intrinsic(CodeGenerator* gen, ASTNode* expr) {
             seq_open(gen, &s);
             if (value_may_move_place(expr->children[1])) {
                 const char* v = seq_let(gen, &s, "AetherSlice", "_ae_ssv");
+                fprintf(o, "%s", keep_open);
                 generate_expression(gen, expr->children[1]);
+                fprintf(o, "%s", keep_close);
                 seq_next(gen, &s);
                 /* #3787: journaled when it holds a reference, by its mark. */
                 const char* vt = seq_let(gen, &s, "int", cg_internf("%s_j", v));
@@ -10052,15 +10165,19 @@ static int emit_slice_own_intrinsic(CodeGenerator* gen, ASTNode* expr) {
             fprintf(o, ")");
             seq_next(gen, &s);
             fprintf(o, whole, p);
-            fprintf(o, "%s(%s, ", set, p);
+            fprintf(o, "%s(%s, %s", set, p, keep_open);
             generate_expression(gen, expr->children[1]);
-            fprintf(o, ")");
+            fprintf(o, "%s)", keep_close);
             seq_close(gen, &s);
             return 1;
         }
         /* #3787: a local journaled by its value's mark is journaled by the
          * store that brings it its first counted value. */
         const char* j = strcmp(f, "__slice_set") == 0 ? slice_place_store_journal(gen, a) : NULL;
+        if (strcmp(f, "__slice_set") == 0 && !place_has_index(a)) {
+            g_literal_store = expr->children[1];
+            g_literal_place = a;
+        }
         if (j) {
             const char* e1 = strchr(j, ':');
             const char* e2 = e1 ? strchr(e1 + 1, ':') : NULL;
@@ -10071,14 +10188,16 @@ static int emit_slice_own_intrinsic(CodeGenerator* gen, ASTNode* expr) {
                 generate_expression(gen, expr->children[1]);
                 fprintf(o, ", &%.*s, (const void*)%.*s, %s)", (int)(e1 - j), j,
                         (int)(e2 - e1 - 1), e1 + 1, e2 + 1);
+                g_literal_store = NULL;
                 return 1;
             }
         }
         fprintf(o, "%s((AetherSlice*)&(", set);
         emit_slice_place(gen, a);
-        fprintf(o, "), ");
+        fprintf(o, "), %s", keep_open);
         generate_expression(gen, expr->children[1]);
-        fprintf(o, ")");
+        g_literal_store = NULL;
+        fprintf(o, "%s)", keep_close);
         return 1;
     }
     if (!et) return 0;
@@ -10092,6 +10211,13 @@ static int emit_slice_own_intrinsic(CodeGenerator* gen, ASTNode* expr) {
         const char* v = seq_let(gen, &s, ect, "_ae_puv");
         emit_value_take(gen, expr->children[1], et);
         seq_next(gen, &s);
+        /* #4294: pushed onto a slice an actor's state holds. */
+        const char* keep = place_outlives_handler(gen, a)
+                               ? own_keep_call(gen, et, v) : NULL;
+        if (keep) {
+            fprintf(o, "%s", keep);
+            seq_next(gen, &s);
+        }
         if (gvar) {
             /* #3568: a module-level slice `var` grows a reference taken
              * under its lock (a copy, the buffer being shared with the
@@ -11940,9 +12066,12 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                     fprintf(gen->output, "aether_slice_make((void*)0, 0)");
                     break;
                 }
+                if (emit_counted_literal(gen, expr, src,
+                                         expr->node_type ? expr->node_type->element_type : NULL))
+                    break;
                 /* #3072: a view of an array's elements owns nothing:
                  * `free` of it panics (aether_slice_free). */
-                fprintf(gen->output, "aether_slice_borrowed(aether_slice_make((void*)(");
+                fprintf(gen->output, "%s(void*)(", slice_over_storage(gen, src));
                 if (src->type == AST_ARRAY_LITERAL && src->child_count > 0)
                     fprintf(gen->output, "(%s[])", slice_elem_c_type(expr->node_type));
                 generate_expression(gen, src);
@@ -15469,7 +15598,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                                         emit_message_string_copy(gen, cg_internf("_ae_msg.%s", f->name), init);
                                 }
                             }
-                            emit_message_publishes(gen, message, "_ae_msg", NULL);
+                            emit_message_publishes(gen, message, "_ae_msg", NULL, 0);
                             /* #3847: the message owns its fields from here
                              * (a string copied, a fresh one or a received
                              * one moved in, #3827, a closure boxed and
@@ -15577,7 +15706,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                                     message_field_init_expr(message, f->name));
                             }
                         }
-                        emit_message_publishes(gen, message, "_ae_msg", NULL);
+                        emit_message_publishes(gen, message, "_ae_msg", NULL, 0);
                         emit_null_target_releases(gen, message, "_ae_msg", "_ae_ask_to");
 
                         /* The runtime puts the value there, the asker's now,
@@ -15618,7 +15747,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                             emit_message_field_inits(gen, message, msg_def, 1);
                             fprintf(gen->output, " }");
                             emit_message_array_fills(gen, message, mv, &s);
-                            emit_message_publishes(gen, message, mv, &s);
+                            emit_message_publishes(gen, message, mv, &s, 0);
                             if (ask_takes) {
                                 seq_next(gen, &s);
                                 fprintf(gen->output, "(%s ? (void)0 : (void)(", to);

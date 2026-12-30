@@ -287,6 +287,17 @@ as `free` gives it back). A program writes no `free` for it.
   the local again releases what it held. A view keeps the buffer it views:
   `v = xs[1..3]`, `last = first_two(xs)` in an outer scope, a view returned
   or stored hold the buffer after `xs` is gone or bound again.
+- **An array literal is storage of the block it is written in, or a buffer.**
+  `let xs: int[] = [1, 2]` and a literal of numbers or constants given to a
+  call stay on the stack. A literal stored where it may outlive its block (a
+  push, a message, a place declared further out), and one whose elements hold
+  something it made (`[name(i)]`), is a counted buffer: the place it is given
+  to holds it, or its block releases it. A store of numbers over a buffer of
+  that size nothing else holds writes it again, with no allocation (#4294).
+- **An actor's state and a reply hold no view of a handler's stack.** A slice
+  of an array of the handler's own is copied into a buffer when it is stored
+  in a state or replied. Any other slice is stored as it is, for one test of
+  its flags.
 - **A buffer moves.** `ys = xs`, `return xs`, a store of `xs` into a field,
   a module-level `var` or an element, `xs` in a struct, a tuple, an array or
   a message, and `xs` given to a `@keep` parameter each move the buffer out

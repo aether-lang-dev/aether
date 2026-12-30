@@ -101,6 +101,12 @@ typedef struct AetherSlice {
  * Always READONLY. */
 #define AETHER_SLICE_STRING 16u
 
+/* #4294: a view of storage a function's or a handler's frame holds: an array
+ * literal, a local array, a field or an element of a local. It is gone when
+ * the frame ends, so a place that outlives the frame (an actor's state, a
+ * reply) copies the elements (aether_slice_keep). */
+#define AETHER_SLICE_FRAME 32u
+
 /* #3568: the bits of `flags` that are marks; the rest carry the offset. */
 #define AETHER_SLICE_MARKS 0xFFu
 
@@ -126,7 +132,7 @@ typedef struct AetherSliceOps {
 
 typedef struct AetherSliceBuf {
     int      refs;        /* the count; AETHER_SLICE_SHARED_BIT once published */
-    uint32_t reserved;
+    uint32_t kept;        /* the first elements looked at by aether_slice_keep_rows */
     uint64_t len;         /* the elements the buffer holds */
     uint64_t elem_size;
     const AetherSliceOps* ops;
@@ -304,6 +310,13 @@ static inline AetherSlice aether_slice_borrowed(AetherSlice s) {
     return s;
 }
 
+/* #4294: `s`, a view of storage of the running frame, as one: borrowed, and
+ * marked AETHER_SLICE_FRAME. */
+static inline AetherSlice aether_slice_in_frame(AetherSlice s) {
+    s.flags |= AETHER_SLICE_BORROWED | AETHER_SLICE_FRAME;
+    return s;
+}
+
 /* A view of `s`'s memory at `ptr` (at or past `s.ptr`), `len` long, with
  * `s`'s marks: a sub-slice, a list pattern's tail. A view of a counted
  * buffer keeps its offset into it (#3568). */
@@ -347,6 +360,44 @@ static inline AetherSlice aether_slice_alloc(int64_t count, size_t elem_size,
     AetherSlice s = aether_slice_make((char*)h + AETHER_SLICE_HEAD, (uint64_t)count);
     s.flags = AETHER_SLICE_MADE;
     return s;
+}
+
+AETHER_SLICE_COLD_PATH AetherSlice aether_slice_keep_copy(AetherSlice s, size_t elem_size,
+                                                          const AetherSliceOps* ops) {
+    if (s.len == 0) return aether_slice_make(NULL, 0);
+    AetherSlice c = aether_slice_alloc((int64_t)s.len, elem_size, ops);
+    memcpy(c.ptr, s.ptr, (size_t)s.len * elem_size);
+    if (ops && ops->copy)
+        for (uint64_t i = 0; i < s.len; i++) ops->copy((char*)c.ptr + i * elem_size);
+    c.flags |= s.flags & AETHER_SLICE_READONLY;
+    return c;
+}
+
+/* #4294: `s` for a place that outlives the running frame. A view of the
+ * frame's storage becomes a counted buffer of its own, each element taken;
+ * any other slice is given back as it is, for one flag test. */
+static inline AetherSlice aether_slice_keep(AetherSlice s, size_t elem_size,
+                                            const AetherSliceOps* ops) {
+    return s.flags & AETHER_SLICE_FRAME ? aether_slice_keep_copy(s, elem_size, ops) : s;
+}
+
+/* #4294: the elements of the counted buffer `s` views that hold slices and
+ * were not looked at yet, for the generated keep of the element type: their
+ * range into `*from` and `*to`, and the first element of the buffer, or NULL
+ * for none. A buffer remembers how far it was looked at, so a slice stored
+ * again is not walked again, one that grew is walked from there, and one
+ * that reaches itself is walked once. A buffer another thread may be reading
+ * is left alone: its elements were looked at before it was shared. */
+static inline void* aether_slice_keep_rows(AetherSlice s, uint64_t* from, uint64_t* to) {
+    if (!(s.flags & AETHER_SLICE_MADE) || (s.flags & AETHER_SLICE_STRING)) return NULL;
+    AetherSliceBuf* h = aether_slice_buf(s);
+    int rc = aether_count_load(&h->refs);
+    if ((rc & AETHER_SLICE_SHARED_BIT) && (rc & AETHER_SLICE_COUNT_MASK) != 1) return NULL;
+    if (h->kept >= h->len) return NULL;
+    *from = h->kept;
+    *to = h->len;
+    h->kept = h->len > UINT32_MAX ? UINT32_MAX : (uint32_t)h->len;
+    return (char*)h + AETHER_SLICE_HEAD;
 }
 
 /* #3570: `v`, a view of the characters of the counted string `header`, as
@@ -669,7 +720,7 @@ static inline AetherSlice aether_slice_grow1(AetherSlice s, size_t elem_size,
              * its own, 1. */
             memset(n, 0, AETHER_SLICE_HEAD);
             n->refs = 1;
-            n->reserved = h->reserved;
+            n->kept = h->kept;
             n->len = h->len;
             n->elem_size = h->elem_size;
             n->ops = h->ops;
@@ -817,6 +868,30 @@ static inline const AetherSliceOps* aether_slice_row_ops(void) {
  * its scope's exit). */
 static inline void aether_slice_drop(AetherSlice* p) {
     aether_slice_release(p);
+}
+
+/* #4294: an array literal whose elements own nothing, the `n` at `elems`, as a
+ * counted buffer for a place to hold. With `p`, the place it is stored in, the
+ * buffer `p` holds is written again and moved out when nothing else holds it
+ * and it is of that size, so a literal stored on every turn of a loop
+ * allocates once. */
+static inline AetherSlice aether_slice_of(AetherSlice* p, const void* elems, uint64_t n,
+                                          size_t elem_size) {
+    if (p && (p->flags & (AETHER_SLICE_MADE | AETHER_SLICE_STRING)) == AETHER_SLICE_MADE &&
+        p->len == n) {
+        AetherSliceBuf* b = aether_slice_buf(*p);
+        if (aether_count_load(&b->refs) == 1 && b->len == n && b->elem_size == elem_size &&
+            !b->ops && p->ptr == (void*)((char*)b + AETHER_SLICE_HEAD)) {
+            memcpy(p->ptr, elems, (size_t)n * elem_size);
+            AetherSlice s = aether_slice_make(p->ptr, n);
+            s.flags = AETHER_SLICE_MADE | (p->flags & AETHER_SLICE_GROWN);
+            (void)aether_slice_take(p);
+            return s;
+        }
+    }
+    AetherSlice s = aether_slice_alloc((int64_t)n, elem_size, NULL);
+    memcpy(s.ptr, elems, (size_t)n * elem_size);
+    return s;
 }
 
 /* A store into a slice place (`xs = v`, `rows[i] = v`, `s.items = v`): `v`

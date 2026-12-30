@@ -1049,6 +1049,7 @@ void code_generator_release(CodeGenerator* gen) {
             free(gen->declared_vars);
         }
         strmap_free(&gen->declared_index);
+        strmap_free(&gen->static_arrays);
         strmap_free(&gen->reads_index);
         if (gen->module_global_vars) {
             for (int i = 0; i < gen->module_global_var_count; i++) {
@@ -1187,6 +1188,8 @@ void truncate_declared_vars(CodeGenerator* gen, int saved_count) {
          * suffix. */
         if ((intptr_t)strmap_get(&gen->declared_index, gen->declared_vars[i]) == i + 1)
             strmap_put(&gen->declared_index, gen->declared_vars[i], NULL);
+        if ((intptr_t)strmap_get(&gen->static_arrays, gen->declared_vars[i]) == i + 1)
+            strmap_put(&gen->static_arrays, gen->declared_vars[i], NULL);
         free(gen->declared_vars[i]);
         if (gen->declared_var_types && gen->declared_var_types[i]) {
             free_type(gen->declared_var_types[i]);
@@ -1243,6 +1246,68 @@ void clear_declared_vars(CodeGenerator* gen) {
     gen->declared_var_count = 0;
     strmap_free(&gen->declared_index);
     strmap_init(&gen->declared_index);
+    strmap_free(&gen->static_arrays);
+    strmap_init(&gen->static_arrays);
+}
+
+/* #4294: `var_name`, a local `const NAMES[] = [...]`: declared, and static
+ * storage, so a slice of it outlives the frame. */
+void mark_static_array_declared(CodeGenerator* gen, const char* var_name) {
+    mark_var_declared(gen, var_name);
+    intptr_t slot = gen->declared_var_count;
+    if ((intptr_t)strmap_get(&gen->declared_index, var_name) == slot)
+        strmap_put(&gen->static_arrays, var_name, (void*)slot);
+}
+
+/* #4294: is `name` a local, a parameter or a closure's capture here: does
+ * its storage end with the frame? */
+static int name_is_in_frame(CodeGenerator* gen, const char* name) {
+    if (is_var_declared(gen, name))
+        return strmap_get(&gen->static_arrays, name) != strmap_get(&gen->declared_index, name);
+    for (int i = 0; i < gen->current_env_capture_count; i++)
+        if (gen->current_env_captures[i] && strcmp(gen->current_env_captures[i], name) == 0)
+            return 1;
+    return 0;
+}
+
+/* #4294: is `storage`, an array's value, in the running frame: a literal, a
+ * local, a field or an element of one? */
+static int storage_in_frame(CodeGenerator* gen, const ASTNode* storage) {
+    if (!storage) return 0;
+    while ((storage->type == AST_MEMBER_ACCESS || storage->type == AST_ARRAY_ACCESS) &&
+           storage->child_count > 0 && storage->children[0]) {
+        Type* ht = storage->children[0]->node_type;
+        if (ht && (ht->kind == TYPE_PTR || ht->kind == TYPE_ACTOR_REF ||
+                   (storage->type == AST_ARRAY_ACCESS && type_is_slice(ht))))
+            return 0;
+        storage = storage->children[0];
+    }
+    if (storage->type == AST_IDENTIFIER)
+        return storage->value && name_is_in_frame(gen, storage->value);
+    return storage->type != AST_NULL_LITERAL;
+}
+
+/* A slice over the array `storage`: the C before its pointer, which `))`
+ * closes after its length. */
+const char* slice_over_storage(CodeGenerator* gen, const ASTNode* storage) {
+    /* #3072: a view of elements something else holds owns nothing. */
+    return storage_in_frame(gen, storage) ? "aether_slice_in_frame(aether_slice_make("
+                                          : "aether_slice_borrowed(aether_slice_make(";
+}
+
+/* #4294: in an actor's handler, is `place` one that outlives it: part of the
+ * actor's state or of a module-level `var`, by value or through a pointer it
+ * holds, or of another actor's state, through its reference? */
+int place_outlives_handler(CodeGenerator* gen, const ASTNode* place) {
+    if (!gen->current_actor) return 0;
+    while (place && (place->type == AST_MEMBER_ACCESS || place->type == AST_ARRAY_ACCESS) &&
+           place->child_count > 0) {
+        place = place->children[0];
+        if (place && place->node_type && place->node_type->kind == TYPE_ACTOR_REF) return 1;
+    }
+    return place && place->type == AST_IDENTIFIER && place->value &&
+           !is_var_declared(gen, place->value) &&
+           (is_actor_state_var(gen, place->value) || is_module_global_var(gen, place->value));
 }
 
 // Helper: check if variable currently holds a heap-allocated string

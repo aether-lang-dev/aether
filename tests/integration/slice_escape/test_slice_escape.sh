@@ -58,22 +58,76 @@ main() {
 AE
 refused global_literal 4:10 "the module-level \`gs\` is given a slice of the storage of 'fill' (an array literal)"
 
-# An actor's slice field given a list where the actor is made.
-cat > "$TMP/state_literal.ae" <<'AE'
-actor Keeper {
-    state rows: int[] = [11, 22, 33]
+# warned <name> <line>...: `ae check` accepts <name>.ae with W1011 at those
+# lines and no other.
+warned() {
+    name="$1"; shift
+    out=$(cd "$TMP" && "$AE" check "$name.ae" 2>&1)
+    rc=$?
+    got=$(echo "$out" | grep -A1 'warning\[W1011\]' | sed -n "s/.*$name\.ae:\([0-9]*\):.*/\1/p" | tr '\n' ' ')
+    if [ "$rc" -ne 0 ] || [ "$got" != "$* " ]; then
+        echo "  [FAIL] $name: exit $rc, W1011 at lines '$got', expected '$* '"
+        echo "$out" | sed 's/^/        /'
+        fails=$((fails + 1))
+    fi
+}
+
+# #4294: an array of the sender's own frame, named in a message sent with `!`:
+# the actor may read it once the sender has returned. Not a literal, a `make`
+# buffer or a state's slice, nor an array of `main`, which outlasts the
+# message, unless its loop's next turn writes over it.
+cat > "$TMP/sent_array.ae" <<'AE'
+message Put { data: int[] }
+struct H { d: int[] }
+message PutH { h: H }
+
+actor Sink {
     receive {
-        _ -> {
-            println("${rows.len}")
+        Put(data) -> { println(data.len) }
+        PutH(h) -> { println(h.d.len) }
+    }
+}
+
+actor Relay {
+    state to: actor_ref[Sink] = null
+    state keep: int[] = []
+    receive {
+        Put(data) -> {
+            let t: int[2] = [1, 2]
+            to ! Put { data: t }
+            keep = t
+            to ! Put { data: keep }
+            to ! Put { data: data }
+            to ! PutH { h: H { d: [1, 2] } }
         }
     }
 }
 
+fire(s: actor_ref[Sink], n: int) {
+    let t: int[3] = [n, 2, 3]
+    s ! Put { data: t }
+    s ! Put { data: t[1..] }
+    s ! Put { data: [n, n] }
+    xs = make([]int, 2)
+    s ! Put { data: xs }
+    h = H { d: t }
+    s ! PutH { h: h }
+}
+
 main() {
-    _k = spawn(Keeper())
+    s = spawn(Sink())
+    let t: int[3] = [1, 2, 3]
+    s ! Put { data: t }
+    for i in 0..2 {
+        let u: int[2] = [i, i]
+        s ! Put { data: u }
+        s ! Put { data: t }
+    }
+    fire(s, 1)
+    wait_for_idle()
 }
 AE
-refused state_literal 2:25 "the state field \`rows\` is given a slice of the storage of the spawn (an array literal)"
+warned sent_array 18 29 30 35 44
 
 cat > "$TMP/global_array.ae" <<'AE'
 var gs: int[] = null

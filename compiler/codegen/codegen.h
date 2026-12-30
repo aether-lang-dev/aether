@@ -63,6 +63,9 @@ typedef struct {
     // #3083: name -> its first slot in declared_vars + 1 (NULL: not
     // declared), so a lookup is one probe, not a scan of every local.
     StrMap declared_index;
+    // #4294: a local `const NAMES[] = [...]`, static storage: name -> its
+    // slot in declared_vars + 1.
+    StrMap static_arrays;
     // #3083: every name `reads_root` (the function being emitted) reads, by
     // tree_reads_name's rule, gathered by one walk of it.
     const ASTNode* reads_root;

@@ -4563,7 +4563,9 @@ static void reject_argument_not_passed(ASTNode* call, ASTNode* arg, Type* arg_ty
      * not meet there: `int?` given a `ptr` reached C. */
     Type* inner = param_type->kind == TYPE_OPTIONAL && arg_type->kind != TYPE_OPTIONAL
                       ? param_type->element_type : NULL;
-    int wrap_cast = inner && arg_c_rep(arg_type) != arg_c_rep(inner) &&
+    /* An array is viewed as the slice in an optional one (slice_coerce_slot). */
+    int wrap_cast = inner && !(type_is_slice(inner) && type_is_sized_array(arg_type)) &&
+                    arg_c_rep(arg_type) != arg_c_rep(inner) &&
                     !arg_c_passes(arg_type, inner);
     if (is_type_compatible(arg_type, param_type) && !wrap_cast) return;
     /* An extern's call passes each argument through the C conversions it
@@ -10642,6 +10644,13 @@ int typecheck_node(ASTNode* node, SymbolTable* table) {
              * function name into a closure value (#2055). The expression path
              * does both. */
             return typecheck_expression(node, table);
+        case AST_STRUCT_LITERAL:
+        case AST_TUPLE_LITERAL:
+        case AST_ARRAY_LITERAL:
+            /* A state field's first value: walked child by child, what goes
+             * into its fields and elements was never coerced to their types,
+             * so `state h = H { d: [4, 5] }` did not compile (#4294). */
+            return typecheck_expression(node, table);
         case AST_BINARY_EXPRESSION:
             /* Likewise `return a == null` with `a: byte[]`: the default case
              * walked the operands but not the binary-operator logic, so the
@@ -10856,7 +10865,8 @@ static void typecheck_message_constructor(ASTNode* constructor, SymbolTable* tab
             value_expr->node_type = clone_type(declared);
         } else if (actual && actual->kind != TYPE_UNKNOWN &&
             declared->kind != TYPE_UNKNOWN &&
-            !is_type_compatible(actual, declared)) {
+            !is_type_compatible(actual, declared) &&
+            !(value_expr->type == AST_NULL_LITERAL && type_is_slice(declared))) {
             const char* buf = "";
             buf = named_fn_slot_refusal(table, value_expr, declared,
                                         aether_internf("Field '%s' of message '%s'",
@@ -10875,6 +10885,10 @@ static void typecheck_message_constructor(ASTNode* constructor, SymbolTable* tab
                                           field_init->value, msg_name, why),
                            field_init->line, field_init->column);
         }
+        /* #4294: a field takes its value as a struct's does: an array is
+         * viewed for a slice, with its length. A named one reached C as its
+         * address alone, and the receiver read a slice of no elements. */
+        if (!seq_literal_match) slice_coerce_slot(&field_init->children[0], declared, 0);
         free_type(actual);
         free_type(declared);
     }
@@ -18894,10 +18908,13 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                         slice_coerce_slot(&stmt->children[0], gv->node_type, 0);
                         if (stmt->node_type) free_type(stmt->node_type);
                         stmt->node_type = clone_type(gv->node_type);
-                    } else if (gv && holds_closure_type(gv->node_type) &&
+                    } else if (gv && (holds_closure_type(gv->node_type) ||
+                                      (gv->node_type && gv->node_type->kind == TYPE_OPTIONAL &&
+                                       type_is_slice(gv->node_type->element_type))) &&
                                slice_coerce_slot(&stmt->children[0], gv->node_type, 0)) {
                         /* #3077: so does `null` into a module-level closure
-                         * or `fn?` var: the empty closure, as into a local. */
+                         * or `fn?` var: the empty closure, as into a local.
+                         * #4294: and an array into a `T[]?` one, viewed. */
                         if (stmt->node_type) free_type(stmt->node_type);
                         stmt->node_type = clone_type(gv->node_type);
                     } else if (gv && gv->node_type && gv->node_type->kind == TYPE_PTR &&
