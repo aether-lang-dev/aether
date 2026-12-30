@@ -146,43 +146,41 @@ make_scale_doc(count: int) -> string {
     return strbuilder.finish(b)
 }
 
-// Milliseconds xml.pretty takes over `doc`, or -1 when it refuses it.
-pretty_ms(doc: string) -> long {
+// Milliseconds `times` runs of xml.pretty over `doc` take, or -1 when it
+// refuses it.
+pretty_ms(doc: string, times: int) -> long {
     t0 = time.now_ms()
-    _out, err = xml.pretty(doc, 2)
-    t1 = time.now_ms()
-    if err != "" {
-        println("  FAIL [scale]: ${err}")
-        return -1
+    for i in 0..times {
+        _out, err = xml.pretty(doc, 2)
+        if err != "" {
+            println("  FAIL [scale]: ${err}")
+            return -1
+        }
     }
-    return t1 - t0
+    return time.now_ms() - t0
 }
 
-// A document 16 times the size takes about 16 times as long; work that is
-// quadratic takes about 256 times, so the limit sits between them, at 64.
-// The fastest of three runs of each size counts, and the sizes take turns: a
-// runner that stalls during one run is not a slow formatter.
+// Sixteen runs over a document take about as long as one run over a document
+// 16 times the size; work that is quadratic makes the one run up to 16 times
+// as long, so the limit sits between them, at 4. Both sides work for about the
+// same time, so a busy machine slows both alike: a single short run can fit
+// between two of its stalls, where a long one never does. The best of three
+// rounds counts, as a stall can still fall on one side only.
 check_scale() -> int {
     small_doc = make_scale_doc(4000) // ~240 KB
     large_doc = make_scale_doc(64000) // ~4 MB
-    small = 0 as long
-    large = 0 as long
-    round = 0
-    while round < 3 {
-        s = pretty_ms(small_doc)
-        l = pretty_ms(large_doc)
-        if s < 0 || l < 0 { return 1 }
-        if round == 0 || s < small { small = s }
-        if round == 0 || l < large { large = l }
-        round = round + 1
+    many = 0 as long
+    one = 0 as long
+    for round in 0..3 {
+        many = pretty_ms(small_doc, 16)
+        one = pretty_ms(large_doc, 1)
+        if many < 0 || one < 0 { return 1 }
+        // Runs too short for the clock count as one millisecond.
+        if many < 1 { many = 1 }
+        if one <= many * 4 { return 0 }
     }
-    // A run too short for the clock counts as one millisecond.
-    if small < 1 { small = 1 }
-    if large > small * 64 {
-        println("  FAIL [scale timing]: 16 times the document took ${large} ms against ${small} ms (the fastest of three runs)")
-        return 1
-    }
-    return 0
+    println("  FAIL [scale timing]: one run over 16 times the document took ${one} ms against ${many} ms for 16 runs (the last of three rounds)")
+    return 1
 }
 
 main() {
