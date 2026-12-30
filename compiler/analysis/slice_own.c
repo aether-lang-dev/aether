@@ -2094,7 +2094,10 @@ static void move_rewritten(Ctx* c, ASTNode** slot) {
             for (int i = 1; i < e->child_count; i++) move_rewritten(c, &e->children[i]);
             return;
         case AST_MATCH_STATEMENT:
-            move_arm_values(c, e, ARM_MOVED);
+            /* Held by a temporary of its own: the place takes a reference
+             * beside the temporary's. */
+            if (annotation_has_marker(e->annotation, "match_holds")) wrap(slot, "__slice_copy");
+            else move_arm_values(c, e, ARM_MOVED);
             return;
         case AST_SLICE_FROM_ARRAY:
             give_literal(c, e);

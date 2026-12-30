@@ -5386,7 +5386,8 @@ uses is evaluated ahead the same way.
 The same holds for every other list of operands: a call's arguments (a
 module call's too, and named arguments in the order written), the two
 sides of a binary operator, an element read's slice or string and then
-its index (`s[f()]`), the slice an assignment's target indexes, its
+its index (`s[f()]`), a sub-slice's slice and then its bounds
+(`xs[f()..g()]`), the slice an assignment's target indexes, its
 indexes and then its value (`s[f()] = g()`), the fields of a struct
 literal or a message, the elements
 of an array literal, and the values of a multi-value `return` are

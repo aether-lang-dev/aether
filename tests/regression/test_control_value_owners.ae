@@ -1,0 +1,423 @@
+// Regression (#4305, #4306): who owns the value a `match` or an `if` gives,
+// over the places it can stand in: an argument beside others, a branch of an
+// `if`, a bound of a slice, an element of a list or a tuple, a condition, a
+// binding; with arms that are fresh, borrowed, a local of the arm's own or
+// that leave; and a `defer` that stores into a variable of an outer block.
+//
+// Every shape is run both ways and asked for its value and, where the count
+// is exact (mem.heap_in_use_exact), for a heap left as it was found. `sum`
+// fills a buffer of the same size before it reads, so a slice released under
+// it comes back holding 100.
+
+import std.mem
+import std.string
+
+extern exit(code: int)
+
+struct Row { xs: int[] tag: int }
+fresh(n: int) -> int[] { var r: int[] = [] for i in 0..n { r.push(i + 3) } return r }
+sum(xs: int[]) -> int { let o = fresh(xs.len) if o.len > 0 { o[0] = 100 } var t = 0 for x in xs { t = t + x } return t }
+two(a: int[], b: int[]) -> int { return sum(a) * 100 + sum(b) }
+mix(a: int[], n: int) -> int { return sum(a) * 100 + n }
+row(n: int) -> Row { return Row { xs: fresh(n), tag: n } }
+tot(r: Row) -> int { return sum(r.xs) + r.tag }
+may(o: int[]?) -> int { return match o { none -> 0 some(v) -> sum(v) } }
+var g: int[] = []
+may2(b: bool) -> Row! { if b { return row(0), "no" } return row(1), "" }
+
+branch_1(b: bool, keep: int[]) -> int {
+    return sum(if b { match b { true -> keep _ -> fresh(1) } } else { keep })
+}
+
+branch_2(b: bool, keep: int[]) -> int {
+    return sum(if b { if b { match b { true -> { let r = fresh(3) r } _ -> fresh(1) } } else { keep } } else { keep })
+}
+
+branch_3(b: bool, keep: int[]) -> int {
+    return may(if b { match b { true -> fresh(2) _ -> fresh(1) } } else { keep })
+}
+
+branch_4(b: bool, keep: int[]) -> int {
+    let r = if b { match b { true -> row(2) _ -> row(1) } } else { Row { xs: keep, tag: 0 } }
+    return tot(r)
+}
+
+branch_5(b: bool, keep: int[]) -> int {
+    return tot(if b { match b { true -> row(2) _ -> row(1) } } else { Row { xs: keep, tag: 0 } })
+}
+
+branch_6(b: bool, keep: int[]) -> int {
+    return two(if b { match b { true -> keep _ -> fresh(1) } } else { keep }, match b { true -> fresh(1) _ -> keep })
+}
+
+order_1(b: bool, keep: int[]) -> int {
+    var a = fresh(6)
+    let x = a[1..match b { true -> { a = fresh(9) 5 } _ -> 3 }]
+    return sum(x)
+}
+
+order_2(b: bool, keep: int[]) -> int {
+    var a = fresh(6)
+    return sum(a[1..match b { true -> { a = fresh(9) 5 } _ -> 3 }])
+}
+
+order_3(b: bool, keep: int[]) -> int {
+    var r = row(6)
+    return sum(r.xs[1..match b { true -> { r = row(9) 5 } _ -> 3 }])
+}
+
+order_4(b: bool, keep: int[]) -> int {
+    var a = fresh(2)
+    return two(a, match b { true -> { a = fresh(3) a } _ -> keep })
+}
+
+order_5(b: bool, keep: int[]) -> int {
+    var a = fresh(2)
+    return mix(a, match b { true -> { a = fresh(3) a.len } _ -> 1 })
+}
+
+order_6(b: bool, keep: int[]) -> int {
+    var a = fresh(3)
+    return a[match b { true -> { a = fresh(1) 2 } _ -> 1 }]
+}
+
+order_7(b: bool, keep: int[]) -> int {
+    g = fresh(3)
+    return mix(g, match b { true -> { g = fresh(1) 2 } _ -> 1 })
+}
+
+order_8(b: bool, keep: int[]) -> int {
+    var a = fresh(3)
+    let f = || { a = fresh(1) return 2 }
+    return mix(a, call(f))
+}
+
+order_9(b: bool, keep: int[]) -> int {
+    var a = fresh(3)
+    return mix(if b { a } else { keep }, match b { true -> { a = fresh(1) 2 } _ -> 1 })
+}
+
+leaves_1(b: bool, keep: int[]) -> int {
+    return sum(fresh(6)[..match b { true -> { return 77 } _ -> 3 }])
+}
+
+leaves_2(b: bool, keep: int[]) -> int {
+    var t = 0
+    for i in 0..3 { t = t + sum(fresh(6)[..match i { 0 -> { continue } 1 -> 2 _ -> { break } }]) }
+    return t
+}
+
+leaves_3(b: bool, keep: int[]) -> int {
+    return two(fresh(6), match b { true -> { return 77 } _ -> keep })
+}
+
+leaves_4(b: bool, keep: int[]) -> int {
+    return two(fresh(2), match b { true -> { let r = fresh(3) r } _ -> keep })
+}
+
+leaves_5(b: bool, keep: int[]) -> int {
+    return mix(if b { fresh(2) } else { keep }, match b { true -> { return 7 } _ -> 2 })
+}
+
+listed_1(b: bool, keep: int[]) -> int {
+    let p, q = (1, sum(match b { true -> { let r = fresh(3) r } _ -> keep }))
+    return p + q
+}
+
+listed_2(b: bool, keep: int[]) -> int {
+    let x: int[] = [1, sum(match b { true -> { let r = fresh(3) r } _ -> keep })]
+    return x[1]
+}
+
+listed_3(b: bool, keep: int[]) -> int {
+    var x = fresh(1)
+    x = append(x, sum(match b { true -> { let r = fresh(3) r } _ -> keep }))
+    return x[1]
+}
+
+listed_4(b: bool, keep: int[]) -> int {
+    let x: Row[] = [Row { xs: keep, tag: sum(match b { true -> { let r = fresh(3) r } _ -> keep }) }]
+    return x[0].tag
+}
+
+listed_5(b: bool, keep: int[]) -> int {
+    return sum([1, sum(match b { true -> { let r = fresh(3) r } _ -> keep })])
+}
+
+listed_6(b: bool, keep: int[]) -> int {
+    let p, q = (1, tot(match b { true -> { let r = row(3) r } _ -> row(1) }))
+    return p + q
+}
+
+listed_7(b: bool, keep: int[]) -> int {
+    var t = 0
+    for i in 0..4 { let x: int[] = [i, sum(match b { true -> { let r = fresh(3) if i == 2 { break } r } _ -> keep })] t = t + x[1] }
+    return t
+}
+
+wrapped_1(b: bool, keep: int[]) -> int {
+    return may(match b { true -> { let r: int[2] = [1, 2] let o: int[]? = r[..] o } _ -> none })
+}
+
+wrapped_2(b: bool, keep: int[]) -> int {
+    let x: int[]? = match b { true -> { let r: int[2] = [1, 2] let o: int[]? = r[..] o } _ -> none }
+    return may(x)
+}
+
+wrapped_3(b: bool, keep: int[]) -> int {
+    let x = match b { true -> { let r: int[2] = [1, 2] let o = Row { xs: r[..], tag: 1 } o } _ -> row(1) }
+    return tot(x)
+}
+
+wrapped_4(b: bool, keep: int[]) -> int {
+    let x = match b { true -> { let r: int[2] = [1, 2] let o = Row { xs: r[..], tag: 1 } let p = if b { o } else { row(2) } p } _ -> row(1) }
+    return tot(x)
+}
+
+wrapped_5(b: bool, keep: int[]) -> int {
+    return tot(match b { true -> { let r: int[2] = [1, 2] let o = Row { xs: r[..], tag: 1 } o } _ -> row(1) })
+}
+
+wrapped_6(b: bool, keep: int[]) -> int {
+    let x: Row[] = [match b { true -> { let r: int[2] = [1, 2] let o = Row { xs: r[..], tag: 1 } o } _ -> row(1) }]
+    return tot(x[0])
+}
+
+wrapped_7(b: bool, keep: int[]) -> int {
+    var x = row(3)
+    x = match b { true -> { let r: int[2] = [1, 2] let o = Row { xs: r[..], tag: 1 } o } _ -> row(1) }
+    return tot(x)
+}
+
+wrapped_8(b: bool, keep: int[]) -> int {
+    let none_yet: Row? = none
+    let x = none_yet ?? match b { true -> { let r: int[2] = [1, 2] let o = Row { xs: r[..], tag: 1 } o } _ -> row(1) }
+    return tot(x)
+}
+
+wrapped_9(b: bool, keep: int[]) -> int {
+    let x = may2(b) or { let r: int[2] = [1, 2] let o = Row { xs: r[..], tag: 1 } o }
+    return tot(x)
+}
+
+tuple_1(b: bool, keep: int[]) -> int {
+    let u, v = match b { true -> {
+            let r: int[2] = [1, 2];
+            (r[..], 1)
+        } _ -> (fresh(1), 2) }
+    return sum(u) + v
+}
+
+tuple_2(b: bool, keep: int[]) -> int {
+    let t: (int[], int) = match b { true -> {
+            let r: int[2] = [1, 2];
+            (r[..], 1)
+        } _ -> (fresh(1), 2) }
+    let u, v = t
+    return sum(u) + v
+}
+
+tuple_3(b: bool, keep: int[]) -> int {
+    let u, v = match b { true -> {
+            let r = fresh(2);
+            (r, 1)
+        } _ -> (fresh(1), 2) }
+    return sum(u) + v
+}
+
+loop_1(b: bool, keep: int[]) -> int {
+    var i = 0
+    while (if i % 2 == 0 { sum(match i { 0 -> { let r = fresh(3) r } _ -> [1] }) } else { 5 }) > 4 { i = i + 1 }
+    return i
+}
+
+loop_2(b: bool, keep: int[]) -> int {
+    var i = 0
+    while i < 5 && sum(match i { 0 -> { let r = fresh(3) r } 3 -> [1] _ -> keep }) > 4 { i = i + 1 }
+    return i
+}
+
+loop_3(b: bool, keep: int[]) -> int {
+    var i = 0
+    while (if i % 2 == 0 { tot(match i { 0 -> { let r = row(3) r } _ -> row(0) }) } else { 5 }) > 4 { i = i + 1 }
+    return i
+}
+
+deferred_1(b: bool, keep: int[]) -> int {
+    var n = 0
+    if b { defer { n = 5 } }
+    return n
+}
+
+deferred_2(b: bool, keep: int[]) -> int {
+    var s = ""
+    if b { defer { s = "x${keep.len}" } }
+    return string.length(s)
+}
+
+deferred_3(b: bool, keep: int[]) -> int {
+    var r = row(1)
+    if b { defer { r = row(2) } }
+    return tot(r)
+}
+
+deferred_4(b: bool, keep: int[]) -> int {
+    var n = 0
+    try { defer { n = 5 } if b { panic("x") } n = 1 } catch e {}
+    return n
+}
+
+deferred_5(b: bool, keep: int[]) -> int {
+    var n = 1
+    var l = 2 as long
+    if b { defer { n += 5 l = 9 } }
+    return n + (l as int)
+}
+
+deferred_6(b: bool, keep: int[]) -> int {
+    var s = "a"
+    try { defer { s = "x${keep.len}${s}" } if b { panic("x") } } catch e {}
+    return string.length(s)
+}
+
+deferred_7(b: bool, keep: int[]) -> int {
+    var o: int[]? = none
+    if b { defer { o = fresh(2) } }
+    return may(o)
+}
+
+text_1(b: bool, keep: int[]) -> int {
+    let s = if b { match b { true -> "x${keep.len}" _ -> "a" } } else { "abc" }
+    return string.length(s)
+}
+
+text_2(b: bool, keep: int[]) -> int {
+    let s, n = (match b { true -> { let t = "x${keep.len}" t } _ -> "a" }, 1)
+    return string.length(s) + n
+}
+
+listed_8(b: bool, keep: int[]) -> int {
+    let x: Row[] = [match b { true -> { let r = row(3) r } _ -> row(1) }, row(2)]
+    return tot(x[0])
+}
+
+listed_9(b: bool, keep: int[]) -> int {
+    let u, v = (match b { true -> { let r = row(3) r } _ -> row(1) }, 1)
+    return tot(u) + v
+}
+
+listed_a(b: bool, keep: int[]) -> int {
+    let u, v = (match b { true -> { let r = fresh(3) r } _ -> keep }, 1)
+    return sum(u) + v
+}
+
+listed_b(b: bool, keep: int[]) -> int {
+    let x: int[][] = [match b { true -> { let r = fresh(3) r } _ -> keep }, fresh(1)]
+    return sum(x[0])
+}
+
+listed_c(b: bool, keep: int[]) -> int {
+    var x: int[][] = []
+    x.push(match b { true -> { let r = fresh(3) r } _ -> keep })
+    return sum(x[0])
+}
+
+nested_1(b: bool, keep: int[]) -> int {
+    return sum(match b { true -> match b { true -> { let r = fresh(3) r } _ -> keep } _ -> { match b { true -> keep _ -> { let r = fresh(1) r } } } })
+}
+
+nested_2(b: bool, keep: int[]) -> int {
+    let t = two(match b { true -> { let r = fresh(3) r } _ -> keep }, match b { true -> { let r = fresh(2) r } _ -> keep })
+    return t
+}
+
+bounds_1(b: bool, keep: int[]) -> int {
+    let k = keep[(if b { 1 } else { 0 }).. (if b { 3 } else { 1 })]
+    return sum(k)
+}
+
+fn shape(f: fn(bool, int[]) -> int, yes: int, no: int, what: string) {
+    let keep = fresh(5)
+    for b in [true, false] {
+        let want = if b { yes } else { no }
+        let got = f(b, keep)
+        if got != want {
+            println("FAIL #4305: ${what}(${b}): ${got}, expected ${want}")
+            exit(1)
+        }
+        if mem.heap_in_use_exact() {
+            let grew = mem.steady_growth(|| { f(b, keep) }, 6)
+            if grew != 0 {
+                println("FAIL #4305: ${what}(${b}) keeps ${grew} bytes")
+                exit(1)
+            }
+        }
+    }
+    if sum(keep) != 25 {
+        println("FAIL #4305: ${what} wrote what it borrowed")
+        exit(1)
+    }
+}
+
+main() {
+    shape(branch_1, 25, 25, "branch_1")
+    shape(branch_2, 12, 25, "branch_2")
+    shape(branch_3, 7, 25, "branch_3")
+    shape(branch_4, 9, 25, "branch_4")
+    shape(branch_5, 9, 25, "branch_5")
+    shape(branch_6, 2503, 2525, "branch_6")
+    shape(order_1, 22, 9, "order_1")
+    shape(order_2, 22, 9, "order_2")
+    shape(order_3, 22, 9, "order_3")
+    shape(order_4, 712, 725, "order_4")
+    shape(order_5, 703, 701, "order_5")
+    shape(order_6, 5, 4, "order_6")
+    shape(order_7, 1202, 1201, "order_7")
+    shape(order_8, 1202, 1202, "order_8")
+    shape(order_9, 1202, 2501, "order_9")
+    shape(leaves_1, 77, 12, "leaves_1")
+    shape(leaves_2, 7, 7, "leaves_2")
+    shape(leaves_3, 77, 3325, "leaves_3")
+    shape(leaves_4, 712, 725, "leaves_4")
+    shape(leaves_5, 7, 2502, "leaves_5")
+    shape(listed_1, 13, 26, "listed_1")
+    shape(listed_2, 12, 25, "listed_2")
+    shape(listed_3, 12, 25, "listed_3")
+    shape(listed_4, 12, 25, "listed_4")
+    shape(listed_5, 13, 26, "listed_5")
+    shape(listed_6, 16, 5, "listed_6")
+    shape(listed_7, 24, 100, "listed_7")
+    shape(wrapped_1, 3, 0, "wrapped_1")
+    shape(wrapped_2, 3, 0, "wrapped_2")
+    shape(wrapped_3, 4, 4, "wrapped_3")
+    shape(wrapped_4, 4, 4, "wrapped_4")
+    shape(wrapped_5, 4, 4, "wrapped_5")
+    shape(wrapped_6, 4, 4, "wrapped_6")
+    shape(wrapped_7, 4, 4, "wrapped_7")
+    shape(wrapped_8, 4, 4, "wrapped_8")
+    shape(wrapped_9, 4, 4, "wrapped_9")
+    shape(tuple_1, 4, 5, "tuple_1")
+    shape(tuple_2, 4, 5, "tuple_2")
+    shape(tuple_3, 8, 5, "tuple_3")
+    shape(loop_1, 2, 2, "loop_1")
+    shape(loop_2, 3, 3, "loop_2")
+    shape(loop_3, 2, 2, "loop_3")
+    shape(deferred_1, 5, 0, "deferred_1")
+    shape(deferred_2, 2, 0, "deferred_2")
+    shape(deferred_3, 9, 4, "deferred_3")
+    shape(deferred_4, 5, 5, "deferred_4")
+    shape(deferred_5, 15, 3, "deferred_5")
+    shape(deferred_6, 3, 3, "deferred_6")
+    shape(deferred_7, 7, 0, "deferred_7")
+    shape(text_1, 2, 3, "text_1")
+    shape(text_2, 3, 2, "text_2")
+    shape(listed_8, 15, 4, "listed_8")
+    shape(listed_9, 16, 5, "listed_9")
+    shape(listed_a, 13, 26, "listed_a")
+    shape(listed_b, 12, 25, "listed_b")
+    shape(listed_c, 12, 25, "listed_c")
+    shape(nested_1, 12, 3, "nested_1")
+    shape(nested_2, 1207, 2525, "nested_2")
+    shape(bounds_1, 9, 3, "bounds_1")
+    println("PASS: a match and an if give their values owned")
+}

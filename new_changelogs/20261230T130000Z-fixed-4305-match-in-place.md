@@ -5,5 +5,15 @@
   after its block (#4305), and a call given as an arm without a block
   (`0 -> rows(3)`) leaked. The statement now holds what the arm gives, and
   releases it.
+- **A `match` in a branch of an `if`, in a list, in a tuple or beside other
+  arguments owns its value too** (#4305): `total(if b { match k { ... } } else
+  { r })` released a struct twice, `two(a, match k { ... })` read an `a` the
+  arm had replaced, and a struct holding a slice of the arm's own array was
+  read after the arm. `[match k { 0 -> { let r = row(3)  r } .. }, row(2)]`
+  compiles.
+- **`xs[lo..hi]` evaluates the slice, `lo` and `hi` in the order written.**
+  With calls for both bounds the C compiler chose, and GCC ran `hi` first and
+  a call giving the slice last; a call in a bound that replaced the slice could
+  leave it reading the new one.
 - **`(match k { ... }).len` compiles when the first arm ends in a name of its
   own block**; an interpolation of it was refused as having no type.

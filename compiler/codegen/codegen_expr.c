@@ -48,6 +48,7 @@
 typedef struct ArgDrainSub {
     ASTNode* node;
     char*    name;
+    int      held;   /* the temporary releases the slice it holds (order_held) */
 } ArgDrainSub;
 
 static ArgDrainSub* g_arg_drain_subs = NULL;
@@ -78,6 +79,8 @@ const char* lane_element_c_type(TypeKind kind) {
         default: return NULL;
     }
 }
+
+static int order_held(const ASTNode* node);
 
 static const char* arg_drain_lookup(ASTNode* node) {
     if (!node) return NULL;
@@ -134,6 +137,14 @@ static void order_handover_done(CodeGenerator* gen, const ASTNode* call) {
         if (!g_handovers[i].taken) drop_defer(gen, g_handovers[i].carrier);
         g_handovers[i].carrier = NULL;
     }
+}
+
+/* Is the argument `node` evaluated ahead into a temporary that holds its
+ * slice and releases it (ctl_hoist_slice)? */
+static int order_held(const ASTNode* node) {
+    for (int i = g_order_count - 1; i >= 0; i--)
+        if (g_order_subs[i].node == node) return g_order_subs[i].held;
+    return 0;
 }
 
 static const char* order_lookup(ASTNode* node) {
@@ -328,6 +339,7 @@ static void arg_drain_bind(ASTNode* node, char* name) {
     }
     g_arg_drain_subs[g_arg_drain_count].node = node;
     g_arg_drain_subs[g_arg_drain_count].name = name;
+    g_arg_drain_subs[g_arg_drain_count].held = 0;
     g_arg_drain_count++;
 }
 
@@ -831,7 +843,8 @@ static void arg_drain_select(CodeGenerator* gen, ASTNode* expr, int first_arg,
              arg->type == AST_OR_ELSE || arg->type == AST_NULL_COALESCE) &&
             type_is_slice(arg->node_type) &&
             annotation_has_marker(arg->annotation, "slice_temp")) {
-            if (mode != ARG_SEL_OPERATOR && borrowed && !arg_drain_lookup(arg)) {
+            if (mode != ARG_SEL_OPERATOR && borrowed && !arg_drain_lookup(arg) &&
+                !order_held(arg)) {
                 w->closure[w->count] = 3;
                 w->drop[w->count] = "aether_slice_release_at";
                 w->idx[w->count++] = ai;
@@ -1933,9 +1946,9 @@ static int order_add_operand(ASTNode** ops, int n, int cap, ASTNode* a) {
  * (sequenced in C), the slice or string an assignment's target indexes,
  * its indexes and then its value (`arr[i++] = i` stores at the old `i`,
  * #2516; `s[f(&s)] = v` stores into the `s` read before the call, #4055),
- * an element read's slice or string and its index (#4055), the field values
- * of a struct literal or a message, and a send's target with its message's
- * fields. 0 for anything else, and for a platform `select`, which emits
+ * an element read's slice or string and its index (#4055), a slice's own
+ * slice and its bounds, the field values of a struct literal or a
+ * message, and a send's target with its message's fields. 0 for anything else, and for a platform `select`, which emits
  * only the value it picks. */
 static int order_operands(ASTNode* expr, ASTNode** ops, int cap) {
     int n = 0;
@@ -1989,6 +2002,11 @@ static int order_operands(ASTNode* expr, ASTNode** ops, int cap) {
             ops[0] = expr->children[0];
             ops[1] = expr->children[1];
             return 2;
+        case AST_SLICE_EXPR:
+            /* #4305: `s[f()..g()]`: the slice, then each bound. */
+            for (int i = 0; i < expr->child_count; i++)
+                if (i > 0 || order_index_base(expr->children[0])) ops[n++] = expr->children[i];
+            return n;
         case AST_SEND_FIRE_FORGET:
         case AST_SEND_ASK:
         case AST_STRUCT_LITERAL:
@@ -2039,6 +2057,7 @@ static void order_bind(ASTNode* node, const char* name) {
     }
     g_order_subs[g_order_count].node = node;
     g_order_subs[g_order_count].name = strdup(name);
+    g_order_subs[g_order_count].held = 0;
     g_order_count++;
 }
 
@@ -8005,14 +8024,19 @@ static void emit_match_operand(CodeGenerator* gen, ASTNode* m) {
     const char* ct = vt ? get_c_type(arr ? vt->element_type : vt) : "int";
     const char* dims = arr ? cg_internf("[%d]", vt->array_size) : "";
     int as_stmts = g_ctl_emitting == m;
-    int owns = as_stmts && vt && own_type_owns(gen, vt);
-    /* #4305: a slice's temporary holds the reference its arms give it. */
-    int holds = as_stmts && type_is_slice(vt) && annotation_has_marker(m->annotation, "match_holds");
+    int owns = vt && own_type_owns(gen, vt) &&
+               (as_stmts || (hoist_ready(gen) && vt->kind != TYPE_STRING && !arr));
+    /* #4305: a slice's temporary holds the reference its arms give it. It is
+     * the enclosing statement's where the `match` is a statement expression
+     * too, so its block releases it. */
+    int holds = hoist_ready(gen) && type_is_slice(vt) &&
+                annotation_has_marker(m->annotation, "match_holds");
     const char* tmp = cg_internf("_ae_g_mv%d", g_match_operand_seq++);
+    if (!as_stmts) fprintf(gen->output, "({\n");
     if (holds) {
         hoist_append_text(gen, cg_internf("AetherSlice %s = {0}; int %s_j = 0; ", tmp, tmp));
         push_scoped_slice_free(gen, tmp);
-    } else if (as_stmts) {
+    } else if (as_stmts || owns) {
         /* Zeroed: an owning store drops what the temporary held, nothing
          * the first time. Its release is armed before the arms run, so an
          * arm that leaves (`return`, `break`) releases what an earlier pass
@@ -8025,9 +8049,8 @@ static void emit_match_operand(CodeGenerator* gen, ASTNode* m) {
         } else if (owns) {
             push_own_drop(gen, tmp, vt, m->line, m->column);
         }
-    } else {
-        fprintf(gen->output, "({\n%s %s%s = {0};\n", ct, tmp, dims);
     }
+    if (!as_stmts && !holds && !owns) fprintf(gen->output, "%s %s%s = {0};\n", ct, tmp, dims);
     const char* saved_var = gen->match_result_var;
     int saved_string = gen->match_result_string;
     const char* saved_struct = gen->match_result_struct;
@@ -8121,9 +8144,63 @@ static int trailing_call_is_builder(CodeGenerator* gen, ASTNode* call) {
     return call->value && is_builder_func_reg(gen, call->value);
 }
 
+/* How a slice operand evaluated ahead of its statement is held while the
+ * statements after it run (#4305), which may store into the place it was read
+ * from or leave the function: a place's slice (or a view or a branch of one)
+ * is given a reference of its own (SLICE_AHEAD_READ), an argument the call
+ * would release is the temporary's to release instead (SLICE_AHEAD_ARG), and
+ * any other value that hands its reference over is kept by the temporary
+ * until the expression takes it (SLICE_AHEAD_GIVEN). 0: held already, or
+ * nothing counts it. */
+enum { SLICE_AHEAD_READ = 1, SLICE_AHEAD_ARG, SLICE_AHEAD_GIVEN };
+
+static int slice_ahead_kind(CodeGenerator* gen, ASTNode* op) {
+    if (!hoist_ready(gen) || !type_is_slice(op->node_type) ||
+        annotation_has_marker(op->annotation, "slice_stmt_temp"))
+        return 0;
+    if (annotation_has_marker(op->annotation, "slice_temp")) return SLICE_AHEAD_ARG;
+    switch (op->type) {
+        case AST_IDENTIFIER: case AST_MEMBER_ACCESS: case AST_ARRAY_ACCESS:
+        case AST_IF_EXPRESSION:
+            return SLICE_AHEAD_READ;
+        case AST_SLICE_EXPR: {
+            ASTNode* b = op;
+            while (b && b->type == AST_SLICE_EXPR && b->child_count > 0) b = b->children[0];
+            if (!b || type_is_sized_array(b->node_type)) return 0;
+            return b->type == AST_FUNCTION_CALL ? slice_ahead_kind(gen, b) : SLICE_AHEAD_READ;
+        }
+        case AST_FUNCTION_CALL:
+            return op->value && strcmp(op->value, "__slice_lend") == 0 ? 0 : SLICE_AHEAD_GIVEN;
+        case AST_SEND_ASK: case AST_OR_ELSE: case AST_NULL_COALESCE: case AST_TUPLE_UNWRAP:
+            return SLICE_AHEAD_GIVEN;
+        default:
+            return 0;
+    }
+}
+
+static int ctl_hoist_slice(CodeGenerator* gen, ASTNode* op) {
+    int kind = slice_ahead_kind(gen, op);
+    if (!kind) return 0;
+    const char* t = cg_internf("_ae_eo%d", g_order_counter++);
+    hoist_append_text(gen, cg_internf("AetherSlice %s = {0}; int %s_j = 0; ", t, t));
+    print_indent(gen);
+    fprintf(gen->output, "(void)(");
+    emit_slice_temp_set_open(gen, t);
+    if (kind == SLICE_AHEAD_READ) fprintf(gen->output, "aether_slice_copy(");
+    generate_expression(gen, op);
+    if (kind == SLICE_AHEAD_READ) fprintf(gen->output, ")");
+    emit_slice_temp_set_close(gen, t);
+    fprintf(gen->output, ");\n");
+    push_scoped_slice_free(gen, t);
+    order_bind(op, kind == SLICE_AHEAD_GIVEN ? cg_internf("aether_slice_take(&%s)", t) : t);
+    g_order_subs[g_order_count - 1].held = 1;
+    return 1;
+}
+
 /* Evaluate operand `op` now, ahead of the statement, into a temporary the
  * statement reads: `_ae_eoN = (op);`. 0 when its type has no C spelling. */
 static int ctl_emit_hoist(CodeGenerator* gen, ASTNode* op) {
+    if (ctl_hoist_slice(gen, op)) return 1;
     const char* ct = order_c11_type(op);
     if (!ct) return 0;
     const char* name = cg_internf("_ae_eo%d", g_order_counter++);
@@ -8288,7 +8365,11 @@ static int ctl_guarded(CodeGenerator* gen, const char* test, ASTNode* c) {
     const char* name = order_lookup(c);
     if (!name) name = ctl_lookup(c);
     const char* ct = order_c11_type(c);
-    if (ok && name && ct) fprintf(gen->output, " else { %s = (%s){0}; }", name, ct);
+    /* One that holds a slice was declared empty, and is its block's to
+     * release. */
+    int held = order_held(c) || (c->type == AST_MATCH_STATEMENT &&
+                                 annotation_has_marker(c->annotation, "match_holds"));
+    if (ok && name && ct && !held) fprintf(gen->output, " else { %s = (%s){0}; }", name, ct);
     fprintf(gen->output, "\n");
     return ok;
 }
@@ -10630,9 +10711,9 @@ static void emit_kept_slice(CodeGenerator* gen, ASTNode* place, ASTNode* value, 
 
 /* #4300: the value of a `match` arm or an `or` block, which views arrays of
  * the arm's own block (`arm_keep`): copied there, before the block ends. */
-static int emit_arm_keep(CodeGenerator* gen, ASTNode* expr) {
+static int emit_arm_value(CodeGenerator* gen, ASTNode* expr, Type* take) {
     static const ASTNode* open = NULL;
-    Type* t = expr->node_type;
+    Type* t = take ? take : expr->node_type;
     if (expr == open || !annotation_has_marker(expr->annotation, "arm_keep") ||
         !own_holds_slice(gen, t) || type_is_sized_array(t)) return 0;
     const ASTNode* outer = open;
@@ -10640,7 +10721,10 @@ static int emit_arm_keep(CodeGenerator* gen, ASTNode* expr) {
     seq_open(gen, &s);
     const char* v = seq_let(gen, &s, get_c_type(t), "_ae_av");
     open = expr;
-    generate_expression(gen, expr);
+    const char* sname = take ? struct_owning_strings(gen, take) : NULL;
+    if (sname) emit_struct_take(gen, expr, sname, NULL);
+    else if (take) emit_composite_take(gen, expr, take);
+    else generate_expression(gen, expr);
     open = outer;
     const char* in = keep_spans(gen, expr);
     if (in) {
@@ -10653,9 +10737,15 @@ static int emit_arm_keep(CodeGenerator* gen, ASTNode* expr) {
     return 1;
 }
 
+/* The same for a value of type `t` a place takes (emit_composite_take,
+ * emit_struct_take). */
+int emit_arm_take(CodeGenerator* gen, ASTNode* expr, Type* t) {
+    return expr && expr->annotation && own_type_owns(gen, t) && emit_arm_value(gen, expr, t);
+}
+
 void generate_expression(CodeGenerator* gen, ASTNode* expr) {
     if (!expr) return;
-    if (expr->annotation && emit_arm_keep(gen, expr)) return;
+    if (expr->annotation && emit_arm_value(gen, expr, NULL)) return;
 
     /* #4083: a default argument filled into a call is its function's: the
      * externs it calls and the module globals it reads are those of the

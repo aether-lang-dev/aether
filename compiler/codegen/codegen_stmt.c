@@ -3783,6 +3783,10 @@ void generate_array_raw(CodeGenerator* gen, ASTNode* e) {
  * taken (an extern's borrowed one); anything else is copied, every part
  * retained. */
 void emit_composite_take(CodeGenerator* gen, ASTNode* e, Type* t) {
+    /* #4305: an arm's value is copied out of the arm's arrays once it is
+     * taken: copied first, a local's was a buffer the take then counted
+     * twice. */
+    if (emit_arm_take(gen, e, t)) return;
     if (t->kind == TYPE_FUNCTION) {
         emit_closure_take(gen, e);
         return;
@@ -7735,6 +7739,8 @@ int struct_take_shape(ASTNode* e) {
     }
     /* `x ?? d` is taken operand by operand, as an `if` is arm by arm
      * (emit_struct_take, #4067, #4068). */
+    if (e && e->type == AST_MATCH_STATEMENT)
+        return ast_match_is_operand(e);   /* its temporary holds it (emit_match_operand) */
     return e && (e->type == AST_IDENTIFIER || e->type == AST_MEMBER_ACCESS ||
                  e->type == AST_ARRAY_ACCESS || e->type == AST_IF_EXPRESSION ||
                  e->type == AST_NULL_COALESCE);
@@ -7846,6 +7852,7 @@ static int struct_local_owns(CodeGenerator* gen, const char* name) {
 
 void emit_struct_take(CodeGenerator* gen, ASTNode* e, const char* sname,
                       const char* target) {
+    if (emit_arm_take(gen, e, e->node_type)) return;   /* as emit_composite_take */
     if (if_takes_by_branch(e)) {
         fprintf(gen->output, "((");
         generate_expression(gen, e->children[0]);
@@ -8043,13 +8050,27 @@ void push_struct_destroy_defer(CodeGenerator* gen, const char* var_name,
  * while it is in scope, so a panic leaving the scope drops what it holds
  * then; its scope exits forget it. A declaration being written holds the
  * journal call until its `;` (unwind_track_hold), at the statement level it
- * was pushed at, never inside a statement nested in its initializer. */
+ * was pushed at, never inside a statement nested in its initializer. Such a
+ * nested statement may declare as well (`[match b { true -> { let r = row()
+ * r } .. }]`): it holds its own calls until its own `;`, so the levels
+ * stack. */
 /* As many as the statement declares (#3574): 32 slots ended the compile
  * with a fatal error on a statement declaring more. */
 static const char** g_utrack_call = NULL;
 static int g_utrack_cap = 0;
 static int g_utrack_count = 0;
-static int g_utrack_hold_depth = -1;
+/* The declarations being written, outermost first: the statement level of
+ * each and where its calls start in g_utrack_call. */
+typedef struct { int depth; int first; } UtrackHold;
+static UtrackHold* g_utrack_hold = NULL;
+static int g_utrack_hold_cap = 0;
+static int g_utrack_hold_count = 0;
+
+/* Is a declaration being written at the statement level emitted now? */
+static int unwind_track_held(CodeGenerator* gen) {
+    return g_utrack_hold_count > 0 &&
+           gen->hoist_depth <= g_utrack_hold[g_utrack_hold_count - 1].depth;
+}
 
 static void unwind_track_print(CodeGenerator* gen, const char* call) {
     print_indent(gen);
@@ -8059,7 +8080,7 @@ static void unwind_track_print(CodeGenerator* gen, const char* call) {
 /* The journal call `call`, now or at the `;` of the declaration being
  * written. */
 static void emit_unwind_track_call(CodeGenerator* gen, const char* call) {
-    if (g_utrack_hold_depth < 0 || gen->hoist_depth > g_utrack_hold_depth) {
+    if (!unwind_track_held(gen)) {
         unwind_track_print(gen, call);
         return;
     }
@@ -8082,14 +8103,21 @@ void emit_struct_unwind_track(CodeGenerator* gen, const char* var_name, const ch
 }
 
 static void unwind_track_hold(CodeGenerator* gen) {
-    if (g_utrack_hold_depth < 0) g_utrack_hold_depth = gen->hoist_depth;
+    if (unwind_track_held(gen)) return;
+    if (g_utrack_hold_count == g_utrack_hold_cap) {
+        g_utrack_hold_cap = g_utrack_hold_cap ? g_utrack_hold_cap * 2 : 8;
+        g_utrack_hold = (UtrackHold*)aether_xrealloc(
+            g_utrack_hold, sizeof(UtrackHold) * (size_t)g_utrack_hold_cap);
+    }
+    g_utrack_hold[g_utrack_hold_count].depth = gen->hoist_depth;
+    g_utrack_hold[g_utrack_hold_count++].first = g_utrack_count;
 }
 
 static void unwind_track_release(CodeGenerator* gen) {
-    if (g_utrack_hold_depth < 0 || gen->hoist_depth > g_utrack_hold_depth) return;
-    g_utrack_hold_depth = -1;
-    for (int i = 0; i < g_utrack_count; i++) unwind_track_print(gen, g_utrack_call[i]);
-    g_utrack_count = 0;
+    if (!unwind_track_held(gen)) return;
+    int first = g_utrack_hold[--g_utrack_hold_count].first;
+    for (int i = first; i < g_utrack_count; i++) unwind_track_print(gen, g_utrack_call[i]);
+    g_utrack_count = first;
 }
 
 // #893: innermost enclosing loop whose source label matches `name`, or -1.
@@ -9993,7 +10021,9 @@ static void defer_cap_add(DeferCaps* caps, const char* name, const char* decl) {
  * through, the env an env-backed capture is. */
 static void defer_caps_walk(CodeGenerator* gen, ASTNode* n, DeferCaps* caps) {
     if (!n) return;
-    if (n->type == AST_IDENTIFIER && n->value) {
+    /* A store names what it writes itself: `n = 5` reads no `n` (#4306). */
+    if ((n->type == AST_IDENTIFIER || n->type == AST_VARIABLE_DECLARATION ||
+         n->type == AST_COMPOUND_ASSIGNMENT) && n->value) {
         const char* name = n->value;
         if (is_var_declared(gen, name) && !is_module_global_var(gen, name)) {
             Type* t = declared_var_type(gen, name);
