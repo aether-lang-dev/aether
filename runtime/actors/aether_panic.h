@@ -119,7 +119,23 @@ typedef jmp_buf aether_sigjmp_buf;
   #define AETHER_SIGLONGJMP(buf, val)     longjmp((buf), (val))
 #else
   #define AETHER_SIGSETJMP(buf, savemask) _setjmp(buf)
-  #define AETHER_SIGLONGJMP(buf, val)     _longjmp((buf), (val))
+  /* ThreadSanitizer follows longjmp on Linux and not _longjmp. Past one it
+   * does not follow, the frames a panic leaves stay on its own call stack
+   * (65,536 calls, unchecked), and enough caught panics crash the program.
+   * glibc's and musl's longjmp restore no signal mask from _setjmp's buffer,
+   * so it is the same jump. */
+  #if defined(__linux__) && defined(__SANITIZE_THREAD__)
+    #define AETHER_TSAN_LONGJMP 1
+  #elif defined(__linux__) && defined(__has_feature)
+    #if __has_feature(thread_sanitizer)
+      #define AETHER_TSAN_LONGJMP 1
+    #endif
+  #endif
+  #ifdef AETHER_TSAN_LONGJMP
+    #define AETHER_SIGLONGJMP(buf, val)   longjmp((buf), (val))
+  #else
+    #define AETHER_SIGLONGJMP(buf, val)   _longjmp((buf), (val))
+  #endif
 #endif
 
 // An export's execution frame (aether_exec.h) saves its context with GCC's

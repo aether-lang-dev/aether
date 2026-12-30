@@ -22,6 +22,13 @@ bounded(n: int) -> int {
 
 export run_wordy() -> int { return wordy(0, "a") }
 
+// Many panics caught, each some calls deep: what they leave must not add up,
+// in the program or in a sanitizer's own record of the calls.
+down(n: int) -> int {
+    if n == 0 { panic("bottom") }
+    return down(n - 1) % 1009 + n
+}
+
 main() {
     int i = 0
     while i < 3 {
@@ -32,5 +39,10 @@ main() {
     try { println("${again(1)}") } catch e { println("caught ${e}") }
     try { println("${deeper(1)}") } catch e { println("caught ${e}") }
     try { println("${through(1)}") } catch e { println("caught a stack exhausted in through or other") }
+    int caught = 0
+    while caught < 1000 {
+        try { println("${down(1000)}") } catch e { caught = caught + 1 }
+    }
+    println("caught ${caught} from the bottom")
     println("bounded ${bounded(2000)}")
 }

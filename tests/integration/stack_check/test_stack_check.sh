@@ -23,22 +23,23 @@ caught a stack exhausted in ping or pong
 caught stack exhausted in again
 caught stack exhausted in deeper
 caught a stack exhausted in through or other
+caught 1000 from the bottom
 bounded 2000
 W
-# Runs the program on a small stack where the shell can set one that the
+# Runs a program on a small stack where the shell can set one that the
 # system honours. ThreadSanitizer keeps a call stack of its own, of 65,536
 # calls and unchecked: a plain C recursion deeper than that can crash it, and
-# the smallest frames here are 16 bytes. The bound is for a recursion that
+# the smallest frames here are 32 bytes under it. The bound is for a recursion that
 # became a loop, which would never end.
 sweep_timeout_bound bound "$ROOT" 240
-run_probe() (
+on_small_stack() (
     [ "$(uname -s 2>/dev/null)" = Linux ] && ulimit -s 1024
-    $bound "$TMP/probe"
+    $bound "$1"
 )
 
 for opt in "" --quick; do
     "$AE" build "$SCRIPT_DIR/probe.ae" --stack-check $opt -o "$TMP/probe" > "$TMP/build.log" 2>&1 || fail "build $opt" "$TMP/build.log"
-    run_probe > "$TMP/raw" 2>&1 || fail "the program died or never ended ($opt)" "$TMP/raw"
+    on_small_stack "$TMP/probe" > "$TMP/raw" 2>&1 || fail "the program died or never ended ($opt)" "$TMP/raw"
     tr -d '\r' < "$TMP/raw" > "$TMP/got"
     same_bytes "$TMP/got" "$TMP/want" || fail "it printed ($opt)" "$TMP/got"
 done
@@ -51,7 +52,7 @@ case "$(uname -s 2>/dev/null)" in
     *)
         "$AE" build "$SCRIPT_DIR/probe.ae" --emit=lib --stack-check -o "$TMP/libprobe.so" > "$TMP/build.log" 2>&1 || fail "library build" "$TMP/build.log"
         "${CC:-cc}" -I"$ROOT/include" -I"$ROOT/runtime/actors" -I"$ROOT/runtime" "$SCRIPT_DIR/host.c" "$TMP/libprobe.so" -Wl,-rpath,"$TMP" -pthread -o "$TMP/host" > "$TMP/build.log" 2>&1 || fail "host build" "$TMP/build.log"
-        "$TMP/host" > "$TMP/got" 2>&1 || fail "the host died" "$TMP/got"
+        on_small_stack "$TMP/host" > "$TMP/got" 2>&1 || fail "the host died" "$TMP/got"
         [ "$(grep -c '^outcome 1$' "$TMP/got")" = 3 ] || fail "the host printed" "$TMP/got"
         ;;
 esac
