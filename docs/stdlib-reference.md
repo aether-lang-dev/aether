@@ -3862,7 +3862,7 @@ after stop: playing false, at 0 ms
 **Mixer tier (#2205)**: per-source controls a game engine needs, groups,
 a queue source, and a headless engine that holds a mix to numbers:
 - `audio.pan(src, p)` → `bool` (clamped to -1..1, equal-power: the Web Audio StereoPannerNode law; set in one sample), `audio.pan_ms(src, p, ms)` → `bool` (glides there from where the pan is, at equal power all along, so a source that changes side does not tick), `audio.get_pan(src)` → `float`
-- `audio.pitch(src, ratio)` → `bool` (ratio > 0), `audio.get_pitch(src)` → `float`
+- `audio.pitch(src, ratio)` → `bool` (ratio > 0, played to the nearest millionth), `audio.get_pitch(src)` → `float`
 - `audio.looping(src, on)` → `bool`, `audio.is_looping(src)` → `bool`, `audio.fade_ms(src, from, to, ms)` → `bool` (`from` of -1 means "from the current volume")
 - `audio.played_frames(src)` → `long` - Output frames this source has produced, across loops and whatever the pitch
 - `audio.group_new()` → `ptr!`, `audio.group_free(g)`, `audio.group_volume(g, v)` → `bool`, `audio.group_get_volume(g)` → `float`, `audio.set_group(src, g)` → `bool` (`null` routes back to the output)

@@ -323,7 +323,7 @@
       <h3 class="function-name">pitch <span class="kind">fn</span></h3>
       <pre class="usage"><code>pitch(src, ratio) <span class="arrow">-&gt;</span> bool</code></pre>
       <p class="signature"><span class="sig-params">src: ptr, ratio: float</span></p>
-      <p class="doc">Set the playback-rate ratio: 2.0 plays an octave up in half the time, 0.5 an octave down in twice. Doppler, an engine note, variation between repeats of a clip. A ratio &lt;= 0 is refused (false, see `last_error`).</p>
+      <p class="doc">Set the playback-rate ratio: 2.0 plays an octave up in half the time, 0.5 an octave down in twice. Doppler, an engine note, variation between repeats of a clip. It is played to the nearest millionth, so a slow glide has no steps in it. A ratio &lt;= 0 is refused (false, see `last_error`).</p>
     </div>
     <div class="function" id="get_pitch" data-name="get_pitch">
       <h3 class="function-name">get_pitch <span class="kind">fn</span></h3>

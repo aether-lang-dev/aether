@@ -277,6 +277,10 @@ _ = audio.open()
 - **A source at the engine's rate and a pitch of 1** passes unchanged
   either way. The sinc plays it on time; the linear resampler one frame
   late.
+- **A pitch is played to the nearest millionth**, times the source's rate
+  over the engine's, by both. Before #4266 it was the thousandth below: at
+  a pitch of 0.1 a glide moved in steps of 1 %, and a 44.1 kHz source in a
+  48 kHz mix played 0.08 % flat once its pitch had been set.
 - **Cost.** The sinc reads 32 source frames for each frame it makes at a
   pitch of 1 or below, and more as the pitch rises (64 at 2, up to 256 at
   8; above 8 it keeps the cutoff of 8). A source at the engine's rate and a
