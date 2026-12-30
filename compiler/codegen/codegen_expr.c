@@ -9155,9 +9155,12 @@ static void emit_frame_literal(CodeGenerator* gen, ASTNode* lit, const char* ct,
     const char* t = cg_internf("_ae_fl%d", seq++);
     hoist_append_text(gen, cg_internf("%s %s[%d]; ", ct, t, n));
     frame_literal_named(lit, t);
-    fprintf(gen->output, "memcpy(%s, (%s[%d])", t, ct, n);
+    /* The compound literal in brackets of its own: a C library may define
+     * memcpy as a function-like macro (FreeBSD's <ssp/string.h> does), and
+     * the commas between the elements would split its arguments. */
+    fprintf(gen->output, "memcpy(%s, ((%s[%d])", t, ct, n);
     generate_expression(gen, lit);
-    fprintf(gen->output, ", sizeof(%s))", t);
+    fprintf(gen->output, "), sizeof(%s))", t);
 }
 
 /* R3: the caller owns what it passes. A fresh optional or tuple argument is
