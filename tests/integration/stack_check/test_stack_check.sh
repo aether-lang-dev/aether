@@ -21,6 +21,12 @@ caught stack exhausted in wordy
 caught a stack exhausted in ping or pong
 bounded 2000
 W
+# A small stack for the first thread too, where the shell can set one that
+# the system honours. ThreadSanitizer keeps a call stack of its own, of a
+# fixed size and unchecked: a plain C recursion some 64,000 calls deep and
+# more can crash it, and 8 MB is deeper than that here.
+[ "$(uname -s 2>/dev/null)" = Linux ] && ulimit -s 2048
+
 for opt in "" --quick; do
     "$AE" build "$SCRIPT_DIR/probe.ae" --stack-check $opt -o "$TMP/probe" > "$TMP/build.log" 2>&1 || fail "build $opt" "$TMP/build.log"
     "$TMP/probe" > "$TMP/raw" 2>&1 || fail "the program died ($opt)" "$TMP/raw"

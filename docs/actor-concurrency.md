@@ -380,7 +380,8 @@ it held, as `panic()` does. After any other fault the heap cannot be trusted, so
 is run or released, and what the frame held leaks. All of this is best
 effort, for a program that would rather lose one window than all of them: a
 null pointer handed to a C function can fault while that function holds a
-lock.
+lock. And the C compiler may drop a read it can see is of null, so such a read
+can do anything.
 
 Running out of stack is never recovered from the signal, which comes at the
 deepest point, often in the middle of `malloc`. Build with

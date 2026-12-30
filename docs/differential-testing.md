@@ -154,6 +154,8 @@ upstream report. The first run found a misaligned 16-bit load in liblzf (our
 `std.mem`'s u64 readers and in two base64 decoders, a test child that faulted
 by writing through null, and a `lane_wide` check that counted the instrumented
 build's stack spills as heap moves.
+A test that does on purpose what UBSan stops a program for is left out of the
+sweep, with its reason, in `tests/ae_sweep_prune_ubsan.txt`.
 
 It needs a UBSan runtime: gcc's libubsan or clang's compiler-rt, so Linux and
 macOS (MinGW has none, and the target stops there and says so). CI runs it in

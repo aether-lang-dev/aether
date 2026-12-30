@@ -1,0 +1,9 @@
+# Tests the UBSan sweep (`make test-ubsan`, #2488) leaves out, as a fixed
+# substring of the path, the way tests/ae_sweep_prune.txt is read. Each one
+# does on purpose what UndefinedBehaviorSanitizer stops a program for, so
+# under it the test says nothing about the code; every one still runs on the
+# other legs. One reason per entry.
+
+# Reads through a null pointer, to have the fault: UBSan ends the program
+# before the read.
+tests/integration/null_fault_in_try/

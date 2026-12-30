@@ -226,11 +226,14 @@ esac
 # deep compiler recursion) are left out, each with its reason in
 # tests/ae_sweep_prune_asan.txt. Under TSan, only the tests that put two
 # threads on the same memory run (tests/tsan_sweep_select.txt), less the ones
-# that check what TSan replaces (tests/ae_sweep_prune_tsan.txt). The select
-# file is read now, so a mistake in it stops the run before the build.
+# that check what TSan replaces (tests/ae_sweep_prune_tsan.txt). Under
+# UBSan, all but the tests that do on purpose what it stops a program for
+# (tests/ae_sweep_prune_ubsan.txt). The select file is read now, so a
+# mistake in it stops the run before the build.
 prune=""
 select=""
 case "$san" in
+    ubsan) prune="$root/tests/ae_sweep_prune_ubsan.txt" ;;
     asan) prune="$root/tests/ae_sweep_prune_asan.txt" ;;
     tsan)
         prune="$root/tests/ae_sweep_prune_tsan.txt"
