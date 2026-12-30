@@ -20458,6 +20458,9 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                     typecheck_node(stmt->children[i], table);
                     tc_pop_value_match();
                 } else {
+                    if (stmt->children[i] && stmt->children[i]->type == AST_MATCH_STATEMENT)
+                        stmt->children[i]->annotation =
+                            annotation_add_marker(stmt->children[i]->annotation, "returned_part");
                     typecheck_expression(stmt->children[i], table);
                     /* `return held` from a `-> fn` function: the named function
                      * is the value returned, so codegen emits its adapter, as
@@ -25039,7 +25042,10 @@ static int typecheck_match_operand(ASTNode* m, SymbolTable* table) {
     int ok = typecheck_statement(m, table);
     tc_pop_value_match();
     if (check_match_value_arms(m, table) > 0) ok = 0;
-    if (check_match_operand_gives(m, table) > 0) ok = 0;
+    /* One of several returned values starts at its type's zero value, as a
+     * `match` returned alone does (#4306). */
+    if (annotation_has_marker(m->annotation, "returned_part")) warn_arms_without_value(m, NULL);
+    else if (check_match_operand_gives(m, table) > 0) ok = 0;
     Type* t = infer_type(m, table);
     if (t && t->kind != TYPE_UNKNOWN) set_node_type(m, t);
     else if (t) free_type(t);

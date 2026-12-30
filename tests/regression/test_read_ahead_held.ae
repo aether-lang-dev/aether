@@ -1,0 +1,173 @@
+// Regression (#4305, #4313): a value read ahead of a later part of the same
+// message, tuple or list that replaces it is the one that was read, and it
+// is held until the statement is done. A send read a struct by its bits, and
+// the actor got memory the later field's call had released. A view of an
+// `if` or a `??`, and either read in place, releases what its branch made.
+
+import std.mem
+
+extern exit(code: int)
+
+struct Row {
+    xs: int[]
+    tag: int
+}
+
+struct Hold {
+    r: Row
+}
+
+struct Named {
+    s: string
+    n: int
+}
+
+message Go {
+    r: Row
+    k: int
+}
+
+message Call {
+    s: Named
+    k: int
+}
+
+var got = 0
+
+actor Sink {
+    state n = 0
+    receive {
+        Go(r, k) -> { got = sum(r.xs) * 100 + k }
+        Call(s, k) -> { got = (if s.s == "old1" { 1 } else { 0 }) * 100 + k }
+    }
+}
+
+fn check(is: int, want: int, what: string) {
+    if is != want {
+        println("FAIL #4305: ${what}: ${is}, expected ${want}")
+        exit(1)
+    }
+}
+
+fresh(n: int) -> int[] {
+    var r: int[] = []
+    for i in 0..n { r.push(i + 3) }
+    return r
+}
+
+// Takes a buffer of its own first, so one released too early is reused.
+sum(xs: int[]) -> int {
+    let other = fresh(xs.len)
+    if other.len > 0 { other[0] = 100 }
+    var t = 0
+    for x in xs { t = t + x }
+    return t
+}
+
+set_row(r: *Row) -> int {
+    r.xs = fresh(1)
+    return 2
+}
+
+set_hold(h: *Hold) -> int {
+    h.r = Row { xs: fresh(1), tag: 1 }
+    return 2
+}
+
+set_name(a: *Named) -> int {
+    a.s = "new${a.n}"
+    return 2
+}
+
+bump(p: *Row) -> int {
+    p.tag = p.tag + 1
+    return 7
+}
+
+sends() {
+    let w = spawn(Sink())
+    for i in 0..3 {
+        var a = Row { xs: fresh(3), tag: 3 }
+        w ! Go { r: a, k: set_row(&a) }
+        wait_for_idle()
+        check(got, 1202, "a struct sent")
+        var h = Hold { r: Row { xs: fresh(3), tag: 3 } }
+        w ! Go { r: h.r, k: set_hold(&h) }
+        wait_for_idle()
+        check(got, 1202, "a struct's field sent")
+        var n = Named { s: "old${1}", n: 1 }
+        w ! Call { s: n, k: set_name(&n) }
+        wait_for_idle()
+        check(got, 102, "a struct with a string sent")
+        var b = Row { xs: fresh(3), tag: 3 }
+        let done = try_send(w, Go { r: b, k: match i < 5 {
+                    true -> {
+                        b = Row { xs: fresh(1), tag: 1 }
+                        1
+                    }
+                    _ -> 2
+                } })
+        wait_for_idle()
+        check(got, 1201, "try_send")
+        check(if done == "" { 1 } else { 0 }, 1, "try_send's answer")
+    }
+}
+
+tuples() {
+    var a = Row { xs: fresh(3), tag: 3 }
+    let p, q = (a, set_row(&a))
+    check(sum(p.xs) * 10 + q, 122, "a struct in a tuple")
+    var n = Named { s: "old${1}", n: 1 }
+    let s, t = (n, set_name(&n))
+    check((if s.s == "old1" { 1 } else { 0 }) * 10 + t, 12, "a struct with a string in a tuple")
+    var x = Row { xs: fresh(3), tag: 3 }
+    let y, z = (x, match x.tag {
+            3 -> {
+                x = Row { xs: fresh(1), tag: 1 }
+                5
+            }
+            _ -> 6
+        })
+    check(sum(y.xs) * 10 + z, 125, "a struct beside a match in a tuple")
+    var c = Row { xs: [], tag: 1 }
+    let d, e, f = (c.tag, bump(&c), c.tag)
+    check(d * 100 + e * 10 + f, 172, "the parts in order")
+    var u = fresh(1)
+    var v = fresh(2)
+    u, v = (v, u)
+    check(sum(u) * 10 + sum(v), 73, "a swap")
+}
+
+views(b: bool, keep: int[], o: int[]?) {
+    let n = if b { 4 } else { 3 }
+    check((if b { keep } else { fresh(3) }).len, n, "an if's length")
+    check((if b { [1, 2] } else { fresh(3) }).len, n - (if b { 2 } else { 0 }), "a literal's or a slice's")
+    check((if b { keep } else { fresh(3) })[1], 4, "an if's element")
+    check(sum((if b { keep } else { fresh(3) })[1..]), if b { 15 } else { 9 }, "a view given to a call")
+    let s = (if b { keep } else { fresh(3) })[1..]
+    check(sum(s), if b { 15 } else { 9 }, "a view bound")
+    let r = (o ?? fresh(3))[1..]
+    check(sum(r), if b { 15 } else { 9 }, "a view of a ??")
+    var rows: int[][] = []
+    rows.push((if b { keep } else { fresh(3) })[1..])
+    check(sum(rows[0]), if b { 15 } else { 9 }, "a view pushed")
+    var t = 0
+    for x in if b { keep } else { fresh(3) } { t = t + x }
+    check(t, if b { 18 } else { 12 }, "a loop over an if")
+}
+
+main() {
+    sends()
+    let keep = fresh(4)
+    let round = || {
+        tuples()
+        views(true, keep, keep)
+        views(false, keep, none)
+    }
+    call(round)
+    if mem.heap_in_use_exact() {
+        check(mem.steady_growth(round, 6), 0, "bytes kept by six rounds")
+    }
+    check(sum(keep), 18, "the kept slice")
+    println("PASS: a value read ahead of its replacement is held")
+}

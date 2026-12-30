@@ -11833,6 +11833,10 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                                     "sizeof(_ae_ask_v%d.a));", tmp_id, tmp_id, tmp_id);
             } else {
                 print_indent(gen);
+                /* Its parts in the order written, a place a later part
+                 * stores into held, as a multi-value `return`'s are. */
+                if (rhs->type == AST_TUPLE_LITERAL)
+                    order_prelude_begin(gen, rhs->children, rhs->child_count, NULL);
                 fprintf(gen->output, "%s _ae_tup%d = ", tuple_type_name, tmp_id);
                 generate_expression(gen, rhs);
                 fprintf(gen->output, ";\n");

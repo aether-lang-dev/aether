@@ -49,6 +49,25 @@ unset(n: int) {
     check(p.x == 0 && p.y == 0.0 && xs.len == 0 && c == null, "a struct, a slice, a closure")
 }
 
+// One of several returned values: an arm that gives none gives zero, one that
+// leaves returns its own.
+pair(k: int) -> (int, string) {
+    return match k { 1 -> 5 2 -> 6 }, "b"
+}
+
+left(k: int) -> (int, string) {
+    return match k {
+        1 -> 5
+        2 -> { return 9, "z" }
+    }, "b"
+}
+
+parts(k: int) -> int {
+    let n, s = pair(k)
+    let m, t = left(k)
+    return n * 100 + m * 10 + (if s == "b" && t == "b" { 1 } else { 0 })
+}
+
 main() {
     stir(77)
     unset(4)
@@ -57,6 +76,8 @@ main() {
     check(listed(4).len == 0 && listed(1).len == 2, "a returned slice")
     check(placed(4).x == 0 && placed(1).x == 1, "a returned struct")
     check(named(4) == "" && named(1) == "one", "a returned string")
+
+    check(parts(1) == 551 && parts(2) == 690 && parts(4) == 1, "one of two returned values")
 
     var kept = 7
     kept = match stir(1) { 1 -> 5 }

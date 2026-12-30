@@ -2180,20 +2180,23 @@ static void order_hold_composite(CodeGenerator* gen, ASTNode* op, const char* na
     push_own_drop_carrier(gen, name, t, op->line, op->column);
 }
 
-static void order_hoist_operand(CodeGenerator* gen, TempSeq* s, ASTNode* op) {
-    const char* name = cg_internf("_ae_eo%d", g_order_counter++);
+/* Operand `op`, read ahead of a later one, into the temporary `name` that
+ * holds what it read until the statement is done: one C expression, void, so
+ * it stands in a sequence and as a statement. 0, emitting nothing, when
+ * nothing counts the value and a plain temporary will do. Every place that
+ * evaluates an operand ahead asks here first: one that read it by its bits
+ * went on with memory the later operand's store had released. */
+static int slice_ahead_reads_place(CodeGenerator* gen, ASTNode* op);
+
+static int order_hold_operand(CodeGenerator* gen, ASTNode* op, const char* name) {
     Type* if_t = order_owned_if(gen, op);
     if (if_t) {
         order_hoist_owned_if(gen, op, if_t, name);
-        seq_next(gen, s);
-        order_bind(op, name);
-        return;
+        return 1;
     }
     if (order_holds_composite(gen, op)) {
         order_hold_composite(gen, op, name);
-        seq_next(gen, s);
-        order_bind(op, name);
-        return;
+        return 1;
     }
     if (order_holds_string(gen, op)) {
         /* R3: a string read from a place a later operand can store into
@@ -2201,20 +2204,22 @@ static void order_hoist_operand(CodeGenerator* gen, TempSeq* s, ASTNode* op) {
          * the store cannot free what it reads; a statement run again
          * releases the one before. A local is such a place once a later
          * operand writes it or hands a call its address (#4055). */
+        fprintf(gen->output, "(void)(");
         order_hold_string(gen, op, name);
-        seq_next(gen, s);
-        order_bind(op, name);
-        return;
+        fprintf(gen->output, ")");
+        return 1;
     }
-    if (hoist_ready(gen) && op->type != AST_FUNCTION_CALL && type_is_slice(op->node_type) &&
+    if (slice_ahead_reads_place(gen, op) &&
         !module_slice_var_read(gen, op)) {   /* #3568: held by its own read */
         /* R3, as for a string above (#4055): a slice read ahead of a later
          * operand holds a reference of its own until its statement is done.
          * The later operand may store into the place the slice was read
          * from (`s[f(&s)] = v`, `g(s, f(&s))`), and the store releases the
          * buffer it replaces, which the temporary would go on reading or
-         * writing. A view (`p as T[]`) holds no count and takes none. A
-         * call's slice is its statement's already (slice_stmt_temp).
+         * writing. A view (`p as T[]`) holds no count, so it is read once
+         * and not held; a part of one takes none. A value that hands its
+         * reference over (a call's, an `or`'s) is its statement's already,
+         * or goes on to what takes it: held here too it leaked.
          * The operand is read by its name (order_bind), never as the
          * sequence's value: void, or under GNU C the statement `( ...,
          * _ae_eoN);` is an unused value, an error under clang -Werror
@@ -2228,15 +2233,37 @@ static void order_hoist_operand(CodeGenerator* gen, TempSeq* s, ASTNode* op) {
         emit_slice_temp_set_close(gen, name);
         fprintf(gen->output, ")");
         push_scoped_slice_free(gen, name);
-        seq_next(gen, s);
-        order_bind(op, name);
-        return;
+        return 1;
     }
-    seq_let_named(gen, s, order_c11_type(op), name);
-    fprintf(gen->output, "(");
-    generate_expression(gen, op);
-    fprintf(gen->output, ")");
+    return 0;
+}
+
+static void order_hoist_operand(CodeGenerator* gen, TempSeq* s, ASTNode* op) {
+    const char* name = cg_internf("_ae_eo%d", g_order_counter++);
+    if (!order_hold_operand(gen, op, name)) {
+        seq_let_named(gen, s, order_c11_type(op), name);
+        fprintf(gen->output, "(");
+        generate_expression(gen, op);
+        fprintf(gen->output, ")");
+    }
     seq_next(gen, s);
+    order_bind(op, name);
+}
+
+/* The same as a statement, ahead of the one `op` belongs to:
+ * `T _ae_eoN = (op);`, T inferred (__auto_type) where the compiler can, and
+ * the operand's own type elsewhere (#2765). */
+static void order_hoist_statement(CodeGenerator* gen, ASTNode* op) {
+    const char* name = cg_internf("_ae_eo%d", g_order_counter++);
+    if (order_hold_operand(gen, op, name)) {
+        fprintf(gen->output, "; ");
+    } else {
+        const char* c11 = order_c11_type(op);
+        if (c11) fprintf(gen->output, "_AE_AUTO(%s) %s = (", c11, name);
+        else fprintf(gen->output, "__auto_type %s = (", name);
+        generate_expression(gen, op);
+        fprintf(gen->output, "); ");
+    }
     order_bind(op, name);
 }
 
@@ -2332,26 +2359,8 @@ void order_prelude_begin(CodeGenerator* gen, ASTNode** list, int count, const ch
         order_ops_free(&room);
         return;
     }
-    /* Statements, ahead of the one the list belongs to: `T _ae_eoN = (op);`,
-     * T inferred (__auto_type) where the compiler can, and the operand's
-     * own type elsewhere (#2765). */
-    for (int k = 0; k < n; k++) {
-        if (!hoist[k]) continue;
-        const char* name = cg_internf("_ae_eo%d", g_order_counter++);
-        Type* if_t = order_owned_if(gen, items[k]);
-        if (if_t) {
-            order_hoist_owned_if(gen, items[k], if_t, name);
-            fprintf(gen->output, "; ");
-            order_bind(items[k], name);
-            continue;
-        }
-        const char* c11 = order_c11_type(items[k]);
-        if (c11) fprintf(gen->output, "_AE_AUTO(%s) %s = (", c11, name);
-        else fprintf(gen->output, "__auto_type %s = (", name);
-        generate_expression(gen, items[k]);
-        fprintf(gen->output, "); ");
-        order_bind(items[k], name);
-    }
+    for (int k = 0; k < n; k++)
+        if (hoist[k]) order_hoist_statement(gen, items[k]);
     order_ops_free(&room);
 }
 
@@ -2438,21 +2447,13 @@ static int emit_in_operand_order_in(CodeGenerator* gen, ASTNode* expr, ASTNode**
          * as declarations in a block of their own, typed as an initializer
          * list's are (order_prelude_begin). */
         fprintf(gen->output, "{ ");
-        for (int k = 0; k < n; k++) {
-            if (!hoist[k]) continue;
-            const char* name = cg_internf("_ae_eo%d", g_order_counter++);
-            const char* c11 = order_c11_type(ops[k]);
-            if (c11) fprintf(gen->output, "_AE_AUTO(%s) %s = (", c11, name);
-            else fprintf(gen->output, "__auto_type %s = (", name);
-            generate_expression(gen, ops[k]);
-            fprintf(gen->output, "); ");
-            order_bind(ops[k], name);
-        }
+        for (int k = 0; k < n; k++)
+            if (hoist[k]) order_hoist_statement(gen, ops[k]);
         ASTNode* saved_emitting = g_order_emitting;
         g_order_emitting = expr;
         generate_expression(gen, expr);
         g_order_emitting = saved_emitting;
-        fprintf(gen->output, " }");
+        fprintf(gen->output, " }\n");   /* a `#line` may follow */
         order_prelude_end(saved);
         return 1;
     }
@@ -8214,13 +8215,17 @@ static int slice_ahead_kind(CodeGenerator* gen, ASTNode* op) {
     if (annotation_has_marker(op->annotation, "slice_temp")) return SLICE_AHEAD_ARG;
     switch (op->type) {
         case AST_IDENTIFIER: case AST_MEMBER_ACCESS: case AST_ARRAY_ACCESS:
-        case AST_IF_EXPRESSION:
             return SLICE_AHEAD_READ;
+        case AST_IF_EXPRESSION:
+            return annotation_has_marker(op->annotation, "slice_given")
+                   ? SLICE_AHEAD_GIVEN : SLICE_AHEAD_READ;
+        case AST_VALUE_CAST:
+            return op->child_count > 0 ? slice_ahead_kind(gen, op->children[0]) : 0;
         case AST_SLICE_EXPR: {
             ASTNode* b = op;
             while (b && b->type == AST_SLICE_EXPR && b->child_count > 0) b = b->children[0];
             if (!b || type_is_sized_array(b->node_type)) return 0;
-            return b->type == AST_FUNCTION_CALL ? slice_ahead_kind(gen, b) : SLICE_AHEAD_READ;
+            return slice_ahead_kind(gen, b);
         }
         case AST_FUNCTION_CALL:
             return op->value && strcmp(op->value, "__slice_lend") == 0 ? 0 : SLICE_AHEAD_GIVEN;
@@ -8236,6 +8241,12 @@ static int slice_ahead_kind(CodeGenerator* gen, ASTNode* op) {
         default:
             return 0;
     }
+}
+
+/* Is the slice `op` read from a place that goes on holding it, or a view or
+ * a branch of one? */
+static int slice_ahead_reads_place(CodeGenerator* gen, ASTNode* op) {
+    return slice_ahead_kind(gen, op) == SLICE_AHEAD_READ;
 }
 
 static int ctl_hoist_slice(CodeGenerator* gen, ASTNode* op) {
@@ -10848,7 +10859,8 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
      * (order_lookup, below); a second statement temporary would hold the
      * same reference again, and both were released. */
     if ((expr->type == AST_FUNCTION_CALL || expr->type == AST_SEND_ASK || expr->type == AST_OR_ELSE ||
-         expr->type == AST_NULL_COALESCE || expr->type == AST_TUPLE_UNWRAP) &&
+         expr->type == AST_NULL_COALESCE || expr->type == AST_TUPLE_UNWRAP ||
+         expr->type == AST_IF_EXPRESSION) &&
         expr != g_slice_stmt_inner && expr != g_ctl_emitting &&
         annotation_has_marker(expr->annotation, "slice_stmt_temp") && hoist_ready(gen) &&
         !order_bound(expr)) {

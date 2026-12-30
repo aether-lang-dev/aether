@@ -20,8 +20,13 @@
   `return match ..` of a struct that owns something leaked it.
 - **A string, a struct or an optional read before an argument that replaces it
   is the one that was read** (#4305): `f(row, set(&row))` and `f(name, match b
-  { true -> { name = "x"  1 } .. })` read memory the store had released. Slices
-  were held already.
+  { true -> { name = "x"  1 } .. })` read memory the store had released, and
+  so did a message's fields (`w ! Go { r: row, k: set(&row) }`, `try_send`) and
+  a destructured tuple's parts (`let p, q = (row, set(&row))`), which are now
+  read in the order written too. Slices were held already.
+- **An `if`, an `or`, a `??` or an ask viewed or read in place releases the
+  slice it made** (#4305): `(if b { rows(3) } else { keep }).len` and
+  `let s = (o ?? rows(4))[1..3]` leaked it on every run.
 - **`xs[lo..hi]` evaluates the slice, `lo` and `hi` in the order written.**
   With calls for both bounds the C compiler chose, and GCC ran `hi` first and
   a call giving the slice last; a call in a bound that replaced the slice could

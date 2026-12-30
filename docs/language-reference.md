@@ -6236,7 +6236,8 @@ handler, or where the actor is spawned.
 A `match` bound to a name may run an arm that ends in a statement, or, without
 a `_` arm, no arm at all. A name bound before keeps what it holds. A name first
 bound there starts at its type's zero value (`0`, `false`, `""`, the empty
-slice), and `return match ...` gives the result type's. An arm that leaves a
+slice), and `return match ...`, alone or as one of several values, gives the
+result type's. An arm that leaves a
 new name, or the function's result, without a value is warned about:
 
 ```aether,run
