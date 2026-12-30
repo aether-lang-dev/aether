@@ -14,6 +14,37 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1053.0]
+
+### Added
+
+- **`ae build --stack-check`**: running out of stack is a panic a `try`
+  catches, with defers run and memory released. Opt-in; one comparison at the
+  entry of each function that calls another.
+- **`AETHER_CATCH_SIGNALS=1` covers a `try` outside an actor** for a read or
+  write through a null pointer and an integer division fault. It acted only
+  inside an actor's step, and a program without actors never installed it.
+
+### Fixed
+
+- **Deep recursion inside a `try` no longer slows with the square of its
+  depth.** Each new owned value searched the whole list of what a panic
+  would release. 16,000 levels of a string-building recursion took 388 ms
+  inside a `try` and 2 ms outside; they now take 3 ms. Past 64 entries the
+  list is looked up through an index.
+- **A `try` nested more than 32 deep is a panic, not an abort.** The process
+  stopped with "try/catch nesting exceeded 32", which no outer `try` saw. The
+  innermost of the 32 now catches it.
+- **A deadline ends a function that calls itself for ever.** The C compiler
+  makes a loop of `return f(x)`, `return 1 + f(x)` or a last statement
+  `f(x)`, and with no loop in the source it had no safe point: a library
+  call's deadline or cancel never ended it, and `aetherc --preempt` never
+  yielded in it. Such a function now has a loop head's check at its entry.
+- **A native fault in a `try` inside an actor's step no longer leaves dead
+  entries behind** (`AETHER_CATCH_SIGNALS=1`). What the `try` had held stayed
+  listed for the step, and a later panic there wrote to stack slots of
+  functions that had gone.
+
 ## [0.1052.0]
 
 ### Added
