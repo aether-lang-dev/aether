@@ -4669,6 +4669,9 @@ static ScopedStruct* g_ss = NULL;
 static int g_ss_count = 0, g_ss_cap = 0;
 static int g_ss_emit_lib = 0;
 static ASTNode* g_ss_program = NULL;
+/* The last segment a module file run or checked as the program is imported
+ * under (#4275), NULL for a plain program. */
+static char* g_ss_entry_leaf = NULL;
 
 /* The modules the last file asked about reaches (ss_reach_compute, #4066). */
 static int g_ss_reach_known = 0;
@@ -4688,6 +4691,8 @@ static void ss_reset(void) {
     g_ss_reach_count = g_ss_reach_cap = 0;
     g_ss_reach_known = 0;
     strmap_free(&g_ss_enum_names);
+    free(g_ss_entry_leaf);
+    g_ss_entry_leaf = NULL;
 }
 
 static int ss_is_scoped_struct(const ASTNode* d) {
@@ -4779,6 +4784,15 @@ typedef struct {
     ASTNode* scope_ast;    /* the AST whose imports are in scope there */
     const char* file;      /* for diagnostics */
 } SsScope;
+
+/* #4284: is `q.name`, written in the program's own code, the program's own
+ * type? A module file run as the program sees itself by its last segment, as
+ * it does when it is imported, ahead of an import that shares the segment. A
+ * name it does not define still reaches that import (#1780). */
+static int ss_is_entry_own(const SsScope* sc, const char* q, const char* name) {
+    return !sc->self && g_ss_entry_leaf && strcmp(q, g_ss_entry_leaf) == 0 &&
+           (ss_find(NULL, name) || ss_ast_has_other_type(g_ss_program, name));
+}
 
 /* One ambiguity report per name and line, however many there are (#3545:
  * 64 were remembered, and a report past them could be repeated). Keyed
@@ -4915,6 +4929,7 @@ static ScopedStruct* ss_resolve_as(const SsScope* sc, const char* name, const ch
                                    int line, int column, int member_of) {
     if (!name || g_ss_count == 0) return NULL;
     if (qualifier) {
+        if (ss_is_entry_own(sc, qualifier, name)) return ss_find(NULL, name);
         AetherModule* m = ss_qualifier_module(sc->self, sc->scope_ast, qualifier);
         return m ? ss_of_module(m, name) : NULL;
     }
@@ -5043,8 +5058,9 @@ static void ss_rewrite_enum_member(const SsScope* sc, ASTNode* n) {
     }
     ASTNode* q = base->type == AST_MEMBER_ACCESS && base->child_count == 1 ? base->children[0] : NULL;
     if (!q || q->type != AST_IDENTIFIER || !q->value) return;
-    AetherModule* m = ss_qualifier_module(sc->self, sc->scope_ast, q->value);
-    ScopedStruct* s = m ? ss_of_module(m, base->value) : NULL;
+    int own = ss_is_entry_own(sc, q->value, base->value);
+    AetherModule* m = own ? NULL : ss_qualifier_module(sc->self, sc->scope_ast, q->value);
+    ScopedStruct* s = own ? ss_find(NULL, base->value) : m ? ss_of_module(m, base->value) : NULL;
     /* One the module keeps to itself is left for the checker to refuse. */
     if (!s || !s->is_enum || (m != sc->self && !ss_exports(m, base->value))) return;
     ASTNode* name = create_ast_node(AST_IDENTIFIER, s->cname, base->line, base->column);
@@ -5199,6 +5215,25 @@ const char* module_enum_owner(const char* cname, const char** source) {
     return NULL;
 }
 
+/* #4290: does the type `name` (`qualifier.name` when that is not NULL), as
+ * written in module `m`'s own AST, name a struct or enum that some module
+ * still declares? The merge renames the program's copies (`<ns>_<Name>`), and
+ * the module's AST keeps the written name, so the program's top level cannot
+ * answer for it. A declaration taken out of its module's AST counts no more. */
+int module_names_declared_type(AetherModule* m, const char* name, const char* qualifier) {
+    if (!m || !m->ast || !name) return 0;
+    SsScope sc = { m, m->ast, m->file_path };
+    int quiet = g_ss_quiet;
+    g_ss_quiet = 1;   /* the merge reported what is ambiguous */
+    const ScopedStruct* s = ss_resolve(&sc, name, qualifier, 0, 0);
+    g_ss_quiet = quiet;
+    if (!s) return 0;
+    ASTNode* home = s->mod ? s->mod->ast : g_ss_program;
+    for (int i = 0; home && i < home->child_count; i++)
+        if (unwrap_export(home->children[i]) == s->decl) return 1;
+    return 0;
+}
+
 /* Every struct of the program and of each loaded module, with the name it
  * is merged and emitted under. */
 static void ss_build_table(ASTNode* program) {
@@ -5206,6 +5241,7 @@ static void ss_build_table(ASTNode* program) {
     ast_struct_names_reset();
     strmap_free(&g_ss_reported);
     g_ss_program = program;
+    g_ss_entry_leaf = program_entry_leaf(program);
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* d = unwrap_export(program->children[i]);
         if (ss_is_scoped_type(d) && !d->is_imported && !ss_find(NULL, d->value))

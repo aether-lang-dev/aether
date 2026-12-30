@@ -54,7 +54,10 @@ the file it is written in (#4259):
   shapes.math (vec3)` do. `math.name` is then the one that exports `name`.
   Where both do, it is the module imported whole, ahead of one imported for
   selected names, and between two of a kind the first import.
-- A module's own last segment is the module itself, inside it (#1780).
+- A module's own last segment is the module itself, inside it (#1780), and
+  when its file is run or checked directly: its functions, constants, structs
+  and enums (#4275, #4284). There, a name the file does not define still
+  reaches an import that shares the segment.
 - A local or parameter of that name is a value where it has fields: `sm.sqrt`
   on `sm = Holder { sqrt: 9.0 }` reads the field.
 

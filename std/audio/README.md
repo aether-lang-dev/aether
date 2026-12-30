@@ -84,6 +84,13 @@ of 0 or more: 1 plays a source as it is, and
 over 1 amplifies, so a quiet source can be brought up (#4077). What keeps a
 loud mix under full scale is the limiter (`set_limiter`), not the volumes.
 
+`pan` sets the pan in one sample. A source that is sounding then ticks: one
+ear steps down as the other steps up. `pan_ms(src, p, ms)` glides from where
+the pan is to `p`, a sample at a time and at equal power all along (#4288).
+A program that places its sources once a frame gives it the frame's length.
+To start from somewhere else, call `pan` first. A source whose pan is not
+moving mixes to the bit as it did.
+
 ```aether,fragment
 import std.audio
 
@@ -98,7 +105,7 @@ main() {
     _ = audio.play(engine)
 
     // Each tick, from the listener's frame:
-    _ = audio.pan(engine, -0.3)      // a little to the left
+    _ = audio.pan_ms(engine, -0.3, 16)  // a little to the left, over the tick
     _ = audio.pitch(engine, 1.2)     // revving
 
     audio.unload(engine)
@@ -371,6 +378,7 @@ three):
 | Source | ns per frame |
 | --- | --- |
 | plain | 4.1 |
+| plain, its pan gliding | 6.0 |
 | two filter stages | 9.0 |
 | two filter stages and four filtered taps | 39 |
 
@@ -405,7 +413,7 @@ loopback part (playing and recording the same thing) runs with
 
 `open`, `open_headless`, `close`, `is_null_backend`, `is_headless`,
 `load_wav`, `load_pcm`, `unload`, `play`, `pause`, `stop`, `is_playing`,
-`volume`, `get_volume`, `pan`, `get_pan`, `pitch`, `get_pitch`, `looping`,
+`volume`, `get_volume`, `pan`, `pan_ms`, `get_pan`, `pitch`, `get_pitch`, `looping`,
 `is_looping`, `fade_ms`, `played_frames`, `seek_ms`, `position_ms`,
 `duration_ms`, `channels`, `sample_rate`, `group_new`, `group_free`,
 `group_volume`, `group_get_volume`, `group_filter`, `set_group`, `twin`, `stream_open`,

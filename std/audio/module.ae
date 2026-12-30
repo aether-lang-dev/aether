@@ -35,7 +35,7 @@ exports(
     FORMAT_U8, FORMAT_S16, FORMAT_S24, FORMAT_S32, FORMAT_F32,
     play, pause, stop, is_playing,
     volume, get_volume,
-    pan, get_pan, pitch, get_pitch, looping, is_looping, fade_ms,
+    pan, pan_ms, get_pan, pitch, get_pitch, looping, is_looping, fade_ms,
     seek_ms, position_ms, duration_ms,
     channels, sample_rate, played_frames,
     group_new, group_free, group_volume, group_get_volume, set_group,
@@ -73,6 +73,7 @@ extern aether_audio_seek_ns(sound: ptr, ns: long) -> int
 extern aether_audio_channels(sound: ptr) -> int
 extern aether_audio_sample_rate(sound: ptr) -> int
 extern aether_audio_set_pan(sound: ptr, pan: float) -> int
+extern aether_audio_pan_ms(sound: ptr, pan: float, ms: long) -> int
 extern aether_audio_get_pan(sound: ptr) -> float
 extern aether_audio_set_pitch(sound: ptr, ratio: float) -> int
 extern aether_audio_get_pitch(sound: ptr) -> float
@@ -527,11 +528,32 @@ get_volume(src: ptr) -> float {
 // source passes through unchanged at 0 and folds its far channel into the
 // near one as it moves. The engine computes `p` from the listener's frame
 // each tick and calls this. Returns true on success.
+//
+// It is set in one sample, at the next mixed block. A source that sounds
+// while it moves is heard to step: give the move a length with `pan_ms`.
 pan(src: ptr, p: float) -> bool {
     return aether_audio_set_pan(src, p) == 1
 }
 
-// The pan last applied, in [-1.0, 1.0].
+// Glide the pan from where it is to `p` (clamped, as `pan`) over `ms`
+// milliseconds, starting at the next mixed block (#4288). Each sample turns
+// the angle a little, so the source keeps its loudness all along and does
+// not tick, on either side of the middle and across it. A program that says
+// where a source is once a frame gives the frame's length.
+//
+// A glide asked during another starts from where that one is. To say where
+// it starts, call `pan` first, whether or not the source has sounded yet:
+//
+//   _ = audio.pan(src, -1.0)          // from the left
+//   _ = audio.pan_ms(src, 1.0, 200)   // to the right in 200 ms
+//
+// 0 ms is `pan`. A negative `ms`, or a `p` that is not a number, is refused
+// (false, see `last_error`).
+pan_ms(src: ptr, p: float, ms: long) -> bool {
+    return aether_audio_pan_ms(src, p, ms) == 1
+}
+
+// The pan last set, in [-1.0, 1.0]: during a glide, the one it goes to.
 get_pan(src: ptr) -> float { return aether_audio_get_pan(src) }
 
 // Set the playback-rate ratio: 2.0 plays an octave up in half the time,

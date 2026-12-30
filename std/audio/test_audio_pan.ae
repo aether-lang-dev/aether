@@ -1,0 +1,315 @@
+// std.audio's pan glide (#4288), held to numbers on a headless engine.
+//
+// A pan set in one sample steps one ear down and the other up, which ticks
+// when a source changes side while it sounds. `pan_ms` moves it a sample at
+// a time. Each frame of a glide is held to the pan law itself, worked out
+// here from the source as it plays unpanned:
+//   - mono, two channels, across the middle, and with a filter running;
+//   - whatever blocks the glide is mixed in;
+//   - no step past twice the sine's own, with `pan` as the control that has
+//     one, and the power of the two ears level;
+//   - it starts from a `pan` made just before it, sounded yet or not, and
+//     from where another glide is;
+//   - at rest, and with 0 ms, the mix is that of `pan`, to the bit.
+
+import std.audio
+import std.bytes
+import std.math
+
+extern exit(code: int)
+
+const SR = 48000
+const PI = 3.141592653589793
+const FRAMES = 1920
+
+fn ck(cond: bool, msg: string) -> int {
+    if !cond { println("FAIL: ${msg}"); return 1 }
+    return 0
+}
+
+fn absf(x: float) -> float {
+    if x < 0.0 { return 0.0 - x }
+    return x
+}
+
+// 16-bit PCM, FRAMES + 512 frames: 200 Hz in the first channel, 310 Hz in
+// the second when there is one.
+fn sines(ch: int) -> (string, int) {
+    frames = FRAMES + 512
+    total = frames * ch * 2
+    b = bytes.new(total)
+    i = 0
+    while i < frames {
+        t = 2.0 * PI * (i as float) / (SR as float)
+        bytes.set_le16(b, i * ch * 2, ((12000.0 * math.sin(200.0 * t)) as int) & 65535)
+        if ch == 2 { bytes.set_le16(b, i * 4 + 2, ((9000.0 * math.sin(310.0 * t)) as int) & 65535) }
+        i = i + 1
+    }
+    return bytes.finish(b, total), total
+}
+
+// An engine and the source on it, played, with a low-pass when `fx`.
+fn start(ch: int, fx: bool) -> ptr {
+    if !audio.open_headless(SR, 2) { println("FAIL: open_headless: ${audio.last_error()}"); exit(1) }
+    pcm, n = sines(ch)
+    src, err = audio.load_pcm(pcm, n, SR, ch, audio.FORMAT_S16)
+    if err != "" { println("FAIL: load_pcm: ${err}"); exit(1) }
+    if fx { _ = audio.filter(src, 0, audio.FILTER_LOW_PASS, 3000.0, 0.7071, 0.0) }
+    _ = audio.play(src)
+    return src
+}
+
+fn finish(src: ptr) {
+    audio.unload(src)
+    audio.close()
+}
+
+// Render frames [from, from + n) of the run into `l` and `r`.
+fn take(l: float[], r: float[], from: int, n: int) {
+    _ = audio.render(n)
+    i = 0
+    while i < n {
+        l[from + i] = audio.rendered_sample(i, 0)
+        r[from + i] = audio.rendered_sample(i, 1)
+        i = i + 1
+    }
+}
+
+// The source's own channels as the pan gets them: a mono one hard left is
+// all of itself there, and two channels pass through the middle untouched.
+fn unpanned(ch: int, fx: bool) -> (float[], float[]) {
+    l = make([]float, FRAMES)
+    r = make([]float, FRAMES)
+    src = start(ch, fx)
+    if ch == 1 { _ = audio.pan(src, -1.0) }
+    take(l, r, 0, FRAMES)
+    finish(src)
+    return l, r
+}
+
+// The equal-power law of `pan` on one frame.
+fn law(ch: int, p: float, l: float, r: float) -> (float, float) {
+    if ch == 1 {
+        a = (p + 1.0) * PI / 4.0
+        return l * math.cos(a), l * math.sin(a)
+    }
+    if p <= 0.0 {
+        a = (p + 1.0) * PI / 2.0
+        return l + r * math.cos(a), r * math.sin(a)
+    }
+    a = p * PI / 2.0
+    return l * math.cos(a), r + l * math.sin(a)
+}
+
+// The furthest any frame of [from, FRAMES) is from the law, for a glide
+// from `p0` to `p1` over `len` frames that starts at frame `from`.
+fn off_law(ch: int, l: float[], r: float[], ul: float[], ur: float[], from: int, p0: float, p1: float, len: int) -> float {
+    worst = 0.0
+    i = from
+    while i < FRAMES {
+        p = p1
+        if i - from < len { p = p0 + (p1 - p0) * ((i - from) as float) / (len as float) }
+        wl, wr = law(ch, p, ul[i], ur[i])
+        if absf(l[i] - wl) > worst { worst = absf(l[i] - wl) }
+        if absf(r[i] - wr) > worst { worst = absf(r[i] - wr) }
+        i = i + 1
+    }
+    return worst
+}
+
+// The largest step between two samples of `v`.
+fn largest_step(v: float[]) -> float {
+    worst = 0.0
+    i = 1
+    while i < FRAMES {
+        if absf(v[i] - v[i - 1]) > worst { worst = absf(v[i] - v[i - 1]) }
+        i = i + 1
+    }
+    return worst
+}
+
+// Mixed in blocks of `block` frames, 480 frames at `p0`, then a glide to
+// `p1` over 10 ms: every frame by the law.
+fn check_glide(name: string, ch: int, fx: bool, p0: float, p1: float, block: int) -> int {
+    ul, ur = unpanned(ch, fx)
+    l = make([]float, FRAMES)
+    r = make([]float, FRAMES)
+    src = start(ch, fx)
+    _ = audio.pan(src, p0)
+    take(l, r, 0, 480)
+    fails = ck(audio.pan_ms(src, p1, 10), "${name}: pan_ms takes it")
+    at = 480
+    while at < FRAMES {
+        n = block
+        if at + n > FRAMES { n = FRAMES - at }
+        take(l, r, at, n)
+        at = at + n
+    }
+    finish(src)
+    worst = off_law(ch, l, r, ul, ur, 480, p0, p1, 480)
+    return fails + ck(worst < 0.000001, "${name}: every frame by the pan law (${worst} off)")
+}
+
+fn test_law() -> int {
+    fails = 0
+    fails = fails + check_glide("mono", 1, false, -1.0, 1.0, FRAMES)
+    fails = fails + check_glide("mono in blocks of 77", 1, false, 0.9, -0.4, 77)
+    fails = fails + check_glide("stereo across the middle", 2, false, -0.8, 0.7, FRAMES)
+    fails = fails + check_glide("stereo back across it, in blocks of 77", 2, false, 1.0, -1.0, 77)
+    fails = fails + check_glide("stereo left of it", 2, false, -1.0, -0.2, FRAMES)
+    fails = fails + check_glide("stereo right of it", 2, false, 0.1, 0.9, FRAMES)
+    fails = fails + check_glide("mono, filtered", 1, true, -1.0, 1.0, 77)
+    fails = fails + check_glide("stereo, filtered", 2, true, -0.8, 0.7, FRAMES)
+    if fails == 0 { println("ok law: mono, stereo and filtered glides, whole and in blocks") }
+    return fails
+}
+
+// The defect, and the glide without it, at a peak of the sine (frame 540 of
+// a 240 frame period).
+fn test_no_step() -> int {
+    fails = 0
+    ul, _ = unpanned(1, false)
+    own = largest_step(ul)
+    l = make([]float, FRAMES)
+    r = make([]float, FRAMES)
+
+    src = start(1, false)
+    _ = audio.pan(src, -1.0)
+    take(l, r, 0, 540)
+    _ = audio.pan(src, 1.0)
+    take(l, r, 540, FRAMES - 540)
+    finish(src)
+    jump = largest_step(l)
+    fails = fails + ck(jump > own * 20.0, "the control: `pan` steps (${jump} against the sine's ${own})")
+
+    src = start(1, false)
+    _ = audio.pan(src, -1.0)
+    take(l, r, 0, 540)
+    _ = audio.pan_ms(src, 1.0, 10)
+    take(l, r, 540, FRAMES - 540)
+    finish(src)
+    step_l = largest_step(l)
+    step_r = largest_step(r)
+    fails = fails + ck(step_l <= own * 2.0 && step_r <= own * 2.0, "a glide does not step (${step_l} and ${step_r} against the sine's ${own})")
+    power = 0.0
+    i = 0
+    while i < FRAMES {
+        d = absf(l[i] * l[i] + r[i] * r[i] - ul[i] * ul[i])
+        if d > power { power = d }
+        i = i + 1
+    }
+    fails = fails + ck(power < 0.000001, "the power of the two ears is the source's all along (${power} off)")
+    if fails == 0 { println("ok step: the sine's own ${own}, `pan` ${jump}, `pan_ms` ${step_l} and ${step_r}") }
+    return fails
+}
+
+fn test_where_it_starts() -> int {
+    fails = 0
+    ul, ur = unpanned(1, false)
+    l = make([]float, FRAMES)
+    r = make([]float, FRAMES)
+
+    // Asked before the source is first mixed: from the `pan`, not the middle.
+    src = start(1, false)
+    _ = audio.pan(src, -1.0)
+    _ = audio.pan_ms(src, 1.0, 10)
+    take(l, r, 0, FRAMES)
+    finish(src)
+    worst = off_law(1, l, r, ul, ur, 0, -1.0, 1.0, 480)
+    fails = fails + ck(worst < 0.000001, "a glide before the first mix starts from the pan before it (${worst} off)")
+
+    // With no `pan` ever made, from the middle.
+    src = start(1, false)
+    _ = audio.pan_ms(src, 1.0, 10)
+    take(l, r, 0, FRAMES)
+    finish(src)
+    worst = off_law(1, l, r, ul, ur, 0, 0.0, 1.0, 480)
+    fails = fails + ck(worst < 0.000001, "a new source glides from the middle (${worst} off)")
+
+    // Asked half way through another: from where that one is, the middle.
+    src = start(1, false)
+    _ = audio.pan(src, -1.0)
+    _ = audio.pan_ms(src, 1.0, 10)
+    take(l, r, 0, 240)
+    _ = audio.pan_ms(src, -0.5, 10)
+    take(l, r, 240, FRAMES - 240)
+    finish(src)
+    worst = off_law(1, l, r, ul, ur, 240, 0.0, -0.5, 480)
+    fails = fails + ck(worst < 0.000001, "a glide during a glide goes on from it (${worst} off)")
+
+    // Of two asked between two blocks, the last is where it goes, still
+    // from the pan it had.
+    src = start(1, false)
+    _ = audio.pan(src, -1.0)
+    take(l, r, 0, 480)
+    _ = audio.pan_ms(src, 1.0, 10)
+    _ = audio.pan_ms(src, 0.5, 5)
+    take(l, r, 480, FRAMES - 480)
+    finish(src)
+    worst = off_law(1, l, r, ul, ur, 480, -1.0, 0.5, 240)
+    fails = fails + ck(worst < 0.000001, "the last of two glides counts (${worst} off)")
+    if fails == 0 { println("ok start: from a pan, the middle, and another glide") }
+    return fails
+}
+
+// `a` and `b` frame for frame equal from `from` on.
+fn same_from(from: int, al: float[], ar: float[], bl: float[], br: float[]) -> bool {
+    i = from
+    while i < FRAMES {
+        if al[i] != bl[i] || ar[i] != br[i] { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn test_rest_is_exact(ch: int, fx: bool) -> int {
+    fails = 0
+    name = "${ch} channels, filter ${fx}"
+    pl = make([]float, FRAMES)
+    pr = make([]float, FRAMES)
+    src = start(ch, fx)
+    _ = audio.pan(src, 0.3)
+    take(pl, pr, 0, FRAMES)
+    finish(src)
+
+    l = make([]float, FRAMES)
+    r = make([]float, FRAMES)
+    src = start(ch, fx)
+    _ = audio.pan_ms(src, 0.3, 0)
+    take(l, r, 0, FRAMES)
+    finish(src)
+    fails = fails + ck(same_from(0, l, r, pl, pr), "${name}: 0 ms is `pan`, to the bit")
+
+    src = start(ch, fx)
+    _ = audio.pan(src, -0.9)
+    _ = audio.pan_ms(src, 0.3, 10)
+    take(l, r, 0, FRAMES)
+    finish(src)
+    fails = fails + ck(same_from(480, l, r, pl, pr), "${name}: 10 ms on, a glide is over, to the bit")
+    return fails
+}
+
+fn test_calls() -> int {
+    fails = 0
+    src = start(1, false)
+    fails = fails + ck(audio.pan_ms(src, 0.25, 1000), "a second's glide")
+    fails = fails + ck(audio.get_pan(src) == 0.25, "get_pan is where it goes (${audio.get_pan(src)})")
+    fails = fails + ck(audio.pan_ms(src, 9.0, 10) && audio.get_pan(src) == 1.0, "clamped, as pan")
+    fails = fails + ck(!audio.pan_ms(src, 0.0, -1) && audio.get_pan(src) == 1.0, "a negative length is refused")
+    zero = 0.0
+    nan = zero / zero
+    fails = fails + ck(!audio.pan_ms(src, nan, 10) && !audio.pan(src, nan) && audio.get_pan(src) == 1.0, "not a number is refused")
+    fails = fails + ck(!audio.pan_ms(null, 0.0, 10), "no source is refused")
+    finish(src)
+    if fails == 0 { println("ok calls: get_pan, the clamp and what is refused") }
+    return fails
+}
+
+main() {
+    fails = test_law() + test_no_step() + test_where_it_starts()
+    exact = test_rest_is_exact(1, false) + test_rest_is_exact(2, false) + test_rest_is_exact(1, true) + test_rest_is_exact(2, true)
+    if exact == 0 { println("ok rest: 0 ms, and after a glide, as `pan` to the bit") }
+    fails = fails + exact + test_calls()
+    if fails > 0 { println("${fails} failed"); exit(1) }
+    println("test_audio_pan: OK")
+}

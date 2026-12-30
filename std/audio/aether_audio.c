@@ -66,6 +66,7 @@ int aether_audio_seek_ns(void* s, int64_t ns) { (void)s; (void)ns; return 0; }
 int aether_audio_channels(void* s) { (void)s; return 0; }
 int aether_audio_sample_rate(void* s) { (void)s; return 0; }
 int aether_audio_set_pan(void* s, double p) { (void)s; (void)p; return 0; }
+int aether_audio_pan_ms(void* s, double p, int64_t ms) { (void)s; (void)p; (void)ms; return 0; }
 double aether_audio_get_pan(void* s) { (void)s; return 0.0; }
 int aether_audio_set_pitch(void* s, double r) { (void)s; (void)r; return 0; }
 double aether_audio_get_pitch(void* s) { (void)s; return 1.0; }
@@ -1779,13 +1780,121 @@ static inline double line_read(const SourceFx* fx, double d) {
     return ((c3 * fr + c2) * fr + c1) * fr + x0;
 }
 
+/* A source's pan (#4288). `pan` sets it at once, at the next block; `pan_ms`
+ * glides to it. A pan set in one sample steps one ear down and the other up,
+ * which ticks when a source changes side.
+ *
+ * What the program last asked crosses to the mixer as a filter's setting
+ * does, whole, in a triple buffer. The mixer takes only the newest, so a set
+ * says all of it: where the pan was last put at once (`jump`, and `jumps`,
+ * which counts those), and where it goes from there. The mixer moves to
+ * `jump` when the count is new to it, and otherwise glides from where the
+ * pan is, so a glide asked right after a `pan` starts from that pan even
+ * when no block ran between the two. */
+typedef struct {
+    float     jump, to;
+    ma_uint32 jumps;
+    ma_uint32 frames;        /* of the glide; 0: at once */
+} PanSet;
+
+/* The mixer's side. The pan of the next frame is to - step * left, so a
+ * glide ends on `to` exactly, whatever the blocks. */
+typedef struct {
+    float     to;
+    double    step;
+    ma_uint32 left;          /* frames of glide left */
+    ma_uint32 jumps;
+    double    dc, ds;        /* the cosine and sine of one frame's turn */
+} PanRun;
+
 typedef struct {
     ma_node_base    base;
-    ma_atomic_float pan;
+    ma_atomic_float pan;      /* as last asked, for get_pan */
     int             mono;     /* the source is 1-channel (upmixed L == R) */
     int             bus;      /* a group's (#3816): the stages, and no pan */
     _Atomic(SourceFx*) fx;    /* made by the first filter or tap */
+    PanSet          want;     /* the program's side, under g_engine_lock */
+    int             back;
+    PanSet          slot[3];  /* the triple buffer, as SourceFx's */
+    atomic_int      mid;
+    int             front;    /* the mixer's side */
+    PanRun          run;
 } PanNode;
+
+/* A frame's two gains. The angle turns by the same step every frame, so the
+ * power of the two ears stays level all along; within a block it is turned
+ * by the sum formulas (four multiplies), from a cosine and a sine taken at
+ * the block's first gliding frame. */
+typedef struct {
+    float  gl, gr;
+    int    right;            /* two channels, right of the middle: that law */
+    int    turning;
+    double c, s;
+} PanGains;
+
+/* The gains of a pan at rest, by the source's law. */
+static PanGains pan_rest(const PanNode* p) {
+    PanGains g = { 0 };
+    float pan = p->run.to;
+    g.right = !p->mono && !(pan <= 0.0f);
+    double x = p->mono ? (pan + 1.0) * 0.5 : g.right ? (double)pan : pan + 1.0;
+    g.gl = (float)cos(x * MA_PI_D / 2.0);
+    g.gr = (float)sin(x * MA_PI_D / 2.0);
+    return g;
+}
+
+/* The gains of the next frame of a glide, which it then leaves behind. */
+static inline void pan_glide(PanNode* p, PanGains* g) {
+    PanRun* r = &p->run;
+    double pan = (double)r->to - r->step * (double)r->left;
+    int right = !p->mono && pan > 0.0;
+    if (g->turning && right == g->right) {
+        double c = g->c * r->dc - g->s * r->ds;
+        g->s = g->s * r->dc + g->c * r->ds;
+        g->c = c;
+    } else {   /* the first frame, or the middle crossed: the other law */
+        double x = p->mono ? (pan + 1.0) * 0.5 : right ? pan : pan + 1.0;
+        g->c = cos(x * MA_PI_D / 2.0);
+        g->s = sin(x * MA_PI_D / 2.0);
+        g->right = right;
+        g->turning = 1;
+    }
+    g->gl = (float)g->c;
+    g->gr = (float)g->s;
+    r->left--;
+}
+
+/* One frame, by the law of a mono source or of a side of the middle. `out`
+ * may be the frame itself. */
+static inline void pan_frame(int mono, const PanGains* g, float l, float r, float* out) {
+    if (mono) {
+        out[0] = l * g->gl;
+        out[1] = l * g->gr;
+    } else if (!g->right) {
+        out[0] = l + r * g->gl;
+        out[1] = r * g->gr;
+    } else {
+        out[0] = l * g->gl;
+        out[1] = r + l * g->gr;
+    }
+}
+
+/* The mixer takes the newest pan, if there is one. */
+static void pan_take(PanNode* p) {
+    if (!(atomic_load_explicit(&p->mid, memory_order_relaxed) & FX_DIRTY)) return;
+    p->front = atomic_exchange_explicit(&p->mid, p->front, memory_order_acq_rel) & 3;
+    const PanSet* t = &p->slot[p->front];
+    PanRun* r = &p->run;
+    double from = t->jumps != r->jumps ? (double)t->jump
+                                       : (double)r->to - r->step * (double)r->left;
+    r->jumps = t->jumps;
+    r->to = t->to;
+    r->left = from == (double)t->to ? 0 : t->frames;
+    r->step = r->left ? ((double)t->to - from) / (double)r->left : 0.0;
+    double turn = r->step * (p->mono ? 0.5 : 1.0) * MA_PI_D / 2.0;
+    r->dc = cos(turn);
+    r->ds = sin(turn);
+}
 
 static void pan_plain(PanNode* p, const float* src, float* dst, ma_uint32 n, ma_uint32 ch);
 static void pan_fx(PanNode* p, SourceFx* fx, const float* src, float* dst, ma_uint32 n,
@@ -1797,6 +1906,7 @@ static void pan_process(ma_node* node, const float** in, ma_uint32* in_count,
     ma_uint32 n = *out_count;
     ma_uint32 ch = ma_node_get_output_channels(node, 0);
     SourceFx* fx = atomic_load_explicit(&p->fx, memory_order_acquire);
+    pan_take(p);
     if (fx) {
         /* After the take: a tap it turns on was published after its line. */
         fx_take(fx);
@@ -1819,14 +1929,22 @@ static void pan_process(ma_node* node, const float** in, ma_uint32* in_count,
     *in_count = n;
 }
 
-/* The pan as it was before #4082: what a source with no filter or tap on
- * runs, unchanged. */
+/* The pan of a source with no filter or tap on: the frames of a glide
+ * (#4288), then, for a pan at rest, the loops from before #4082,
+ * unchanged. */
 static void pan_plain(PanNode* p, const float* src, float* dst, ma_uint32 n, ma_uint32 ch) {
     if (ch != 2 || p->bus) {
         ma_copy_pcm_frames(dst, src, n, ma_format_f32, ch);
         return;
     }
-    float pan = ma_atomic_float_get(&p->pan);
+    if (p->run.left) {
+        PanGains g = { 0 };
+        for (; n && p->run.left; n--, src += 2, dst += 2) {
+            pan_glide(p, &g);
+            pan_frame(p->mono, &g, src[0], src[1], dst);
+        }
+    }
+    float pan = p->run.to;
     if (p->mono) {
         double x = (pan + 1.0) * 0.5;
         float gl = (float)cos(x * MA_PI_D / 2.0), gr = (float)sin(x * MA_PI_D / 2.0);
@@ -1911,15 +2029,14 @@ static int fx_silent_block(SourceFx* fx, const float* src, float* dst, ma_uint32
  * written. */
 static void pan_fx(PanNode* p, SourceFx* fx, const float* src, float* dst, ma_uint32 n,
                    ma_uint32 ch) {
-    if (fx_silent_block(fx, src, dst, n, ch)) return;
-    float pan = ma_atomic_float_get(&p->pan);
-    int mono = p->mono && ch == 2;
-    float gl = 1.0f, gr = 1.0f;
-    if (ch == 2) {
-        double x = p->mono ? (pan + 1.0) * 0.5 : pan <= 0.0f ? pan + 1.0 : (double)pan;
-        gl = (float)cos(x * MA_PI_D / 2.0);
-        gr = (float)sin(x * MA_PI_D / 2.0);
+    if (fx_silent_block(fx, src, dst, n, ch)) {
+        p->run.left -= p->run.left < n ? p->run.left : n;   /* unheard, it goes on */
+        return;
     }
+    int mono = p->mono && ch == 2;
+    int gliding = p->run.left != 0;
+    PanGains g = { 0 };
+    if (!gliding) g = pan_rest(p);
     /* The longest delay this block can reach, for the tail. */
     double maxd = 0.0;
     int taps_on = 0;
@@ -1967,21 +2084,11 @@ static void pan_fx(PanNode* p, SourceFx* fx, const float* src, float* dst, ma_ui
         }
 
         /* The pan, in place. */
-        if (ch == 2 && !p->bus) {
-            if (p->mono) {
-                float m = fo[0];
-                fo[0] = m * gl;
-                fo[1] = m * gr;
-            } else if (pan <= 0.0f) {
-                float l = fo[0], r = fo[1];
-                fo[0] = l + r * gl;
-                fo[1] = r * gr;
-            } else {
-                float l = fo[0], r = fo[1];
-                fo[0] = l * gl;
-                fo[1] = r + l * gr;
-            }
+        if (gliding) {
+            if (p->run.left) pan_glide(p, &g);
+            else { g = pan_rest(p); gliding = 0; }
         }
+        if (ch == 2 && !p->bus) pan_frame(p->mono, &g, fo[0], fo[1], fo);
 
         /* The taps. */
         if (!taps_on) continue;
@@ -2222,6 +2329,12 @@ static int pan_node_init(PanNode* p, ma_node* from, int mono, int bus) {
     p->bus = bus;
     ma_atomic_float_set(&p->pan, 0.0f);
     atomic_store_explicit(&p->fx, NULL, memory_order_relaxed);
+    memset(&p->want, 0, sizeof p->want);
+    memset(p->slot, 0, sizeof p->slot);
+    memset(&p->run, 0, sizeof p->run);
+    p->back = 0;
+    p->front = 1;
+    atomic_init(&p->mid, 2);
 
     ma_uint32 ch = ma_engine_get_channels(&g_engine);
     ma_node_config nc = ma_node_config_init();
@@ -3539,12 +3652,31 @@ static int audio_sample_rate_impl(void* sound) {
 
 /* ---- pan / pitch / looping / fade ------------------------------------- */
 
-static int audio_set_pan_impl(void* sound, double pan) {
-    if (!sound) return 0;
+/* The pan, at once (`ms` 0) or over `ms`, to the mixer (#4288). */
+static int audio_pan_ms_impl(void* sound, double pan, int64_t ms) {
+    if (!sound) { g_audio_err = "audio: null source"; return 0; }
+    if (isnan(pan)) { g_audio_err = "audio: pan must be a number"; return 0; }
+    if (ms < 0) { g_audio_err = "audio: pan glide length must be >= 0"; return 0; }
     if (pan < -1.0) pan = -1.0;
     if (pan >  1.0) pan =  1.0;
-    ma_atomic_float_set(&((AudioSound*)sound)->pan.pan, (float)pan);
+    double frames = floor((double)ms * (double)ma_engine_get_sample_rate(&g_engine) / 1000.0 + 0.5);
+    PanNode* p = &((AudioSound*)sound)->pan;
+    engine_lock();
+    p->want.to = (float)pan;
+    p->want.frames = frames < 4294967295.0 ? (ma_uint32)frames : 4294967295u;
+    if (ms == 0) {
+        p->want.jump = (float)pan;
+        p->want.jumps++;
+    }
+    p->slot[p->back] = p->want;
+    p->back = atomic_exchange_explicit(&p->mid, p->back | FX_DIRTY, memory_order_acq_rel) & 3;
+    ma_atomic_float_set(&p->pan, (float)pan);
+    engine_unlock();
     return 1;
+}
+
+static int audio_set_pan_impl(void* sound, double pan) {
+    return audio_pan_ms_impl(sound, pan, 0);
 }
 
 static double audio_get_pan_impl(void* sound) {
@@ -3913,6 +4045,7 @@ AUDIO_ON(int,     0,    seek_ns, (void* sound, int64_t ns), (sound, ns), sound, 
 AUDIO_ON(int,     0,    channels, (void* sound), (sound), sound, NULL)
 AUDIO_ON(int,     0,    sample_rate, (void* sound), (sound), sound, NULL)
 AUDIO_ON(int,     0,    set_pan, (void* sound, double pan), (sound, pan), sound, NULL)
+AUDIO_ON(int,     0,    pan_ms, (void* sound, double pan, int64_t ms), (sound, pan, ms), sound, NULL)
 AUDIO_ON(double,  0.0,  get_pan, (void* sound), (sound), sound, NULL)
 AUDIO_ON(int,     0,    set_pitch, (void* sound, double ratio), (sound, ratio), sound, NULL)
 AUDIO_ON(double,  1.0,  get_pitch, (void* sound), (sound), sound, NULL)

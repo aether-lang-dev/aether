@@ -461,47 +461,58 @@ static int program_declares_type(const ASTNode* program, const char* name) {
     return 0;
 }
 
-static void plain_unknown_struct_ptrs(const ASTNode* program, Type* t) {
+/* Whether anything declares the struct type `t`, read in the program (`m`
+ * NULL) or in module `m`'s own AST. There a struct has the name its module
+ * wrote, `Mat` or `core.Mat`, while the program's copy is merged as
+ * `<ns>_Mat`: looked for in the program alone, no struct of a package was
+ * found, and one that held another was taken out (#4290). */
+static int type_is_declared(const ASTNode* program, AetherModule* m, const Type* t) {
+    return module_names_declared_type(m, t->struct_name, t->qualifier) ||
+           program_declares_type(program, t->struct_name);
+}
+
+static void plain_unknown_struct_ptrs(const ASTNode* program, AetherModule* m, Type* t) {
     if (!t) return;
     if (t->kind == TYPE_PTR && t->element_type && t->element_type->kind == TYPE_STRUCT &&
         t->element_type->struct_name &&
-        !program_declares_type(program, t->element_type->struct_name)) {
+        !type_is_declared(program, m, t->element_type)) {
         free_type(t->element_type);
         t->element_type = NULL;
     }
-    plain_unknown_struct_ptrs(program, t->element_type);
-    plain_unknown_struct_ptrs(program, t->return_type);
-    for (int i = 0; i < t->tuple_count; i++) plain_unknown_struct_ptrs(program, t->tuple_types[i]);
-    for (int i = 0; i < t->param_count; i++) plain_unknown_struct_ptrs(program, t->param_types[i]);
+    plain_unknown_struct_ptrs(program, m, t->element_type);
+    plain_unknown_struct_ptrs(program, m, t->return_type);
+    for (int i = 0; i < t->tuple_count; i++) plain_unknown_struct_ptrs(program, m, t->tuple_types[i]);
+    for (int i = 0; i < t->param_count; i++) plain_unknown_struct_ptrs(program, m, t->param_types[i]);
 }
 
-static void plain_unknown_struct_ptrs_in(const ASTNode* program, ASTNode* n) {
+static void plain_unknown_struct_ptrs_in(const ASTNode* program, AetherModule* m, ASTNode* n) {
     if (!n) return;
-    plain_unknown_struct_ptrs(program, n->node_type);
-    for (int i = 0; i < n->child_count; i++) plain_unknown_struct_ptrs_in(program, n->children[i]);
+    plain_unknown_struct_ptrs(program, m, n->node_type);
+    for (int i = 0; i < n->child_count; i++) plain_unknown_struct_ptrs_in(program, m, n->children[i]);
 }
 
 /* The type `t` holds by value (itself, an element's, a tuple's, a function
- * type's) that nothing in the program declares, or NULL. A qualified name is
- * the module checks' to resolve, and `actor_ref[P]` names a protocol. */
-static const char* undeclared_value_type(const ASTNode* program, const Type* t) {
+ * type's) that nothing declares (type_is_declared), or NULL. A name with a dot
+ * is the module checks' to resolve, and `actor_ref[P]` names a protocol. */
+static const char* undeclared_value_type(const ASTNode* program, AetherModule* m, const Type* t) {
     if (!t || t->kind == TYPE_PTR) return NULL;
     if (t->kind == TYPE_STRUCT && t->struct_name && !strchr(t->struct_name, '.') &&
-        !aether_protocol_lookup(t->struct_name) && !program_declares_type(program, t->struct_name))
+        !aether_protocol_lookup(t->struct_name) && !type_is_declared(program, m, t))
         return t->struct_name;
-    const char* u = undeclared_value_type(program, t->element_type);
+    const char* u = undeclared_value_type(program, m, t->element_type);
     for (int i = 0; !u && t->tuple_types && i < t->tuple_count; i++)
-        u = undeclared_value_type(program, t->tuple_types[i]);
+        u = undeclared_value_type(program, m, t->tuple_types[i]);
     for (int i = 0; !u && t->param_types && i < t->param_count; i++)
-        u = undeclared_value_type(program, t->param_types[i]);
-    return u ? u : undeclared_value_type(program, t->return_type);
+        u = undeclared_value_type(program, m, t->param_types[i]);
+    return u ? u : undeclared_value_type(program, m, t->return_type);
 }
 
-/* Take out of `ast` each stub declaration, of a function when `functions`
+/* Take out of `ast` (module `m`'s own, or the program's when `m` is NULL)
+ * each stub declaration, of a function when `functions`
  * and of a struct otherwise, that holds by value a type the program does not
  * declare. Each is kept, off the tree, for the error a use of it gets
  * (typecheck_note_unavailable). Returns how many went. */
-static int drop_undeclared_values(const ASTNode* program, ASTNode* ast, const char* module,
+static int drop_undeclared_values(const ASTNode* program, ASTNode* ast, AetherModule* m,
                                   int functions) {
     int kept = 0;
     int n = ast->child_count;
@@ -511,14 +522,14 @@ static int drop_undeclared_values(const ASTNode* program, ASTNode* ast, const ch
                        c->type == AST_BUILDER_FUNCTION);
         int st = c && c->type == AST_STRUCT_DEFINITION;
         const char* u = NULL;
-        if ((functions ? fn : st) && (module || in_binimport_stub_dir(c->source_file))) {
-            u = fn ? undeclared_value_type(program, c->node_type) : NULL;
+        if ((functions ? fn : st) && (m || in_binimport_stub_dir(c->source_file))) {
+            u = fn ? undeclared_value_type(program, m, c->node_type) : NULL;
             for (int k = 0; !u && k < c->child_count; k++) {
                 const ASTNode* p = c->children[k];
-                if (p && p->type != AST_BLOCK) u = undeclared_value_type(program, p->node_type);
+                if (p && p->type != AST_BLOCK) u = undeclared_value_type(program, m, p->node_type);
             }
         }
-        if (u) typecheck_note_unavailable(c, module, u);
+        if (u) typecheck_note_unavailable(c, m ? m->name : NULL, u);
         else ast->children[kept++] = c;
     }
     ast->child_count = kept;
@@ -530,7 +541,7 @@ static int drop_undeclared_values_all(ASTNode* program, int functions) {
     for (int i = 0; global_module_registry && i < global_module_registry->module_count; i++) {
         AetherModule* m = global_module_registry->modules[i];
         if (m && m->ast && in_binimport_stub_dir(m->file_path))
-            gone += drop_undeclared_values(program, m->ast, m->name, functions);
+            gone += drop_undeclared_values(program, m->ast, m, functions);
     }
     return gone;
 }
@@ -555,11 +566,11 @@ static void settle_stub_types(ASTNode* program) {
     drop_undeclared_values_all(program, 1);
     for (int i = 0; i < program->child_count; i++) {
         ASTNode* c = program->children[i];
-        if (c && in_binimport_stub_dir(c->source_file)) plain_unknown_struct_ptrs_in(program, c);
+        if (c && in_binimport_stub_dir(c->source_file)) plain_unknown_struct_ptrs_in(program, NULL, c);
     }
     for (int i = 0; global_module_registry && i < global_module_registry->module_count; i++) {
         AetherModule* m = global_module_registry->modules[i];
-        if (m && in_binimport_stub_dir(m->file_path)) plain_unknown_struct_ptrs_in(program, m->ast);
+        if (m && in_binimport_stub_dir(m->file_path)) plain_unknown_struct_ptrs_in(program, m, m->ast);
     }
 }
 

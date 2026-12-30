@@ -138,6 +138,9 @@ char* module_qualified_cname(const char* path, const char* name);
  * own, or none. */
 const char* module_struct_owner(const char* cname);
 const char* module_enum_owner(const char* cname, const char** source);   /* #4260 */
+/* Does the type name written in module `m`'s own AST (`qualifier` NULL for a
+ * bare one) name a struct or enum its module still declares? (#4290) */
+int module_names_declared_type(AetherModule* m, const char* name, const char* qualifier);
 /* Does module `m` define a function or builder named `name`? */
 int module_defines_function_named(AetherModule* m, const char* name);
 
