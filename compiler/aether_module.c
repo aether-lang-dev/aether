@@ -5215,6 +5215,25 @@ const char* module_enum_owner(const char* cname, const char** source) {
     return NULL;
 }
 
+/* #4290: does the type `name` (`qualifier.name` when that is not NULL), as
+ * written in module `m`'s own AST, name a struct or enum that some module
+ * still declares? The merge renames the program's copies (`<ns>_<Name>`), and
+ * the module's AST keeps the written name, so the program's top level cannot
+ * answer for it. A declaration taken out of its module's AST counts no more. */
+int module_names_declared_type(AetherModule* m, const char* name, const char* qualifier) {
+    if (!m || !m->ast || !name) return 0;
+    SsScope sc = { m, m->ast, m->file_path };
+    int quiet = g_ss_quiet;
+    g_ss_quiet = 1;   /* the merge reported what is ambiguous */
+    const ScopedStruct* s = ss_resolve(&sc, name, qualifier, 0, 0);
+    g_ss_quiet = quiet;
+    if (!s) return 0;
+    ASTNode* home = s->mod ? s->mod->ast : g_ss_program;
+    for (int i = 0; home && i < home->child_count; i++)
+        if (unwrap_export(home->children[i]) == s->decl) return 1;
+    return 0;
+}
+
 /* Every struct of the program and of each loaded module, with the name it
  * is merged and emitted under. */
 static void ss_build_table(ASTNode* program) {
