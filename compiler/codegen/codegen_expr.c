@@ -12026,6 +12026,14 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
              * for a distinct target, node_type->kind is the base kind, so
              * get_c_type yields the base C type (no runtime cost). */
             if (expr->child_count > 0 && expr->node_type &&
+                expr->node_type->kind == TYPE_OPTIONAL) {
+                /* `none as T?` is the absent value of the type written, and
+                 * `o as T?` on a `T?` is `o`. C has no cast to a struct. */
+                if (expr->children[0]->type == AST_NONE_LITERAL)
+                    fprintf(gen->output, "((%s){0})", get_c_type(expr->node_type));
+                else
+                    generate_expression(gen, expr->children[0]);
+            } else if (expr->child_count > 0 && expr->node_type &&
                 emit_float_to_int(gen, expr->children[0], expr->node_type)) {
                 /* #3524: a float into an integer type saturates. */
             } else if (expr->child_count > 0 && expr->node_type) {

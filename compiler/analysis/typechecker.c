@@ -11118,13 +11118,86 @@ static void reject_unhandled_send(ASTNode* target, ASTNode* message, SymbolTable
 
 static const char* ret_type_spell(Type* t, char* buf, size_t n);
 
+/* The value an `or` gives in place of a failed one, `f() or v` and the last
+ * line of `f() or { ... }`, goes where a value of the type `want` does as a
+ * `return`ed one does (return_value_fits): an array or a literal is viewed as
+ * a slice, `null` is an empty string, slice or closure. A bare one was not
+ * checked at all: a number where a string goes read memory at that address,
+ * and the rest of what does not fit reached the C compiler. What C converts
+ * by itself, a number into a number and a pointer into a pointer, went
+ * through and still does. */
+static int return_value_fits(ASTNode* v, Type* vt, Type* rt, const char** hint);
+
+static int c_converts_kind(Type* t) {
+    if (t->kind == TYPE_STRING || t->kind == TYPE_PTR || t->kind == TYPE_ACTOR_REF) return 2;
+    return is_numeric_scalar(t->kind) || t->kind == TYPE_BYTE || t->kind == TYPE_BOOL ||
+           t->kind == TYPE_DURATION || t->kind == TYPE_ENUM || t->kind == TYPE_BITSET ||
+           t->kind == TYPE_BITSTRUCT;
+}
+
+static void check_or_value(ASTNode** slot, Type* want, SymbolTable* table, int in_block) {
+    ASTNode* v = *slot;
+    if (refuse_valueless(v, table, "use")) return;
+    Type* have = infer_type(v, table);
+    if (have && want && have->kind != TYPE_UNKNOWN && want->kind != TYPE_UNKNOWN) {
+        const char* form = in_block ? "`or { }` handler yields" : "`or` gives";
+        const char* hint = NULL;
+        Type* bare = want->kind == TYPE_OPTIONAL && want->element_type ? want->element_type : want;
+        int fits = v->type == AST_NULL_LITERAL
+                       ? ast_type_takes_null(want) || ast_type_takes_null(bare)
+                       : return_value_fits(v, have, want, &hint) ||
+                         (c_converts_kind(have) && c_converts_kind(have) == c_converts_kind(bare));
+        if (!fits)
+            type_error_hint(aether_internf("%s %s where the expression's value type is %s", form,
+                                           v->type == AST_NULL_LITERAL   ? "null"
+                                           : v->type == AST_NONE_LITERAL ? "none"
+                                                                         : type_spelled(have),
+                                           type_spelled(want)),
+                            hint ? hint
+                                 : "give a value of that type, or leave from a block: `or { return ... }`",
+                            v->line, v->column);
+        else
+            slice_coerce_slot(slot, want, 0);
+    } else if (want && want->kind != TYPE_UNKNOWN) {
+        slice_coerce_slot(slot, want, 0);   /* `[]` has no type of its own */
+    }
+    if (have) free_type(have);
+}
+
+/* [W1012]: a statement in an actor's body, beside its states and its
+ * `receive`. An actor has no code there to run, so it is dropped, and a name
+ * it binds is no handler's. Such programs are left to compile. */
+static void warn_idle_actor_statement(ASTNode* actor, ASTNode* stmt, SymbolTable* actor_table) {
+    const char* who = actor->value ? actor->value : "?";
+    int binds = (stmt->type == AST_VARIABLE_DECLARATION || stmt->type == AST_CONST_DECLARATION) &&
+                stmt->value != NULL;
+    Symbol* state = binds ? lookup_symbol_local(actor_table, stmt->value) : NULL;
+    AetherError w = {
+        .filename = stmt->source_file, .source_code = NULL, .line = stmt->line, .column = stmt->column,
+        .message = binds && !state
+            ? aether_internf("'%s' in the body of actor '%s' is never set, and no handler sees it",
+                             stmt->value, who)
+            : aether_internf("this statement in the body of actor '%s' never runs", who),
+        .suggestion = state ? "give the state its value where it is declared"
+                    : binds ? aether_internf("declare it as the actor's: `state %s = ...`", stmt->value)
+                            : "an actor's body only declares; put the statement in a handler, or where the "
+                              "actor is spawned",
+        .context = NULL, .code = AETHER_WARN_IDLE_ACTOR_CODE
+    };
+    aether_warning_report(&w);
+    warning_count++;
+}
+
 int typecheck_actor_definition(ASTNode* actor, SymbolTable* table) {
     if (!actor || actor->type != AST_ACTOR_DEFINITION) return 0;
 
     reject_duplicate_receive_arms(actor);   /* #2654 */
 
     SymbolTable* actor_table = create_symbol_table(table);
-    
+    /* What the body's own statements bind (W1012): they see it, the handlers
+     * do not. A handler that read one reached C as an undeclared name. */
+    SymbolTable* idle_table = create_symbol_table(actor_table);
+
     // Type check actor body
     for (int i = 0; i < actor->child_count; i++) {
         ASTNode* child = actor->children[i];
@@ -11297,11 +11370,16 @@ int typecheck_actor_definition(ASTNode* actor, SymbolTable* table) {
 
             free_symbol_table(receive_table);
             continue;
+        } else if (child->type != AST_HIDE_DIRECTIVE && child->type != AST_SEAL_DIRECTIVE) {
+            warn_idle_actor_statement(actor, child, actor_table);
+            typecheck_node(child, idle_table);
+            continue;
         }
-        
+
         typecheck_node(child, actor_table);
     }
-    
+
+    free_symbol_table(idle_table);
     free_symbol_table(actor_table);
     return 1;
 }
@@ -20752,6 +20830,7 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                 ? (o->element_type ? clone_type(o->element_type)
                                    : create_type(TYPE_UNKNOWN))
                 : clone_type(o->tuple_types[0]);
+            refuse_valueless(expr->children[1], table, "use");
             Type* d = infer_type(expr->children[1], table);
             if (d && value_t->kind != TYPE_UNKNOWN && d->kind != TYPE_UNKNOWN &&
                 !is_assignable(d, value_t)) {
@@ -20856,18 +20935,7 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                     switch (lastst->type) {
                         case AST_EXPRESSION_STATEMENT:
                             if (lastst->child_count > 0 && lastst->children[0]) {
-                                Type* vt = infer_type(lastst->children[0], h);
-                                if (vt && vt->kind != TYPE_UNKNOWN &&
-                                    op->tuple_types[0] &&
-                                    !is_type_compatible(vt, op->tuple_types[0])) {
-                                    char emsg[256];
-                                    snprintf(emsg, sizeof(emsg),
-                                        "`or { }` handler yields %s where the "
-                                        "expression's value type is %s",
-                                        type_name(vt), type_name(op->tuple_types[0]));
-                                    type_error(emsg, lastst->line, lastst->column);
-                                }
-                                if (vt) free_type(vt);
+                                check_or_value(&lastst->children[0], op->tuple_types[0], h, 1);
                                 ends_ok = 1;
                             }
                             break;
@@ -20888,6 +20956,7 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                 free_symbol_table(h);
             } else if (handler) {
                 typecheck_expression(handler, table);
+                check_or_value(&expr->children[1], op->tuple_types[0], table, 0);
             }
             if (expr->node_type) free_type(expr->node_type);
             expr->node_type = op->tuple_types[0] ? clone_type(op->tuple_types[0])

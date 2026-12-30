@@ -444,6 +444,14 @@ static void collect_closure_names(ASTNode* n, StrMap* own) {
     for (int i = 0; i < n->child_count; i++) collect_closure_names(n->children[i], own);
 }
 
+/* The value an `or` or a `??` gives in place of the one it lacks. */
+static ASTNode* or_value(ASTNode* e) {
+    ASTNode* d = e->child_count > 1 ? e->children[1] : NULL;
+    if (!d || d->type != AST_BLOCK) return d;
+    ASTNode* last = d->child_count > 0 ? d->children[d->child_count - 1] : NULL;
+    return last && last->type == AST_EXPRESSION_STATEMENT ? last : NULL;
+}
+
 /* Is the value `e`, read where `v` says what holds a view, a slice of the
  * frame's storage, or something holding one (a struct literal, a closure)? */
 static int frame_view(Frame* f, const Views* v, ASTNode* e) {
@@ -474,6 +482,13 @@ static int frame_view(Frame* f, const Views* v, ASTNode* e) {
         case AST_IF_EXPRESSION:
             return (e->child_count > 1 && frame_view(f, v, e->children[1])) ||
                    (e->child_count > 2 && frame_view(f, v, e->children[2]));
+        case AST_OR_ELSE:
+        case AST_NULL_COALESCE: {
+            /* `f() or d`, `o ?? d`: what is tried first, or the value given
+             * instead, a block's last line (one that leaves gives none). */
+            if (e->child_count < 2 || !may_hold_view(e->node_type)) return 0;
+            return frame_view(f, v, e->children[0]) || frame_view(f, v, or_value(e));
+        }
         case AST_MATCH_STATEMENT:
             for (int i = 1; i < e->child_count; i++) {
                 ASTNode* arm = e->children[i];
@@ -548,6 +563,11 @@ static void describe(Frame* f, ASTNode* e, char* out, size_t cap) {
             return;
         case AST_CLOSURE:
             snprintf(out, cap, "a closure that captured a slice of it");
+            return;
+        case AST_OR_ELSE:
+        case AST_NULL_COALESCE:
+            snprintf(out, cap, "a slice of it that `%s` may give",
+                     e->type == AST_OR_ELSE ? "or" : "??");
             return;
         case AST_FUNCTION_CALL:
             if (e->child_count > 0 && e->children[0] && e->children[0]->value)

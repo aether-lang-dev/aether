@@ -1,0 +1,48 @@
+// Regression: a struct literal inside brackets in a condition.
+//
+// In the condition of an `if`, a `while` or a `for`, `Name {` starts the
+// statement's body, so a bare struct literal is not read there. The rule
+// also held inside `(...)`, `[...]` and an index, where a body cannot start:
+// `for p in [Pt { x: 1 }] {` was a syntax error, though a call's arguments
+// in the same place were read as anywhere.
+
+extern exit(code: int)
+
+check(cond: bool, msg: string) {
+    if !cond {
+        println("FAIL: ${msg}")
+        exit(1)
+    }
+}
+
+struct Pt { x: int y: int }
+
+at(p: Pt) -> int { return p.x * 10 + p.y }
+
+main() {
+    var sum = 0
+    for p in [Pt { x: 1, y: 2 }, Pt { x: 3, y: 4 }] { sum = sum + at(p) }
+    check(sum == 46, "a literal of structs in a `for`")
+
+    var hits = 0
+    if (Pt { x: 5, y: 6 }).y == 6 { hits = hits + 1 }
+    let row: int[3] = [7, 8, 9]
+    if row[Pt { x: 2, y: 0 }.x] == 9 { hits = hits + 1 }
+    if row[Pt { x: 1, y: 0 }.x..].len == 2 { hits = hits + 1 }
+    if row[.. (Pt { x: 1, y: 0 }).x].len == 1 { hits = hits + 1 }
+    if at(Pt { x: 1, y: 1 }) == 11 { hits = hits + 1 }
+    while (Pt { x: hits, y: 0 }).x < 9 { hits = hits + 2 }
+    check(hits == 9, "a parenthesised literal, an index, a slice bound: ${hits}")
+
+    // A name before the body is still a name, inside brackets or not.
+    n = 2
+    xs = [1, 2, 3]
+    var t = 0
+    if (n) == 2 { t = t + 1 }
+    if xs[n] == 3 { t = t + 1 }
+    for x in xs { t = t + x }
+    if n == 2 { t = t + 1 }
+    check(t == 9, "a name before the body: ${t}")
+
+    println("PASS: struct literals inside brackets in a condition")
+}

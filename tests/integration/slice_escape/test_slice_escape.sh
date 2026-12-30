@@ -230,6 +230,37 @@ main() {
 AE
 refused array_param 2:13 "'first_two' returns a slice of its own storage (the array parameter \`a\`, its own copy)"
 
+# The value an `or` or a `??` gives is what leaves too: `return o ?? a` gave
+# the caller the function's own array, and read what had run since.
+cat > "$TMP/or_array.ae" <<'AE'
+parse(ok: bool) -> int[]! { if !ok { return [], "bad" } return make([]int, 2) }
+pick(ok: bool) -> int[] {
+    let a: int[2] = [1, 2]
+    return parse(ok) or a
+}
+main() { println("${pick(false).len}") }
+AE
+refused or_array 4:12 "'pick' returns a slice of its own storage (a slice of it that \`or\` may give)"
+
+cat > "$TMP/or_block.ae" <<'AE'
+parse(ok: bool) -> int[]! { if !ok { return [], "bad" } return make([]int, 2) }
+pick(ok: bool) -> int[] {
+    v = parse(ok) or { [1, 2] }
+    return v
+}
+main() { println("${pick(false).len}") }
+AE
+refused or_block 4:12 "'pick' returns a slice of its own storage (\`v\`, which holds a slice of it)"
+
+cat > "$TMP/coalesce.ae" <<'AE'
+pick(o: int[]?) -> int[] {
+    let a: int[2] = [1, 2]
+    return o ?? a
+}
+main() { println("${pick(none).len}") }
+AE
+refused coalesce 3:14 "'pick' returns a slice of its own storage (a slice of it that \`??\` may give)"
+
 cat > "$TMP/branch_keeps.ae" <<'AE'
 pick(n: int, c: bool) -> int[] {
     arr = [1, 2, 3]

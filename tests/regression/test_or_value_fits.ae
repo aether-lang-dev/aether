@@ -1,0 +1,86 @@
+// Regression: the value an `or` gives fits as a returned value does.
+//
+// `f() or v` did not check `v` at all, and the block form checked it by a
+// rule of its own. A list, `[]` or `null` for a slice, a value for an
+// optional and a `null` for a closure reached the C compiler; the block
+// refused `null` for a string and a bool for an int, which the bare form took.
+// (The values that do not fit: tests/integration/or_block_reject.)
+
+import std.mem
+import std.string
+
+extern exit(code: int)
+
+check(cond: bool, msg: string) {
+    if !cond {
+        println("FAIL: ${msg}")
+        exit(1)
+    }
+}
+
+struct Row { name: string cells: int[] }
+enum Color { Red, Blue }
+
+name(i: int) -> string { return string.concat("a name long enough to be a string of its own ", "${i}") }
+
+ints(ok: bool) -> int[]! { if !ok { return [], "bad" } return make([]int, 5) }
+names(ok: bool) -> string[]! { if !ok { return [], "bad" } return make([]string, 5) }
+text(ok: bool) -> string! { if !ok { return "", "bad" } return name(1) }
+maybe(ok: bool) -> (int?, string) { if !ok { return none, "bad" } return 7, "" }
+maybe_ints(ok: bool) -> (int[]?, string) { if !ok { return none, "bad" } return make([]int, 5), "" }
+row(ok: bool) -> Row! { if !ok { return Row { name: "", cells: [] }, "bad" } return Row { name: "r", cells: make([]int, 1) } }
+call_of(ok: bool) -> (fn, string) { if !ok { return null, "bad" } return | x: int | -> x, "" }
+num(ok: bool) -> int! { if !ok { return 0, "bad" } return 7 }
+flag(ok: bool) -> bool! { if !ok { return false, "bad" } return true }
+color(ok: bool) -> Color! { if !ok { return Color.Red, "bad" } return Color.Red }
+
+// One round of every form, with strings and buffers made each time.
+work(i: int) -> int {
+    ok = i % 2 == 0
+    a = ints(ok) or [i, 2]
+    b = ints(ok) or { [i, 2, 3] }
+    c = names(ok) or [name(i), "x"]
+    d = names(ok) or { [name(i)] }
+    e = maybe_ints(ok) or [i]
+    f = row(ok) or Row { name: name(i), cells: [i, 2] }
+    g = text(ok) or null
+    h = text(ok) or { null }
+    kept = [name(i), "b"]
+    k = names(ok) or kept
+    n = a.len + b.len + c.len + d.len + e!.len + f.cells.len + k.len
+    if g == null && h == null { return n }
+    return 0 - n
+}
+
+main() {
+    check((ints(false) or [1, 2]).len == 2, "a list for a slice")
+    check((ints(false) or { [4, 5, 6] })[2] == 6, "a list for a slice, in a block")
+    check((ints(false) or []).len == 0, "`[]` for a slice")
+    check((ints(false) or null).len == 0, "null for a slice")
+    check((ints(true) or [1, 2]).len == 5, "the value itself")
+    s = names(false) or [name(3), "x"]
+    check(s[0] == name(3) && s[1] == "x", "a list of strings")
+
+    check((maybe(false) or 4)! == 4, "a value for an optional")
+    check((maybe(false) or { 4 })! == 4, "a value for an optional, in a block")
+    check((maybe(false) or none) == none, "none for an optional")
+
+    check((text(false) or null) == null, "null for a string")
+    check((text(false) or { null }) == null, "null for a string, in a block")
+    g = call_of(false) or null
+    check(g == null, "null for a closure")
+
+    // What C converts, it still does, in both forms.
+    check((num(false) or true) == 1 && (num(false) or { true }) == 1, "a bool for an int")
+    check((num(false) or 2.5) == 2 && (num(false) or { 2.5 }) == 2, "a float for an int")
+    check((flag(false) or 1) && (flag(false) or { 1 }), "an int for a bool")
+    check((color(false) or 1) == Color.Blue, "an int for an enum")
+
+    check(work(1) == 13 && work(2) == -31, "one round: ${work(1)} ${work(2)}")
+    if mem.heap_in_use_exact() {
+        for i in 0..64 { work(i) }
+        grown = mem.steady_growth(|| { for i in 0..64 { work(i) } }, 20)
+        check(grown == 0, "a round leaves ${grown} bytes")
+    }
+    println("PASS: the value an `or` gives")
+}

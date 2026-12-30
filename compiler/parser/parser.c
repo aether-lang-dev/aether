@@ -1913,6 +1913,18 @@ ASTNode* parse_primary_expression(Parser* parser) {
     return _r;
 }
 
+/* An expression inside `(...)` or `[...]`. In the condition of an `if`, a
+ * `while` or a `for`, a `{` after a name starts the statement's body; inside
+ * these it cannot, so a struct literal is read there as it is anywhere
+ * (`for p in [Pt { x: 1 }] { ... }`), as in a call's arguments. */
+static ASTNode* parse_enclosed_expression(Parser* parser) {
+    int saved = parser->in_condition;
+    parser->in_condition = 0;
+    ASTNode* e = parse_expression(parser);
+    parser->in_condition = saved;
+    return e;
+}
+
 static ASTNode* parse_primary_expression_inner(Parser* parser) {
     Token* token = peek_token(parser);
     if (!token) return NULL;
@@ -2459,7 +2471,7 @@ static ASTNode* parse_primary_expression_inner(Parser* parser) {
             int column = token->column;
             advance_token(parser);
             int errors_before = aether_error_count();
-            ASTNode* expr = parse_expression(parser);
+            ASTNode* expr = parse_enclosed_expression(parser);
             if (!expr) {
                 missing_operand(parser, token, errors_before, "an expression");
                 return NULL;
@@ -2475,7 +2487,7 @@ static ASTNode* parse_primary_expression_inner(Parser* parser) {
                 while (match_token(parser, TOKEN_COMMA)) {
                     Token* comma = peek_ahead(parser, -1);
                     errors_before = aether_error_count();
-                    ASTNode* elem = parse_expression(parser);
+                    ASTNode* elem = parse_enclosed_expression(parser);
                     if (!elem) {
                         missing_operand(parser, comma, errors_before, "an element");
                         free_ast_node(tup);
@@ -2512,7 +2524,7 @@ static ASTNode* parse_primary_expression_inner(Parser* parser) {
                         peek_token(parser)->type == TOKEN_RIGHT_BRACKET)
                         break;
                     int errors_before = aether_error_count();
-                    ASTNode* element = parse_expression(parser);
+                    ASTNode* element = parse_enclosed_expression(parser);
                     if (!element) {
                         missing_operand(parser, sep, errors_before,
                                         array_lit->child_count == 0
@@ -2965,7 +2977,7 @@ static ASTNode* parse_postfix_expression(Parser* parser) {
             ASTNode* lo = NULL;
             Token* after_open = peek_token(parser);
             if (!(after_open && after_open->type == TOKEN_DOTDOT)) {
-                lo = parse_expression(parser);
+                lo = parse_enclosed_expression(parser);
                 if (!lo) return NULL;
             }
             Token* sep = peek_token(parser);
@@ -2974,7 +2986,7 @@ static ASTNode* parse_postfix_expression(Parser* parser) {
                 ASTNode* hi = NULL;
                 Token* after_dots = peek_token(parser);
                 if (!(after_dots && after_dots->type == TOKEN_RIGHT_BRACKET)) {
-                    hi = parse_expression(parser);
+                    hi = parse_enclosed_expression(parser);
                     if (!hi) return NULL;
                 }
                 if (!expect_token(parser, TOKEN_RIGHT_BRACKET)) return NULL;

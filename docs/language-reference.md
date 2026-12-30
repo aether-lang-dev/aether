@@ -1557,7 +1557,10 @@ if x > 0 {
 ```
 
 The condition needs no parentheses; `if (x > 0)` is accepted too, the
-parentheses read as grouping.
+parentheses read as grouping. In the condition of an `if`, a `while` or a
+`for`, a `{` after a name starts the body, so a struct literal there goes
+inside brackets of any kind: `if (Pt { x: 1 }).x == y {`,
+`for p in [Pt { x: 1 }, Pt { x: 2 }] {`, or a call's arguments.
 
 ### If-Expressions
 
@@ -2432,8 +2435,13 @@ r = safe_divide(x, y) or {
 }
 ```
 
-A block that neither yields a value of the right type nor leaves is a compile
-error (`` `or { }` handler must end with a value … or leave ``), previously
+The value either form gives fits as one that is `return`ed as `T` does: a list,
+`[]` or `null` is a slice (`parse(s) or []`), a plain value goes into an
+optional, `null` is an empty string, slice or closure, and a number converts.
+Any other type is a compile error at the value.
+
+A block that neither yields a value nor leaves is a compile error too
+(`` `or { }` handler must end with a value … or leave ``), previously
 that shape compiled and read an **uninitialized** result on the error path.
 Whether a statement leaves is decided by one rule everywhere it matters: the
 `or` handler, a value `match` arm, a function's missing return and W1002's
@@ -2459,7 +2467,9 @@ string, a struct, a slice, a closure, a fixed-size array. When the error slot
 is non-empty, the value beside it is released and `or`'s default is taken as a
 binding takes it, so `d` in `x = f() or d` is still `d`'s afterwards (a slice
 moves out of `d`, as it does in `x = d`). An optional's `??` follows the same
-rule.
+rule. A slice of the function's own array given by either is still that
+array's, so it does not leave the function (E0900): `return f() or arr` is
+refused where `return arr` is.
 
 ### Panics: `panic`, `try` and `catch`
 
@@ -3722,6 +3732,10 @@ main() {
 ```output
 count 5, x 3
 ```
+
+An actor's body declares: its states, its `receive` blocks, and `hide` or
+`seal`. Nothing runs there, so any other statement is
+[W1012](#a-statement-in-an-actors-body-w1012).
 
 An arm binds the message's fields **by name**: `Increment(amount)` binds the
 field `amount`, `Move(dx: step, dy)` binds the field `dx` as `step` and `dy`
@@ -6194,6 +6208,27 @@ Send a literal, or a `make([]T, n)` buffer, which the message keeps alive. An
 ask waits for its answer, so its arrays are not reported; nor are those of
 `main`, which ends after the messages are handled, unless the loop they are
 declared in may come round again first.
+
+### A Statement in an Actor's Body [W1012]
+
+An actor's body has no code of its own to run. A statement written there is
+dropped, and a name it binds is not the actor's: a handler does not see it.
+
+```aether,fragment
+actor Counter {
+    step = 5
+    // warning[W1012]: 'step' in the body of actor 'Counter' is never set, and
+    // no handler sees it
+    println("ready")
+    // warning[W1012]: this statement in the body of actor 'Counter' never runs
+    receive {
+        Tick -> { println("tick") }
+    }
+}
+```
+
+Declare the name as the actor's, `state step = 5`. Put a statement in a
+handler, or where the actor is spawned.
 
 ## Match Expressions
 
