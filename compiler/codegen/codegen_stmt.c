@@ -9249,12 +9249,40 @@ static void emit_state_name_keep(CodeGenerator* gen, const char* name) {
     if (keep) print_line(gen, "%s;", keep);
 }
 
+/* #4300: a local `stmt` binds, `h = k` or one of the names of `a, h = g()`,
+ * given a view of an array of a block inside its own: copied. */
+static void emit_name_keep(CodeGenerator* gen, ASTNode* at, const char* name, Type* t) {
+    if (!name || strcmp(name, "_") == 0 || !t || !own_holds_slice(gen, t)) return;
+    ASTNode* id = create_ast_node(AST_IDENTIFIER, name, at->line, at->column);
+    id->node_type = clone_type(t);
+    print_indent(gen);
+    fprintf(gen->output, "{ %s* _ae_kp = (%s*)&(", get_c_type(t), get_c_type(t));
+    generate_expression(gen, id);
+    fprintf(gen->output, "); %s; }\n", own_keep_call(gen, t, "(*_ae_kp)"));
+    free_ast_node(id);
+}
+
+static void emit_local_keep(CodeGenerator* gen, ASTNode* stmt) {
+    if (stmt->type == AST_VARIABLE_DECLARATION && stmt->child_count > 0) {
+        /* A slice stored as a whole is kept by the store itself. */
+        ASTNode* v = stmt->children[0];
+        if (v && v->type == AST_FUNCTION_CALL && v->value &&
+            strcmp(v->value, "__slice_set") == 0) return;
+        emit_name_keep(gen, stmt, stmt->value, stmt->node_type);
+    } else if (stmt->type == AST_TUPLE_DESTRUCTURE) {
+        for (int i = 0; i + 1 < stmt->child_count; i++)
+            if (stmt->children[i])
+                emit_name_keep(gen, stmt, stmt->children[i]->value, stmt->children[i]->node_type);
+    }
+}
+
 /* #4294: a state field a statement binds by its name, `f = v` or one of the
  * names of `a, f = g()`, and a whole array field of one (`h.rows = v`): what
  * it took of the handler's storage is copied (emit_state_keep). A slice
  * stored as a whole is kept by the store itself, before it is published
  * (emit_slice_own_intrinsic). */
 static void emit_state_binding_keep(CodeGenerator* gen, ASTNode* stmt) {
+    if (annotation_has_marker(stmt->annotation, "frame_keep")) emit_local_keep(gen, stmt);
     if (!gen->current_actor) return;
     if (stmt->type == AST_VARIABLE_DECLARATION && stmt->value && stmt->child_count > 0) {
         ASTNode* v = stmt->children[0];
@@ -13094,7 +13122,10 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     /* #1286: a literal into a `T[]` binding arrives wrapped
                      * in the typechecker's slice coercion; look through it. */
                     ASTNode* init_lit = (stmt->child_count > 0) ? stmt->children[0] : NULL;
+                    /* A literal that goes on to a place outside the block is a
+                     * buffer of its own, no array of this block (#4300). */
                     if (init_lit && init_lit->type == AST_SLICE_FROM_ARRAY &&
+                        !annotation_has_marker(init_lit->annotation, "slice_counted") &&
                         init_lit->child_count > 0 &&
                         init_lit->children[0]->type == AST_ARRAY_LITERAL)
                         init_lit = init_lit->children[0];

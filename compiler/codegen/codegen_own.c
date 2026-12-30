@@ -409,6 +409,17 @@ static int g_keep_in_actor = 0;
 
 static void own_collect_keeps(CodeGenerator* gen, ASTNode* node) {
     ASTNode* first = node->child_count > 0 ? node->children[0] : NULL;
+    /* #4300: a place given a view of an array of a block inside its own. */
+    if (annotation_has_marker(node->annotation, "frame_keep")) {
+        own_register_keep(gen, node->node_type);
+        if (node->type == AST_FUNCTION_CALL && first && type_is_slice(first->node_type)) {
+            own_register_keep(gen, first->node_type);
+            own_register_keep(gen, first->node_type->element_type);
+        }
+        if (node->type == AST_TUPLE_DESTRUCTURE)
+            for (int i = 0; i + 1 < node->child_count; i++)
+                if (node->children[i]) own_register_keep(gen, node->children[i]->node_type);
+    }
     switch (node->type) {
     case AST_STATE_DECLARATION:
     case AST_MESSAGE_FIELD:

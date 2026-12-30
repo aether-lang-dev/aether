@@ -1,0 +1,206 @@
+// Regression (#4300): a slice made in an inner block and given to a place
+// outside it keeps its elements.
+//
+// `let row: int[] = [i, 5]` in a loop viewed storage of the loop's block, and
+// so did a view of a fixed array declared there. Assigned to a variable
+// outside, pushed onto a list, put in a struct or passed through a call on the
+// way, it read what the next turn had written: every pushed row was the last
+// one, and a string row was gone. A literal whose name goes on to such a place
+// is now a buffer from the start, which every name of it shares. A fixed array
+// is a value: what leaves its block is a copy of its elements.
+
+extern exit(code: int)
+
+check(cond: bool, msg: string) {
+    if !cond {
+        println("FAIL #4300: ${msg}")
+        exit(1)
+    }
+}
+
+struct Row { cells: int[] id: int }
+struct Names { all: string[] }
+
+name(i: int) -> string { return "a name long enough to be a string of its own ${i}" }
+same(a: int[]) -> int[] { return a }
+row_of(a: int[], id: int) -> Row { return Row { cells: a, id: id } }
+pair(a: int[]) -> (int[], int) { return a, 1 }
+fill(a: int[], v: int) { for i in 0..a.len { a[i] = v } }
+// Writes over the stack.
+churn(a: int) -> int {
+    var x: int[64] = [a]
+    for i in 0..64 { x[i] = a + i }
+    return x[63] - 63
+}
+
+lists() {
+    named = make([]int[], 0)
+    viewed = make([]int[], 0)
+    structs = make([]Row, 0)
+    words = make([]string[], 0)
+    for i in 0..4 {
+        let u: int[] = [i, 5]
+        named.push(u)
+        let x: int[2] = [i, 6]
+        viewed.push(x[..])
+        let r = Row { cells: [i, 7], id: i }
+        structs.push(r)
+        let w: string[] = [name(i), "x"]
+        words.push(w)
+    }
+    check(churn(9) == 9, "churn")
+    for i in 0..4 {
+        check(named[i][0] == i && named[i][1] == 5, "a named row pushed")
+        check(viewed[i][0] == i && viewed[i][1] == 6, "a view of a fixed array pushed")
+        check(structs[i].cells[0] == i && structs[i].cells[1] == 7, "a struct pushed")
+        check(words[i][0] == name(i) && words[i][1] == "x", "a row of strings pushed")
+    }
+}
+
+variables() {
+    var a: int[] = [0, 0]
+    var b: int[] = [0, 0]
+    var c: int[] = [0, 0]
+    var o: int[]? = none
+    var r = Row { cells: [0], id: 0 }
+    var f = Row { cells: [0], id: 0 }
+    var g = Row { cells: [0], id: 0 }
+    var w: string[] = [""]
+    var n = Names { all: [""] }
+    var t = pair(make([]int, 2))
+    for i in 0..4 {
+        let u: int[] = [i, 1]
+        let x: int[2] = [i, 2]
+        let k = Row { cells: x[..], id: i }
+        let v: string[] = [name(i)]
+        let m = Names { all: [name(i + 10)] }
+        if i == 1 {
+            a = u
+            b = x[..]
+            c = same(x[..])
+            o = x[..]
+            r = k
+            f.cells = u
+            g = row_of(u, 3)
+            w = v
+            n = m
+            t = pair(x[..])
+        }
+    }
+    check(churn(9) == 9, "churn")
+    check(a[0] == 1 && a[1] == 1, "a literal's name")
+    check(b[0] == 1 && b[1] == 2, "a view of a fixed array")
+    check(c[0] == 1 && c[1] == 2, "a view through a call")
+    check(o![0] == 1 && o![1] == 2, "a view in an optional")
+    check(r.cells[0] == 1 && r.id == 1, "a struct that holds a view")
+    check(f.cells[0] == 1, "a field")
+    check(g.cells[0] == 1 && g.id == 3, "a struct from a call")
+    check(w[0] == name(1), "strings")
+    check(n.all[0] == name(11), "a struct of strings")
+    p, one = t
+    check(p[0] == 1 && p[1] == 2 && one == 1, "a tuple")
+}
+
+// A name of a literal goes on seeing its storage once a list holds it too, and
+// a view of an array still writes to the array.
+shared_storage() {
+    rows = make([]int[], 0)
+    var last: int[] = [0]
+    for i in 0..3 {
+        let row: int[] = [0, 0]
+        let again = row
+        rows.push(row)
+        row[0] = i
+        again[1] = i + 10
+        check(row[1] == i + 10, "two names of one literal")
+
+        let raw: int[3] = [0, 0, 0]
+        let view = raw[..]
+        fill(view, i)
+        check(raw[2] == i, "a write through a view")
+        last = view
+        raw[0] = 100
+        check(view[0] == 100, "a view of the array")
+    }
+    check(rows[1][0] == 1 && rows[1][1] == 11, "writes after the push")
+    check(rows[2][0] == 2 && rows[2][1] == 12, "writes after the last push")
+    check(last[0] == 2 && last[2] == 2, "a copy taken before a write")
+
+    // In one block nothing is copied.
+    let near: int[3] = [1, 2, 3]
+    var all: int[] = [0]
+    all = near[..]
+    all[0] = 9
+    check(near[0] == 9, "a view in the array's own block")
+    var made: int[] = [0]
+    if near[0] == 9 { made = near[1..] }
+    made[0] = 8
+    check(near[1] == 8, "a view taken in an inner block")
+}
+
+loops() {
+    var i = 0
+    var kept: int[] = [0, 0]
+    var seen: int[] = [0, 0]
+    while i < 4 {
+        let x: int[2] = [i, 3]
+        let u: int[] = [i, 4]
+        if i == 1 {
+            kept = x[..]
+            seen = u
+        }
+        i = i + 1
+    }
+    check(kept[0] == 1 && kept[1] == 3, "a view kept by a while loop")
+    check(seen[0] == 1 && seen[1] == 4, "a literal kept by a while loop")
+
+    // Two blocks out, by way of a name between.
+    var far: int[] = [0]
+    for a in 0..2 {
+        var mid: int[] = [0]
+        for b in 0..3 {
+            let x: int[2] = [a * 10 + b, 1]
+            let u = x[..]
+            if b == 1 { mid = u }
+        }
+        if a == 0 { far = mid }
+    }
+    check(far[0] == 1, "a view two blocks out")
+
+    let picked: int[] = match i {
+        4 -> {
+            let x: int[2] = [i, 5]
+            x[..]
+        }
+        _ -> {
+            let u: int[] = [i, 6]
+            u
+        }
+    }
+    check(churn(9) == 9 && picked[0] == 4 && picked[1] == 5, "a match arm's own array")
+}
+
+message Keep { n: int }
+
+actor Keeper {
+    receive {
+        Keep(n) -> {
+            var best: int[] = [0]
+            for i in 0..n {
+                let x: int[2] = [i, n]
+                if i == 1 { best = x[..] }
+            }
+            println("kept ${best[0]} ${best[1]}")
+        }
+    }
+}
+
+main() {
+    lists()
+    variables()
+    shared_storage()
+    loops()
+    k = spawn(Keeper())
+    k ! Keep { n: 5 }
+    println("PASS #4300")
+}

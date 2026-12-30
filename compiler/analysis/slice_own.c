@@ -73,8 +73,25 @@ struct Local {
     int counted;        /* some binding may give it a view of a counted buffer */
     Local** bases;      /* the locals a binding gives it a copy or a view of */
     int nbases, bases_cap;
+    int depth;          /* how many scopes deep it is declared */
+    int turn;           /* declared ahead of a loop, whose every turn writes it again */
+    int reach;          /* the depth of the outermost place that may be given what
+                         * it holds, `depth` when none is further out (#4300) */
+    int views;          /* the depth of the innermost fixed array it may view, or 0
+                         * (#4300) */
     Kind kind;
 };
+
+/* #4300: a store of `value` into a place that is part of `dest`, by `node`,
+ * written `depth` scopes deep. */
+typedef struct {
+    ASTNode* node;
+    ASTNode* value;
+    Local* dest;
+    ASTNode* place;     /* the place, or NULL when `dest` is bound whole */
+    int depth;
+} Store;
+
 /* A map from a node to a local. */
 typedef struct {
     const void** keys;
@@ -177,6 +194,9 @@ typedef struct Frame {
     PtrMap near;         /* binding node -> the local, when both stand in one block (#4294) */
     const StrMap* outer; /* the names of the frames a closure is written in */
     StrMap promoted;     /* the names a closure written here assigns (#3549) */
+    Store* stores;       /* (#4300) */
+    int reached;         /* some local's `reach` went further out (frame_views) */
+    int nstores, stores_cap;
 } Frame;
 
 typedef struct Scope {
@@ -202,6 +222,7 @@ static Local* new_local(Frame* f, Scope* s, ASTNode* decl, ASTNode* block) {
     l->is_slice = type_is_slice(decl->node_type);
     l->idx = f->nlocals;
     l->pidx = -1;
+    l->depth = l->reach = s ? s->depth : 0;
     if (f->nlocals == f->cap) {
         f->cap = f->cap ? f->cap * 2 : 16;
         f->locals = (Local**)realloc(f->locals, (size_t)f->cap * sizeof(Local*));
@@ -227,6 +248,7 @@ static Local* new_hoisted(Frame* f, Scope* s, ASTNode* first, ASTNode* block, AS
     l->is_slice = type_is_slice(l->type);
     l->idx = f->nlocals;
     l->pidx = -1;
+    l->depth = l->reach = s ? s->depth : 0;
     if (f->nlocals == f->cap) {
         f->cap = f->cap ? f->cap * 2 : 16;
         f->locals = (Local**)realloc(f->locals, (size_t)f->cap * sizeof(Local*));
@@ -234,6 +256,17 @@ static Local* new_hoisted(Frame* f, Scope* s, ASTNode* first, ASTNode* block, AS
     f->locals[f->nlocals++] = l;
     strmap_put(&s->names, first->value, l);
     return l;
+}
+
+static void note_store(Frame* f, ASTNode* node, Local* dest, ASTNode* place, ASTNode* value,
+                       int depth) {
+    if (!value) return;
+    if (f->nstores == f->stores_cap) {
+        f->stores_cap = f->stores_cap ? f->stores_cap * 2 : 16;
+        f->stores = (Store*)realloc(f->stores, (size_t)f->stores_cap * sizeof(Store));
+    }
+    Store st = {node, value, dest, place, depth};
+    f->stores[f->nstores++] = st;
 }
 
 static void add_src(Local* l, Local* src) {
@@ -443,11 +476,19 @@ static ASTNode* literal_of(ASTNode* e) {
     return a && a->type == AST_ARRAY_LITERAL && a->child_count > 0 ? a : NULL;
 }
 
+/* #4300: may a place outside the block `l` is declared in be given what `l`
+ * holds, which then outlives the block? */
+static int leaves_block(const Local* l) {
+    return l->reach < l->depth;
+}
+
 /* #4294: is the array literal `e`, bound to `l` by `n`, on the frame? The one
  * `l` is declared with is, which the declaration keeps, and so is one of
  * numbers bound again where `l` is declared, whose storage lasts as long as
- * `l`. Any other is a buffer of its own. */
+ * `l`. Any other is a buffer of its own, and so is each one of a local that
+ * a place outside its block is given (#4300). */
 static int literal_on_frame(Frame* f, Local* l, ASTNode* n, ASTNode* e) {
+    if (leaves_block(l)) return 0;
     if (n == l->decl) return 1;
     return pm_get(&f->near, n) == l && l->type && is_plain_number(l->type->element_type) &&
            literal_of(e) != NULL;
@@ -564,7 +605,7 @@ static void bind(R* r, Scope* s, ASTNode* n, ASTNode* block) {
         l = new_local(f, s, n, block);
     }
     if (block && l->block == block) pm_put(&f->near, n, l);
-    if (l->is_slice) note_source(f, l, n, init);
+    note_store(f, n, l, NULL, init, s ? s->depth : 0);
 }
 
 typedef struct {
@@ -577,7 +618,8 @@ typedef struct {
 static void hoist_one(Hoist* h, ASTNode* first) {
     if (!first || !first->value) return;
     if (scope_lookup(h->s, first->value) || store_elsewhere(h->r, first->value)) return;
-    new_hoisted(h->r->f, h->s, first, h->block, h->anchor);
+    Local* l = new_hoisted(h->r->f, h->s, first, h->block, h->anchor);
+    l->turn = h->anchor && h->anchor->type == AST_WHILE_LOOP;
 }
 
 static void hoist_visit(ASTNode* decl, void* user) {
@@ -599,6 +641,17 @@ static void hoist_before(R* r, Scope* s, ASTNode* n, ASTNode* block) {
         return;
     const HoistNames* hn = hoist_common_hoists(n);
     for (int i = 0; hn && i < hn->count; i++) hoist_one(&h, hoist_names_decl(hn, i));
+}
+
+/* #4300: the store of `value` into `place`, part of a local. What it is part
+ * of by value, or an element of a slice the local holds, may be read as long
+ * as the local; what lies behind a pointer the local holds, longer. */
+static void note_place_store(R* r, Scope* s, ASTNode* n, ASTNode* place, ASTNode* value) {
+    ASTNode* b = place;
+    while (b && (b->type == AST_MEMBER_ACCESS || b->type == AST_ARRAY_ACCESS) && b->child_count > 0)
+        b = b->children[0];
+    Local* l = b && b->type == AST_IDENTIFIER && b->value ? scope_lookup(s, b->value) : NULL;
+    if (l) note_store(r->f, n, l, place, value, s ? s->depth : 0);
 }
 
 static void resolve(R* r, Scope* s, ASTNode* n, ASTNode* block) {
@@ -624,6 +677,13 @@ static void resolve(R* r, Scope* s, ASTNode* n, ASTNode* block) {
                 return;
             }
             break;
+        case AST_BINARY_EXPRESSION:
+            if (n->value && strcmp(n->value, "=") == 0 && n->child_count == 2)
+                note_place_store(r, s, n, n->children[0], n->children[1]);
+            break;
+        case AST_ASSIGNMENT:
+            if (n->child_count == 2) note_place_store(r, s, n, n->children[0], n->children[1]);
+            break;
         case AST_TUPLE_DESTRUCTURE: {
             if (n->child_count > 0) resolve(r, s, n->children[n->child_count - 1], NULL);
             for (int i = 0; i + 1 < n->child_count; i++) {
@@ -631,6 +691,7 @@ static void resolve(R* r, Scope* s, ASTNode* n, ASTNode* block) {
                 if (!v || !v->value) continue;
                 Local* l = scope_lookup(s, v->value);
                 if (l) {
+                    note_store(r->f, n, l, NULL, n->children[n->child_count - 1], s ? s->depth : 0);
                     pm_put(&r->f->binds, v, l);
                     /* Bound again by a part of a tuple, which may be a view
                      * of a counted buffer. */
@@ -758,6 +819,8 @@ static void resolve(R* r, Scope* s, ASTNode* n, ASTNode* block) {
             return;
         }
         case AST_FUNCTION_CALL:
+            if ((is_push(n) || is_append(r->c, n)) && n->child_count > 1)
+                note_place_store(r, s, n, n->children[0], n->children[1]);
             /* What `free`, `append` and `push` take a buffer from owns it. */
             if ((is_free(n) || is_append(r->c, n) || is_push(n)) && n->children[0] &&
                 n->children[0]->type == AST_IDENTIFIER && n->children[0]->value) {
@@ -771,6 +834,142 @@ static void resolve(R* r, Scope* s, ASTNode* n, ASTNode* block) {
     }
     resolve_children(r, s, n);
 }
+/* ---- #4300: what a place outside a block is given of it ---- */
+
+/* Does a value of type `t` hold a slice in itself? A sum's variants are
+ * structs, which this pass does not see: it may. */
+static int type_holds_slice(Ctx* c, const Type* t, int nest) {
+    if (!t || nest > 32) return 0;
+    if (type_is_slice(t)) return 1;
+    switch (t->kind) {
+        case TYPE_ARRAY: case TYPE_OPTIONAL:
+            return type_holds_slice(c, t->element_type, nest + 1);
+        case TYPE_TUPLE:
+            for (int i = 0; t->tuple_types && i < t->tuple_count; i++)
+                if (type_holds_slice(c, t->tuple_types[i], nest + 1)) return 1;
+            return 0;
+        case TYPE_STRUCT: {
+            ASTNode* d = t->struct_name ? (ASTNode*)strmap_get(&c->structs, t->struct_name) : NULL;
+            for (int i = 0; d && i < d->child_count; i++)
+                if (d->children[i] && d->children[i]->type == AST_STRUCT_FIELD &&
+                    type_holds_slice(c, d->children[i]->node_type, nest + 1)) return 1;
+            return 0;
+        }
+        case TYPE_SUM:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+/* The local `place` is part of by value: a field or an element of a fixed
+ * array, not of a slice nor behind a pointer. NULL for any other. */
+static Local* local_by_value(Frame* f, ASTNode* place) {
+    while (place && (place->type == AST_MEMBER_ACCESS || place->type == AST_ARRAY_ACCESS) &&
+           place->child_count > 0) {
+        place = place->children[0];
+        Type* t = place ? place->node_type : NULL;
+        if (!t || type_is_slice(t) || t->kind == TYPE_PTR || t->kind == TYPE_ACTOR_REF) return NULL;
+    }
+    return place && place->type == AST_IDENTIFIER ? pm_get(&f->uses, place) : NULL;
+}
+
+/* The depth of the innermost block whose storage the value `e`, written
+ * `depth` scopes deep, may view: a fixed array it is a view of, one a local
+ * it is made of views, or a literal given to a call that may give it back
+ * (`arg`; one a place is given is made for the place, give_literal). With
+ * `reach` >= 0, every local whose slices `e` may hold reaches that deep. */
+static int frame_views(Ctx* c, Frame* f, ASTNode* e, int depth, int arg, int reach) {
+    if (!e || is_frame(e) || is_opaque(e)) return 0;
+    int most = 0;
+    switch (e->type) {
+        case AST_IDENTIFIER: {
+            Local* l = pm_get(&f->uses, e);
+            if (!l || !type_holds_slice(c, l->type ? l->type : e->node_type, 0)) return 0;
+            if (reach >= 0 && reach < l->reach) {
+                l->reach = reach;
+                f->reached = 1;
+            }
+            return l->views;
+        }
+        case AST_SLICE_EXPR: case AST_SLICE_FROM_ARRAY: {
+            ASTNode* b = e->child_count > 0 ? e->children[0] : NULL;
+            if (b && type_is_sized_array(b->node_type)) {
+                if (b->type == AST_ARRAY_LITERAL) {
+                    most = arg || e->type == AST_SLICE_EXPR ? depth : 0;
+                } else {
+                    Local* l = local_by_value(f, b);
+                    if (l) most = l->depth + l->turn;
+                }
+            }
+            int in = frame_views(c, f, b, depth, arg, reach);
+            return in > most ? in : most;
+        }
+        case AST_ARRAY_LITERAL: case AST_BLOCK: case AST_MATCH_ARM: case AST_EXPRESSION_STATEMENT:
+            break;
+        case AST_FUNCTION_CALL:
+            arg = 1;
+            /* fall through */
+        default:
+            if (e->node_type && !type_holds_slice(c, e->node_type, 0)) return 0;
+            break;
+    }
+    for (int i = 0; i < e->child_count; i++) {
+        ASTNode* ch = e->children[i];
+        if (e->type == AST_IF_EXPRESSION && i == 0) continue;
+        /* A field's `name = v` in a literal carries no type of its own. */
+        if (ch && (ch->type == AST_ASSIGNMENT || ch->type == AST_FIELD_INIT) && ch->child_count > 0)
+            ch = ch->children[ch->child_count - 1];
+        int in = frame_views(c, f, ch, depth, arg, reach);
+        if (in > most) most = in;
+    }
+    return most;
+}
+
+/* Settles how far out what each local holds may go (`reach`), and which
+ * fixed arrays it may view (`views`), then marks the stores that take a view
+ * of an array out of the array's block: what is stored is a copy there, as
+ * what an actor's state is given of a handler's storage (`frame_keep`). A
+ * literal of a local that reaches further out is a counted buffer from the
+ * start (literal_on_frame), so every name of it goes on seeing one storage. */
+static void settle_reach(Ctx* c, Frame* f) {
+    int n = 0;
+    for (int i = 0; i < f->nstores; i++) {
+        Local* d = f->stores[i].dest;
+        if (type_holds_slice(c, d->type, 0) ||
+            (f->stores[i].place && type_holds_slice(c, f->stores[i].place->node_type, 0)))
+            f->stores[n++] = f->stores[i];
+    }
+    f->nstores = n;
+    for (int changed = 1; changed;) {
+        changed = 0;
+        for (int i = 0; i < n; i++) {
+            Store* st = &f->stores[i];
+            Local* d = st->dest;
+            f->reached = 0;
+            int views = frame_views(c, f, st->value, st->depth, 0, d->reach);
+            if (f->reached) changed = 1;
+            if (views > d->depth) views = d->depth;
+            if (views > d->views) {
+                d->views = views;
+                changed = 1;
+            }
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        Store* st = &f->stores[i];
+        if (frame_views(c, f, st->value, st->depth, 0, -1) <= st->dest->depth) continue;
+        ASTNode* at = st->place && st->node->type != AST_FUNCTION_CALL ? st->place : st->node;
+        if (!annotation_has_marker(at->annotation, "frame_keep"))
+            at->annotation = annotation_add_marker(at->annotation, "frame_keep");
+        if (!st->place) st->dest->counted = 1;
+    }
+    for (int i = 0; i < n; i++)
+        if (!f->stores[i].place && f->stores[i].dest->is_slice &&
+            f->stores[i].node->type == AST_VARIABLE_DECLARATION)
+            note_source(f, f->stores[i].dest, f->stores[i].node, f->stores[i].value);
+}
+
 /* ---- what each local is ---- */
 
 static int is_plain_number(const Type* t) {
@@ -1610,6 +1809,7 @@ static int place_near(Ctx* c, Frame* f, ASTNode* place) {
     }
     Local* l = place && place->type == AST_IDENTIFIER ? pm_get(&f->uses, place) : NULL;
     return l && !l->param && c->block && l->block == c->block && l->kind != K_CELL &&
+           !leaves_block(l) &&
            !strmap_has(&f->promoted, l->name);
 }
 
@@ -2165,7 +2365,7 @@ static void rewrite_binding(Ctx* c, Frame* f, ASTNode* n) {
     if (n->child_count > 0) {
         ASTNode* v0 = n->children[0];
         int kept = !l || l->kind == K_CELL || strmap_has(&f->promoted, l->name) ||
-                   pm_get(&f->near, n) != l;
+                   pm_get(&f->near, n) != l || leaves_block(l);
         int outlives = c->outlives;
         c->outlives = kept;
         /* #4294: a literal the frame holds is no buffer to give (the
@@ -2196,6 +2396,8 @@ static void rewrite_binding(Ctx* c, Frame* f, ASTNode* n) {
     place->node_type = clone_type(n->node_type ? n->node_type : (l ? l->type : NULL));
     if (n->source_file) place->source_file = strdup(n->source_file);
     if (l) pm_put(&f->uses, place, l);
+    if (annotation_has_marker(n->annotation, "frame_keep"))
+        place->annotation = annotation_add_marker(place->annotation, "frame_keep");
     int shared = !l && (is_global(c, n->value) || strmap_has(&c->state, n->value));
     n->children[0] = mk_store(shared ? "__slice_set_shared" : "__slice_set", place->node_type,
                               place, v);
@@ -2481,6 +2683,7 @@ static void check_frame(Ctx* c, ASTNode* owner, const StrMap* outer) {
         for (int i = 0; hn && i < hn->count; i++) hoist_one(&h, hoist_names_decl(hn, i));
     }
     resolve(&r, &top, body, NULL);
+    settle_reach(c, &f);
     classify(&f);
     views_of(c, &f, body, NULL, 0);
 
@@ -2545,6 +2748,7 @@ static void check_frame(Ctx* c, ASTNode* owner, const StrMap* outer) {
         free(f.locals[i]);
     }
     free(f.locals);
+    free(f.stores);
     pm_free(&f.uses);
     pm_free(&f.binds);
     pm_free(&f.near);

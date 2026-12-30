@@ -10102,9 +10102,9 @@ static int emit_slice_own_intrinsic(CodeGenerator* gen, ASTNode* expr) {
             if (e1 && e2) {
                 fprintf(o, "aether_slice_set_journal((AetherSlice*)&(");
                 emit_slice_place(gen, a);
-                fprintf(o, "), ");
+                fprintf(o, "), %s", keep_open);
                 generate_expression(gen, expr->children[1]);
-                fprintf(o, ", &%.*s, (const void*)%.*s, %s)", (int)(e1 - j), j,
+                fprintf(o, "%s, &%.*s, (const void*)%.*s, %s)", keep_close, (int)(e1 - j), j,
                         (int)(e2 - e1 - 1), e1 + 1, e2 + 1);
                 g_literal_store = NULL;
                 return 1;
@@ -10130,7 +10130,8 @@ static int emit_slice_own_intrinsic(CodeGenerator* gen, ASTNode* expr) {
         emit_value_take(gen, expr->children[1], et);
         seq_next(gen, &s);
         /* #4294: pushed onto a slice an actor's state holds. */
-        const char* keep = place_outlives_handler(gen, a)
+        const char* keep = place_outlives_handler(gen, a) ||
+                                   annotation_has_marker(expr->annotation, "frame_keep")
                                ? own_keep_call(gen, et, v) : NULL;
         if (keep) {
             fprintf(o, "%s", keep);

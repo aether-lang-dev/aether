@@ -1296,8 +1296,11 @@ const char* slice_over_storage(CodeGenerator* gen, const ASTNode* storage) {
 /* #4294: in an actor's handler, is `place` one that outlives it: part of the
  * actor's state or of a module-level `var`, of another actor's state, through
  * its reference, or of what a pointer leads to, which the state may hold? A
- * function that stores a view of its own array there is refused (E0900). */
+ * function that stores a view of its own array there is refused (E0900).
+ * Slice ownership marks (`frame_keep`) a place outside the block of an array
+ * it is given a view of, in any function (#4300). */
 int place_outlives_handler(CodeGenerator* gen, const ASTNode* place) {
+    if (place && annotation_has_marker(place->annotation, "frame_keep")) return 1;
     if (!gen->current_actor) return 0;
     while (place && (place->type == AST_MEMBER_ACCESS || place->type == AST_ARRAY_ACCESS) &&
            place->child_count > 0) {
