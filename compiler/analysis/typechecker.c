@@ -9410,6 +9410,7 @@ static int typecheck_program_checked(ASTNode* program) {
     g_tc_ptr_to_closure = 0;
     tc_clauses_reset();   /* #2647: a program's clause sets, indexed afresh */
     hoist_cache_reset();  /* #3083: the hoisting answers, gathered afresh */
+    hoist_mark_tuple_slots(program);   /* #4267: before inference types the names */
     aether_protocols_collect(program);   /* #385: actor_ref[P] and the sends through it */
 
     /* #2631: a module file checked on its own (it has an `exports(...)`
@@ -17106,11 +17107,42 @@ static int destructure_slot_rebind(ASTNode* var, SymbolTable* table, ASTNode* rh
         }
         return 1;
     }
-    if (!bound || !bound->type || (bound->branch_hoisted && bound_in != table) ||
-        bound->is_state || bound->is_function || bound->is_actor || bound->is_module_alias)
+    if (!bound || !bound->type || bound->is_state || bound->is_function || bound->is_actor ||
+        bound->is_module_alias)
         return 1;
     Type* have = bound->type;
     Type* got = var->node_type;
+    if (bound->branch_hoisted && bound_in != table) {
+        /* #4267: the slot binds a local declared ahead of the statement it
+         * stands in. The local's type is the join of its bindings, for the
+         * reads after the statement, as for a plain binding in a branch; what
+         * no type holds, codegen's sibling check refuses. */
+        Type* joined = NULL;
+        if (bound->hoist_written || got->kind == TYPE_UNKNOWN || got->kind == TYPE_VOID) return 1;
+        if (have->kind == TYPE_UNKNOWN) {
+            joined = hoist_join_type(g_tc_fn_body, var->value, got);
+            if (!joined) joined = clone_type(got);
+        } else {
+            Type* num = numeric_join_type(have, got);
+            if (num) {
+                joined = branch_join_type(have, NULL, got, NULL);
+                free_type(num);
+            }
+        }
+        if (joined) {
+            free_type(bound->type);
+            bound->type = joined;
+        }
+        if (!sibling_binding_other_type(got, bound->type, NULL)) return 1;
+        type_error(aether_internf("cannot bind '%s' as %s: it is bound as %s in another branch or "
+                                  "loop body of this function, and a local first bound inside a "
+                                  "branch or loop body is one variable for the whole function. Use "
+                                  "a new name for the %s value",
+                                  var->value, type_name(got), type_name(bound->type),
+                                  type_name(got)),
+                   var->line, var->column);
+        return 0;
+    }
     if (have->kind == TYPE_UNKNOWN || got->kind == TYPE_UNKNOWN || got->kind == TYPE_VOID)
         return 1;
     /* A string and a raw pointer convert freely, as for a bare re-bind. */

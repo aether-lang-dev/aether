@@ -31,6 +31,15 @@
 #include "../ast.h"
 #include "../aether_strmap.h"
 
+/* #4267: a name a tuple destructure binds (`v, err = f()`) counts in the three
+ * rules only where something after the statement reads it and no declaration
+ * in scope is what it reads: this marks those names, ASTNode.slot_escapes,
+ * over the whole program, once, before inference. A plain binding counts
+ * always. Were every tuple's names to count, `v, err = f()` in one branch and
+ * `v, err = g()` in another, each read where it is bound, would be one `v`
+ * for the function, and refused where f and g return different types. */
+void hoist_mark_tuple_slots(ASTNode* program);
+
 /* The type a hoisted declaration of `decl` is given: its own node_type, else
  * its initializer's. Borrowed; NULL when neither is known. */
 Type* hoist_decl_type(ASTNode* decl);

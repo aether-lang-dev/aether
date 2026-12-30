@@ -2335,7 +2335,7 @@ main() {
 
 The error convention: empty string `""` means no error, non-empty string is the error message. Use `!= ""` to check for errors.
 
-Tuple destructuring creates typed local variables. The compiler generates C structs for each unique tuple type (`_tuple_int_string`, etc.).
+Tuple destructuring creates typed local variables. The compiler generates C structs for each unique tuple type (`_tuple_int_string`, etc.). A name bound by one inside an `if`, `switch`, `match` or `while` may be read after it where a plainly bound name may ([Variables](#variables)): `if c { v, err = read() } else { v, err = cached() }`, then `err`. It is then one variable for the function, of one type. Not read after the statement, it is each branch's own, and two branches may bind it as two types, but for a `string`.
 
 A tuple value goes only where its own tuple type goes, at every place a tuple goes (an argument, a binding, a re-bind, a store, a return, a struct or message field, an array literal's element, a `??` default; into an optional of one as into the tuple): C holds it as the struct of its parts' types and converts no struct into another, so a `(int, int)` value where a `(long, int)` goes is a compile error, which names the form that goes: destructure it and build the other, `a, b = v` then `(a, b)` (#3907). A tuple literal is built as the slot's tuple wherever it stands, each part going in as C initializes a part of that type (a number into a number, a value wrapped into an optional, a variant into its sum, `null` into a pointer, string or closure part), so `let t: (long, int) = (1, 2)` and `take((1, 2))` with `take(t: (long, int))` compile.
 

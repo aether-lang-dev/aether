@@ -6076,6 +6076,33 @@ static void emit_hoisted_local_decl(CodeGenerator* gen, Type* var_type,
     push_struct_destroy_defer(gen, name, var_type, line, column);
 }
 
+/* #2124: is the value of type `here` that `bind` gives an already declared
+ * local one its C variable cannot hold? Reported in the language's terms. */
+static int refuse_sibling_type(CodeGenerator* gen, ASTNode* bind, Type* here) {
+    Type* hoisted = declared_var_type(gen, bind->value);
+    if (!hoisted || !here || hoisted->kind == TYPE_UNKNOWN || here->kind == TYPE_UNKNOWN) return 0;
+    /* Same kind is the same C variable whatever the nominal wrapper (a
+     * distinct string into a string-hoisted local; the typechecker owns the
+     * nominal rules). Optionals have their own re-bind rules there too. */
+    if (here->kind == hoisted->kind || here->kind == TYPE_OPTIONAL ||
+        hoisted->kind == TYPE_OPTIONAL ||
+        (here->kind == TYPE_PTR && hoisted->kind == TYPE_STRING) ||
+        (here->kind == TYPE_STRING && hoisted->kind == TYPE_PTR)) return 0;
+    if (is_type_compatible(here, hoisted) &&
+        !(here->kind == TYPE_PTR && rebind_is_number(hoisted->kind)) &&
+        !(rebind_is_number(here->kind) && hoisted->kind == TYPE_PTR)) return 0;
+    const char* msg = aether_internf(
+        "cannot bind '%s' as %s: it is bound as %s in another branch or loop body of this "
+        "function, and a local first bound inside a branch or loop body is one variable for the "
+        "whole function. Use a new name for the %s value, or convert it to %s",
+        bind->value, type_spelled(here), type_spelled(hoisted), type_spelled(here),
+        type_spelled(hoisted));
+    AetherError e = { bind->source_file, NULL, bind->line, bind->column, msg, NULL, NULL,
+                      AETHER_ERR_TYPE_MISMATCH };
+    aether_error_report(&e);
+    return 1;
+}
+
 /* Declare, before an if/else or a switch with a default, the names every arm
  * binds (hoist_common_hoists, shared with the typechecker), so the
  * binding survives the arm (#2732 added the switch). */
@@ -11526,6 +11553,11 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     : cg_internf("_ae_tup%d._%d", tmp_id, j);
                 Type* pos_t = (rhs_type && rhs_type->kind == TYPE_TUPLE &&
                                j < rhs_type->tuple_count) ? rhs_type->tuple_types[j] : NULL;
+                /* #4267: as a plain binding is judged; the C compiler refused
+                 * it before, naming nothing the program wrote. */
+                if (var->value && strcmp(var->value, "_") != 0 &&
+                    is_var_declared(gen, var->value) && !is_actor_state_var(gen, var->value) &&
+                    refuse_sibling_type(gen, var, pos_t)) continue;
 
                 /* #2894: an array position. A call's tuple hands its
                  * elements over, so the local takes them as they are; a
@@ -12531,32 +12563,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     Type* here = stmt->node_type;
                     if ((!here || here->kind == TYPE_UNKNOWN) && stmt->child_count > 0 &&
                         stmt->children[0]) here = stmt->children[0]->node_type;
-                    if (stmt->type_inferred && hoisted && here &&
-                        hoisted->kind != TYPE_UNKNOWN && here->kind != TYPE_UNKNOWN &&
-                        /* Same kind is the same C variable whatever the
-                         * nominal wrapper (a distinct string into a
-                         * string-hoisted local; the typechecker owns the
-                         * nominal rules). Optionals have their own re-bind
-                         * rules there too. */
-                        here->kind != hoisted->kind &&
-                        here->kind != TYPE_OPTIONAL && hoisted->kind != TYPE_OPTIONAL &&
-                        !((here->kind == TYPE_PTR && hoisted->kind == TYPE_STRING) ||
-                          (here->kind == TYPE_STRING && hoisted->kind == TYPE_PTR)) &&
-                        (!is_type_compatible(here, hoisted) ||
-                         (here->kind == TYPE_PTR && rebind_is_number(hoisted->kind)) ||
-                         (rebind_is_number(here->kind) && hoisted->kind == TYPE_PTR))) {
-                        const char* msg = "";
-                        msg = aether_internf(
-                                 "cannot bind '%s' as %s: it is bound as %s in another branch or "
-                                 "loop body of this function, and a local first bound inside a "
-                                 "branch or loop body is one variable for the whole function. Use "
-                                 "a new name for the %s value, or convert it to %s",
-                                 stmt->value, type_spelled(here), type_spelled(hoisted),
-                                 type_spelled(here), type_spelled(hoisted));
-                        AetherError e = { stmt->source_file, NULL, stmt->line, stmt->column, msg,
-                                          NULL, NULL, AETHER_ERR_TYPE_MISMATCH };
-                        aether_error_report(&e);
-                    }
+                    if (stmt->type_inferred) refuse_sibling_type(gen, stmt, here);
                     /* Self-assignment peephole. `p = p` is a no-op at
                      * the semantic level, so nothing is emitted. Through
                      * the rebind wrapper, avn's `noop_free(p: string)

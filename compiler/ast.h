@@ -580,6 +580,13 @@ typedef struct ASTNode {
     int child_count;
     int line;
     int column;
+    int slot_escapes;          // #4267: 1 on a name a tuple destructure binds
+                               // inside an if, switch, match or while that is
+                               // read after that statement, where nothing else
+                               // declares it (hoist_mark_tuple_slots). Check
+                               // state: the artifact codec refuses it. In the
+                               // padding before annotation: ASTNode keeps its
+                               // size.
     char* annotation;          // Optional metadata (e.g., defer factory name)
     int is_imported;           // 1 if cloned in from another module by
                                // module_merge_into_program; codegen emits

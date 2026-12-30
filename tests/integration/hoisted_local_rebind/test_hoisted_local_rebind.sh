@@ -60,6 +60,28 @@ main() {
 AE
 expect_error "$tmp/loop.ae" "cannot bind 'w' as float: it is bound as string in another branch or loop body of this function" "a sibling-loop binding of another kind was not refused"
 
+# #4267: a tuple's names are bound as plain ones are. Read after the branch, or
+# beside a string of the name anywhere in the function, these were C errors.
+cat > "$tmp/tuple.ae" <<'AE'
+num() -> (int, string) { return 7, "" }
+text() -> (string, int) { return "t", 1 }
+main() {
+    if 1 > 0 { v, _a = num() } else { v, _b = text() }
+    println("${v}")
+}
+AE
+expect_error "$tmp/tuple.ae" "cannot bind 'v' as string: it is bound as int in another branch or loop body of this function" "a tuple's name of another kind in the other branch was not refused"
+
+cat > "$tmp/tuple_apart.ae" <<'AE'
+num() -> (int, string) { return 7, "" }
+text() -> (string, int) { return "t", 1 }
+main() {
+    if 1 > 0 { v, _a = num(); println("${v}") }
+    if 2 > 0 { v, _b = text(); println("${v}") }
+}
+AE
+expect_error "$tmp/tuple_apart.ae" "cannot bind 'v' as int: it is bound as string in another branch or loop body of this function" "a tuple's name beside a string of the name was not refused"
+
 cat > "$tmp/nullnum.ae" <<'AE'
 main() {
     if 1 > 0 { p = 5 }
