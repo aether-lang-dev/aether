@@ -16778,6 +16778,9 @@ static int tc_value_match_depth = 0;
 static int tc_value_match_cap = 0;
 
 static void tc_push_value_match(ASTNode* m) {
+    /* The ownership pass asks the same: such a `match` keeps the names its
+     * arms bind in the arms (hoist.h, #4305). */
+    m->annotation = annotation_add_marker(m->annotation, "match_value");
     if (tc_value_match_depth == tc_value_match_cap) {
         tc_value_match_cap = tc_value_match_cap ? tc_value_match_cap * 2 : 16;
         tc_value_matches = (ASTNode**)aether_xrealloc(
@@ -20447,7 +20450,10 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                 if (stmt->child_count == 1 && g_tc_return_owner &&
                     g_tc_return_owner->type != AST_CLOSURE && !g_tc_return_owner->type_inferred)
                     place_to_array_literal(stmt->children[i], g_tc_return_type);
-                if (stmt->children[i] && stmt->children[i]->type == AST_MATCH_STATEMENT) {
+                /* One of several values is an operand of the `return`, held
+                 * by a temporary of its own (#4305). */
+                if (stmt->child_count == 1 && stmt->children[i] &&
+                    stmt->children[i]->type == AST_MATCH_STATEMENT) {
                     tc_push_value_match(stmt->children[i]);   /* #2768 */
                     typecheck_node(stmt->children[i], table);
                     tc_pop_value_match();
@@ -21324,6 +21330,10 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                     }
                 }
                 free_type(t);
+                /* #4309: a branch that is an array is viewed as the slice. */
+                for (int i = 1; i < 3 && i < expr->child_count; i++)
+                    if (type_is_slice(expr->node_type) && expr->children[i])
+                        slice_coerce_slot(&expr->children[i], expr->node_type, 0);
             }
             /* #2983: both branches give a value of one type. Numbers join
              * (#2854); otherwise one branch's type takes the other's, as a
@@ -25033,6 +25043,12 @@ static int typecheck_match_operand(ASTNode* m, SymbolTable* table) {
     Type* t = infer_type(m, table);
     if (t && t->kind != TYPE_UNKNOWN) set_node_type(m, t);
     else if (t) free_type(t);
+    /* #4309: read where it stands, no place asks its arms for a slice. */
+    if (type_is_slice(m->node_type)) {
+        Type* slice = clone_type(m->node_type);
+        slice_coerce_slot(&m, slice, 0);
+        free_type(slice);
+    }
     return ok;
 }
 

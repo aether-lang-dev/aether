@@ -971,6 +971,11 @@ Type* branch_join_type(Type* a, const ASTNode* a_arm, Type* b, const ASTNode* b_
         const Type* s = sum_of_variants(a->struct_name, b->struct_name);
         return s ? clone_type((Type*)s) : NULL;
     }
+    /* #4309: a fixed-size array (a list literal is one) beside a slice of
+     * its element type is a slice, whichever comes first. */
+    if (a->kind == TYPE_ARRAY && b->kind == TYPE_ARRAY && type_is_slice(a) != type_is_slice(b) &&
+        type_known(a->element_type) && types_equal(a->element_type, b->element_type))
+        return clone_type(type_is_slice(a) ? a : b);
     /* #3004: fixed-size arrays of one element type and length (types_equal
      * above); any other two arrays do not join. */
     return NULL;

@@ -773,6 +773,7 @@ void emit_string_take_owned(CodeGenerator* gen, ASTNode* e, int cell);
  * recorded for string.release_kept. */
 void emit_c_import_string_give(CodeGenerator* gen, ASTNode* v);
 void own_collect_types(CodeGenerator* gen, ASTNode* node);
+void own_collect_arm_keeps(CodeGenerator* gen);
 void emit_own_ops(CodeGenerator* gen);
 const char* own_fn(CodeGenerator* gen, Type* t, const char* op);
 const char* own_cell_release_fn(const char* c_type);

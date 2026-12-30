@@ -4540,7 +4540,12 @@ static void emit_tuple_return_position(CodeGenerator* gen, ASTNode* expr,
      * `-> T?` return does; the bare value was emitted into the struct. */
     if (rt0 && rt0->kind == TYPE_TUPLE && j >= 0 && j < rt0->tuple_count &&
         needs_optional_coerce(expr, rt0->tuple_types[j])) {
-        emit_optional_coerced(gen, expr, rt0->tuple_types[j]);
+        /* R3: one that owns hands over a value of its own (#4305), as every
+         * position does below. */
+        if (own_type_owns(gen, rt0->tuple_types[j]) && !gen->in_main_function)
+            emit_composite_take(gen, expr, rt0->tuple_types[j]);
+        else
+            emit_optional_coerced(gen, expr, rt0->tuple_types[j]);
         return;
     }
     int pos_heap = 0;
@@ -7886,7 +7891,7 @@ void emit_struct_take(CodeGenerator* gen, ASTNode* e, const char* sname,
     }
     if (struct_optional_take(gen, e, sname, target)) return;
     if (e->type == AST_IDENTIFIER && e->value && struct_local_owns(gen, e->value) &&
-        !is_promoted_capture(gen, e->value) && !is_env_capture_name(gen, e->value) &&
+        !operand_evaluated_ahead(e) && !is_promoted_capture(gen, e->value) && !is_env_capture_name(gen, e->value) &&
         !alias_source_must_copy(gen, e->value)) {
         /* The local hands its value over and disowns what it held
          * (_aether_move_<Name>): a function, so the move is an expression
@@ -10246,8 +10251,16 @@ const char* slice_place_store_journal(CodeGenerator* gen, const ASTNode* place) 
     return NULL;
 }
 
+/* Does a thunk of the program write its copies back through the journal
+ * (`_ae_write_back`, emit_defer_thunks)? */
+static int g_defer_writes_back = 0;
+
 /* The thunk `_ae_defer_<id>`: the statement over copies of the locals it
- * reads, copied back after, kept in gen->defer_thunks. It is generated
+ * reads, copied back after, kept in gen->defer_thunks. A panic that leaves
+ * the statement copies them back too (#4308): the copy is journaled, first,
+ * so it runs once the statement's own entries have. Without it a slice the
+ * statement had replaced, and so released, was the frame's again and was
+ * released a second time. It is generated
  * here, where the statement's names mean what they mean in place: written
  * at the end of the output, read back, and written over by what follows
  * (the thunks appended at the end make the file at least as long again). */
@@ -10277,11 +10290,27 @@ static void emit_defer_thunk(CodeGenerator* gen, ASTNode* body, int id, DeferCap
     for (int i = 0; i < n; i++)
         fprintf(tmp, "    %s; memcpy(&%s, _ae_c[%d], sizeof(%s));\n", caps[i].decl, caps[i].name, i,
                 caps[i].name);
+    /* The drop of a local (slice_drop_local) runs no code of the program's. */
+    int journaled = n > 0 && !slice_drop_local(body);
+    if (journaled) {
+        g_defer_writes_back = 1;
+        fprintf(tmp, "    const _AeBack _ae_back[] = { ");
+        for (int i = 0; i < n; i++)
+            fprintf(tmp, "{ _ae_c[%d], (const void*)&%s, sizeof(%s) }, ", i, caps[i].name,
+                    caps[i].name);
+        fprintf(tmp, "{ NULL, NULL, 0 } };\n"
+                     "    (void)aether_unwind_track((const void*)_ae_back, _ae_write_back);\n");
+    }
     enter_scope(gen);
     generate_statement(gen, body);
     exit_scope(gen);
-    for (int i = 0; i < n; i++)
-        fprintf(tmp, "    memcpy(_ae_c[%d], &%s, sizeof(%s));\n", i, caps[i].name, caps[i].name);
+    if (journaled)
+        fprintf(tmp, "    aether_unwind_forget((const void*)_ae_back);\n"
+                     "    _ae_write_back((const void*)_ae_back);\n");
+    else
+        for (int i = 0; i < n; i++)
+            fprintf(tmp, "    memcpy(_ae_c[%d], &%s, sizeof(%s));\n", i, caps[i].name,
+                    caps[i].name);
     fprintf(tmp, "}\n");
     fflush(tmp);
     size_t len = (size_t)(ftell(tmp) - start);
@@ -10365,6 +10394,13 @@ void emit_defer_thunks(CodeGenerator* gen) {
         fprintf(stderr, "Fatal: the defer thunks' prototypes could not be written\n");
         exit(1);
     }
+    if (g_defer_writes_back)
+        fputs("typedef struct { void* to; const void* from; size_t size; } _AeBack;\n"
+              "static void _ae_write_back(const void* _ae_p) {\n"
+              "    for (const _AeBack* b = (const _AeBack*)_ae_p; b->to; b++)"
+              " memcpy(b->to, b->from, b->size);\n"
+              "}\n", gen->output);
+    g_defer_writes_back = 0;
     for (int i = 0; i < gen->defer_thunk_count; i++)
         fprintf(gen->output, "static void _ae_defer_%d(const void* _ae_p);\n", i);
     for (int i = 0; i < gen->owned_thunk_count; i++)
@@ -15223,6 +15259,13 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 if ((arr_ret || own_ret) && own_type_owns(gen, rtt)) {
                     mark_var_declared_typed(gen, tmp, rtt);
                     push_own_drop(gen, tmp, rtt, stmt->line, stmt->column);
+                }
+                /* A struct that owns is a local as well, which the `return`
+                 * below moves out: copied out of a plain temporary, what the
+                 * arm gave was released nowhere (#4305). */
+                if (rt && struct_owning_strings(gen, rt)) {
+                    mark_var_declared_typed(gen, tmp, rt);
+                    push_struct_destroy_defer(gen, tmp, rt, stmt->line, stmt->column);
                 }
                 const char* saved = gen->match_result_var;
                 int saved_string = gen->match_result_string;

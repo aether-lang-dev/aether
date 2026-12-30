@@ -665,6 +665,10 @@ static void hoist_before(R* r, Scope* s, ASTNode* n, ASTNode* block) {
     if (n->type != AST_IF_STATEMENT && n->type != AST_MATCH_STATEMENT &&
         n->type != AST_SWITCH_STATEMENT)
         return;
+    /* A `match` whose value is used keeps its arms' names in the arms
+     * (hoist.h). Taken for one local of the frame, a slice every arm bound
+     * under one name was released nowhere (#4305). */
+    if (annotation_has_marker(n->annotation, "match_value")) return;
     const HoistNames* hn = hoist_common_hoists(n);
     for (int i = 0; hn && i < hn->count; i++) hoist_one(&h, hoist_names_decl(hn, i));
 }
@@ -1025,8 +1029,10 @@ static ASTNode** or_block_value(ASTNode* e) {
 
 /* The value of each arm of `e` that leaves the arm with a view of an array of
  * the arm's block is named (`arm_leaves`), to be copied in the arm (keep_arm):
- * a nested `match` gives its value to the outer one's place. */
-static void mark_exit(Ctx* c, Frame* f, ASTNode* e, int depth, int to) {
+ * a nested `match` gives its value to the outer one's place. With `reaches`
+ * nothing is named: the arm's locals whose slices the value may hold reach
+ * out to where the value goes. */
+static void mark_exit(Ctx* c, Frame* f, ASTNode* e, int depth, int to, int reaches) {
     for (int i = 1; i < e->child_count; i++) {
         ASTNode* nested = NULL;
         ASTNode** slot = e->type == AST_MATCH_STATEMENT && e->children[i]
@@ -1040,11 +1046,16 @@ static void mark_exit(Ctx* c, Frame* f, ASTNode* e, int depth, int to) {
             slot = or_block_value(e);
         }
         if (nested) {
-            mark_exit(c, f, nested, in, to);
+            mark_exit(c, f, nested, in, to, reaches);
             continue;
         }
         if (!slot || !*slot || annotation_has_marker((*slot)->annotation, "arm_leaves")) continue;
         Views v = {0};
+        if (reaches) {
+            frame_views(c, f, *slot, in, 0, to, &v);
+            free(v.at);
+            continue;
+        }
         frame_views(c, f, *slot, in, 0, -1, &v);
         if (name_leaving(*slot, &v, in, to))
             (*slot)->annotation = annotation_add_marker((*slot)->annotation, "arm_leaves");
@@ -1070,6 +1081,16 @@ static void settle_reach(Ctx* c, Frame* f) {
     Views v = {0};
     for (int changed = 1; changed;) {
         changed = 0;
+        /* #4305: what an arm of a `match` or an `or` read in place gives goes
+         * to the statement, out of the arm's block, as a store takes it to
+         * the block of its place. */
+        for (int i = 0; i < f->nexits; i++) {
+            ASTNode* e = f->exits[i].node;
+            if (e->type == AST_MATCH_STATEMENT && !ast_match_is_operand(e)) continue;
+            f->reached = 0;
+            mark_exit(c, f, e, f->exits[i].depth, f->exits[i].depth, 1);
+            if (f->reached) changed = 1;
+        }
         for (int i = 0; i < n; i++) {
             Store* st = &f->stores[i];
             Local* d = st->dest;
@@ -1096,7 +1117,7 @@ static void settle_reach(Ctx* c, Frame* f) {
     }
     free(v.at);
     for (int i = 0; i < f->nexits; i++)
-        mark_exit(c, f, f->exits[i].node, f->exits[i].depth, f->exits[i].depth);
+        mark_exit(c, f, f->exits[i].node, f->exits[i].depth, f->exits[i].depth, 0);
     for (int i = 0; i < n; i++)
         if (!f->stores[i].place && f->stores[i].dest->is_slice &&
             f->stores[i].node->type == AST_VARIABLE_DECLARATION)
@@ -2146,10 +2167,10 @@ static void rewrite_held_match(Ctx* c, Frame* f, ASTNode* m) {
     push_arm_values(m, ARM_HELD);
     rewrite_match(c, f, m);
     pop_arm_values(mark);
-    if (type_is_slice(m->node_type)) {
-        move_arm_values(c, m, ARM_HELD);
+    /* A slice an arm gives an optional or a sum is taken as well. */
+    move_arm_values(c, m, ARM_HELD);
+    if (type_is_slice(m->node_type))
         m->annotation = annotation_add_marker(m->annotation, "match_holds");
-    }
     keep_arms(m);
     c->outlives = outlives;
 }
@@ -2173,6 +2194,10 @@ static void rewrite_value(Ctx* c, Frame* f, ASTNode** slot, Use use) {
             push_arm_values(e, ARM_MOVED);
             rewrite_match(c, f, e);
             pop_arm_values(mark);
+            /* A slice an arm gives an optional beside a `none` is taken as a
+             * slice's place takes it: wrapped as it was, the arm's own was
+             * released with the arm (#4305). */
+            move_arm_values(c, e, ARM_MOVED);
             keep_arms(e);
         } else {
             rewrite(c, f, slot);

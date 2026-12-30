@@ -1,0 +1,62 @@
+// Regression (#4309): a list literal and a slice of its element type, given
+// by the arms of a `match` or the branches of an `if`, are a slice whichever
+// comes first. With the literal first the C did not compile.
+
+import std.mem
+
+extern exit(code: int)
+
+fn check(got: int, want: int, what: string) {
+    if got != want {
+        println("FAIL #4309: ${what}: ${got}, expected ${want}")
+        exit(1)
+    }
+}
+
+fresh(n: int) -> int[] {
+    var r: int[] = []
+    for i in 0..n { r.push(i + 3) }
+    return r
+}
+
+names(n: int) -> string[] {
+    var r: string[] = []
+    for i in 0..n { r.push("a name ${i}") }
+    return r
+}
+
+sum(xs: int[]) -> int {
+    let other = fresh(xs.len)
+    if other.len > 0 { other[0] = 100 }
+    var t = 0
+    for x in xs { t = t + x }
+    return t
+}
+
+round() {
+    for k in 0..3 {
+        let want = match k { 0 -> 6 1 -> 3 _ -> 7 }
+        let bound = match k { 0 -> [1, 2, 3] _ -> fresh(k) }
+        check(sum(bound), want, "a match bound")
+        let chosen = if k == 0 { [1, 2, 3] } else { fresh(k) }
+        check(sum(chosen), want, "an if bound")
+        var t = 0
+        for x in match k { 0 -> [1, 2, 3] _ -> fresh(k) } { t = t + x }
+        check(t, want, "a loop over it")
+        check(sum((match k { 0 -> [1, 2, 3] _ -> fresh(k) })[1..]), want - (if k == 0 { 1 } else { 3 }),
+            "a slice of it")
+        check((match k { 0 -> [1, 2, 3] _ -> fresh(k) }).len, (if k == 0 { 3 } else { k }), "its length")
+        let words = match k { 0 -> ["a", "b"] _ -> names(1) }
+        check(words.len, (if k == 0 { 2 } else { 1 }), "strings")
+    }
+    let same = match sum([1]) { 0 -> [1, 2] _ -> [3, 4] }
+    check(same[0] + same[1], 7, "two literals of one length stay an array")
+}
+
+main() {
+    round()
+    if mem.heap_in_use_exact() {
+        check(mem.steady_growth(|| { round() }, 6), 0, "bytes kept by six rounds")
+    }
+    println("PASS: a list literal beside a slice is a slice")
+}

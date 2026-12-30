@@ -13361,6 +13361,7 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     // #2921: every composite type a place can hold, registered before a
     // struct's functions call the retain and drop of its fields.
     own_collect_types(gen, program);
+    own_collect_arm_keeps(gen);
 
     // Emitted in field-dependency order, not in the order the modules were
     // merged (#1856): a struct is written after every type it holds by

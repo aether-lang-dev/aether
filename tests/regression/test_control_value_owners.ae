@@ -23,6 +23,19 @@ row(n: int) -> Row { return Row { xs: fresh(n), tag: n } }
 tot(r: Row) -> int { return sum(r.xs) + r.tag }
 may(o: int[]?) -> int { return match o { none -> 0 some(v) -> sum(v) } }
 var g: int[] = []
+struct Named { name: string n: int }
+struct Pair { r: Row n: int }
+set(r: *Row) -> int { r.xs = fresh(1) return 2 }
+rn(a: Row, n: int) -> int { return sum(a.xs) * 100 + n }
+on(a: int[]?, n: int) -> int { return match a { none -> 0 some(v) -> sum(v) * 100 + n } }
+named(n: int) -> Named { return Named { name: "a name of its own ${n}", n: n } }
+sn(a: string, n: int) -> int { let _x = "another string here ${n}" return string.length(a) * 100 + n + (if string.starts_with(a, "a n") { 0 } else { 5000 }) }
+nn(a: Named, n: int) -> int { return sn(a.name, n) }
+ln(xs: string[]) -> int { let _x = ["other ${xs.len}", "b"] var t = 0 for x in xs { t = t * 10 + string.length(x) } return t }
+rp(b: bool) -> (Row, int) { return match b { true -> row(3) _ -> row(1) }, 1 }
+op(b: bool) -> (Row?, int) { return match b { true -> row(3) _ -> none }, 1 }
+sp(b: bool) -> Row { return match b { true -> row(1) _ -> row(2) } }
+lv(o: int[]?, k: int) -> int { return mix(o!, match k { 1 -> { return 9 } _ -> 2 }) }
 may2(b: bool) -> Row! { if b { return row(0), "no" } return row(1), "" }
 
 branch_1(b: bool, keep: int[]) -> int {
@@ -331,6 +344,115 @@ nested_2(b: bool, keep: int[]) -> int {
     return t
 }
 
+given_1(b: bool, keep: int[]) -> int {
+    let r, n = rp(b)
+    return tot(r) + n
+}
+
+given_2(b: bool, keep: int[]) -> int {
+    let o, n = op(b)
+    return (match o { none -> 0 some(r) -> tot(r) }) + n
+}
+
+given_3(b: bool, keep: int[]) -> int {
+    return tot(sp(b))
+}
+
+given_4(b: bool, keep: int[]) -> int {
+    let o: int[]? = fresh(3)
+    return lv(o, if b { 1 } else { 2 }) + sum(o!)
+}
+
+given_5(b: bool, keep: int[]) -> int {
+    var o: int[]? = fresh(3)
+    return mix(o!, match b { true -> { o = none 1 } _ -> 2 })
+}
+
+given_6(b: bool, keep: int[]) -> int {
+    let o: int[]? = match b { true -> { let a: int[2] = [1, 2] a[..] } _ -> none }
+    return may(o)
+}
+
+given_7(b: bool, keep: int[]) -> int {
+    let o: Row? = match b { true -> { let a: int[2] = [1, 2] Row { xs: a[..], tag: 1 } } _ -> none }
+    return match o { none -> 0 some(r) -> tot(r) }
+}
+
+given_8(b: bool, keep: int[]) -> int {
+    return may(match b { true -> { let r = fresh(3) r[1..] } _ -> none })
+}
+
+given_9(b: bool, keep: int[]) -> int {
+    let o: int[]? = match b { true -> { let r = fresh(3) r } _ -> none }
+    return may(o)
+}
+
+arms_1(b: bool, keep: int[]) -> int {
+    return sum(match b { true -> { let r = fresh(1) r } _ -> { let r = fresh(2) r } })
+}
+
+arms_2(b: bool, keep: int[]) -> int {
+    let x = match b { true -> { var r: int[] = []r.push(1) r } _ -> { var r: int[] = []r.push(2) r } }
+    return sum(x)
+}
+
+arms_3(b: bool, keep: int[]) -> int {
+    return sum(match b { true -> { let r: int[2] = [1, 2] r } _ -> { let r: int[] = [3, 4] r } })
+}
+
+arms_4(b: bool, keep: int[]) -> int {
+    return ln(match b { true -> { let w: string[] = ["a${keep.len}", "bcd"] w } _ -> ["z${keep.len}"] })
+}
+
+arms_5(b: bool, keep: int[]) -> int {
+    return ln(match b { true -> { let w: string[2] = ["a${keep.len}", "bcd"] w } _ -> { let w: string[] = ["z"] w[..] } })
+}
+
+arms_6(b: bool, keep: int[]) -> int {
+    let rows = match b { true -> { let w: int[][] = [fresh(1), fresh(2)] w } _ -> [keep][..] }
+    return two(rows[0], rows[rows.len - 1])
+}
+
+ahead_1(b: bool, keep: int[]) -> int {
+    var a = row(3)
+    return rn(a, match b { true -> { a = row(1) 1 } _ -> 2 })
+}
+
+ahead_2(b: bool, keep: int[]) -> int {
+    var a = row(3)
+    return rn(a, set(&a))
+}
+
+ahead_3(b: bool, keep: int[]) -> int {
+    var a: int[]? = fresh(3)
+    return on(a, match b { true -> { a = fresh(1) 1 } _ -> 2 })
+}
+
+ahead_4(b: bool, keep: int[]) -> int {
+    var s = "a name ${b}"
+    return sn(s, match b { true -> { s = "x${b}" 1 } _ -> 2 })
+}
+
+ahead_5(b: bool, keep: int[]) -> int {
+    var s = named(1)
+    return nn(s, match b { true -> { s = Named { name: "x${b}", n: 2 } 1 } _ -> 2 })
+}
+
+ahead_6(b: bool, keep: int[]) -> int {
+    var a = row(3)
+    let p = Pair { r: a, n: match b { true -> { a = row(1) 1 } _ -> 2 } }
+    return tot(p.r) + p.n
+}
+
+ahead_7(b: bool, keep: int[]) -> int {
+    var t = 0
+    for i in 0..3 {
+        var a = row(i + 1)
+        t = t + rn(a, match b { true -> { a = row(1) if i == 1 { continue } 1 } _ -> 2 })
+    }
+    return t
+}
+
 bounds_1(b: bool, keep: int[]) -> int {
     let k = keep[(if b { 1 } else { 0 }).. (if b { 3 } else { 1 })]
     return sum(k)
@@ -418,6 +540,28 @@ main() {
     shape(listed_c, 12, 25, "listed_c")
     shape(nested_1, 12, 3, "nested_1")
     shape(nested_2, 1207, 2525, "nested_2")
+    shape(given_1, 16, 5, "given_1")
+    shape(given_2, 16, 1, "given_2")
+    shape(given_3, 4, 9, "given_3")
+    shape(given_4, 21, 1214, "given_4")
+    shape(given_5, 1201, 1202, "given_5")
+    shape(given_6, 3, 0, "given_6")
+    shape(given_7, 4, 0, "given_7")
+    shape(given_8, 9, 0, "given_8")
+    shape(given_9, 12, 0, "given_9")
+    shape(arms_1, 3, 7, "arms_1")
+    shape(arms_2, 1, 2, "arms_2")
+    shape(arms_3, 3, 7, "arms_3")
+    shape(arms_4, 23, 2, "arms_4")
+    shape(arms_5, 23, 1, "arms_5")
+    shape(arms_6, 307, 2525, "arms_6")
+    shape(ahead_1, 1201, 1202, "ahead_1")
+    shape(ahead_2, 1202, 1202, "ahead_2")
+    shape(ahead_3, 1201, 1202, "ahead_3")
+    shape(ahead_4, 1101, 1202, "ahead_4")
+    shape(ahead_5, 1901, 1902, "ahead_5")
+    shape(ahead_6, 16, 17, "ahead_6")
+    shape(ahead_7, 1502, 2206, "ahead_7")
     shape(bounds_1, 9, 3, "bounds_1")
     println("PASS: a match and an if give their values owned")
 }

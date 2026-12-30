@@ -11,6 +11,17 @@
   arm had replaced, and a struct holding a slice of the arm's own array was
   read after the arm. `[match k { 0 -> { let r = row(3)  r } .. }, row(2)]`
   compiles.
+- **Arms that bind one name release it** (#4305): `match b { true -> { let r =
+  rows(1)  r } _ -> { let r = rows(2)  r } }` leaked the slice on every run.
+- **An arm's own list keeps its elements** (#4305): `join(match k { 0 -> { let
+  w: string[] = ["a${n}", "b"]  w } .. })` read released strings.
+- **A slice an arm gives an optional is taken** (#4305): `let o: int[]? = match
+  b { true -> { let r = rows(3)  r } _ -> none }` corrupted the heap, and
+  `return match ..` of a struct that owns something leaked it.
+- **A string, a struct or an optional read before an argument that replaces it
+  is the one that was read** (#4305): `f(row, set(&row))` and `f(name, match b
+  { true -> { name = "x"  1 } .. })` read memory the store had released. Slices
+  were held already.
 - **`xs[lo..hi]` evaluates the slice, `lo` and `hi` in the order written.**
   With calls for both bounds the C compiler chose, and GCC ran `hi` first and
   a call giving the slice last; a call in a bound that replaced the slice could
