@@ -282,8 +282,8 @@ TEST(slices_codegen_lowers_to_fat_pointer_helpers) {
     ASSERT_NOT_NULL(strstr(c, "aether_slice_len_int(xs)"));
     /* #3072: a view of an array owns nothing, and carries the borrowed
      * mark that makes a `free` of it a named panic. */
-    ASSERT_NOT_NULL(strstr(c, "sum(aether_slice_borrowed(aether_slice_make((void*)(arr), 3)))"));
-    ASSERT_NOT_NULL(strstr(c, "aether_slice_sub(aether_slice_borrowed(aether_slice_make((void*)(arr), 3)), (int64_t)(1), (int64_t)(3), sizeof(int)"));
+    ASSERT_NOT_NULL(strstr(c, "sum(aether_slice_in_frame(aether_slice_make((void*)(arr), 3)))"));
+    ASSERT_NOT_NULL(strstr(c, "aether_slice_sub(aether_slice_in_frame(aether_slice_make((void*)(arr), 3)), (int64_t)(1), (int64_t)(3), sizeof(int)"));
     /* #2369: Aether's malloc is a zeroing allocation, made by the checked
      * helper that still returns NULL when out of memory (#3377). */
     ASSERT_NOT_NULL(strstr(c, "AetherSlice view = aether_slice_view((void*)(_aether_alloc_or_null((size_t)(8))))"));
@@ -334,7 +334,7 @@ TEST(slices_codegen_extern_param_and_aether_struct_field) {
     char* c = generate_c(ast);
     ASSERT_NOT_NULL(strstr(c, "void take(unsigned char*, int);"));
     ASSERT_NOT_NULL(strstr(c, "AetherSlice payload;"));
-    ASSERT_NOT_NULL(strstr(c, ".payload = aether_slice_borrowed(aether_slice_make((void*)(buf), 2))"));   /* #3072 */
+    ASSERT_NOT_NULL(strstr(c, ".payload = aether_slice_in_frame(aether_slice_make((void*)(buf), 2))"));   /* #3072 */
     ASSERT_NOT_NULL(strstr(c, "take(((unsigned char*)(p.payload).ptr), "));
     free(c);
     free_ast_node(ast);
