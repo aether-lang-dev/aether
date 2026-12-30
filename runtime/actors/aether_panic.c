@@ -863,7 +863,8 @@ void aether_panic_owned(const char* reason, void (*release)(const void*)) {
 static int stack_bounds(uintptr_t* low, uintptr_t* end) {
 #if defined(_WIN32)
     MEMORY_BASIC_INFORMATION m;
-    if (!VirtualQuery(&m, &m, sizeof(m))) return 0;
+    char here = 0;   /* any address on this stack */
+    if (!VirtualQuery(&here, &m, sizeof(m))) return 0;
     *low = (uintptr_t)m.AllocationBase;   /* of the whole reservation */
     *end = (uintptr_t)m.BaseAddress + m.RegionSize;
     return 1;
@@ -913,7 +914,7 @@ static int stack_bounds(uintptr_t* low, uintptr_t* end) {
 __attribute__((noinline, cold))
 #endif
 int aether_stack_exhausted(uintptr_t* inv_floor) {
-    char here;
+    char here = 0;
     uintptr_t at = (uintptr_t)&here;
     if (*inv_floor == 0) {
         uintptr_t low = 0, end = 0;
