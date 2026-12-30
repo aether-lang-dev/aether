@@ -5404,7 +5404,13 @@ static void emit_closure_signature(CodeGenerator* gen, int ci, const char* ret_t
                                    int definition) {
     int id = gen->closures[ci].id;
     ASTNode* closure = gen->closures[ci].closure_node;
-    fprintf(gen->output, "static %s _closure_fn_%d(_closure_env_%d* _ae_env", ret_type, id, id);
+    /* The env comes in as `void*`, the type every call through a closure
+     * value (`call(f, ...)`) casts the function to, and the body names it
+     * typed in its first line. Declared typed here, the function and
+     * the pointer it is called through had different types: undefined in
+     * C, and what clang's -fsanitize=function (in -fsanitize=undefined
+     * since clang 17) stops on. */
+    fprintf(gen->output, "static %s _closure_fn_%d(void* _ae_env_p", ret_type, id);
     for (int i = 0; i < closure->child_count; i++) {
         ASTNode* p = closure->children[i];
         if (p && p->type == AST_CLOSURE_PARAM) {
@@ -5674,6 +5680,9 @@ void emit_closure_definitions(CodeGenerator* gen) {
         restore_fnptr_scope_for_closure(gen, parent_func);
         emit_closure_signature(gen, ci, ret_type, 1);
         fprintf(gen->output, " {\n");
+        fprintf(gen->output, "    _closure_env_%d* _ae_env = (_closure_env_%d*)_ae_env_p;\n"
+                             "    (void)_ae_env;\n",
+                gen->closures[ci].id, gen->closures[ci].id);
         gen->in_string_closure = strcmp(ret_type, "const char*") == 0;
         /* #2501: a multi-value return builds the closure's tuple. */
         Type* closure_ret_tuple = closure_tuple_return_type(closure);
