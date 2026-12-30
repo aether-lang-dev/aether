@@ -550,6 +550,12 @@ Symbol* lookup_type_symbol(SymbolTable* table, const char* name) {
  * itself is checked against its own declaration. */
 static ASTNode* g_typecheck_program;
 
+/* #4295: the checker is typing an ask, its target's type as known as it will
+ * be (infer_type also runs before, over a program half typed). */
+static int g_ask_settled = 0;
+static AetherAsked asked_through(ASTNode* target, SymbolTable* table, int* known);
+static void warn_reply_types(ASTNode* node, ASTNode* program, SymbolTable* table);
+
 static int message_value_to_literal(ASTNode** slot, SymbolTable* table, int report);   /* #4018 */
 
 /* #3537: each file's own externs by name, the program's (under "") and each
@@ -6070,8 +6076,25 @@ Type* infer_type(ASTNode* expr, SymbolTable* table) {
             if (expr->child_count >= 2 && expr->children[1] &&
                 expr->children[1]->type == AST_MESSAGE_CONSTRUCTOR &&
                 expr->children[1]->value) {
-                Type* reply = aether_reply_type(aether_typecheck_program_node(),
-                                                expr->children[1]->value);
+                int known = 0;
+                AetherAsked asked = asked_through(expr->children[0], table, &known);
+                AetherReply other;
+                Type* reply = aether_reply_type(aether_typecheck_program_node(), asked,
+                                                expr->children[1]->value, NULL, &other);
+                /* #4295: while the target has no type yet, actors that answer
+                 * this request with different types leave the ask untyped: the
+                 * checker, which knows the target, settles it. */
+                if (reply && !known && other.stmt && !g_ask_settled) {
+                    Type* had = expr->node_type;
+                    return had ? clone_type(had) : create_type(TYPE_UNKNOWN);
+                }
+                /* Settled, it is the asked actor's reply, whatever an earlier
+                 * look took it for. A pair is `v, err`'s (#3151). */
+                if (reply && known && g_ask_settled && expr->node_type &&
+                    expr->node_type->kind != TYPE_TUPLE && !types_equal(expr->node_type, reply)) {
+                    free_type(expr->node_type);
+                    expr->node_type = NULL;
+                }
                 if (reply) {
                     /* Stamp the node too. Codegen reads node_type to decide
                      * whether the value the asker receives is an owned heap
@@ -10445,6 +10468,7 @@ static int typecheck_program_checked(ASTNode* program) {
     /* #385: sends through references that follow a protocol, in the order
      * it allows, asked of the checked program. */
     if (error_count == 0) error_count += check_actor_protocols(program);
+    if (error_count == 0) warn_reply_types(program, program, global_table);
     /* #3142: an owned pointer type's drop function, and the rules that keep
      * its values to one owner. */
     if (error_count == 0) {
@@ -10935,6 +10959,94 @@ static ASTNode* actor_ref_target_actor(Type* t, SymbolTable* table) {
         return NULL;
     Symbol* s = lookup_type_symbol(table, t->element_type->struct_name);
     return s && s->node && s->node->type == AST_ACTOR_DEFINITION ? s->node : NULL;
+}
+
+/* #4295: whom an ask through `target` asks, by the type of the reference:
+ * its actor, its protocol, or anyone. `known` is 0 while the target has no
+ * type. */
+static AetherAsked asked_by_type(Type* t, SymbolTable* table, int* known) {
+    AetherAsked asked = { NULL, NULL };
+    *known = t && t->kind != TYPE_UNKNOWN;
+    asked.actor = actor_ref_target_actor(t, table);
+    if (!asked.actor && t && t->kind == TYPE_ACTOR_REF && t->element_type &&
+        t->element_type->kind == TYPE_STRUCT && aether_protocol_lookup(t->element_type->struct_name))
+        asked.protocol = t->element_type->struct_name;
+    return asked;
+}
+
+static AetherAsked asked_through(ASTNode* target, SymbolTable* table, int* known) {
+    Type* t = infer_type(target, table);
+    AetherAsked asked = asked_by_type(t, table, known);
+    if (t) free_type(t);
+    return asked;
+}
+
+/* #4295 [W1010]: replies an ask does not read whole. It reads one type, the
+ * first its handler replies with, and a reply of another is a number
+ * converted to it or no reply at all (AETHER_ASK_OTHER_TYPE). Such programs
+ * are left to run: the reply that comes may never be the other one. */
+static void warn_reply_type(ASTNode* at, const char* msg, const char* hint) {
+    AetherError w = {
+        .filename = at->source_file, .source_code = NULL, .line = at->line, .column = at->column,
+        .message = msg, .suggestion = hint, .context = NULL, .code = AETHER_WARN_REPLY_TYPE
+    };
+    aether_warning_report(&w);
+    warning_count++;
+}
+
+static const char* reply_type_effect(Type* want, Type* got) {
+    return aether_reply_reads_as(want, got) == 2
+               ? aether_internf("converts it to %s, which can lose part of it", type_spelled(want))
+               : "gets no reply from it";
+}
+
+typedef struct { const char* request; AetherReply first; } ArmReplies;
+
+static void warn_reply_beside_first(const AetherReply* r, void* ctx) {
+    ArmReplies* a = (ArmReplies*)ctx;
+    if (!a->first.type || !r->type || r->is_zero || r->stmt == a->first.stmt) return;
+    if (aether_reply_reads_as(a->first.type, r->type) == 1) return;
+    warn_reply_type(r->stmt,
+        aether_internf("the handler of '%s' replies with %s here and with %s at line %d: an ask reads %s, "
+                       "and %s", a->request, type_spelled(r->type), type_spelled(a->first.type),
+                       a->first.stmt->line, type_spelled(a->first.type),
+                       reply_type_effect(a->first.type, r->type)),
+        "reply with one type on every path: a message with a field for each, or an optional");
+}
+
+static void warn_reply_types(ASTNode* node, ASTNode* program, SymbolTable* table) {
+    if (!node) return;
+    if (node->type == AST_ACTOR_DEFINITION) {
+        for (int j = 0; j < node->child_count; j++) {
+            ASTNode* recv = node->children[j];
+            for (int k = 0; recv && recv->type == AST_RECEIVE_STATEMENT && k < recv->child_count; k++) {
+                ASTNode* pattern = receive_arm_message_pattern(recv->children[k]);
+                if (!pattern || !pattern->value || recv->children[k]->type != AST_RECEIVE_ARM) continue;
+                AetherAsked asked = { node, NULL };
+                ArmReplies a = { pattern->value, { 0 } };
+                aether_reply_type(program, asked, pattern->value, &a.first, NULL);
+                if (a.first.actor == node)
+                    aether_each_reply(program, node, recv->children[k]->children[1],
+                                      warn_reply_beside_first, &a);
+            }
+        }
+    }
+    if (node->type == AST_SEND_ASK && node->child_count >= 2 && node->children[0] && node->children[1] &&
+        node->children[1]->type == AST_MESSAGE_CONSTRUCTOR && node->children[1]->value) {
+        int known;
+        AetherReply first, other;
+        AetherAsked asked = asked_by_type(node->children[0]->node_type, table, &known);
+        aether_reply_type(program, asked, node->children[1]->value, &first, &other);
+        if (!asked.actor && other.stmt && other.actor != first.actor)
+            warn_reply_type(node,
+                aether_internf("this ask of '%s' reads %s, as actor '%s' replies, and actor '%s' replies "
+                               "with %s: the ask %s", node->children[1]->value, type_spelled(first.type),
+                               first.actor->value, other.actor->value, type_spelled(other.type),
+                               reply_type_effect(first.type, other.type)),
+                aether_internf("name the actor in the reference's type (`actor_ref[%s]`), or have both "
+                               "reply with one type", first.actor->value));
+    }
+    for (int i = 0; i < node->child_count; i++) warn_reply_types(node->children[i], program, table);
 }
 
 /* #385: whether `actor` takes messages named `msg`: an arm names it, or a
@@ -22676,7 +22788,10 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                     typecheck_expression(message, table);
                 }
             }
+            int settled = g_ask_settled;
+            g_ask_settled = 1;
             Type* reply = infer_type(expr, table);   /* stamps node_type from the reply */
+            g_ask_settled = settled;
             if (reply) free_type(reply);
             return 1;
         }

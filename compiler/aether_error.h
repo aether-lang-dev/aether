@@ -46,6 +46,7 @@ typedef enum {
     AETHER_WARN_FREE_NOT_OWNED = 1007,   // `free` of a slice its function does not own gives back nothing (#3568)
     AETHER_WARN_BROKEN_ENSURES = 1008,   // a constant `return` that always breaks an `ensures` (#4191)
     AETHER_WARN_CLAUSE_DEFAULTS = 1009,  // two clauses of one function give a parameter different defaults (#4262)
+    AETHER_WARN_REPLY_TYPE = 1010,       // replies to one request of types an ask does not read alike (#4295)
 } AetherErrorCode;
 
 // Error reporting with source context

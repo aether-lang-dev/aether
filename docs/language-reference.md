@@ -3921,6 +3921,18 @@ label = store ? GetName {}   // string, from the replied expression
 size  = store ? GetSize {}   // int, from the reply message's first field
 ```
 
+The type is the one the asked actor replies with: `spawn(Store())` and
+`actor_ref[Store]` name it, so two actors can answer one request with values of
+different types and each ask reads its own (#4295). A bare `actor_ref` names no
+actor, and an ask through it takes its type from the first actor of the program
+that answers the request.
+
+What an ask reads is checked against what the reply says it is. A number is
+converted to the number the ask reads, and `null`, `none` and `[]` are the zero
+value of any type. A reply of another type is not read: the ask gives the zero
+value, and the two-name form below says why. The compiler warns where that can
+happen ([W1010](#replies-of-more-than-one-type-w1010)).
+
 A reply message hands back its **first declared field**, so put the value there.
 A string reply is deep-copied before it crosses back, so the asker's copy
 outlives the handler's own scope, and the asker owns it: it is reclaimed at
@@ -3951,6 +3963,7 @@ destructured from there (`p, err = store ? GetRange {}`, then `lo, hi = p`).
 | `"the handler returned without replying"` | the handler that took the ask finished without a `reply` |
 | `"the asking actor was killed"` | the actor whose handler asked was killed while it waited (`actors.kill`), and the ask ended at once |
 | `"the mailbox is full"` | the actor has a mailbox bound (`@mailbox(bound: N)`) and N messages it has not handled yet; the ask was refused at once |
+| `"the reply is of another type"` | the handler replied with a value of a type this ask does not read (#4295) |
 | `"out of memory"` | there was no memory to make the ask (its reply slot, or the copy of its message); nothing was sent, and inside a library call the call then ends with `AETHER_OUT_OF_MEMORY` (#3387) |
 
 An ask to a dead actor, in either form, ends at once rather than after the
@@ -6127,6 +6140,32 @@ pick(0, b: int = 7) -> b
 // a call that leaves it out takes the one at line 4, whichever clause it runs
 pick(a: int, b: int = 9) -> a + b
 ```
+
+### Replies of More Than One Type [W1010]
+
+An ask reads one type. A handler that replies with values of two types, or an
+ask through a bare `actor_ref` that two actors answer with different ones, is
+reported: a number is converted to the one the ask reads, which can cut a
+fraction or the high bits of a 64-bit value, and a reply of any other type gives
+no value.
+
+```aether,fragment
+actor Lookup {
+    receive {
+        Find(id) -> {
+            if id == 0 { reply "no such row" }
+            reply id * 2
+            // warning[W1010]: the handler of 'Find' replies with int here and
+            // with string at line 4: an ask reads string, and gets no reply
+            // from it
+        }
+    }
+}
+```
+
+Reply with a message that has a field for each, or with an optional. For an ask
+through a bare `actor_ref`, name the actor in the reference's type:
+`actor_ref[Lookup]`.
 
 ## Match Expressions
 

@@ -3,6 +3,7 @@
 #include "../analysis/missing_return.h"
 #include "../analysis/contract_eval.h"
 #include "codegen_internal.h"
+#include "../analysis/actor_reply.h"   /* what an ask reads (#4295) */
 #include "../analysis/sandbox_trust.h"
 #include "../analysis/slice_own.h"
 #include "../analysis/typechecker.h"
@@ -6279,6 +6280,28 @@ const char* reply_slot_c_type(int kind, Type* t, const char* field_c_type) {
     if (field_c_type) return field_c_type;
     if (!t || t->kind == TYPE_UNKNOWN || t->kind == TYPE_VOID) return "int";
     return get_c_type(t);
+}
+
+/* #4295: the AetherReplyValue kind of a value of type `t`, as C text: what a
+ * reply says it carries and an ask says it wants. A number's is taken from
+ * `c_type` by the C compiler, which knows its size; a type with a layout of
+ * its own goes by a hash of it, a pointer's odd. `value`, when given, is the
+ * expression replied: `null`, `none` and `[]` are the zero of any type. */
+const char* reply_kind_c(Type* t, const char* c_type, const ASTNode* value) {
+    if (value && aether_reply_is_zero(value)) return "AETHER_REPLY_ZERO";
+    if (strcmp(c_type, "int") == 0) return "AETHER_REPLY_NUMBER(int)";
+    AetherReplyKindOf k = aether_reply_kind(t);
+    switch (k.cls) {
+        case REPLY_KIND_ZERO: return "AETHER_REPLY_ZERO";
+        case REPLY_KIND_NUMBER: return cg_internf("AETHER_REPLY_NUMBER(%s)", c_type);
+        case REPLY_KIND_PTR: return "AETHER_REPLY_PTR";
+        case REPLY_KIND_ANY: return "AETHER_REPLY_ANY";
+        default: break;
+    }
+    unsigned h = 2166136261u;
+    for (const char* p = k.name; *p; p++) h = (h ^ (unsigned char)*p) * 16777619u;
+    h = (h & ~1u) | 0x80000000u | (k.cls == REPLY_KIND_POINTER ? 1u : 0u);
+    return cg_internf("0x%08xu", h);
 }
 
 /* The expression a message constructor gives field `name`, or NULL. */
@@ -15488,6 +15511,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 /* #3151: where `v, err = actor ? Msg {}` wants this ask's
                  * status, as `&var`; an ask inside the message's fields is
                  * not this one. */
+                int in_status_pair = gen->ask_status_var != NULL;
                 const char* ask_status = gen->ask_status_var
                     ? cg_internf("&%s", gen->ask_status_var) : "NULL";
                 gen->ask_status_var = NULL;
@@ -15495,66 +15519,25 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 if (message && message->type == AST_MESSAGE_CONSTRUCTOR) {
                     MessageDef* msg_def = lookup_message(gen->message_registry, message->value);
                     if (msg_def) {
-                        // Look up the reply shape from the pre-built map:
-                        // a reply message name, or the scalar TypeKind of
-                        // an expression reply (#1324).
-                        const char* reply_msg_name = NULL;
-                        int reply_scalar_kind = TYPE_UNKNOWN;
-                        Type* reply_value_type = NULL;
-                        for (int r = 0; r < gen->reply_type_count; r++) {
-                            if (strcmp(gen->reply_type_map[r].request_msg, message->value) == 0) {
-                                reply_msg_name = gen->reply_type_map[r].reply_msg;
-                                reply_scalar_kind = gen->reply_type_map[r].scalar_kind;
-                                reply_value_type = gen->reply_type_map[r].value_type;
-                                break;
-                            }
+                        /* The type the ask reads, the checker's (#4295):
+                         * the asked actor's reply, whole or as the first of
+                         * the status pair (#3151). It travels in the C type
+                         * reply_slot_c_type gives the replier too (#3963),
+                         * `int` where no reply was found; a missing reply is
+                         * that type zeroed. */
+                        Type* reply_type = expr->node_type;
+                        if (in_status_pair && reply_type && reply_type->kind == TYPE_TUPLE &&
+                            reply_type->tuple_count == 2)
+                            reply_type = reply_type->tuple_types[0];
+                        if (!reply_type || reply_type->kind == TYPE_UNKNOWN) {
+                            AetherAsked anyone = { NULL, NULL };
+                            reply_type = aether_reply_type(gen->program, anyone, message->value, NULL, NULL);
                         }
-
-                        // Find the first non-_message_id field of the reply message
-                        const char* reply_field = NULL;
-                        int reply_field_type = TYPE_INT;
-                        const char* reply_field_c_type = NULL;
-                        if (reply_msg_name) {
-                            MessageDef* reply_def = lookup_message(gen->message_registry, reply_msg_name);
-                            if (reply_def && reply_def->fields) {
-                                reply_field = reply_def->fields->name;
-                                reply_field_type = reply_def->fields->type_kind;
-                                reply_field_c_type = reply_def->fields->c_type;
-                            }
-                        }
-                        /* The C type the asker reads the reply as: the one
-                         * reply_slot_c_type gives the replier too (#3963), a
-                         * message field's as the message declares it, an
-                         * expression reply's from its type, and `int` where
-                         * no reply was found. A missing reply is that type
-                         * zeroed. A value that owns something is the
-                         * asker's once read out (#2528, #3958): a message
-                         * field is cleared below, so the reply's release
-                         * does not drop what the asker took, and an
-                         * expression reply's buffer is freed whole. */
-                        int from_field = reply_msg_name && reply_field;
-                        int reply_kind = from_field ? reply_field_type
-                                       : (reply_scalar_kind != TYPE_UNKNOWN) ? reply_scalar_kind
-                                                                             : TYPE_INT;
-                        Type* reply_type = from_field
-                            ? message_field_type(gen->program, reply_msg_name, reply_field)
-                            : reply_value_type;
                         const char* c_type = reply_slot_c_type(
-                            reply_kind, reply_type, from_field ? reply_field_c_type : NULL);
-                        int reply_array = type_is_sized_array(reply_type);
-                        const char* c_zero = cg_internf("(%s){0}", c_type);
+                            reply_type ? (int)reply_type->kind : TYPE_INT, reply_type, NULL);
+                        const char* kind = reply_kind_c(reply_type, c_type, NULL);
 
                         int timeout_ms = ask_timeout_ms(expr);
-
-                        /* #2528: the reply's release, one rule for both
-                         * paths and with the replier's (message_owns_fields):
-                         * a reply message that owns anything, a box it made
-                         * in a `ptr` field among them (#3847), releases what
-                         * the asker does not take. */
-                        const char* reply_release = "NULL";
-                        if (reply_msg_name && message_owns_fields(gen, reply_msg_name))
-                            reply_release = cg_internf("(void (*)(void*))_aether_msg_release_%s",
-                                                       reply_msg_name);
 
                         /* The target first, in source order, before the
                          * request takes anything, as a send reads it
@@ -15597,56 +15580,20 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                         emit_message_publishes(gen, message, "_ae_msg", NULL);
                         emit_null_target_releases(gen, message, "_ae_msg", "_ae_ask_to");
 
-                        fprintf(gen->output, "void* _ae_ask_r = scheduler_ask_message_status(");
+                        /* The runtime puts the value there, the asker's now,
+                         * and gives back the rest of the reply (#2528). */
+                        fprintf(gen->output, "%s _ae_ask_val = {0}; (void)scheduler_ask_value(", c_type);
                         emit_send_target_read(gen, "_ae_ask_to", target, "ask");
-                        fprintf(gen->output, ", &_ae_msg, sizeof(%s), %d, %s); ", message->value, timeout_ms,
-                                ask_status);
-
-                        if (reply_msg_name && reply_field) {
-                            if (reply_array)
-                                fprintf(gen->output,
-                                        "%s _ae_ask_val = {0}; if (_ae_ask_r) memcpy((void*)&_ae_ask_val, "
-                                        "(const void*)((%s*)_ae_ask_r)->%s, sizeof(_ae_ask_val)); ",
-                                        c_type, reply_msg_name, reply_field);
-                            else
-                                fprintf(gen->output, "%s _ae_ask_val = _ae_ask_r ? ((%s*)_ae_ask_r)->%s : %s; ",
-                                        c_type, reply_msg_name, reply_field, c_zero);
-                            /* #2528: the reply's strings were copied and its
-                             * closures taken for the asker: the field read
-                             * out is the asker's now (cleared so the release
-                             * skips it), every other owned field goes with
-                             * the buffer. */
-                            if (strcmp(reply_release, "NULL") != 0) {
-                                if (reply_array)
-                                    fprintf(gen->output, "if (_ae_ask_r) { memset((void*)((%s*)_ae_ask_r)->%s, 0, sizeof(_ae_ask_val)); _aether_msg_release_%s((%s*)_ae_ask_r); } ",
-                                            reply_msg_name, reply_field, reply_msg_name, reply_msg_name);
-                                else
-                                    fprintf(gen->output, "if (_ae_ask_r) { ((%s*)_ae_ask_r)->%s = %s; _aether_msg_release_%s((%s*)_ae_ask_r); } ",
-                                            reply_msg_name, reply_field, c_zero, reply_msg_name, reply_msg_name);
-                            }
-                            fprintf(gen->output, "free(_ae_ask_r); _ae_ask_val; })");
-                        } else if (reply_scalar_kind != TYPE_UNKNOWN) {
-                            /* Expression reply (#1324): the handler sent a
-                             * typed copy; deref the buffer as that type. */
-                            fprintf(gen->output, "%s _ae_ask_val = _ae_ask_r ? *(%s*)_ae_ask_r : %s; ",
-                                    c_type, c_type, c_zero);
-                            fprintf(gen->output, "free(_ae_ask_r); _ae_ask_val; })");
-                        } else {
-                            /* No reply statement found in the target's
-                             * handler: any reply that still arrives (e.g.
-                             * via a helper function the scan cannot see)
-                             * is deref'd as int, mirroring the MSVC
-                             * _aether_ask_helper semantics; a timeout
-                             * yields 0. */
-                            fprintf(gen->output, "int _ae_ask_val = _ae_ask_r ? *(int*)_ae_ask_r : 0; free(_ae_ask_r); _ae_ask_val; })");
-                        }
+                        fprintf(gen->output, ", &_ae_msg, sizeof(%s), %d, %s, %s, (void*)&_ae_ask_val, "
+                                             "sizeof(_ae_ask_val)); _ae_ask_val; })",
+                                message->value, timeout_ms, ask_status, kind);
 
                         fprintf(gen->output, "\n#else\n");
-                        /* MSVC: the helper delivers the field whole into a
-                         * zeroed compound literal of its type (block
-                         * lifetime) and returns it, read here as that type:
-                         * the same value and the same release as the GCC
-                         * path (#2528). The parts run in order, in a
+                        /* MSVC: the value goes into a zeroed compound literal
+                         * of its type (block lifetime), which the call
+                         * returns, read here as that type: the same value and
+                         * the same release as the GCC path (#2528). The parts
+                         * run in order, in a
                          * sequence (the helper's arguments would run in any
                          * order): the target, then the request, then the
                          * request's release when the target is null. */
@@ -15680,7 +15627,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                             }
                         }
                         seq_next(gen, &s);
-                        fprintf(gen->output, "(*(%s*)_aether_ask_helper(", c_type);
+                        fprintf(gen->output, "(*(%s*)scheduler_ask_value(", c_type);
                         emit_send_target_read(gen, to, target, "ask");
                         if (mv) {
                             fprintf(gen->output, ", &%s", mv);
@@ -15690,14 +15637,8 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                             emit_message_field_inits(gen, message, msg_def, 1);
                             fprintf(gen->output, " }");
                         }
-                        fprintf(gen->output, ", sizeof(%s), %d, ", message->value, timeout_ms);
-                        if (reply_msg_name && reply_field) {
-                            fprintf(gen->output, "offsetof(%s, %s), sizeof(%s), %s, (void*)&(%s){0}, %s))",
-                                    reply_msg_name, reply_field, c_type, reply_release, c_type, ask_status);
-                        } else {
-                            fprintf(gen->output, "0, sizeof(%s), NULL, (void*)&(%s){0}, %s))", c_type, c_type,
-                                    ask_status);
-                        }
+                        fprintf(gen->output, ", sizeof(%s), %d, %s, %s, (void*)&(%s){0}, sizeof(%s)))",
+                                message->value, timeout_ms, ask_status, kind, c_type, c_type);
                         seq_close(gen, &s);
                         fprintf(gen->output, "\n#endif\n");
                     } else {

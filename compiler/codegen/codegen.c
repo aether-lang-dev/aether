@@ -777,10 +777,6 @@ CodeGenerator* create_code_generator(FILE* output) {
     gen->str_arrays = NULL;
     // `string?` heap-ownership tracking — same zero-init requirement as
     // the seq registry above (field-initialised, not calloc'd).
-    // Ask/reply type map
-    gen->reply_type_map = NULL;
-    gen->reply_type_count = 0;
-    gen->reply_type_capacity = 0;
     // Typed fn-pointer locals
     gen->fnptr_locals = NULL;
     gen->fnptr_local_count = 0;
@@ -1088,13 +1084,6 @@ void code_generator_release(CodeGenerator* gen) {
             }
             free(gen->extern_registry);
             strmap_free(&gen->extern_registry_index);
-        }
-        if (gen->reply_type_map) {
-            for (int i = 0; i < gen->reply_type_count; i++) {
-                free(gen->reply_type_map[i].request_msg);
-                free(gen->reply_type_map[i].reply_msg);
-            }
-            free(gen->reply_type_map);
         }
     }
 }
@@ -12930,27 +12919,7 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
         print_line(gen, "    return 0;");
         print_line(gen, "#endif");
         print_line(gen, "}");
-        // MSVC ask-operator helper: does ask, extracts field by offset, frees reply
-        print_line(gen, "#if !AETHER_GCC_COMPAT");
-        print_line(gen, "#include <stddef.h>");
-        /* #2528: `release` is the reply message's field release, NULL when
-         * it owns nothing: the field read out is zeroed in the buffer and
-         * the rest released with it, the rule the GCC path spells inline.
-         * The field is delivered whole into `out`, a zeroed buffer of
-         * field_size the call site provides (a compound literal of the
-         * field's type), and `out` is returned so the call site reads it
-         * as that type: a closure reply (16 bytes) round-trips as on the
-         * GCC path; a missing reply leaves the zero. */
-        /* `status`, NULL or the AETHER_ASK_* why no reply came (#3151). */
-        print_line(gen, "static void* _aether_ask_helper(ActorBase* target, void* msg, size_t msg_size, int timeout_ms, size_t field_offset, size_t field_size, void (*release)(void*), void* out, int* status) {");
-        print_line(gen, "    void* reply = scheduler_ask_message_status(target, msg, msg_size, timeout_ms, status);");
-        print_line(gen, "    if (!reply) return out;");
-        print_line(gen, "    memcpy(out, (char*)reply + field_offset, field_size);");
-        print_line(gen, "    if (release) { memset((char*)reply + field_offset, 0, field_size); release(reply); }");
-        print_line(gen, "    free(reply);");
-        print_line(gen, "    return out;");
-        print_line(gen, "}");
-        print_line(gen, "#endif");
+        print_line(gen, "#include <stddef.h>");   /* offsetof: a reply's value (#4295) */
         /* #2528: the release of a closure handed back by an expression
          * reply, for a reply the asker never took. */
         print_line(gen, "static AETHER_MAYBE_UNUSED void _aether_release_closure_buf(void* p) { if (p) _aether_closure_env_release(((_AeClosure*)p)->env); }");
@@ -13691,53 +13660,6 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     /* #3574: the nodes held ahead of their statements for their depth,
      * found before any function body is written. */
     codegen_mark_depth(gen, program);
-
-    // Pre-pass: build request->reply type map from actor receive handlers.
-    // This lets the ? operator know the reply message type at codegen time.
-    for (int i = 0; i < program->child_count; i++) {
-        ASTNode* actor = program->children[i];
-        if (!actor || actor->type != AST_ACTOR_DEFINITION) continue;
-        for (int j = 0; j < actor->child_count; j++) {
-            ASTNode* recv = actor->children[j];
-            if (!recv || recv->type != AST_RECEIVE_STATEMENT) continue;
-            for (int k = 0; k < recv->child_count; k++) {
-                ASTNode* arm = recv->children[k];
-                if (!arm || arm->type != AST_RECEIVE_ARM || arm->child_count < 2) continue;
-                ASTNode* pattern = arm->children[0];
-                ASTNode* body = arm->children[1];
-                if (!pattern || !pattern->value || !body) continue;
-                const char* req_msg = pattern->value;
-                /* One resolver, shared with the type checker, so the type of
-                 * the ask EXPRESSION and the type of the variable receiving
-                 * it cannot disagree. They did before #1537: this map knew a
-                 * reply was a string and inference did not, so the value slot
-                 * was declared int and the C compile failed. It searches the
-                 * whole arm body, so a `reply` inside a branch still maps
-                 * (#736). */
-                AetherReplyShape shape;
-                if (aether_resolve_reply(program, req_msg, &shape)) {
-                    const char* reply_msg = shape.reply_msg;
-                    ASTNode* reply_expr = shape.reply_expr;
-                    if (gen->reply_type_count >= gen->reply_type_capacity) {
-                        gen->reply_type_capacity = gen->reply_type_capacity ? gen->reply_type_capacity * 2 : 16;
-                        gen->reply_type_map = aether_xrealloc(gen->reply_type_map,
-                            gen->reply_type_capacity * sizeof(*gen->reply_type_map));
-                    }
-                    gen->reply_type_map[gen->reply_type_count].request_msg = strdup(req_msg);
-                    gen->reply_type_map[gen->reply_type_count].reply_msg =
-                        reply_msg ? strdup(reply_msg) : NULL;
-                    gen->reply_type_map[gen->reply_type_count].scalar_kind =
-                        reply_expr
-                            ? (reply_expr->node_type ? (int)reply_expr->node_type->kind
-                                                     : (int)TYPE_INT)
-                            : (int)TYPE_UNKNOWN;
-                    gen->reply_type_map[gen->reply_type_count].value_type =
-                        reply_expr ? reply_expr->node_type : NULL;
-                    gen->reply_type_count++;
-                }
-            }
-        }
-    }
 
     // (reachable_funcs computed earlier, before the forward-decl loop.)
 

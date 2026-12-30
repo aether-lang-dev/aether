@@ -665,20 +665,6 @@ typedef struct {
 
 
 
-    // Ask/reply type map: request message name -> reply shape.
-    // Built by scanning actor receive handlers for reply statements.
-    struct ReplyTypeEntry {
-        char* request_msg;   // e.g. "Add"
-        char* reply_msg;     // e.g. "Result"; NULL for expression replies
-        int scalar_kind;     // TypeKind of a bare-expression reply
-                             // (`reply count`, #1324); TYPE_UNKNOWN for
-                             // message-constructor replies
-        Type* value_type;    // #3963: that reply's type, the expression's
-                             // own (the tree holds it); NULL otherwise
-    }* reply_type_map;
-    int reply_type_count;
-    int reply_type_capacity;
-
     // Typed C function-pointer locals: variables whose source-level
     // type was `fn(T1, T2, ...) -> R` (or that got that type via an
     // `expr as fn(...)` cast on their initializer).  Storage in C is

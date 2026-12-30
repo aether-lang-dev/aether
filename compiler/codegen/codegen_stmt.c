@@ -1,4 +1,5 @@
 #include "codegen_internal.h"
+#include "../analysis/actor_reply.h"
 #include "optimizer.h"
 #include "../aether_module.h"
 #include "../analysis/contract_eval.h"
@@ -11636,9 +11637,10 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         "_ae_ask_st%d == AETHER_ASK_NO_REPLY ? \"the handler returned without replying\" : "
                         "_ae_ask_st%d == AETHER_ASK_KILLED ? \"the asking actor was killed\" : "
                         "_ae_ask_st%d == AETHER_ASK_FULL ? \"the mailbox is full\" : "
+                        "_ae_ask_st%d == AETHER_ASK_OTHER_TYPE ? \"the reply is of another type\" : "
                         "\"out of memory\" };\n",
                         tuple_type_name, tmp_id, ask_array ? c_zero_braces(gen, rhs_type->tuple_types[0]) : cg_internf("_ae_ask_v%d", tmp_id),
-                        tmp_id, tmp_id, to, tmp_id, tmp_id, tmp_id, tmp_id, tmp_id);
+                        tmp_id, tmp_id, to, tmp_id, tmp_id, tmp_id, tmp_id, tmp_id, tmp_id);
                 if (ask_array)
                     print_line(gen, "memcpy((void*)_ae_tup%d._0, (const void*)_ae_ask_v%d.a, "
                                     "sizeof(_ae_ask_v%d.a));", tmp_id, tmp_id, tmp_id);
@@ -16174,13 +16176,22 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                          * takes it; one rule with the asker's
                          * (message_owns_fields), a box the reply made in a
                          * `ptr` field among them (#3847). */
-                        if (message_owns_fields(gen, reply_expr->value)) {
-                            fprintf(gen->output, "scheduler_reply_owned((ActorBase*)self, &_ae_reply, sizeof(%s), (void (*)(void*))_aether_msg_release_%s); }\n",
-                                    reply_expr->value, reply_expr->value);
-                        } else {
-                            fprintf(gen->output, "scheduler_reply((ActorBase*)self, &_ae_reply, sizeof(%s)); }\n",
-                                    reply_expr->value);
-                        }
+                        const char* release =
+                            message_owns_fields(gen, reply_expr->value)
+                                ? cg_internf("(void (*)(void*))_aether_msg_release_%s", reply_expr->value)
+                                : "NULL";
+                        /* Its value is its first field (#4295). A message
+                         * without fields is read as its id. */
+                        MessageFieldDef* f = msg_def->fields;
+                        Type* ft = f ? message_field_type(gen->program, reply_expr->value, f->name) : NULL;
+                        const char* kind =
+                            !f ? "AETHER_REPLY_NUMBER(int)"
+                               : reply_kind_c(ft, reply_slot_c_type(ft ? (int)f->type_kind : TYPE_UNKNOWN, ft,
+                                                                    f->c_type), NULL);
+                        fprintf(gen->output, "scheduler_reply_value((ActorBase*)self, &_ae_reply, "
+                                             "sizeof(%s), %s, %s, ", reply_expr->value, release, kind);
+                        if (f) fprintf(gen->output, "offsetof(%s, %s)); }\n", reply_expr->value, f->name);
+                        else fprintf(gen->output, "0); }\n");
                     } else {
                         fprintf(stderr,
                                 "aetherc: line %d: reply references unknown message type '%s'\n",
@@ -16189,22 +16200,28 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     }
                 } else {
                     /* Expression reply (#1324): `reply count`. Deliver a
-                     * typed copy through the same scheduler_reply slot the
-                     * message form uses; the asker derefs the buffer as
-                     * this type (see the AST_SEND_ASK scalar branch, which
-                     * MUST stay in sync with this switch). */
+                     * typed copy through the same slot the message form
+                     * uses, and say what it is (#4295). */
                     TypeKind k = (reply_expr->node_type)
                         ? reply_expr->node_type->kind : TYPE_INT;
+                    const char* c_type = reply_slot_c_type(k, reply_expr->node_type, NULL);
+                    const char* kind = reply_kind_c(reply_expr->node_type, c_type, reply_expr);
                     print_indent(gen);
-                    if (k == TYPE_FUNCTION && !reply_expr->node_type->is_fnptr) {
+                    if (aether_reply_is_zero(reply_expr)) {
+                        /* `null`, `none`, `[]`: the ask reads the zero of its
+                         * own type, whatever this one's would be (#4295).
+                         * `[]` alone has no element type to be written in. */
+                        fprintf(gen->output, "{ char _ae_reply_val = 0; scheduler_reply_value((ActorBase*)self, "
+                                             "&_ae_reply_val, 1, NULL, %s, 0); }\n", kind);
+                    } else if (k == TYPE_FUNCTION && !reply_expr->node_type->is_fnptr) {
                         /* #2528: the asker's binding owns the reply's
                          * closure, so a view is retained and a fresh one
                          * handed over. */
                         fprintf(gen->output, "{ _AeClosure _ae_reply_val = ");
                         emit_closure_take(gen, reply_expr);
                         fprintf(gen->output,
-                                "; scheduler_reply_owned((ActorBase*)self, &_ae_reply_val, "
-                                "sizeof(_ae_reply_val), _aether_release_closure_buf); }\n");
+                                "; scheduler_reply_value((ActorBase*)self, &_ae_reply_val, "
+                                "sizeof(_ae_reply_val), _aether_release_closure_buf, %s, 0); }\n", kind);
                     } else if (k == TYPE_STRING) {
                         /* Deep-copy so the asker's read outlives the
                          * handler's defer-free, same contract as
@@ -16215,8 +16232,8 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         emit_message_string_copy(gen, "_ae_reply_val", reply_expr);
                         /* #2528: the copy is released if nobody takes it. */
                         fprintf(gen->output,
-                                "scheduler_reply_owned((ActorBase*)self, &_ae_reply_val, "
-                                "sizeof(const char*), _aether_release_string_buf); }\n");
+                                "scheduler_reply_value((ActorBase*)self, &_ae_reply_val, "
+                                "sizeof(const char*), _aether_release_string_buf, %s, 0); }\n", kind);
                     } else {
                         /* #3963: the value travels as its own C type, the
                          * one the asker reads (reply_slot_c_type). One that
@@ -16227,7 +16244,6 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                          * count it atomically (#2919), and released by the
                          * reply if nobody takes it (#2528). */
                         Type* rt = reply_expr->node_type;
-                        const char* c_type = reply_slot_c_type(k, rt, NULL);
                         int aggregate = k == TYPE_STRUCT || k == TYPE_TUPLE ||
                                         k == TYPE_OPTIONAL || k == TYPE_SUM;
                         if (type_is_sized_array(rt)) {
@@ -16238,14 +16254,11 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                             fprintf(gen->output, "; ");
                             const char* pub = own_publish_call(gen, rt, "_ae_reply_val.a");
                             if (pub) fprintf(gen->output, "%s; ", pub);
-                            if (own_type_owns(gen, rt))
-                                fprintf(gen->output,
-                                        "scheduler_reply_owned((ActorBase*)self, &_ae_reply_val, "
-                                        "sizeof(_ae_reply_val), (void (*)(void*))%s); }\n",
-                                        own_unwind_fn(gen, rt));
-                            else
-                                fprintf(gen->output, "scheduler_reply((ActorBase*)self, &_ae_reply_val, "
-                                                     "sizeof(_ae_reply_val)); }\n");
+                            const char* release =
+                                own_type_owns(gen, rt)
+                                    ? cg_internf("(void (*)(void*))%s", own_unwind_fn(gen, rt)) : "NULL";
+                            fprintf(gen->output, "scheduler_reply_value((ActorBase*)self, &_ae_reply_val, "
+                                                 "sizeof(_ae_reply_val), %s, %s, 0); }\n", release, kind);
                         } else if (rt && strcmp(c_type, "int") != 0 && own_part_owns(gen, rt)) {
                             fprintf(gen->output, "{ %s _ae_reply_val = ", c_type);
                             emit_value_take(gen, reply_expr, rt);
@@ -16253,22 +16266,22 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                             const char* pub = own_publish_call(gen, rt, "_ae_reply_val");
                             if (pub) fprintf(gen->output, "%s; ", pub);
                             fprintf(gen->output,
-                                    "scheduler_reply_owned((ActorBase*)self, &_ae_reply_val, "
-                                    "sizeof(_ae_reply_val), (void (*)(void*))%s); }\n",
-                                    own_unwind_fn(gen, rt));
+                                    "scheduler_reply_value((ActorBase*)self, &_ae_reply_val, "
+                                    "sizeof(_ae_reply_val), (void (*)(void*))%s, %s, 0); }\n",
+                                    own_unwind_fn(gen, rt), kind);
                         } else if (aggregate) {
                             /* C casts no value to a struct type. */
                             fprintf(gen->output, "{ %s _ae_reply_val = ", c_type);
                             generate_expression(gen, reply_expr);
                             fprintf(gen->output,
-                                    "; scheduler_reply((ActorBase*)self, &_ae_reply_val, "
-                                    "sizeof(_ae_reply_val)); }\n");
+                                    "; scheduler_reply_value((ActorBase*)self, &_ae_reply_val, "
+                                    "sizeof(_ae_reply_val), NULL, %s, 0); }\n", kind);
                         } else {
                             fprintf(gen->output, "{ %s _ae_reply_val = (%s)(", c_type, c_type);
                             generate_expression(gen, reply_expr);
                             fprintf(gen->output,
-                                    "); scheduler_reply((ActorBase*)self, &_ae_reply_val, "
-                                    "sizeof(_ae_reply_val)); }\n");
+                                    "); scheduler_reply_value((ActorBase*)self, &_ae_reply_val, "
+                                    "sizeof(_ae_reply_val), NULL, %s, 0); }\n", kind);
                         }
                     }
                 }

@@ -115,8 +115,9 @@ a prologue of runtime headers, then each declaration.
   this core, `scheduler_send_remote` otherwise. `Greet` carries a string,
   so it is built as a payload and sent by `aether_send_message`, which
   hands it to the same two. An ask (`?`) becomes a call to
-  `scheduler_ask_message_status`, which waits for the reply or says why
-  none came.
+  `scheduler_ask_value`, which waits for the reply and moves its value to
+  the asker, or says why none came; the handler's `reply` is a call to
+  `scheduler_reply_value`, which says what type the value is.
 
 Tests: `tests/compiler/test_codegen.c`, the whole `.ae` corpus (every
 program is compiled and run), and `tests/ownership_grid/`, which builds
@@ -189,5 +190,6 @@ function is still defined in its file.
 | `generate_actor_definition` | `compiler/codegen/codegen_actor.c` |
 | `scheduler_send_local` | `runtime/scheduler/multicore_scheduler.c` |
 | `scheduler_send_remote` | `runtime/scheduler/multicore_scheduler.c` |
-| `scheduler_ask_message_status` | `runtime/scheduler/multicore_scheduler.c` |
+| `scheduler_ask_value` | `runtime/scheduler/multicore_scheduler.c` |
+| `scheduler_reply_value` | `runtime/scheduler/multicore_scheduler.c` |
 | `aether_send_message` | `runtime/actors/aether_send_message.c` |
