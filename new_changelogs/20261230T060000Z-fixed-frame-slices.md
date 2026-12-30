@@ -14,7 +14,9 @@
 - **An array literal lasts as long as the slice it is given to.**
   `rows.push([i])` in a loop gave every row the last one's elements, and a
   slice bound to a literal in an inner block could read storage reused since.
-  Such a literal is now a buffer the place holds. The strings a literal makes
+  Such a literal is now a buffer the place holds. One in a `match` arm, or in
+  the store of an optional or a struct, no longer ends before the place that
+  took it. The strings a literal makes
   (`f([name(i)])`, `H { names: [name(i)] }`) are released: each was leaked.
 - **Slices fit more places as written.** An array or a literal goes into an
   optional slice (`o = [3, 4]` on an `int[]?`), and an array named in a message

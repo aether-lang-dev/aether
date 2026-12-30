@@ -6535,6 +6535,7 @@ void emit_message_array_fills(CodeGenerator* gen, ASTNode* message, const char* 
 }
 
 static int emit_counted_literal(CodeGenerator* gen, const ASTNode* e, ASTNode* lit, Type* elem);
+static void emit_frame_literal(CodeGenerator* gen, ASTNode* lit, const char* ct, int n);
 static void emit_slice_place(CodeGenerator* gen, ASTNode* a);
 
 /* #4294: the array literal being stored whole into a place reached by no
@@ -7463,12 +7464,14 @@ void generate_expression_as_slice(CodeGenerator* gen, ASTNode* expr) {
         if (emit_counted_literal(gen, NULL, expr, expr->node_type->element_type)) return;
         fprintf(gen->output, "%s(void*)(", slice_over_storage(gen, expr));
         /* An array literal is a brace list, which C takes only as an
-         * initializer: give it its type, a compound literal, as
-         * AST_SLICE_FROM_ARRAY does. `total([1, 2][..])` emitted
-         * `(void*)({1, 2})`, which gcc rejects. */
+         * initializer: give it storage, as AST_SLICE_FROM_ARRAY does.
+         * `total([1, 2][..])` emitted `(void*)({1, 2})`, which gcc
+         * rejects. */
         if (expr->type == AST_ARRAY_LITERAL && expr->node_type->element_type)
-            fprintf(gen->output, "(%s[])", get_c_type(expr->node_type->element_type));
-        generate_expression(gen, expr);
+            emit_frame_literal(gen, expr, get_c_type(expr->node_type->element_type),
+                               expr->node_type->array_size);
+        else
+            generate_expression(gen, expr);
         fprintf(gen->output, "), %d))", expr->node_type->array_size);
         return;
     }
@@ -9071,7 +9074,7 @@ static int element_makes_value(const ASTNode* e, int held) {
  * which holds what its elements do. `e`, the slice in the tree, is marked by
  * slice ownership when a place takes it (`slice_given`): the place then holds
  * the buffer. Read where it stands, it is a temporary its block gives back.
- * Returns 0 for a literal that stays on the frame, a C compound literal: one
+ * Returns 0 for a literal that stays on the frame (emit_frame_literal): one
  * whose elements hold nothing, unless its place may outlive the block
  * (`slice_counted`). As a compound literal, `f([name(i)])` left the fresh
  * string to nobody, and `rows.push([i])` in a loop pushed one storage each
@@ -9122,6 +9125,28 @@ static int emit_counted_literal(CodeGenerator* gen, const ASTNode* e, ASTNode* l
     free_type(at);
     free_type(st);
     return 1;
+}
+
+/* #4294: the elements of the array literal `lit`, `n` of the C type `ct`, in
+ * storage of the block the statement stands in: declared ahead of the
+ * statement, as its temporaries are. A C compound literal lasts only to the
+ * end of the braces it is written in, and a statement may be written within
+ * braces of its own (the store of an optional gives back what it held, a
+ * sequence is a statement expression), where the slice then viewed storage
+ * that was gone. With no statement to declare ahead of (a module-level
+ * initializer) it is the compound literal. */
+static void emit_frame_literal(CodeGenerator* gen, ASTNode* lit, const char* ct, int n) {
+    if (!hoist_ready(gen) || n < lit->child_count) {
+        fprintf(gen->output, "(%s[])", ct);
+        generate_expression(gen, lit);
+        return;
+    }
+    static int seq = 0;
+    const char* t = cg_internf("_ae_fl%d", seq++);
+    hoist_append_text(gen, cg_internf("%s %s[%d]; ", ct, t, n));
+    fprintf(gen->output, "memcpy(%s, (%s[%d])", t, ct, n);
+    generate_expression(gen, lit);
+    fprintf(gen->output, ", sizeof(%s))", t);
 }
 
 /* R3: the caller owns what it passes. A fresh optional or tuple argument is
@@ -11949,8 +11974,8 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
 
         case AST_SLICE_FROM_ARRAY:
             /* #1286: a `T[N]` array (or `null`, length 0) into a `T[]` slot.
-             * An array LITERAL becomes a C compound literal, which lives as
-             * long as the enclosing block, the same as the `T[N]` it is. The
+             * An array LITERAL gets storage that lives as long as the
+             * enclosing block (emit_frame_literal), as the `T[N]` it is. The
              * empty literal `[]` has no elements to hold: like `null`, it is
              * the empty slice over no storage (#2767). */
             if (expr->child_count > 0) {
@@ -11966,8 +11991,10 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                  * `free` of it panics (aether_slice_free). */
                 fprintf(gen->output, "%s(void*)(", slice_over_storage(gen, src));
                 if (src->type == AST_ARRAY_LITERAL && src->child_count > 0)
-                    fprintf(gen->output, "(%s[])", slice_elem_c_type(expr->node_type));
-                generate_expression(gen, src);
+                    emit_frame_literal(gen, src, slice_elem_c_type(expr->node_type),
+                                       src->child_count);
+                else
+                    generate_expression(gen, src);
                 fprintf(gen->output, "), %s))", expr->value ? expr->value : "0");
             }
             break;

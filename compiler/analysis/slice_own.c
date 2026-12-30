@@ -1677,6 +1677,15 @@ static void push_arm_value(ASTNode* v) {
     g_arm_values[g_arm_values_n++] = v;
 }
 
+/* Back to the `mark` values there were. */
+static void pop_arm_values(int mark) {
+    g_arm_values_n = mark;
+    if (mark > 0) return;
+    free(g_arm_values);
+    g_arm_values = NULL;
+    g_arm_values_cap = 0;
+}
+
 static void push_arm_values(ASTNode* m) {
     for (int i = 1; i < m->child_count; i++) {
         ASTNode* nested = NULL;
@@ -1756,12 +1765,7 @@ static void rewrite_match_value(Ctx* c, Frame* f, ASTNode* m) {
     push_arm_values(m);
     ASTNode* slot = m;
     rewrite(c, f, &slot);
-    g_arm_values_n = mark;
-    if (mark == 0) {
-        free(g_arm_values);
-        g_arm_values = NULL;
-        g_arm_values_cap = 0;
-    }
+    pop_arm_values(mark);
     move_arm_values(c, m);
 }
 
@@ -1777,7 +1781,16 @@ static void rewrite_value(Ctx* c, Frame* f, ASTNode** slot, Use use) {
         /* What is only read where it stands goes to no place (#4294). */
         int outlives = c->outlives;
         if (use == C_BORROW) c->outlives = 0;
-        rewrite(c, f, slot);
+        if (use == C_MOVE && e->type == AST_MATCH_STATEMENT) {
+            /* A struct, an optional or a tuple each arm gives: what it holds
+             * goes where the `match` goes, out of the arm's own block. */
+            int mark = g_arm_values_n;
+            push_arm_values(e);
+            rewrite(c, f, slot);
+            pop_arm_values(mark);
+        } else {
+            rewrite(c, f, slot);
+        }
         c->outlives = outlives;
         return;
     }
@@ -2236,12 +2249,7 @@ static void rewrite_choice(Ctx* c, Frame* f, ASTNode* n) {
     int mark = g_arm_values_n;
     push_arm_value(last->children[0]);
     rewrite(c, f, &n->children[1]);
-    g_arm_values_n = mark;
-    if (mark == 0) {
-        free(g_arm_values);
-        g_arm_values = NULL;
-        g_arm_values_cap = 0;
-    }
+    pop_arm_values(mark);
     move_rewritten(c, &last->children[0]);
 }
 
@@ -2257,7 +2265,17 @@ static void insert_hold(Local* l, ASTNode* body) {
     insert_child(body, 0, es);
 }
 
+static void rewrite_node(Ctx* c, Frame* f, ASTNode** slot);
+
 static void rewrite(Ctx* c, Frame* f, ASTNode** slot) {
+    int outlives = c->outlives;
+    /* An arm's value is written in the arm's own block (#4294). */
+    if (*slot && is_arm_value(*slot)) c->outlives = 1;
+    rewrite_node(c, f, slot);
+    c->outlives = outlives;
+}
+
+static void rewrite_node(Ctx* c, Frame* f, ASTNode** slot) {
     ASTNode* n = *slot;
     if (!n || is_frame(n) || is_opaque(n) || is_pattern(n)) return;
     switch (n->type) {
@@ -2321,7 +2339,12 @@ static void rewrite(Ctx* c, Frame* f, ASTNode** slot) {
             return;
         case AST_IF_EXPRESSION:
             /* Read where it stands (rewrite_value takes a moved one). */
-            for (int i = 0; i < n->child_count; i++) rewrite(c, f, &n->children[i]);
+            for (int i = 0; i < n->child_count; i++) {
+                if (i > 0 && n->children[i] && !type_is_slice(n->children[i]->node_type))
+                    rewrite_value(c, f, &n->children[i], C_MOVE);
+                else
+                    rewrite(c, f, &n->children[i]);
+            }
             return;
         case AST_MATCH_ARM: {
             for (int i = 0; i < n->child_count; i++)
