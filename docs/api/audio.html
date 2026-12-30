@@ -90,6 +90,7 @@
     <li><a href="#filter">filter</a></li>
     <li><a href="#tap">tap</a></li>
     <li><a href="#tap_filter">tap_filter</a></li>
+    <li><a href="#tap_diffusion">tap_diffusion</a></li>
     <li><a href="#is_sounding">is_sounding</a></li>
     <li><a href="#unload">unload</a></li>
   </ul>
@@ -615,6 +616,12 @@
       <pre class="usage"><code>tap_filter(src, index, kind, hz, q, gain_db) <span class="arrow">-&gt;</span> bool</code></pre>
       <p class="signature"><span class="sig-params">src: ptr, index: int, kind: int, hz: float, q: float, gain_db: float</span></p>
       <p class="doc">Set the one filter stage of tap 0 to 3, as `filter` sets a source's (the absorption of the face a reflection comes off).</p>
+    </div>
+    <div class="function" id="tap_diffusion" data-name="tap_diffusion">
+      <h3 class="function-name">tap_diffusion <span class="kind">fn</span></h3>
+      <pre class="usage"><code>tap_diffusion(src, index, amount) <span class="arrow">-&gt;</span> bool</code></pre>
+      <p class="signature"><span class="sig-params">src: ptr, index: int, amount: float</span></p>
+      <p class="doc">Spread the copy tap 0 to 3 plays, from 0 (the exact copy, the default) to 1. An exact copy a few milliseconds behind its source, and about as strong, makes a comb with it that sweeps as either moves, heard as a flanger; a real wall scatters part of what it sends back. The copy goes through four short all-passes before the tap's filter, so it stays as strong at every frequency. It still starts at the tap's delay, and its middle comes about 7 ms times `amount` later. Each tap spreads in a way of its own; a twin's taps, as those of the source it was made from.</p>
     </div>
     <div class="function" id="is_sounding" data-name="is_sounding">
       <h3 class="function-name">is_sounding <span class="kind">fn</span></h3>

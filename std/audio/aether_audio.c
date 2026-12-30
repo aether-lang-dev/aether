@@ -124,6 +124,9 @@ int aether_audio_tap(void* s, int i, double d, double g, double p) {
 int aether_audio_tap_filter(void* s, int i, int k, double hz, double q, double g) {
     (void)s; (void)i; (void)k; (void)hz; (void)q; (void)g; return 0;
 }
+int aether_audio_tap_diffusion(void* s, int i, double a) {
+    (void)s; (void)i; (void)a; return 0;
+}
 int aether_audio_is_sounding(void* s) { (void)s; return 0; }
 void* aether_audio_twin(void* s) { (void)s; return NULL; }
 int aether_audio_group_filter(void* g, int st, int k, double hz, double q, double gain) {
@@ -226,6 +229,10 @@ static pthread_mutex_t g_engine_lock;
 static pthread_cond_t  g_engine_idle;     /* signalled when users reach 0, and at a close's end */
 static pthread_mutex_t g_twin_lock;       /* the program's side of the twins ("twins", below) */
 static int g_engine_ready = 0;
+/* The sounds this engine has made, twins left out: from 0 again after a
+ * close, so a headless render repeats (a tap's diffusion takes its lengths
+ * from it). */
+static atomic_uint g_voices;
 static int g_engine_closing = 0;
 static int g_engine_users = 0;
 
@@ -1144,6 +1151,7 @@ void aether_audio_close(void) {
     limiter_free_locked();   /* the device has stopped: no block in flight */
     if (g_is_null && !g_headless) ma_context_uninit(&g_null_ctx);
     g_engine_ready = 0;
+    atomic_store(&g_voices, 0);
     g_is_null = 0;
     g_headless = 0;
     g_engine_closing = 0;
@@ -1532,14 +1540,30 @@ static const ma_data_source_vtable g_stream_vtable = {
  * It holds FX_MAX_DELAY_MS at the engine's rate and is made at the source's
  * first tap.
  *
+ * Diffusion (#4263). A tap is its source again, so beside it, at a like level
+ * and some milliseconds late, the two make a comb: even hollows that sweep
+ * as either moves, heard as a flanger. A wall scatters part of what it
+ * sends back. tap_diffusion runs the tap's copy, before its filter, through
+ * four Schroeder all-passes in series (M. R. Schroeder, "Natural Sounding
+ * Artificial Reverberation", 1962), v = x - g z and y = g v + z, z being v
+ * M frames ago, which spread it in time and leave its level at every
+ * frequency. The amount scales the lengths, and no exact copy is mixed
+ * beside the spread one: the two are one signal in other phases, and
+ * comb by themselves. At 0 every length is 0 and a stage is its input. The
+ * lengths glide as a delay does, read between two frames meanwhile, and
+ * rest on whole frames, where the stages are all-pass exactly. Each tap of
+ * each source has lengths of its own, so that two reflections do not comb
+ * each other either; a twin has those of the sound it was made from, so
+ * the two together are that sound.
+ *
  * The tail. miniaudio processes a node with an input attached every block,
  * whether or not its input gave frames: ma_node_input_bus_read_pcm_frames
  * silences what its attachments did not give and reports the whole block
  * read. So after a stop, a pause or the source's end the pan node still
  * runs, on silence, and the taps drain on their own; nothing has to keep
  * the node alive. is_sounding is true while they do (the source's last
- * sound is less than the longest delay behind, or a tap's filter still
- * rings); the source's own clock and its is_playing are not touched.
+ * sound is less than the longest delay behind, or a tap's filter or its
+ * diffusion still rings); the source's own clock and its is_playing are not touched.
  * unload ends the tail at once. Once drained, a block of silence in costs a
  * scan for a nonzero sample and nothing else.
  *
@@ -1554,6 +1578,9 @@ static const ma_data_source_vtable g_stream_vtable = {
 #define FX_KIND_HIGH_PASS  3
 #define FX_MAX_DELAY_MS    2000.0
 #define FX_GLIDE_MS        50.0
+#define FX_DIFF            4      /* all-pass stages of a tap's diffusion */
+#define FX_DIFF_G          0.5
+#define FX_DIFF_OWN        0.06   /* a tap's own lengths are within this of the full ones */
 #define FX_DIRTY           4      /* in the triple buffer's index: a new set */
 
 /* A stage's coefficients: a1 a2 a3 run the filter, m0 m1 m2 mix its input,
@@ -1571,6 +1598,7 @@ typedef struct {
     double     delay;     /* frames */
     double     gain;      /* 0: off */
     double     gl, gr;    /* the pan's gains, mono law */
+    double     spread[FX_DIFF];   /* the diffusion's lengths, whole frames; all 0: none */
     FxStageSet filter;
 } FxTapSet;
 
@@ -1596,6 +1624,14 @@ typedef struct {
     int on;
     StageRun f;
     SvfState  fs;
+    /* The diffusion: its lengths now, where they glide to and the step per
+     * frame, over the glide of `v`; the ring slot written next; and the
+     * frames since a stage last held anything. */
+    double m[FX_DIFF], mto[FX_DIFF], dm[FX_DIFF];
+    ma_uint32 whole[FX_DIFF];   /* m at rest */
+    int diffuse;         /* runs */
+    int moving;          /* the lengths glide */
+    ma_uint32 dw, still;
 } TapRun;
 
 typedef struct SourceFx {
@@ -1623,6 +1659,13 @@ typedef struct SourceFx {
     ma_uint32  len, w;
     ma_uint64  quiet;            /* frames since the last nonzero one written */
     int        line_live;        /* written by the last block */
+    /* The diffusion's rings, made by the first amount above 0 and crossing
+     * as the line does: tap k's stage s at ring[k * ring_tap + ring_off[s]],
+     * a power of two long. */
+    _Atomic(float*) ring_pub;
+    float*     ring;
+    ma_uint32  ring_off[FX_DIFF], ring_mask[FX_DIFF], ring_tap;
+    size_t     ring_bytes;
     atomic_int sounding;         /* the taps are draining */
     size_t     bytes, line_bytes;
 } SourceFx;
@@ -1715,46 +1758,6 @@ static inline int stage_step(StageRun* r) {
     return 0;
 }
 
-/* The mixer takes the newest set, if there is one, and starts gliding. */
-static void fx_take(SourceFx* fx) {
-    if (!(atomic_load_explicit(&fx->mid, memory_order_relaxed) & FX_DIRTY)) return;
-    fx->front = atomic_exchange_explicit(&fx->mid, fx->front, memory_order_acq_rel) & 3;
-    const FxSet* t = &fx->slot[fx->front];
-    ma_uint32 G = fx->glide;
-    for (int s = 0; s < FX_STAGES; s++) {
-        if (stage_retarget(&fx->stage[s], &t->stage[s], G, 1))
-            memset(fx->st + (size_t)s * fx->ch, 0, fx->ch * sizeof(SvfState));
-    }
-    for (int k = 0; k < FX_TAPS; k++) {
-        TapRun* r = &fx->tap[k];
-        const FxTapSet* ts = &t->tap[k];
-        if (!r->on && ts->gain == 0.0) continue;
-        if (!r->on) {
-            r->on = 1;
-            r->v[0] = ts->delay;
-            r->v[1] = 0.0;
-            r->v[2] = ts->gl;
-            r->v[3] = ts->gr;
-            r->f.on = 0;
-            r->f.left = 0;
-            memset(&r->fs, 0, sizeof r->fs);
-        }
-        if (r->v[1] == 0.0) r->v[0] = ts->delay;   /* silent: moves at once */
-        double to[4] = { ts->delay, ts->gain, ts->gl, ts->gr };
-        for (int j = 0; j < 4; j++) {
-            r->to[j] = to[j];
-            r->dv[j] = (to[j] - r->v[j]) / (double)G;
-        }
-        r->left = G;
-        if (stage_retarget(&r->f, &ts->filter, G, 0))
-            memset(&r->fs, 0, sizeof r->fs);
-    }
-    int any = 0;
-    for (int s = 0; s < FX_STAGES; s++) any |= fx->stage[s].on;
-    for (int k = 0; k < FX_TAPS; k++) any |= fx->tap[k].on;
-    fx->any_on = any;
-}
-
 /* The delay line at `d` frames before the frame just written. A delay is at
  * most len - 4 frames, so the read is less than one length behind the
  * write: one add wraps it (no division per tap per frame). */
@@ -1778,6 +1781,154 @@ static inline double line_read(const SourceFx* fx, double d) {
     double c2 = xm - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
     double c3 = 0.5 * (x2 - xm) + 1.5 * (x0 - x1);
     return ((c3 * fr + c2) * fr + c1) * fr + x0;
+}
+
+/* A ring's value, or 0 near it: as svf_flush, but every frame, for a short
+ * stage falls from 1e-30 to the subnormals of a float within one block. */
+#define RING_FLUSH(v) (fabs(v) < 1e-30 ? 0.0 : (v))
+
+/* One frame of tap k's diffusion while its lengths glide. Under one frame a
+ * length reaches into the value being made, which is then solved for. */
+static MA_NO_INLINE double diffuse_gliding(SourceFx* fx, TapRun* r, int k, double x) {
+    float* tap = fx->ring + (size_t)k * fx->ring_tap;
+    ma_uint32 w = r->dw++;
+    double held = 0.0;
+    for (int s = 0; s < FX_DIFF; s++) {
+        float* ring = tap + fx->ring_off[s];
+        ma_uint32 mask = fx->ring_mask[s];
+        ma_uint32 i = (ma_uint32)r->m[s];
+        double f = r->m[s] - (double)i;
+        double v, z;
+        if (i == 0) {
+            double z1 = ring[(w - 1) & mask];
+            v = (x - FX_DIFF_G * f * z1) / (1.0 + FX_DIFF_G * (1.0 - f));
+            z = v + f * (z1 - v);
+        } else {
+            z = ring[(w - i) & mask];
+            z += f * (ring[(w - i - 1) & mask] - z);
+            v = x - FX_DIFF_G * z;
+        }
+        x = FX_DIFF_G * v + z;
+        v = RING_FLUSH(v);
+        held += fabs(v);
+        ring[w & mask] = (float)v;
+    }
+    if (held != 0.0) r->still = 0;
+    else if (r->still < UINT32_MAX) r->still++;
+    return x;
+}
+
+/* The same at rest, the lengths whole frames. A stage's output is taken as
+ * g x + (1 - g^2) z, which is g v + z without the wait for v: the stages
+ * follow one another, so that chain is what a frame takes. Out of line, as
+ * the one above: the mix's loop keeps its registers for the taps that do
+ * not diffuse. */
+static MA_NO_INLINE double diffuse_resting(SourceFx* fx, TapRun* r, int k, double x) {
+    float* tap = fx->ring + (size_t)k * fx->ring_tap;
+    ma_uint32 w = r->dw++;
+    double held = 0.0;
+#define STAGE(s) do {                                                         \
+        float* ring = tap + fx->ring_off[s];                                  \
+        ma_uint32 mask = fx->ring_mask[s], m = r->whole[s];                   \
+        double z = m ? ring[(w - m) & mask] : x / (1.0 + FX_DIFF_G);          \
+        double v = x - FX_DIFF_G * z;                                         \
+        x = FX_DIFF_G * x + (1.0 - FX_DIFF_G * FX_DIFF_G) * z;                \
+        v = RING_FLUSH(v);                                                    \
+        held += fabs(v);                                                      \
+        ring[w & mask] = (float)v;                                            \
+    } while (0)
+    STAGE(0); STAGE(1); STAGE(2); STAGE(3);
+#undef STAGE
+    if (held != 0.0) r->still = 0;
+    else if (r->still < UINT32_MAX) r->still++;
+    return x;
+}
+
+/* The lengths are at their target: at 0, the diffusion is off. */
+static void diffuse_rest(TapRun* r) {
+    memcpy(r->m, r->mto, sizeof r->m);
+    r->moving = 0;
+    r->diffuse = 0;
+    for (int s = 0; s < FX_DIFF; s++) {
+        r->whole[s] = (ma_uint32)r->m[s];
+        if (r->whole[s]) r->diffuse = 1;
+    }
+}
+
+/* A tap that is on takes the lengths of its diffusion: at once when it is
+ * silent, and otherwise over the glide. Off, it starts at length 0, where a
+ * stage is its input and its ring that input over 1 + g. A length grows by
+ * less than a frame each frame, so the one frame before is all of the ring
+ * that is read before it is written. */
+static void diffuse_take(SourceFx* fx, TapRun* r, int k, const FxTapSet* ts, ma_uint32 G) {
+    int want = 0, silent = r->v[1] == 0.0;
+    for (int s = 0; s < FX_DIFF; s++) if (ts->spread[s] != 0.0) want = 1;
+    if (!r->diffuse) {
+        if (!want) return;
+        if (!fx->ring) fx->ring = atomic_load_explicit(&fx->ring_pub, memory_order_acquire);
+        float* tap = fx->ring + (size_t)k * fx->ring_tap;
+        memset(tap, 0, fx->ring_tap * sizeof(float));
+        memset(r->m, 0, sizeof r->m);
+        r->diffuse = 1;
+        r->dw = 0;
+        r->still = UINT32_MAX;
+        if (!silent && fx->line) {
+            float v = (float)(line_read(fx, r->v[0]) / (1.0 + FX_DIFF_G));
+            for (int s = 0; s < FX_DIFF; s++) tap[fx->ring_off[s] + fx->ring_mask[s]] = v;
+            r->still = 0;
+        }
+    }
+    memcpy(r->mto, ts->spread, sizeof r->mto);
+    if (silent) { diffuse_rest(r); return; }
+    r->moving = 0;
+    for (int s = 0; s < FX_DIFF; s++) {
+        r->dm[s] = (r->mto[s] - r->m[s]) / (double)G;
+        if (r->dm[s] != 0.0) r->moving = 1;
+    }
+    if (!r->moving) diffuse_rest(r);
+}
+
+/* The mixer takes the newest set, if there is one, and starts gliding. */
+static void fx_take(SourceFx* fx) {
+    if (!(atomic_load_explicit(&fx->mid, memory_order_relaxed) & FX_DIRTY)) return;
+    fx->front = atomic_exchange_explicit(&fx->mid, fx->front, memory_order_acq_rel) & 3;
+    const FxSet* t = &fx->slot[fx->front];
+    ma_uint32 G = fx->glide;
+    for (int s = 0; s < FX_STAGES; s++) {
+        if (stage_retarget(&fx->stage[s], &t->stage[s], G, 1))
+            memset(fx->st + (size_t)s * fx->ch, 0, fx->ch * sizeof(SvfState));
+    }
+    for (int k = 0; k < FX_TAPS; k++) {
+        TapRun* r = &fx->tap[k];
+        const FxTapSet* ts = &t->tap[k];
+        if (!r->on && ts->gain == 0.0) continue;
+        if (!r->on) {
+            r->on = 1;
+            r->v[0] = ts->delay;
+            r->v[1] = 0.0;
+            r->v[2] = ts->gl;
+            r->v[3] = ts->gr;
+            r->f.on = 0;
+            r->f.left = 0;
+            memset(&r->fs, 0, sizeof r->fs);
+            r->diffuse = 0;
+            r->moving = 0;
+        }
+        diffuse_take(fx, r, k, ts, G);
+        if (r->v[1] == 0.0) r->v[0] = ts->delay;   /* silent: moves at once */
+        double to[4] = { ts->delay, ts->gain, ts->gl, ts->gr };
+        for (int j = 0; j < 4; j++) {
+            r->to[j] = to[j];
+            r->dv[j] = (to[j] - r->v[j]) / (double)G;
+        }
+        r->left = G;
+        if (stage_retarget(&r->f, &ts->filter, G, 0))
+            memset(&r->fs, 0, sizeof r->fs);
+    }
+    int any = 0;
+    for (int s = 0; s < FX_STAGES; s++) any |= fx->stage[s].on;
+    for (int k = 0; k < FX_TAPS; k++) any |= fx->tap[k].on;
+    fx->any_on = any;
 }
 
 /* A source's pan (#4288). `pan` sets it at once, at the next block; `pan_ms`
@@ -1812,6 +1963,8 @@ typedef struct {
     ma_atomic_float pan;      /* as last asked, for get_pan */
     int             mono;     /* the source is 1-channel (upmixed L == R) */
     int             bus;      /* a group's (#3816): the stages, and no pan */
+    ma_uint32       voice;    /* counts an engine's sounds, for the diffusion's lengths;
+                                 a twin has its origin's */
     _Atomic(SourceFx*) fx;    /* made by the first filter or tap */
     PanSet          want;     /* the program's side, under g_engine_lock */
     int             back;
@@ -2014,7 +2167,8 @@ static int fx_silent_block(SourceFx* fx, const float* src, float* dst, ma_uint32
         if (r->left) {
             memcpy(r->v, r->to, sizeof r->v);
             r->left = 0;
-            if (r->v[1] == 0.0) { r->on = 0; r->f.on = 0; continue; }
+            if (r->moving) diffuse_rest(r);
+            if (r->v[1] == 0.0) { r->on = 0; r->f.on = 0; r->diffuse = 0; continue; }
         }
         any = 1;
     }
@@ -2096,6 +2250,7 @@ static void pan_fx(PanNode* p, SourceFx* fx, const float* src, float* dst, ma_ui
             TapRun* r = &fx->tap[k];
             if (!r->on) continue;
             double y = line_read(fx, r->v[0]);
+            if (r->diffuse) y = r->moving ? diffuse_gliding(fx, r, k, y) : diffuse_resting(fx, r, k, y);
             if (r->f.on) y = svf_run(r->f.c, &r->fs, y);
             y *= r->v[1];
             if (ch == 2) {
@@ -2107,13 +2262,16 @@ static void pan_fx(PanNode* p, SourceFx* fx, const float* src, float* dst, ma_ui
             if (stage_step(&r->f)) memset(&r->fs, 0, sizeof r->fs);
             if (r->left) {
                 for (int j = 0; j < 4; j++) r->v[j] += r->dv[j];
+                if (r->moving) for (int s = 0; s < FX_DIFF; s++) r->m[s] += r->dm[s];
                 if (--r->left == 0) {
                     memcpy(r->v, r->to, sizeof r->v);
+                    if (r->moving) diffuse_rest(r);
                     if (r->v[1] == 0.0) {   /* faded out: off */
                         r->on = 0;
                         r->f.on = 0;
                         r->f.left = 0;
                         memset(&r->fs, 0, sizeof r->fs);
+                        r->diffuse = 0;
                     }
                 }
             }
@@ -2123,7 +2281,8 @@ static void pan_fx(PanNode* p, SourceFx* fx, const float* src, float* dst, ma_ui
     /* Flush what is near 0, then: is anything still on, and are the taps
      * still draining? They are while the last nonzero frame written is
      * within the longest delay (and the 2 frames the cubic reads past it),
-     * or while a tap's filter still rings. */
+     * or while a tap's filter still rings, or its diffusion: while any ring
+     * of it holds anything, however long its stage is now. */
     int any = 0;
     for (int s = 0; s < FX_STAGES; s++) {
         if (!fx->stage[s].on) continue;
@@ -2140,6 +2299,7 @@ static void pan_fx(PanNode* p, SourceFx* fx, const float* src, float* dst, ma_ui
             svf_flush(&r->fs);
             if (r->fs.ic1 != 0.0 || r->fs.ic2 != 0.0) ringing = 1;
         }
+        if (r->diffuse && r->still <= fx->ring_mask[FX_DIFF - 1]) ringing = 1;
     }
     fx->any_on = any;
     int draining = taps && ((double)fx->quiet <= maxd + 3.0 || ringing);
@@ -2270,6 +2430,8 @@ static void pan_fx_free(PanNode* p) {
     if (!fx) return;
     float* line = atomic_load_explicit(&fx->line_pub, memory_order_acquire);
     if (line) aether_caps_free(line, fx->line_bytes);
+    float* ring = atomic_load_explicit(&fx->ring_pub, memory_order_acquire);
+    if (ring) aether_caps_free(ring, fx->ring_bytes);
     aether_caps_free(fx, fx->bytes);
 }
 
@@ -2368,6 +2530,7 @@ static int sound_attach(AudioSound* s, ma_data_source* ds) {
         return 0;
     }
     s->have_pan = 1;
+    if (!s->pan.voice) s->pan.voice = atomic_fetch_add(&g_voices, 1) + 1;
     return 1;
 }
 
@@ -3469,6 +3632,7 @@ static void* audio_twin_impl(void* sound) {
         g_audio_err = "audio: could not create the twin's source";
         return NULL;
     }
+    s->pan.voice = o->pan.voice;
     if (!sound_attach(s, ds)) { sound_free(s); return NULL; }
     /* How the first reads its samples; where and how loud it is heard is
      * the twin's own from the start. */
@@ -3753,6 +3917,9 @@ static int fx_stage_make(FxStageSet* out, double rate, int kind, double hz, doub
     return 1;
 }
 
+/* The diffusion's stages at an amount of 1. */
+static const double g_diff_ms[FX_DIFF] = { 0.7, 1.3, 2.1, 3.1 };
+
 /* The SourceFx of a source or a group, made by its first filter or tap; the
  * lock held. */
 static SourceFx* fx_get_locked(PanNode* p) {
@@ -3783,6 +3950,16 @@ static SourceFx* fx_get_locked(PanNode* p) {
     atomic_init(&fx->mid, 2);
     atomic_init(&fx->sounding, 0);
     atomic_init(&fx->line_pub, (float*)NULL);
+    atomic_init(&fx->ring_pub, (float*)NULL);
+    for (int s = 0; s < FX_DIFF; s++) {
+        /* The longest a stage gets, and the frame past it a glide reads. */
+        double most = fx->rate * g_diff_ms[s] / 1000.0 * (1.0 + FX_DIFF_OWN);
+        ma_uint32 cap = 4;
+        while ((double)cap < most + 3.0) cap *= 2;
+        fx->ring_off[s] = fx->ring_tap;
+        fx->ring_mask[s] = cap - 1;
+        fx->ring_tap += cap;
+    }
     fx->quiet = UINT64_MAX;
     atomic_store_explicit(&p->fx, fx, memory_order_release);
     return fx;
@@ -3878,6 +4055,56 @@ static int audio_tap_filter_impl(void* sound, int index, int kind, double hz, do
     if (!fx) { engine_unlock(); return 0; }
     fx->want.tap[index].filter = set;
     fx_publish_locked(fx);
+    engine_unlock();
+    g_audio_err = "";
+    return 1;
+}
+
+/* The lengths of tap `index` of a sound at `amount`: the full ones, each
+ * within FX_DIFF_OWN of its nominal by a sequence of its own that spreads
+ * successive taps evenly (Roberts' R4: powers of the inverse root of
+ * x^5 = x + 1). */
+static void diffuse_lengths(double* len, double rate, ma_uint32 voice, int index, double amount) {
+    static const double step[FX_DIFF] = {
+        0.8566748838545029, 0.7338918566271260, 0.6287067210378087, 0.5385972572236101
+    };
+    double n = (double)voice * FX_TAPS + index;
+    for (int s = 0; s < FX_DIFF; s++) {
+        double u = fmod(n * step[s], 1.0);
+        double full = rate * g_diff_ms[s] / 1000.0 * (1.0 + FX_DIFF_OWN * (2.0 * u - 1.0));
+        len[s] = floor(amount * full + 0.5);
+    }
+}
+
+static int audio_tap_diffusion_impl(void* sound, int index, double amount) {
+    if (!sound) { g_audio_err = "audio: null source"; return 0; }
+    AudioSound* s = (AudioSound*)sound;
+    if (index < 0 || index >= FX_TAPS) { g_audio_err = "audio: tap index must be 0 to 3"; return 0; }
+    if (!(amount >= 0.0 && amount <= 1.0)) {
+        g_audio_err = "audio: tap diffusion must be in [0, 1]";
+        return 0;
+    }
+    engine_lock();
+    SourceFx* fx = atomic_load_explicit(&s->pan.fx, memory_order_relaxed);
+    if (!fx && amount == 0.0) { engine_unlock(); g_audio_err = ""; return 1; }
+    if (!fx) fx = fx_get_locked(&s->pan);
+    if (!fx) { engine_unlock(); return 0; }
+    double len[FX_DIFF];
+    diffuse_lengths(len, fx->rate, s->pan.voice, index, amount);
+    FxTapSet* t = &fx->want.tap[index];
+    /* The same lengths again are no new setting: the glides go on. */
+    if (memcmp(t->spread, len, sizeof len) != 0) {
+        if (!atomic_load_explicit(&fx->ring_pub, memory_order_relaxed)) {
+            size_t rb = (size_t)FX_TAPS * fx->ring_tap * sizeof(float);
+            float* ring = (float*)aether_caps_malloc(rb);
+            if (!ring) { engine_unlock(); g_audio_err = "audio: out of memory"; return 0; }
+            memset(ring, 0, rb);
+            fx->ring_bytes = rb;
+            atomic_store_explicit(&fx->ring_pub, ring, memory_order_release);
+        }
+        memcpy(t->spread, len, sizeof len);
+        fx_publish_locked(fx);
+    }
     engine_unlock();
     g_audio_err = "";
     return 1;
@@ -4061,6 +4288,8 @@ AUDIO_ON(int,     0,    tap, (void* sound, int index, double delay_ms, double ga
 AUDIO_ON(int,     0,    tap_filter, (void* sound, int index, int kind, double hz, double q,
                                      double gain_db),
          (sound, index, kind, hz, q, gain_db), sound, NULL)
+AUDIO_ON(int,     0,    tap_diffusion, (void* sound, int index, double amount),
+         (sound, index, amount), sound, NULL)
 AUDIO_ON(int,     0,    is_sounding, (void* sound), (sound), sound, NULL)
 AUDIO_MAKES(group, NULL, group_new, (void), ())
 AUDIO_ON(int,     0,    group_set_volume, (void* group, double v), (group, v), NULL, group)
