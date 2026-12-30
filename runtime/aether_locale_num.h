@@ -42,6 +42,10 @@ extern "C" {
 // that would have been written excluding the NUL, or negative on encoding
 // error. `buf` is always NUL-terminated when `n > 0`, including on truncation
 // and on the negative-return path.
+//
+// "%g" and "%.<P>g" up to P 17, what interpolation, string.from_float
+// and JSON use, are written without snprintf (#3844): the same text, several
+// times sooner. A value it cannot round for certain still goes to libc.
 int aether_c_snprintf_double(char* buf, size_t n, const char* fmt, double value);
 
 // The same for a long double, with an "L" conversion ("%Lg", "%Lf"), as
