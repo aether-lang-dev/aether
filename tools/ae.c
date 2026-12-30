@@ -7334,8 +7334,8 @@ char* extras_without_module_sources(const char* extra, const char* srcs) {
 
 /* The source list for the link when module sources compile apart: the
  * --extra files that are not module sources, then the module sources'
- * objects. `pic` is "-fPIC " for a shared library. Heap; NULL after saying
- * why. */
+ * objects. `pic` is "-fPIC " for a shared library, "-fPIE " for a
+ * position-independent executable. Heap; NULL after saying why. */
 static char* scoped_source_list(const char* cc, const char* compile_flags, const char* pic,
                                 const char* c_file, const char* extra_files,
                                 const char* module_srcs, const char* include_dirs) {
@@ -8492,7 +8492,12 @@ void build_gcc_cmd(char* cmd, size_t size,
                                            size_link, compile_flags)
                         : NULL;
     if (compile_flags && scoped_sources) {
-        const char* pic = (g_emit_lib && !g_emit_exe) ? "-fPIC " : "";
+        /* As position independent as what they are linked into, as the
+         * program's own units are below: a compiler that does not make PIE
+         * by default (FreeBSD's, unlike Ubuntu's gcc) gave a module's C
+         * absolute relocations the -pie link then refused. */
+        const char* pic = (g_emit_lib && !g_emit_exe) ? "-fPIC "
+                        : harden_pie[0] ? "-fPIE " : "";
         scoped_extra = scoped_source_list(cc, compile_flags, pic, c_file, extra_files,
                                           scoped_srcs, src_include_dirs);
         if (!scoped_extra) { free(compile_flags); free(opt); set_failing_cmd(cmd, size); return; }
