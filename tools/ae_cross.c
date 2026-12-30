@@ -835,7 +835,8 @@ static char* cross_strdup_printf(const char* fmt, ...) {
 
 static void cross_opt_flags(char* out, size_t outsz, const char* base, const char* cc_cmd,
                             bool optimize) {
-    snprintf(out, outsz, "%s%s", base, gcc_inline_budget_flags(cc_cmd, optimize));
+    snprintf(out, outsz, "%s%s%s", base, ae_stack_check_cflags(),
+             gcc_inline_budget_flags(cc_cmd, optimize));
 }
 
 int run_cross_compile_obj(const char* c_file, const char* obj_file,

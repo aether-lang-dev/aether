@@ -5,9 +5,15 @@ wordy(n: int, s: string) -> int {
     return 1 + wordy(n + 1, string.substring(t, 0, 5)) + string.length(t)
 }
 
-// The `%` after the call keeps the C compiler from making a loop of the pair.
+// The `%` after the call keeps any C compiler from making a loop of the pair.
 ping(n: int) -> int { return pong(n + 1) % 1009 + n }
 pong(n: int) -> int { return ping(n + 1) % 1013 + n }
+
+// These the C compiler makes loops of, which use no stack, unless told not to.
+again(n: int) -> int { return again((n * 7 + 1) % 1000003) }
+deeper(n: int) -> int { return 1 + deeper(n + 1) }
+through(n: int) -> int { return other(n + 1) * 2 + n }
+other(n: int) -> int { return through(n) - 1 }
 
 bounded(n: int) -> int {
     if n == 0 { return 0 }
@@ -23,5 +29,8 @@ main() {
         i = i + 1
     }
     try { println("${ping(0)}") } catch e { println("caught a stack exhausted in ping or pong") }
+    try { println("${again(1)}") } catch e { println("caught ${e}") }
+    try { println("${deeper(1)}") } catch e { println("caught ${e}") }
+    try { println("${through(1)}") } catch e { println("caught a stack exhausted in through or other") }
     println("bounded ${bounded(2000)}")
 }

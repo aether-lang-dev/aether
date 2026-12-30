@@ -5925,6 +5925,14 @@ static const char* win_avx_stack_flags(const char* cc, const char* user_cflags) 
 // Returns empty string if not found or no aether.toml
 bool ae_build_size_mode(void) { return g_size; }
 
+/* --stack-check's own C flag. The C compiler makes a loop of a recursion
+ * whose call comes last (`return f(n + 1)`, `return 1 + f(n + 1)`, two
+ * functions that call each other), and one without end then never uses up
+ * the stack the check reads. */
+const char* ae_stack_check_cflags(void) {
+    return g_stack_check ? " -fno-optimize-sibling-calls" : "";
+}
+
 /* `flags` (owned, may be NULL) with the environment variable `env_name`'s
  * value appended after a space when it is set and not empty: the manifest's
  * flags first, the environment's after, so a one-off build can add to a
@@ -7978,7 +7986,8 @@ static char* generated_c_compile_flags(const char* cc, bool optimize, const char
 #else
     const char* avx = "";
 #endif
-    return ae_strdup_printf("%s%s%s%s%s%s%s%s", base_opt, gcc_inline_budget_flags(cc, optimize),
+    return ae_strdup_printf("%s%s%s%s%s%s%s%s%s", base_opt, ae_stack_check_cflags(),
+                            gcc_inline_budget_flags(cc, optimize),
                             harden_cflags(optimize), user_cflags[0] ? " " : "", user_cflags,
                             avx, g_trace ? " -DAETHER_TRACE" : "", bracket_depth_flags(cc));
 }

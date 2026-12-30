@@ -10,6 +10,7 @@ AE="$ROOT/build/ae"
 AETHERC="$ROOT/build/aetherc"
 export AETHER_HOME="$ROOT"
 . "$ROOT/tests/lib/same_bytes.sh"
+. "$ROOT/tests/lib/sweep_timeout.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP" || true' EXIT
 fail() { echo "  [FAIL] stack_check: $1"; [ -n "$2" ] && sed 's/^/        /' "$2" | head -30; exit 1; }
@@ -19,17 +20,25 @@ caught stack exhausted in wordy
 caught stack exhausted in wordy
 caught stack exhausted in wordy
 caught a stack exhausted in ping or pong
+caught stack exhausted in again
+caught stack exhausted in deeper
+caught a stack exhausted in through or other
 bounded 2000
 W
-# A small stack for the first thread too, where the shell can set one that
-# the system honours. ThreadSanitizer keeps a call stack of its own, of a
-# fixed size and unchecked: a plain C recursion some 64,000 calls deep and
-# more can crash it, and 8 MB is deeper than that here.
-[ "$(uname -s 2>/dev/null)" = Linux ] && ulimit -s 2048
+# Runs the program on a small stack where the shell can set one that the
+# system honours. ThreadSanitizer keeps a call stack of its own, of 65,536
+# calls and unchecked: a plain C recursion deeper than that can crash it, and
+# the smallest frames here are 16 bytes. The bound is for a recursion that
+# became a loop, which would never end.
+sweep_timeout_bound bound "$ROOT" 240
+run_probe() (
+    [ "$(uname -s 2>/dev/null)" = Linux ] && ulimit -s 1024
+    $bound "$TMP/probe"
+)
 
 for opt in "" --quick; do
     "$AE" build "$SCRIPT_DIR/probe.ae" --stack-check $opt -o "$TMP/probe" > "$TMP/build.log" 2>&1 || fail "build $opt" "$TMP/build.log"
-    "$TMP/probe" > "$TMP/raw" 2>&1 || fail "the program died ($opt)" "$TMP/raw"
+    run_probe > "$TMP/raw" 2>&1 || fail "the program died or never ended ($opt)" "$TMP/raw"
     tr -d '\r' < "$TMP/raw" > "$TMP/got"
     same_bytes "$TMP/got" "$TMP/want" || fail "it printed ($opt)" "$TMP/got"
 done
