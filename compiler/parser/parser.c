@@ -1826,6 +1826,20 @@ static ASTNode* parse_expression_inner(Parser* parser);
 static ASTNode* parse_unary_expression_inner(Parser* parser);
 static ASTNode* parse_statement_inner(Parser* parser);
 
+/* The `[...]` pairs starting `off` tokens ahead (`[N]`, `[]`, `[][]`) are a
+ * type's: a binding name follows the last one on its line. */
+static int name_after_brackets(Parser* parser, int off) {
+    Token* rb = NULL;
+    while (peek_ahead(parser, off) && peek_ahead(parser, off)->type == TOKEN_LEFT_BRACKET) {
+        int rbo = closing_bracket_offset(parser, off);
+        if (rbo <= 0) return 0;
+        rb = peek_ahead(parser, rbo);
+        off = rbo + 1;
+    }
+    Token* nm = rb ? peek_ahead(parser, off) : NULL;
+    return nm && nm->type == TOKEN_IDENTIFIER && nm->line == rb->line;
+}
+
 /* The compound-assignment operators (`+=` ... `>>=`). */
 static int token_is_compound_assign(Token* t) {
     if (!t) return 0;
@@ -4076,19 +4090,7 @@ static ASTNode* parse_statement_inner(Parser* parser) {
             // A slice of slices has several pairs, `uint8[][] rows = []`
             // (#4193), all of them part of the type.
             if (next && next->type == TOKEN_LEFT_BRACKET) {
-                int off = 1;
-                Token* rb = NULL;
-                while (peek_ahead(parser, off) &&
-                       peek_ahead(parser, off)->type == TOKEN_LEFT_BRACKET) {
-                    int rbo = closing_bracket_offset(parser, off);
-                    if (rbo <= 0) { rb = NULL; break; }
-                    rb = peek_ahead(parser, rbo);
-                    off = rbo + 1;
-                }
-                Token* nm = rb ? peek_ahead(parser, off) : NULL;
-                if (nm && nm->type == TOKEN_IDENTIFIER && nm->line == rb->line) {
-                    return parse_variable_declaration(parser);
-                }
+                if (name_after_brackets(parser, 1)) return parse_variable_declaration(parser);
             }
             // #946: C-style typed local with a QUALIFIED type name —
             // `mod.Type name [= expr]` (the dotted analogue of `Type name`
@@ -6465,18 +6467,19 @@ ASTNode* parse_actor_definition(Parser* parser) {
              * name) is recognised by the same shape as a typed local
              * declaration (parse_statement): `IDENT IDENT`, or the array form
              * `IDENT [N] IDENT`, on one line. Without it `state uint8 b8 = 1`
-             * became a field named `uint8` and `b8 = 1` a stray statement. */
+             * became a field named `uint8` and `b8 = 1` a stray statement.
+             * After the name of an untyped field comes `=`, `:` or nothing,
+             * so a `?` or a `.` is a type's too (`state Box? b = none`,
+             * `state geo.Box b = ...`), and so is a leading `*`. */
             int ident_typed = 0;
             if (next_tok && next_tok->type == TOKEN_IDENTIFIER) {
                 Token* t1 = peek_ahead(parser, 1);
-                if (t1 && t1->type == TOKEN_IDENTIFIER && t1->line == next_tok->line) {
+                if (t1 && t1->line == next_tok->line &&
+                    (t1->type == TOKEN_IDENTIFIER || t1->type == TOKEN_QUESTION ||
+                     t1->type == TOKEN_DOT)) {
                     ident_typed = 1;
                 } else if (t1 && t1->type == TOKEN_LEFT_BRACKET) {
-                    int rbo = closing_bracket_offset(parser, 1);
-                    Token* rb = rbo > 0 ? peek_ahead(parser, rbo) : NULL;
-                    Token* nm = rbo > 0 ? peek_ahead(parser, rbo + 1) : NULL;
-                    ident_typed = rb && nm && nm->type == TOKEN_IDENTIFIER &&
-                                  nm->line == rb->line;
+                    ident_typed = name_after_brackets(parser, 1);
                 }
             }
 
@@ -6487,6 +6490,8 @@ ASTNode* parse_actor_definition(Parser* parser) {
                             next_tok->type == TOKEN_FLOAT ||
                             next_tok->type == TOKEN_STRING || next_tok->type == TOKEN_BOOL ||
                             next_tok->type == TOKEN_BYTE || next_tok->type == TOKEN_PTR ||
+                            /* `state *Box b = heap.new(Box)` */
+                            next_tok->type == TOKEN_MULTIPLY ||
                             /* #3163: `state actor_ref next` */
                             next_tok->type == TOKEN_ACTOR_REF ||
                             /* #2921: a tuple type, `state (string, int) v` */

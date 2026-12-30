@@ -2454,6 +2454,13 @@ Used outside a `T!` function, `expr!` is *unwrap-or-trap*: it panics on a
 non-empty error slot (catchable with `try`/`catch`). Both `!` and `or` accept
 any `(value, err)` tuple, not just `T!` returns.
 
+The value either gives is yours, as a call's result is, whatever its type: a
+string, a struct, a slice, a closure, a fixed-size array. When the error slot
+is non-empty, the value beside it is released and `or`'s default is taken as a
+binding takes it, so `d` in `x = f() or d` is still `d`'s afterwards (a slice
+moves out of `d`, as it does in `x = d`). An optional's `??` follows the same
+rule.
+
 ### Panics: `panic`, `try` and `catch`
 
 An error result is for a failure the caller expects and handles; a panic is
@@ -3771,11 +3778,14 @@ and a handler that sends nothing leaves the actor idle, so `wait_for_idle()` ret
 State persists across messages. A state takes its type from its value, or
 from a type written as a struct field's is, `state name: T = value` (#3163),
 for every type a field takes: a number of any width, a string, a struct, an
-enum, a tuple, an optional, a fixed-size array, a closure, and an
-`actor_ref`, which holds another actor's reference. The value is checked
+enum, a sum, a tuple, an optional, a fixed-size array, a slice, a closure, a
+typed function pointer, and an `actor_ref`, which holds another actor's
+reference. A slice starts as `[]`, `null` or a `make` buffer; a list of
+elements is refused (E0900), since its storage ends when the actor is made. The value is checked
 against a written type as a typed binding's is, and a state written with
-no value starts at its type's zero. The type-first form `state int[100]
-history` is accepted too. An array of references takes its size after
+no value starts at its type's zero. The type-first form is accepted too,
+as a local's is: `state int[100] history`, `state *Box box = heap.new(Box)`,
+`state Box? last = none`. An array of references takes its size after
 `actor_ref`, a number or a `const` of the file (`state members:
 actor_ref[8]`), and a typed one after its parameter
 (`actor_ref[Member][8]`): a name after `actor_ref[` that is not such a

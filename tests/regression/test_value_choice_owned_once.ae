@@ -1,0 +1,244 @@
+// Regression: `x or d`, `x!`, `o ?? d` and an ask give a value the caller
+// owns, whatever its type.
+//
+// R3: what a call hands over is the caller's. For a string these four kept
+// to it; for every other owning type (a struct with a string, a slice, a
+// closure, a tuple, a sum, a fixed-size array of any of them) the result
+// slot was copied out with no reference taken or given, so `or` and `!`
+// leaked one value per evaluation, `a = f() or d` with a string local freed
+// it twice (heap corruption), and an array or a slice from an ask or an `or`
+// did not compile. One rule now decides who owns the value: moved out of a
+// tuple a call or an ask handed over, else a reference taken; the failed
+// value dropped; the default taken as any place takes it.
+//
+// Each shape runs for both outcomes and checks what it reads, and where the
+// heap count is exact (mem.heap_in_use_exact), some round of each leaves
+// the heap where it found it.
+
+import std.mem
+import std.string
+
+extern exit(code: int)
+
+struct Named {
+    name: string
+    n: int
+}
+
+struct Circle {
+    label: string
+}
+
+struct Square {
+    side: int
+}
+
+type Shape = Circle | Square
+
+message Want {
+    i: int
+}
+
+message WantRow {
+    i: int
+}
+
+message GotNames {
+    names: string[2]
+    n: int
+}
+
+message GotRow {
+    row: int[]
+}
+
+actor Source {
+    receive {
+        Want(i) -> {
+            if i % 2 == 0 {
+                reply GotNames { names: [label(i), label(i + 1)], n: i }
+            } else {
+                reply GotNames { names: [label(i), "x"], n: i }
+            }
+        }
+    }
+}
+
+actor Rows {
+    receive {
+        WantRow(i) -> {
+            reply GotRow { row: row(i) }
+        }
+    }
+}
+
+fn check(ok: bool, what: string) {
+    if !ok {
+        println("FAIL value choice: ${what}")
+        exit(1)
+    }
+}
+
+label(i: int) -> string {
+    return "label-${i}"
+}
+
+row(i: int) -> int[] {
+    r = make([]int, 3)
+    r[2] = i
+    return r
+}
+
+named(i: int) -> Named {
+    return Named { name: label(i), n: i }
+}
+
+// Each fails for an odd `i`, its value slot filled all the same.
+why(i: int) -> string {
+    if i % 2 == 0 {
+        return ""
+    }
+    return "odd"
+}
+
+try_string(i: int) -> string! {
+    return label(i), why(i)
+}
+
+try_named(i: int) -> Named! {
+    return named(i), why(i)
+}
+
+try_row(i: int) -> int[]! {
+    return row(i), why(i)
+}
+
+try_pair(i: int) -> string[2]! {
+    return [label(i), label(i)], why(i)
+}
+
+try_shape(i: int) -> Shape! {
+    return Circle { label: label(i) }, why(i)
+}
+
+try_fn(i: int) -> fn! {
+    s = label(i)
+    return || {
+        check(string.length(s) > 6, "a closure from a result")
+    }, why(i)
+}
+
+maybe_named(i: int) -> Named? {
+    if i % 2 == 0 {
+        return named(i)
+    }
+    return none
+}
+
+shape_label(s: Shape) -> string {
+    return match s {
+        Circle -> s.label
+        Square -> "square"
+    }
+}
+
+// Some round of `shape` leaves the heap as it found it.
+fn steady(what: string, shape: fn) {
+    if !mem.heap_in_use_exact() {
+        call(shape)
+        return
+    }
+    for i in 0..3 {
+        call(shape)
+    }
+    grown = mem.steady_growth(shape, 6)
+    check(grown == 0, "${what} grew the heap by ${grown} bytes in every round")
+}
+
+ors() {
+    for i in 0..20 {
+        want = if i % 2 == 0 { i } else { 7 }
+        s = "seven"
+        // The default is a place: it keeps its own reference, and `s` may be
+        // the very name bound.
+        t = try_string(i) or s
+        check(t == (if i % 2 == 0 { label(i) } else { "seven" }), "or a string local")
+        s = try_string(i) or s
+        check(s == t, "a string local or itself")
+        a = try_named(i) or named(7)
+        b = a
+        check(b.n == want && a.name == label(want), "or a struct")
+        r = try_row(i) or row(7)
+        check(r.len == 3 && r[2] == want, "or a slice")
+        p = try_pair(i) or [label(7), label(7)]
+        check(p[1] == label(want), "or an array")
+        z = try_shape(i) or Square { side: 1 }
+        check(shape_label(z) == (if i % 2 == 0 { label(i) } else { "square" }), "or a sum")
+        f = try_fn(i) or || {
+        }
+        call(f)
+        _ = try_named(i) or named(1)
+        w = try_named(i) or {
+            check(err == "odd", "the handler reads the error")
+            named(7)
+        }
+        check(w.n == want, "or a block")
+    }
+}
+
+first_named(i: int) -> Named! {
+    n = try_named(i)!
+    return n, ""
+}
+
+bangs() {
+    for i in 0..20 {
+        a = try_named(i * 2)!
+        r = try_row(i * 2)!
+        p = try_pair(i * 2)!
+        check(a.n == i * 2 && r[2] == i * 2 && p[0] == label(i * 2), "a result unwrapped")
+        kept = try_named(i * 2)
+        b = kept!
+        c = kept!
+        check(b.name == c.name, "a held result unwrapped twice")
+        n, e = first_named(i)
+        check(e == why(i) && (e != "" || n.n == i), "a result passed on")
+        _ = try_named(i * 2)!
+    }
+}
+
+optionals() {
+    for i in 0..20 {
+        d = named(7)
+        a = maybe_named(i) ?? d
+        b = maybe_named(i) ?? named(7)
+        check(a.name == b.name && d.n == 7, "an optional or its default")
+        match maybe_named(i) {
+            some(v) -> {
+                check(v.name == label(i), "an optional matched")
+            }
+            none -> {
+                check(i % 2 == 1, "no value matched")
+            }
+        }
+        check((maybe_named(i) == none) == (i % 2 == 1), "a call's optional compared to none")
+    }
+}
+
+main() {
+    steady("or", || { ors() })
+    steady("!", || { bangs() })
+    steady("??", || { optionals() })
+
+    src = spawn(Source())
+    rows = spawn(Rows())
+    for i in 0..50 {
+        got = src ? Want { i: i }
+        check(got[0] == label(i), "an array asked for")
+        r = rows ? WantRow { i: i }
+        check(r.len == 3 && r[2] == i, "a slice asked for")
+        n = (rows ? WantRow { i: i })[2]
+        check(n == i, "a slice asked for and read in place")
+    }
+    println("value choice ok")
+}

@@ -498,6 +498,7 @@ int actor_state_atomic_bits(CodeGenerator* gen, const char* name);
 void emit_state_store_open(CodeGenerator* gen, const char* name);
 /* #3775: whether state `decl` of `actor` is declared `void*`, and whether the
    actor struct ends with `AetherMsgInline _aether_step_inline`. */
+ASTNode* actor_state_decl(CodeGenerator* gen, const char* name);
 int actor_state_decl_is_void_ptr(CodeGenerator* gen, ASTNode* actor, ASTNode* decl);
 int actor_has_step_inline(ASTNode* actor);
 
@@ -769,6 +770,9 @@ const char* own_retain_expr(CodeGenerator* gen, Type* t, const char* lv);
 const char* own_drop_expr(CodeGenerator* gen, Type* t, const char* lv);
 int tuple_operand_handed_over(ASTNode* e);
 int array_value_in_struct(ASTNode* e);
+void generate_array_raw(CodeGenerator* gen, ASTNode* e);
+int tuple_type_has_array(const Type* t);
+void emit_tuple_with_arrays(CodeGenerator* gen, ASTNode* e, Type* t);
 void emit_result_value_take(CodeGenerator* gen, ASTNode* e, Type* t);
 /* #3568: the element ops a counted buffer of slice type `t` carries (or "NULL"). */
 const char* own_slice_ops(CodeGenerator* gen, Type* t);

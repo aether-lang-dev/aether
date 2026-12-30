@@ -630,9 +630,11 @@ typedef struct {
     // Used to emit free() on reassignment and avoid freeing string literals.
     char** heap_string_vars;
     int heap_string_var_count;
-    // #2894: a call returning an array is wanted as its result struct
-    // (a fill or a return takes it), not held in a statement temporary.
-    int array_call_raw;
+    // #2894: the array value written as its result struct (c_result_type) for
+    // what takes the elements out of it, not held in a temporary of the
+    // statement (generate_array_raw). This node alone: an array given to the
+    // call it is, `f(g())`, is an argument, an array like any other.
+    const ASTNode* array_raw;
     // #2690: parallel to heap_string_vars, how many `try` bodies of the
     // function enclose each one's C declaration (gen->try_frame_depth when
     // it was marked). A store nested in more of them journals the string

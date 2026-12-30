@@ -568,7 +568,8 @@ static void report(Esc* esc, Frame* f, ASTNode* at, const char* message) {
 }
 
 typedef enum {
-    LEAVES_BY_RETURN, LEAVES_TO_GLOBAL, LEAVES_TO_FIELD, LEAVES_TO_OUTER, LEAVES_TO_CALL
+    LEAVES_BY_RETURN, LEAVES_TO_GLOBAL, LEAVES_TO_FIELD, LEAVES_TO_OUTER, LEAVES_TO_CALL,
+    LEAVES_TO_STATE
 } Leaves;
 
 /* `value`, a view of the frame's storage, leaves the frame. `target` names
@@ -633,6 +634,12 @@ static void report_escape(Esc* esc, Frame* f, ASTNode* value, Leaves how, const 
                      "the module-level `%s` is given a slice of the storage of %s (%s), which "
                      "ends when %s returns, while `%s` lasts as long as the program",
                      target, f->shown, what, f->shown, target);
+            break;
+        case LEAVES_TO_STATE:
+            msg = aether_internf(
+                     "the state field `%s` is given a slice of the storage of %s (%s), which "
+                     "ends when the actor is made, while `%s` lasts as long as the actor",
+                     target, f->shown, what, target);
             break;
         case LEAVES_TO_FIELD:
         default:
@@ -1658,6 +1665,26 @@ static void check_frame(Esc* esc, ASTNode* owner, Frame* parent) {
     frame_free(&f);
 }
 
+/* An actor's slice field given its first value where the actor is spawned:
+ * an array literal's storage ends with the spawn. */
+static void check_actor_state(Esc* esc, ASTNode* actor) {
+    for (int i = 0; i < actor->child_count; i++) {
+        ASTNode* d = actor->children[i];
+        if (!d || d->type != AST_STATE_DECLARATION || d->child_count == 0 ||
+            !type_is_slice(d->node_type))
+            continue;
+        Frame f;
+        frame_init(esc, &f, d, NULL);
+        snprintf(f.shown, sizeof(f.shown), "the spawn");
+        Views v;
+        strmap_init(&v);
+        if (frame_view(&f, &v, d->children[0]))
+            report_escape(esc, &f, d->children[0], LEAVES_TO_STATE, d->value);
+        strmap_free(&v);
+        frame_free(&f);
+    }
+}
+
 /* The slice parameters each function keeps past its call: walked as if
  * each were a view of the frame's own storage, one at a time, it is kept
  * when that view leaves the frame (into a global, a field the function does
@@ -1729,6 +1756,8 @@ int check_slice_escapes(ASTNode* program) {
         if (d->type == AST_FUNCTION_DEFINITION || d->type == AST_BUILDER_FUNCTION ||
             d->type == AST_MAIN_FUNCTION)
             check_frame(&esc, d, NULL);
+        else if (d->type == AST_ACTOR_DEFINITION)
+            check_actor_state(&esc, d);
     }
     esc.origin = NULL;
     free(esc.kept);

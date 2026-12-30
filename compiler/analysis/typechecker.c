@@ -5628,6 +5628,41 @@ static int named_fn_calls_right(SymbolTable* table, ASTNode* v, Type* slot) {
     return ok;
 }
 
+/* #2623, #3910: `value` given to a place of the typed C function pointer
+ * type `slot` (a variable, an actor's state field) `kind` `name` names, whose
+ * whole type is `spelled` (`fn(int)?` for an optional one). A function that a
+ * call through the slot calls right goes in as its address and is marked so,
+ * 1; another function is refused, 0; -1 when `value` names no function. */
+static int bind_fn_address(SymbolTable* table, ASTNode* value, Type* slot, Type* spelled,
+                           const char* kind, const char* name) {
+    int goes = named_fn_calls_right(table, value, slot);
+    if (goes < 0) return goes;
+    if (goes) {
+        refuse_moded_fn_in_fnptr_slot(table, value, slot);
+        set_node_type(value, clone_type(slot));
+        if (value->annotation) free(value->annotation);
+        value->annotation = strdup("fn_addr");
+        return 1;
+    }
+    char want[160];
+    snprintf(want, sizeof(want), "%s", type_spelled(spelled));
+    Symbol* fsym = NULL;
+    ASTNode* fdef = named_function_value(value, table, &fsym);
+    Type* got = fn_value_type_of(fdef, fsym->type);
+    /* A `@keep` or `@into` parameter is the reason it says. */
+    if (fn_type_has_modes(got))
+        refuse_moded_fn_in_fnptr_slot(table, value, slot);
+    else
+        type_error(aether_internf("%s '%s': expected %s, got %s; a function goes where a "
+                                  "call through the %s calls it right, the same "
+                                  "parameters and the same result",
+                                  kind, name ? name : "?", want, type_spelled(got),
+                                  strcmp(kind, "Variable") == 0 ? "variable" : "field"),
+                   value->line, value->column);
+    free_type(got);
+    return 0;
+}
+
 int is_assignable(Type* from, Type* to) {
     return is_type_compatible(from, to);
 }
@@ -11021,13 +11056,23 @@ int typecheck_actor_definition(ASTNode* actor, SymbolTable* table) {
                 int unknown = refuse_unknown_type("the state field", child->value,
                                                   child->node_type, actor_table,
                                                   child->line, child->column);
-                Type* it = infer_type(init, actor_table);
+                /* A typed C function pointer takes a function's address and
+                 * no closure, as a variable of the type does. */
+                Type* fnptr = fnptr_held(child->node_type);
+                int fn_goes = fnptr ? bind_fn_address(actor_table, init, fnptr, child->node_type,
+                                                      "State", child->value) : -1;
+                Type* it = fn_goes == 1 ? clone_type(fnptr) : infer_type(init, actor_table);
+                int refused = fn_goes == 0 ||
+                              (fnptr && fn_goes < 0 &&
+                               reject_closure_in_fnptr_slot(actor_table, init, it, fnptr,
+                                                            FNPTR_SLOT_VARIABLE, child->value,
+                                                            init->line, init->column));
                 /* `null` goes where a binding, a field or a result of the
                  * type takes it (ast_type_takes_null): a string, a pointer,
                  * a closure, a slice. A slice alone was let through here,
                  * and `state string s = null`, which compiled before the
                  * state's value was checked, was refused. */
-                int fits = unknown || !it || it->kind == TYPE_UNKNOWN ||
+                int fits = unknown || refused || !it || it->kind == TYPE_UNKNOWN ||
                            is_assignable(it, child->node_type) ||
                            (init->type == AST_NULL_LITERAL && ast_type_takes_null(child->node_type));
                 if (!fits) {
@@ -11041,6 +11086,10 @@ int typecheck_actor_definition(ASTNode* actor, SymbolTable* table) {
                     type_error_hint(msg, "give the state a value of its written type, or change the type",
                                     init->line, init->column);
                 }
+                /* A `T[N]`, a list, `[]` or `null` in a `T[]` field is a
+                 * slice, and `null` in a closure's its empty one, as in a
+                 * variable of the type. */
+                if (fits && !unknown) slice_coerce_slot(&child->children[0], child->node_type, 0);
                 if (it) free_type(it);
             }
             add_symbol(actor_table, child->value, clone_type(child->node_type), 0, 0, 1);
@@ -18011,42 +18060,21 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                  * fn(int)? = bump` was compared by is_type_compatible, where
                  * no result and `void` differ, and refused what an argument
                  * of the same type takes. */
-                int named_goes = fnptr_slot ? named_fn_calls_right(table, init, fnptr_slot) : -1;
+                Type* slot_t = stmt->node_type;
+                if (fnptr_slot && (!slot_t || slot_t->kind == TYPE_UNKNOWN)) {
+                    Symbol* bound_s = stmt->value ? lookup_symbol(table, stmt->value) : NULL;
+                    slot_t = bound_s && fnptr_held(bound_s->type) ? bound_s->type : fnptr_slot;
+                }
+                int named_goes = fnptr_slot ? bind_fn_address(table, init, fnptr_slot, slot_t,
+                                                              "Variable", stmt->value) : -1;
                 int fn_address = named_goes == 1;
                 if (named_goes == 0) {
-                    Type* slot_t = stmt->node_type;
-                    if (!slot_t || slot_t->kind == TYPE_UNKNOWN) {
-                        Symbol* bound_s = stmt->value ? lookup_symbol(table, stmt->value) : NULL;
-                        slot_t = bound_s && fnptr_held(bound_s->type) ? bound_s->type : fnptr_slot;
-                    }
-                    char want[160];
-                    snprintf(want, sizeof(want), "%s", type_spelled(slot_t));
-                    Symbol* fsym = NULL;
-                    ASTNode* fdef = named_function_value(init, table, &fsym);
-                    Type* got = fn_value_type_of(fdef, fsym->type);
-                    /* A `@keep` or `@into` parameter is the reason it says. */
-                    if (fn_type_has_modes(got))
-                        refuse_moded_fn_in_fnptr_slot(table, init, fnptr_slot);
-                    else
-                        type_error(aether_internf("Variable '%s': expected %s, got %s; a "
-                                                  "function goes where a call through the "
-                                                  "variable calls it right, the same "
-                                                  "parameters and the same result",
-                                                  stmt->value ? stmt->value : "?", want,
-                                                  type_spelled(got)),
-                                   init->line, init->column);
-                    free_type(got);
                     if (!stmt->type_inferred && stmt->node_type && stmt->value &&
                         !lookup_symbol_local(table, stmt->value))
                         add_symbol(table, stmt->value, clone_type(stmt->node_type), 0, 0, 0);
                     return 0;
                 }
-                if (fn_address) {
-                    refuse_moded_fn_in_fnptr_slot(table, init, fnptr_slot);
-                    set_node_type(init, clone_type(fnptr_slot));
-                    if (init->annotation) free(init->annotation);
-                    init->annotation = strdup("fn_addr");
-                } else if (function_value_annotate(init, table)) {
+                if (!fn_address && function_value_annotate(init, table)) {
                     /* A function is a value here, not a call. */
                 }
                 Type* init_type = fn_address ? clone_type(fnptr_slot)

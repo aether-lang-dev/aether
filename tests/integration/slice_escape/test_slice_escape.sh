@@ -58,6 +58,23 @@ main() {
 AE
 refused global_literal 4:10 "the module-level \`gs\` is given a slice of the storage of 'fill' (an array literal)"
 
+# An actor's slice field given a list where the actor is made.
+cat > "$TMP/state_literal.ae" <<'AE'
+actor Keeper {
+    state rows: int[] = [11, 22, 33]
+    receive {
+        _ -> {
+            println("${rows.len}")
+        }
+    }
+}
+
+main() {
+    _k = spawn(Keeper())
+}
+AE
+refused state_literal 2:25 "the state field \`rows\` is given a slice of the storage of the spawn (an array literal)"
+
 cat > "$TMP/global_array.ae" <<'AE'
 var gs: int[] = null
 

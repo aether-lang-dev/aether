@@ -306,6 +306,7 @@ static int node_line(ASTNode* n) {
 }
 
 static ASTNode* frame_body(ASTNode* owner) {
+    if (owner->type == AST_STATE_DECLARATION) return owner->children[0];
     if (owner->type == AST_MAIN_FUNCTION)
         return owner->child_count > 0 && owner->children[0] &&
                        owner->children[0]->type == AST_BLOCK
@@ -325,6 +326,10 @@ static int is_frame(ASTNode* n) {
             return 1;
         case AST_CLOSURE:
             return ast_is_own_function(n);
+        case AST_STATE_DECLARATION:
+            /* The first value of an actor's field, computed where the actor
+             * is spawned and moved into the field, which owns it. */
+            return n->child_count > 0 && n->children[0];
         default:
             return 0;
     }
@@ -2339,12 +2344,15 @@ static void check_frame(Ctx* c, ASTNode* owner, const StrMap* outer) {
         Flow w = {c, &f, f.nlocals, NULL, NULL};
         State s;
         st_init(&w, &s);
-        flow(&w, body, &s, C_BORROW);
+        flow(&w, body, &s, owner->type == AST_STATE_DECLARATION ? C_MOVE : C_BORROW);
         st_free(&s);
         flow_memo_free(w.memo);
         if (c->errors == before) {
             ASTNode* b = body;
-            rewrite(c, &f, &b);
+            if (owner->type == AST_STATE_DECLARATION)
+                rewrite_value(c, &f, &owner->children[0], C_MOVE);
+            else
+                rewrite(c, &f, &b);
             /* A `@keep` parameter gives back its reference as a local that
              * owns does. */
             for (int i = f.nlocals - 1; i >= 0; i--)
@@ -2378,7 +2386,8 @@ static void check_frame(Ctx* c, ASTNode* owner, const StrMap* outer) {
     }
     for (int i = 0; i < f.nlocals; i++)
         if (f.locals[i]->kind == K_CELL) strmap_put(&c->cells, f.locals[i]->name, (void*)1);
-    for (int i = 0; i < body->child_count; i++) frame_nested(c, body->children[i], &names);
+    if (owner->type == AST_STATE_DECLARATION) frame_nested(c, owner->children[0], &names);
+    else for (int i = 0; i < body->child_count; i++) frame_nested(c, body->children[i], &names);
     strmap_free(&c->cells);
     c->cells = saved_cells;
     strmap_free(&names);

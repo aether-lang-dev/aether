@@ -2920,7 +2920,6 @@ static int store_publishes(ASTNode* lv) {
 }
 
 static int struct_array_local_owns(CodeGenerator* gen, const char* name);
-static ASTNode* actor_state_decl(CodeGenerator* gen, const char* name);
 
 /* #2688: does the array named `name` own a value per element: a local
  * array of structs that own strings or closures, or such an actor state
@@ -3705,6 +3704,65 @@ static void emit_optional_array_wrap(CodeGenerator* gen, ASTNode* e, Type* t) {
     seq_close(gen, &s);
 }
 
+/* The zero initializer of `t` where it stands inside another one, braced at
+ * every level C asks for (-Wmissing-braces): `{0}` is exempt only as the
+ * whole initializer. */
+static const char* c_zero_braces(CodeGenerator* gen, Type* t) {
+    Type* first = NULL;
+    if (type_is_sized_array(t)) {
+        first = t->element_type;
+    } else if (t && t->kind == TYPE_TUPLE && t->tuple_count > 0) {
+        first = t->tuple_types[0];
+    } else if (t && t->kind == TYPE_STRUCT && t->struct_name) {
+        ASTNode* def = find_struct_definition_by_name(gen->program, t->struct_name);
+        for (int i = 0; def && i < def->child_count && !first; i++)
+            if (def->children[i] && def->children[i]->type == AST_STRUCT_FIELD)
+                first = def->children[i]->node_type;
+    }
+    int aggregate = first && !first->c_alias &&
+                    (first->kind == TYPE_ARRAY || first->kind == TYPE_TUPLE ||
+                     first->kind == TYPE_STRUCT || first->kind == TYPE_OPTIONAL ||
+                     first->kind == TYPE_SUM || (first->kind == TYPE_FUNCTION && !first->is_fnptr));
+    return aggregate ? cg_internf("{%s}", c_zero_braces(gen, first)) : "{0}";
+}
+
+int tuple_type_has_array(const Type* t) {
+    for (int i = 0; t && t->kind == TYPE_TUPLE && t->tuple_types && i < t->tuple_count; i++)
+        if (type_is_sized_array(t->tuple_types[i])) return 1;
+    return 0;
+}
+
+/* The tuple literal `e` of a type holding a fixed-size array: C initializes
+ * no array from an array value, so the tuple is a temporary each position is
+ * put in, in source order, an array filled (emit_array_fill). */
+void emit_tuple_with_arrays(CodeGenerator* gen, ASTNode* e, Type* t) {
+    TempSeq s;
+    seq_open(gen, &s);
+    const char* tv = seq_let(gen, &s, get_c_type(t), "_ae_tl");
+    fprintf(gen->output, "(%s)%s", get_c_type(t), c_zero_braces(gen, t));
+    for (int i = 0; i < e->child_count && i < t->tuple_count; i++) {
+        seq_next(gen, &s);
+        const char* lv = cg_internf("%s._%d", tv, i);
+        if (type_is_sized_array(t->tuple_types[i])) {
+            emit_array_fill(gen, lv, e->children[i], t->tuple_types[i]);
+        } else {
+            fprintf(gen->output, "%s = ", lv);
+            emit_value_take(gen, e->children[i], t->tuple_types[i]);
+        }
+    }
+    seq_next(gen, &s);
+    fprintf(gen->output, "%s", tv);
+    seq_close(gen, &s);
+}
+
+/* The array value `e` as its result struct (c_result_type). */
+void generate_array_raw(CodeGenerator* gen, ASTNode* e) {
+    const ASTNode* saved = gen->array_raw;
+    gen->array_raw = e;
+    generate_expression(gen, e);
+    gen->array_raw = saved;
+}
+
 /* #2921: `e` as the value a place of the owning composite type `t` takes:
  * a call's result is moved in, each string position the call only lends
  * taken (an extern's borrowed one); anything else is copied, every part
@@ -3795,6 +3853,10 @@ void emit_composite_take(CodeGenerator* gen, ASTNode* e, Type* t) {
     }
     /* A tuple literal is a fresh value, its compound literal with each
      * position taken. */
+    if (e->type == AST_TUPLE_LITERAL && tuple_type_has_array(t)) {
+        emit_tuple_with_arrays(gen, e, t);
+        return;
+    }
     if (e->type == AST_TUPLE_LITERAL && t->kind == TYPE_TUPLE) {
         fprintf(gen->output, "(%s){ ", get_c_type(t));
         for (int i = 0; i < e->child_count && i < t->tuple_count; i++) {
@@ -3883,9 +3945,7 @@ void emit_array_fill(CodeGenerator* gen, const char* dst, ASTNode* e, Type* at) 
     seq_open(gen, &s);
     if (array_value_in_struct(e)) {
         const char* w = seq_let(gen, &s, c_result_type(at), "_ae_ar");
-        gen->array_call_raw++;
-        generate_expression(gen, e);
-        gen->array_call_raw--;
+        generate_array_raw(gen, e);
         seq_next(gen, &s);
         fprintf(gen->output, "(void)memcpy((void*)%s, (const void*)%s.a, sizeof(%s.a))", dst, w, w);
     } else {
@@ -3918,9 +3978,7 @@ void emit_array_fill_c(CodeGenerator* gen, const char* dst, const char* src, Typ
  * the result's struct (emit_array_fill). */
 void emit_array_result_value(CodeGenerator* gen, ASTNode* e, Type* at) {
     if (array_value_in_struct(e)) {
-        gen->array_call_raw++;
-        generate_expression(gen, e);
-        gen->array_call_raw--;
+        generate_array_raw(gen, e);
         return;
     }
     TempSeq s;
@@ -4412,12 +4470,6 @@ static Type* tuple_return_array_at(CodeGenerator* gen, int j) {
     return is_sized_array_param(rt->tuple_types[j]) ? rt->tuple_types[j] : NULL;
 }
 
-static int tuple_return_has_array(CodeGenerator* gen, ASTNode* stmt) {
-    for (int j = 0; j < stmt->child_count; j++)
-        if (tuple_return_array_at(gen, j)) return 1;
-    return 0;
-}
-
 /* The array positions of the tuple `var` a `return` built. */
 static void emit_tuple_array_fills(CodeGenerator* gen, ASTNode* stmt, const char* var) {
     for (int j = 0; j < stmt->child_count; j++) {
@@ -4436,7 +4488,8 @@ static void emit_tuple_return_position(CodeGenerator* gen, ASTNode* expr,
                                        int j) {
     Type* rt0 = gen ? gen->current_func_return_type : NULL;
     if (tuple_return_array_at(gen, j)) {
-        fprintf(gen->output, "{0}");   /* #2894: filled after */
+        /* #2894: filled after */
+        fprintf(gen->output, "%s", c_zero_braces(gen, gen->current_func_return_type->tuple_types[j]));
         return;
     }
     /* #2751: a `string?` slot hands over a string of its own, as a single
@@ -4604,7 +4657,7 @@ static void collect_heap_string_var_names(CodeGenerator* gen, ASTNode* node,
 //     the closure-promotion path; declaring `const char*` here
 //     would create a conflicting pre-decl.
 /* The state declaration of `name` in the actor being emitted, or NULL. */
-static ASTNode* actor_state_decl(CodeGenerator* gen, const char* name) {
+ASTNode* actor_state_decl(CodeGenerator* gen, const char* name) {
     if (!gen->current_actor || !gen->program || !name || !is_actor_state_var(gen, name))
         return NULL;
     for (int a = 0; a < gen->program->child_count; a++) {
@@ -10258,7 +10311,7 @@ void generate_value_statement(CodeGenerator* gen, const char* lhs, ASTNode* valu
     } else {
         fprintf(gen->output, "%s = ", lhs);
         if (t && t->kind != TYPE_STRING && own_type_owns(gen, t)) emit_value_take(gen, value, t);
-        else generate_expression(gen, value);
+        else if (!emit_sum_element(gen, value, t)) generate_expression(gen, value);
     }
     fprintf(gen->output, ";\n");
     control_prelude_end(ctl_depth);
@@ -11570,9 +11623,8 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 int ask_array = type_is_sized_array(rhs_type->tuple_types[0]);
                 fprintf(gen->output, "%s _ae_ask_v%d = ", c_result_type(rhs_type->tuple_types[0]), tmp_id);
                 gen->ask_status_var = cg_internf("_ae_ask_st%d", tmp_id);
-                if (ask_array) gen->array_call_raw++;
-                generate_expression(gen, rhs);
-                if (ask_array) gen->array_call_raw--;
+                if (ask_array) generate_array_raw(gen, rhs);
+                else generate_expression(gen, rhs);
                 gen->ask_status_var = NULL;
                 fprintf(gen->output, ";\n");
                 print_indent(gen);
@@ -11585,7 +11637,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         "_ae_ask_st%d == AETHER_ASK_KILLED ? \"the asking actor was killed\" : "
                         "_ae_ask_st%d == AETHER_ASK_FULL ? \"the mailbox is full\" : "
                         "\"out of memory\" };\n",
-                        tuple_type_name, tmp_id, ask_array ? "{0}" : cg_internf("_ae_ask_v%d", tmp_id),
+                        tuple_type_name, tmp_id, ask_array ? c_zero_braces(gen, rhs_type->tuple_types[0]) : cg_internf("_ae_ask_v%d", tmp_id),
                         tmp_id, tmp_id, to, tmp_id, tmp_id, tmp_id, tmp_id, tmp_id);
                 if (ask_array)
                     print_line(gen, "memcpy((void*)_ae_tup%d._0, (const void*)_ae_ask_v%d.a, "
@@ -12862,7 +12914,11 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                             /* emitted */
                         } else if (stmt->child_count > 0) {
                             fprintf(gen->output, "%s = ", stmt->value);
-                            generate_expression(gen, stmt->children[0]);
+                            /* A variant beside its sum in another branch
+                             * (`if c { a = shape() } else { a = Circle {..} }`)
+                             * is wrapped, as the declaration wraps one. */
+                            if (!emit_sum_element(gen, stmt->children[0], declared_var_type(gen, stmt->value)))
+                                generate_expression(gen, stmt->children[0]);
                             fprintf(gen->output, ";\n");
                         } else {
                             /* A re-declaration with no initializer, of a name
@@ -14436,12 +14492,26 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                             continue;   // unrecognised arm — typechecker flagged it
                         }
                         indent(gen);
+                        /* The variant is a local of the arm, under the
+                         * name matched: an actor's state field of the name
+                         * is not what the arm reads. */
+                        char* state_name = NULL;
+                        int state_at = -1;
+                        for (int s = 0; variant && scrut && gen->current_actor &&
+                                        s < gen->state_var_count; s++)
+                            if (gen->actor_state_vars[s] &&
+                                strcmp(gen->actor_state_vars[s], scrut) == 0) state_at = s;
+                        if (state_at >= 0) {
+                            state_name = gen->actor_state_vars[state_at];
+                            gen->actor_state_vars[state_at] = (char*)"";
+                        }
                         if (variant && scrut) {
                             print_indent(gen);
                             fprintf(gen->output, "%s %s = _ae_sm%d.data.%s_; (void)%s;\n",
                                     variant, scrut, id, variant, scrut);
                         }
                         emit_opt_match_arm(gen, body);
+                        if (state_at >= 0) gen->actor_state_vars[state_at] = state_name;
                         print_line(gen, "break;");
                         unindent(gen);
                         print_line(gen, "}");

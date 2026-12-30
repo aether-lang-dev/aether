@@ -1,0 +1,107 @@
+// Regression: an actor's state field takes the first value a variable of its
+// type takes.
+//
+// `state v: int[] = []` reached the C compiler as an array initializer
+// assigned to a slice, `state cb: fn(int) -> int = dbl` was refused ("this
+// value is int") and a call through the field was undeclared in C, and the
+// type-first forms led by `*` or followed by `?`, `.` or `[][]` were read as
+// something else: `state *Box b = heap.new(Box)` left the handlers with an
+// undeclared `b`. A read of an optional field narrowed by `!= none`, and of
+// a sum field in a `match` arm, lost the actor it is read from.
+
+import std.heap
+
+extern exit(code: int)
+
+struct Box {
+    n: int
+}
+
+struct Walk {
+    steps: int
+}
+
+struct Ride {
+    km: int
+}
+
+type Trip = Walk | Ride
+
+message Step {
+    i: int
+}
+
+message Read {}
+
+message Sum {
+    total: int
+}
+
+double(x: int) -> int {
+    return x * 2
+}
+
+triple(x: int) -> int {
+    return x * 3
+}
+
+actor Counter {
+    state * Box box = heap.new(Box)
+    state Box? last = none
+    state seen: int[] = []
+    state int[] none_yet = null
+    state Box[][] rows = []
+    state scale: fn(int) -> int = double
+    state hook: fn(int)? = none
+    state start = Box { n: 5 }
+    state trip: Trip = Walk { steps: 100 }
+    receive {
+        Step(i) -> {
+            box.n = box.n + scale(i)
+            seen = append(seen, i)
+            last = Box { n: i }
+            if i == 2 {
+                scale = triple
+            }
+            // A closure made here reads the field as it is now.
+            again = || {
+                return scale(1)
+            }
+            box.n = box.n + again()
+        }
+        Read() -> {
+            total = box.n + seen.len + none_yet.len + rows.len + start.n
+            if last != none {
+                total = total + last.n
+            }
+            if hook == none {
+                total = total + 1000
+            }
+            match trip {
+                Walk -> {
+                    total = total + trip.steps
+                }
+                Ride -> {
+                    total = total + trip.km
+                }
+            }
+            heap.free(box)
+            box = null
+            reply Sum { total: total }
+        }
+    }
+}
+
+main() {
+    c = spawn(Counter())
+    for i in 1..4 {
+        c ! Step { i: i }
+    }
+    // box: 1*2 + 2, 2*2 + 3, 3*3 + 3 = 23; seen 3; start 5; last 3; 1000; 100.
+    got = c ? Read {}
+    if got != 1134 {
+        println("FAIL state first values: ${got}, expected 1134")
+        exit(1)
+    }
+    println("state first values ok")
+}

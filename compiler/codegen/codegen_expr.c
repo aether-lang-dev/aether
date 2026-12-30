@@ -2307,7 +2307,7 @@ static int order_splices(CodeGenerator* gen, ASTNode* op) {
     if (op != g_slice_stmt_inner && annotation_has_marker(op->annotation, "slice_stmt_temp") &&
         hoist_ready(gen))
         return 0;
-    if (array_value_in_struct(op) && is_sized_array_param(op->node_type) && !gen->array_call_raw &&
+    if (array_value_in_struct(op) && is_sized_array_param(op->node_type) && gen->array_raw != op &&
         hoist_ready(gen))
         return 0;
     if (op->type == AST_FUNCTION_CALL && gen->generating_lvalue) return 0;
@@ -2607,7 +2607,7 @@ static void emit_fnptr_null_check(CodeGenerator* gen, const char* callee, ASTNod
 }
 
 static void generate_fnptr_local_call(CodeGenerator* gen, Type* sig,
-                                      const char* local_name, ASTNode* call,
+                                      const char* callee, ASTNode* call,
                                       int discarded) {
     const char* ret_c = sig->return_type ? get_c_type(sig->return_type) : "void";
     /* #2586: an owned string argument is freed after the call (R3). */
@@ -2622,7 +2622,6 @@ static void generate_fnptr_local_call(CodeGenerator* gen, Type* sig,
     int narrow = !discarded && fnptr_returns_bool(sig);
     if (narrow) fprintf(gen->output, "((_Bool)(unsigned char)(");
     /* #2651: spelled as the declarators spell it (fnptr_c_spelling). */
-    const char* callee = safe_value_name(local_name);
     emit_fnptr_null_check(gen, callee, call);
     fprintf(gen->output, "(%s)(%s))(", fnptr_c_spelling(sig, NULL), callee);
     generate_fnptr_call_args(gen, sig, call, 0);
@@ -10564,7 +10563,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
      * statement is done; its block releases the elements on every exit, and
      * a statement run again releases the ones before. */
     if (array_value_in_struct(expr) && is_sized_array_param(expr->node_type) &&
-        !gen->array_call_raw && expr != g_ctl_emitting && hoist_ready(gen)) {
+        gen->array_raw != expr && expr != g_ctl_emitting && hoist_ready(gen)) {
         static int act_seq = 0;
         Type* at = expr->node_type;
         int owns = own_type_owns(gen, at);
@@ -10576,9 +10575,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                     own_fn(gen, at, "drop_unwind"), own_fn(gen, at, "drop"),
                     get_c_type(at->element_type), t);
         fprintf(gen->output, "%s = ", t);
-        gen->array_call_raw++;
-        generate_expression(gen, expr);
-        gen->array_call_raw--;
+        generate_array_raw(gen, expr);
         fprintf(gen->output, ", %s.a)", t);
         if (owns) push_own_drop_carrier(gen, cg_internf("%s.a", t), at, 0, 0);
         return;
@@ -10729,6 +10726,10 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                     generate_expression(gen, expr->children[i]);
                 }
                 fprintf(gen->output, ")");
+                break;
+            }
+            if (tuple_type_has_array(tt)) {
+                emit_tuple_with_arrays(gen, expr, tt);
                 break;
             }
             fprintf(gen->output, "(%s){ ", get_c_type(tt));
@@ -11487,7 +11488,8 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
             // value `x.val` of the `ae_opt` struct. Presence is proven by the
             // guard, so there is NO runtime none-check (zero cost).
             if (expr->annotation && strcmp(expr->annotation, "__opt_narrowed") == 0) {
-                fprintf(gen->output, "%s.val", expr->value);
+                /* An actor's state field is read from its struct. */
+                fprintf(gen->output, "%s.val", capture_source(gen, expr->value));
                 break;
             }
             // Source-location intrinsics (#265) — `__LINE__` / `__FILE__` /
@@ -12945,11 +12947,21 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                  * this branch sat after the name chain, codegen lowered the
                  * call as the builtin instead, printed a type error for the
                  * argument, and still emitted a binary (#2211). */
-                Type* fnptr_sig = lookup_fnptr_local(gen, func_name);
+                Type* fnptr_sig = NULL;
+                const char* fnptr_callee = safe_value_name(func_name);
+                if (!is_var_declared(gen, func_name)) {
+                    /* An actor's state field, read from its struct. */
+                    ASTNode* sd = actor_state_decl(gen, func_name);
+                    if (sd && is_fnptr_type(sd->node_type)) {
+                        fnptr_sig = sd->node_type;
+                        fnptr_callee = capture_source(gen, func_name);
+                    }
+                }
+                if (!fnptr_sig) fnptr_sig = lookup_fnptr_local(gen, func_name);
                 if (!fnptr_sig) fnptr_sig = lookup_fnptr_global(gen, func_name);   /* #2200 */
                 if (fnptr_sig && fnptr_sig->kind == TYPE_FUNCTION &&
                     fnptr_sig->is_fnptr) {
-                    generate_fnptr_local_call(gen, fnptr_sig, func_name, expr, ad_call_discarded);
+                    generate_fnptr_local_call(gen, fnptr_sig, fnptr_callee, expr, ad_call_discarded);
                     break;
                 }
 
