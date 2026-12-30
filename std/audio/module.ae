@@ -102,7 +102,7 @@ extern aether_audio_capture_taken_at(capture: ptr, ns: long) -> long
 extern aether_audio_capture_overruns(capture: ptr) -> long
 // `fill` lowers to the compiler's closure value ({fn, env}); the generator
 // holds its reference until it is unloaded, as std.worker's jobs hold theirs.
-extern aether_audio_generator_open(sample_rate: int, channels: int, fill: @retain fn, `state`: ptr) -> ptr
+extern aether_audio_generator_open(sample_rate: int, channels: int, fill: @retain fn, `state`: ptr, ring_frames: int) -> ptr
 extern aether_audio_is_generator(sound: ptr) -> int
 extern aether_audio_open_headless(sample_rate: int, channels: int) -> int
 extern aether_audio_is_headless() -> int
@@ -421,9 +421,8 @@ capture_overruns(c: ptr) -> long { return aether_audio_capture_overruns(c) }
 //
 // `fill` never runs on the mixer's thread, which must not wait or allocate
 // (docs/cross-references/audio.md §6). On a device engine it runs on a
-// worker the runtime owns, woken by the mix when the generator's ring (a
-// tenth of a second, at least 4096 frames) is half empty; the frames cross
-// on that ring. On a headless engine `render` calls it on its own thread
+// worker the runtime owns, woken by the mix when the generator's ring is half
+// empty; the frames cross on that ring. On a headless engine `render` calls it on its own thread
 // before each part of the mix, so a test holds it to numbers. So `fill` must
 // not touch the program's state without its own guard: hand it parameters
 // (revs, load) through atomics or a ring of your own.
@@ -433,9 +432,22 @@ capture_overruns(c: ptr) -> long { return aether_audio_capture_overruns(c) }
 // `stream_underruns` read its ring, and an empty ring plays silence and
 // counts underruns. `fill` may call std.audio; it must not unload its own
 // generator or call `render`, which wait for it. After `close` it is never
-// called again. Returns (src, "") on success, (null, reason) on failure.
-generator_open(sample_rate: int, channels: int, fill: @keep fn, `state`: ptr) -> ptr! {
-    s = aether_audio_generator_open(sample_rate, channels, fill, `state`)
+// called again.
+//
+// `ring_frames` (#4301) is the ring's length: 0, the default, gives a tenth of
+// a second, at least 4096 frames. What `fill` made stands in the ring before
+// it is heard, about half of it to all of it, so a sound that answers a control (a
+// throttle, a key) wants a short one: 2048 frames at 44,100 Hz are heard 23 to
+// 46 ms after they are made, where the default's 4410 are heard after 50 to
+// 100. A short ring gives the worker less time: it goes silent, and counts
+// underruns, when the machine holds the worker up for longer than is left in
+// it. The least is two passes of the device, each a period (`set_period`,
+// usually 10 ms) in whole blocks of 512 frames, 1024 frames at 10 ms; a
+// shorter one asked for is made that long, and `stream_capacity` reads the
+// length given. A ring under four such passes is refilled sooner than
+// at half. A pitch above 1.0 plays the ring that much sooner. Returns (src, "") on success, (null, reason) on failure.
+generator_open(sample_rate: int, channels: int, fill: @keep fn, `state`: ptr, ring_frames: int = 0) -> ptr! {
+    s = aether_audio_generator_open(sample_rate, channels, fill, `state`, ring_frames)
     if s == null {
         e = aether_audio_last_error()
         if e == null { return null, "audio: generator_open failed" }

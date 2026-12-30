@@ -150,6 +150,25 @@ engine, _ = audio.generator_open(48000, 1, |st: ptr, out: ptr, frames: int| {
 _ = audio.play(engine)
 ```
 
+What `fill` made is heard after it has crossed the ring, so a control is heard
+late by what stands there. `generator_open` takes the ring's length as its last
+argument, `ring_frames` (#4301); 0, the default, is a tenth of a second and at
+least 4096 frames. Measured on Windows at 44,100 Hz with the device's usual
+10 ms period, nothing else heard, 6 seconds each:
+
+| `ring_frames` | frames standing | mean | silent frames |
+| --- | --- | --- | --- |
+| 0 (4410) | 2490 to 4410 | 78 ms | 0 |
+| 2048 | 1088 to 2048 | 35 ms | 0 |
+| 1024 | 544 to 1024 | 23 ms | 0 |
+
+The device's own buffer comes on top. The least is two passes of the device:
+1024 frames at 10 ms, more where its period is longer. A shorter ring asked for
+is made that long, and `stream_capacity` reads the length given. The shorter it
+is, the sooner it runs dry when the machine holds the worker up
+(`stream_underruns` counts it), and a pitch above 1.0 plays it sooner still:
+2048 is a good first choice for a game.
+
 ## One source heard twice: twins
 
 `twin(src)` makes a second source that plays what `src` is playing, from the
