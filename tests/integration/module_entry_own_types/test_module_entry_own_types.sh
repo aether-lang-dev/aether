@@ -29,13 +29,14 @@ bad() {
 }
 
 # The module `$1`, imported by a program and then run and checked directly,
-# prints `$2` both ways.
+# prints `$2` both ways. Its messages go apart: importing `hue` warns that a
+# qualified call there could mean either module.
 both_ways() {
     printf 'import %s\n\nmain() {\n    %s.go()\n}\n' "$1" "$1" > "$tmp/use.ae"
-    out="$("$AE" run "$tmp/use.ae" 2>&1 | tr -d '\r')"
-    [ "$out" = "$2" ] || bad "$1 imported (want '$2')" "$out"
-    out="$("$AE" run "$tmp/lib/$1/module.ae" 2>&1 | tr -d '\r')"
-    [ "$out" = "$2" ] || bad "$1 run directly (want '$2')" "$out"
+    out="$("$AE" run "$tmp/use.ae" 2>"$tmp/err" | tr -d '\r')"
+    [ "$out" = "$2" ] || bad "$1 imported (want '$2')" "$out$(cat "$tmp/err")"
+    out="$("$AE" run "$tmp/lib/$1/module.ae" 2>"$tmp/err" | tr -d '\r')"
+    [ "$out" = "$2" ] || bad "$1 run directly (want '$2')" "$out$(cat "$tmp/err")"
     out="$("$AE" check "$tmp/lib/$1/module.ae" 2>&1)" || bad "ae check refused $1" "$out"
 }
 
