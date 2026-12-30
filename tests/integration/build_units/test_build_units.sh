@@ -9,7 +9,8 @@
 #   4. a unit that does not compile fails the build, with the C compiler's
 #      message;
 #   5. a value that is no number of units, and a build that links nothing
-#      here, are refused.
+#      here, are refused;
+#   6. --jobs=1 compiles one unit after the other (#4302).
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -113,5 +114,29 @@ grep -q "not available with --emit=obj" no.log || fail "--emit=obj: no reason gi
 "$AE" build --units=auto -o auto units.ae >auto.log 2>&1 || fail "ae build --units=auto" auto.log
 ./auto$EXE >auto.out 2>&1
 same_bytes one.out auto.out || fail "--units=auto prints something else" auto.out
+
+# 6. The C compiler here writes a line as it starts and as it ends: run one at
+# a time, a unit ends before the next one starts.
+cat >cc-turns.sh <<'SH'
+case " $* " in
+    *" -DAETHER_UNIT="*) ;;
+    *) exec ${REAL_CC:-gcc} "$@" ;;
+esac
+echo start >>"$TURNS"
+${REAL_CC:-gcc} "$@"
+rc=$?
+echo end >>"$TURNS"
+exit $rc
+SH
+TURNS="$WORK/order.txt" REAL_CC="${AE_CC:-${CC:-gcc}}" AE_CC="sh $WORK/cc-turns.sh" \
+    "$AE" build --units=3 --jobs=1 -o turns units.ae >turns.log 2>&1 || fail "ae build --units=3 --jobs=1" turns.log
+./turns$EXE >turns.out 2>&1 || fail "the program compiled one unit at a time" turns.out
+same_bytes one.out turns.out || fail "--jobs=1 prints something else" turns.out
+printf 'start\nend\nstart\nend\nstart\nend\n' >turns.want
+same_bytes turns.want order.txt || fail "--jobs=1 ran units at the same time" order.txt
+for v in 0 -1 65 x 3x ""; do
+    if "$AE" build "--jobs=$v" -o no units.ae >no.log 2>&1; then fail "--jobs='$v' was accepted"; fi
+    grep -q "takes a number from 1 to" no.log || fail "--jobs='$v': no reason given" no.log
+done
 
 echo "  [PASS] build_units: units of the generated C build one program and one library"

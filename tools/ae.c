@@ -802,6 +802,9 @@ static char g_lib_package_flag[300] = "";
  * flag that tells aetherc. */
 static int g_units = 1;
 static char g_units_flag[32] = "";
+/* #4302: --jobs: the most C compiler processes that run at once, 0 for one a
+ * processor. */
+static int g_jobs = 0;
 
 /* #2931: a namespace library's name, as the aetherc flag that passes it,
  * since its source is a generated file: it names the release a string one
@@ -6874,6 +6877,11 @@ static int ae_cpu_count(void) {
     return (int)n;
 }
 
+/* How many C compilers to run at once (#4302): --jobs, or one a processor. */
+static int compile_jobs(void) {
+    return g_jobs > 0 ? g_jobs : ae_cpu_count();
+}
+
 /* --units=auto: a unit a processor, up to 8; each one reads the whole file,
  * so more gain little and take memory each. */
 static int auto_units(void) {
@@ -7096,7 +7104,7 @@ static int ae_make_rt_obj_dir(void) {
  * or NULL to leave the sources on the link command as before. */
 static char* ae_precompile_runtime_srcs(const char* cc, const char* cflags, const char* srcs) {
     if (!srcs || !srcs[0]) return NULL;
-    int jobs = ae_cpu_count();
+    int jobs = compile_jobs();
     if (jobs < 2) return NULL;
 #ifdef _WIN32
     char** ccv = ae_split_command(cc, NULL);
@@ -7207,8 +7215,7 @@ static char* generated_c_link_arg(const char* cc, const char* flags, const char*
     }
     if (!ok) fprintf(stderr, "Error: out of memory compiling the program's units.\n");
     if (ok) {
-        int jobs = ae_cpu_count();
-        int failed = ae_run_parallel(cmds, logs, n, jobs < 1 ? 1 : jobs);
+        int failed = ae_run_parallel(cmds, logs, n, compile_jobs());
         if (failed >= 0) {
             fprintf(stderr, "Error: compiling unit %d of %d of the generated C failed:\n", failed, n);
             print_compile_log(logs[failed]);
@@ -7270,9 +7277,7 @@ char* compile_module_sources_apart(const char* cc, const char* base,
     }
     if (!ok) fprintf(stderr, "Error: out of memory compiling the modules' @source files.\n");
     if (ok) {
-        int jobs = ae_cpu_count();
-        if (jobs < 1) jobs = 1;
-        int failed = ae_run_parallel(cmds, logs, n, jobs);
+        int failed = ae_run_parallel(cmds, logs, n, compile_jobs());
         if (failed >= 0) {
             fprintf(stderr, "Error: compiling %s failed:\n", src[failed]);
             print_compile_log(logs[failed]);
@@ -11258,6 +11263,7 @@ static void build_usage(FILE* out) {
     fprintf(out, "  --package <name>   Build every module of a package into one library\n");
     fprintf(out, "  --units=<n>        Compile the generated C as n units in parallel, for a large\n");
     fprintf(out, "                     program or library (auto: from this machine's processors)\n");
+    fprintf(out, "  --jobs=<n>         Run at most n C compilers at once (default: one a processor)\n");
     fprintf(out, "  --namespace <dir>  Build a namespace and its per-language SDKs\n");
     fprintf(out, "  --shared-runtime   Link against the shared runtime\n");
     fprintf(out, "  --extra <file.c>   Compile and link a C file too (repeatable)\n");
@@ -14122,6 +14128,18 @@ static int cmd_build(int argc, char** argv) {
                 return 1;
             }
             g_units = (int)n;
+        } else if (strncmp(argv[i], "--jobs=", 7) == 0) {
+            // #4302: each C compiler has memory of its own, so how many run
+            // at once is a matter of memory as well as of processors.
+            const char* val = argv[i] + 7;
+            char* end = NULL;
+            long n = strtol(val, &end, 10);
+            if (!isdigit((unsigned char)*val) || *end || n < 1 || n > C_UNITS_MAX) {
+                fprintf(stderr, "Error: --jobs takes a number from 1 to %d (got '%s')\n",
+                        C_UNITS_MAX, val);
+                return 1;
+            }
+            g_jobs = (int)n;
         } else if (strcmp(argv[i], "--package") == 0 && i + 1 < argc) {
             // #2297: build every module of a package into one library.
             // Whole or refused (#2862): cut, it named another package.

@@ -1483,7 +1483,8 @@ ae build --emit=lib --package ae3d --lib src -o libae3d.so
   imports all of them and builds it with `--lib-package=ae3d`. The default
   output name is `lib<package>`, with dots as `_`.
 - **A large package** builds faster with `--units=<n>`, which compiles its C
-  on several cores. See
+  on several cores, and in less memory with `--jobs=1` as well, which compiles
+  the units one after the other. See
   [build-system.md](build-system.md#--unitsn-for-large-programs-and-libraries).
 - **Several packages in one library** (#4097). `--package host,shared`
   builds and exports the modules of each: the library and its symbols are
