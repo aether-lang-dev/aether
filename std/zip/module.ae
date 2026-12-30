@@ -37,6 +37,7 @@
 import std.list
 import std.string
 import std.bytes
+import std.bytes.cursor
 import std.zlib
 import std.hash
 import std.io
@@ -145,29 +146,27 @@ fn crc32_bytes(src: ptr, off: int, len: int) -> int {
     return (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF
 }
 
-// ---- little helpers over the archive buffer --------------------------------
+// ---- reading the archive ---------------------------------------------------
+//
+// Every field of the archive is read through a strict std.bytes.cursor: a
+// read past the end, a count the bytes cannot hold, or an offset outside the
+// archive is recorded there, every later read does nothing, and open() hands
+// the archive back only when nothing was recorded (cursor.build).
 
-fn u16(b: ptr, at: int) -> int { return bytes.get_le16(b, at) }
-fn u32(b: ptr, at: int) -> int { return bytes.get_le32(b, at) }
-fn u64(b: ptr, at: int) -> long { return bytes.get_le64(b, at) }
-
-// get_le32 returns a signed int, so a 32-bit field with the high bit set (any
-// value >= 0x80000000, and notably the 0xFFFFFFFF ZIP64 sentinel) comes back
-// negative. Read it as an unsigned 32-bit value widened into a long.
-fn u32l(b: ptr, at: int) -> long {
-    v = bytes.get_le32(b, at)
+// A 32-bit field as its unsigned value, widened into a long (the 0xFFFFFFFF
+// ZIP64 sentinel included; read_le_u32 gives the bit pattern in an int).
+fn read_u32l(c: ptr) -> long {
+    v = cursor.read_le_u32(c)
     return (v as long) & 0xFFFFFFFF
 }
 
 // True when a 32-bit field holds the "see ZIP64" sentinel 0xFFFFFFFF.
 const U32_MAX: long = 4294967295
 
-// ---- EOCD + ZIP64 discovery ------------------------------------------------
-
 // Find the EOCD record by scanning backward from the end for its signature.
 // The record is 22 bytes plus a variable-length comment (<= 65535), so the
 // signature lies within the last 65557 bytes. Returns the offset or -1.
-fn find_eocd(b: ptr, blen: int) -> int {
+fn find_eocd(c: ptr, blen: int) -> int {
     if blen < 22 { return -1 }
     max_back = 65557
     start = blen - max_back
@@ -183,8 +182,10 @@ fn find_eocd(b: ptr, blen: int) -> int {
     fallback = 0 - 1
     pos = blen - 22
     while pos >= start {
-        if u32(b, pos) == SIG_EOCD {
-            end = pos + 22 + u16(b, pos + 20)
+        cursor.seek(c, pos)
+        if cursor.read_le_u32(c) == SIG_EOCD {
+            cursor.seek(c, pos + 20)
+            end = pos + 22 + cursor.read_le_u16(c)
             if end == blen {
                 return pos
             }
@@ -196,8 +197,6 @@ fn find_eocd(b: ptr, blen: int) -> int {
     }
     return fallback
 }
-
-// ---- central-directory parse -----------------------------------------------
 
 fn alloc_entry() -> *ZipEntry {
     e = malloc(sizeof(ZipEntry)) as *ZipEntry
@@ -217,50 +216,83 @@ fn free_entry(e: *ZipEntry) {
     libc_free(e as ptr)
 }
 
-// Parse the central directory starting at `cd_off`, `total` entries expected.
-// Returns (list_of_*ZipEntry, "") or (null, err).
-fn parse_central_dir(b: ptr, blen: int, cd_off: long, total: long) -> (ptr, string) {
-    lst = list.new()
-    pos = cd_off as int
-    i = 0
-    while i < total {
-        if pos + 46 > blen { free_entries(lst); return null, "zip: central directory truncated" }
-        if u32(b, pos) != SIG_CDH {
-            free_entries(lst)
-            return null, "zip: bad central directory header signature"
+// Walk the extra-field blocks looking for the ZIP64 record (id 0x0001), and
+// pull the 64-bit values in for any field the 32-bit slot flagged as
+// 0xFFFFFFFF, in the fixed order uncompressed, compressed, lfh offset. The
+// extra field is read leniently, as it always was: a block that runs past
+// the field ends the walk, and a ZIP64 value the field has no room for
+// leaves the sentinel in place.
+fn parse_zip64_extra(extra: byte[], e: *ZipEntry) {
+    x, _xe = cursor.from_slice(extra)
+    defer cursor.free(x)
+    while cursor.remaining(x) >= 4 {
+        hid = cursor.read_le_u16(x)
+        hsz = cursor.read_le_u16(x)
+        body = cursor.pos(x)
+        if hid == 0x0001 {
+            if e.uncomp_size == U32_MAX && cursor.remaining(x) >= 8 { e.uncomp_size = cursor.read_le_u64(x) }
+            if e.comp_size == U32_MAX && cursor.remaining(x) >= 8 { e.comp_size = cursor.read_le_u64(x) }
+            if e.lfh_offset == U32_MAX && cursor.remaining(x) >= 8 { e.lfh_offset = cursor.read_le_u64(x) }
         }
-        flags = u16(b, pos + 8)
-        method = u16(b, pos + 10)
-        crc = u32(b, pos + 16)
-        comp = u32l(b, pos + 20)
-        uncomp = u32l(b, pos + 24)
-        name_len = u16(b, pos + 28)
-        extra_len = u16(b, pos + 30)
-        comment_len = u16(b, pos + 32)
-        lfh = u32l(b, pos + 42)
+        cursor.seek(x, body + hsz)
+    }
+}
 
-        name_at = pos + 46
-        if name_at + name_len > blen { free_entries(lst); return null, "zip: entry name truncated" }
+// Read the central directory of `total` entries starting at `cd_off` into
+// ar.entries. Each entry is in the list as soon as it is allocated, so a
+// failure part-way leaves nothing for close() to miss.
+fn parse_central_dir(c: ptr, ar: *ZipArchive, cd_off: long, total: long) {
+    cursor.seek(c, cd_off as int)
+    // Every header is at least 46 bytes: a count the rest of the archive
+    // cannot hold is refused before the loop it would bound.
+    cursor.declared(c, total, 46)
+    i = 0
+    while i < total && !cursor.failed(c) {
+        if cursor.remaining(c) < 46 {
+            cursor.reject(c, "central directory truncated")
+            return
+        }
+        if cursor.read_le_u32(c) != SIG_CDH {
+            cursor.reject(c, "bad central directory header signature")
+            return
+        }
+        cursor.skip(c, 4) // versions made by and needed
+        flags = cursor.read_le_u16(c)
+        method = cursor.read_le_u16(c)
+        cursor.skip(c, 4) // modification time and date
+        crc = cursor.read_le_u32(c)
+        comp = read_u32l(c)
+        uncomp = read_u32l(c)
+        name_len = cursor.read_le_u16(c)
+        extra_len = cursor.read_le_u16(c)
+        comment_len = cursor.read_le_u16(c)
+        cursor.skip(c, 8) // disk number, internal and external attributes
+        lfh = read_u32l(c)
 
+        if cursor.remaining(c) < name_len {
+            cursor.reject(c, "entry name truncated")
+            return
+        }
         e = alloc_entry()
+        list.add_raw(ar.entries, e as ptr)
         e.flags = flags
         e.method = method
         e.crc32 = crc
         e.comp_size = comp
         e.uncomp_size = uncomp
         e.lfh_offset = lfh
+        name, _ne = cursor.read_view(c, name_len)
         if name_len > 0 {
-            nb = bytes.new(name_len)
-            bytes.set(nb, name_len - 1, 0)
-            bytes.copy_from_bytes(nb, 0, b, name_at, name_len)
-            e.name = nb
+            e.name = bytes.from_slice(name)
             e.name_len = name_len
         }
 
-        // ZIP64 extra field (id 0x0001): replaces any 0xFFFFFFFF fields, in the
-        // fixed order uncompressed, compressed, lfh offset, disk#.
-        extra_at = name_at + name_len
-        parse_zip64_extra(b, extra_at, extra_len, e)
+        extra, xerr = cursor.read_view(c, extra_len)
+        if xerr != "" {
+            return
+        }
+        parse_zip64_extra(extra, e)
+        cursor.skip(c, comment_len)
 
         // The ZIP64 values are unsigned 64-bit on the wire but held in a
         // signed long: one at or past 2^63 reads back negative. No archive
@@ -268,36 +300,73 @@ fn parse_central_dir(b: ptr, blen: int, cd_off: long, total: long) -> (ptr, stri
         // under extract's limits (and shrink its running total), so refuse
         // the archive here, where every caller of entry_size is covered.
         if e.comp_size < 0 || e.uncomp_size < 0 || e.lfh_offset < 0 {
-            free_entry(e)
-            free_entries(lst)
-            return null, "zip: entry size or offset out of range"
+            cursor.reject(c, "entry size or offset out of range")
+            return
         }
-
-        list.add_raw(lst, e as ptr)
-
-        pos = extra_at + extra_len + comment_len
         i = i + 1
     }
-    return lst, ""
 }
 
-// Walk the extra-field blocks looking for the ZIP64 record, and pull the
-// 64-bit values in for any field the 32-bit slot flagged as 0xFFFFFFFF.
-fn parse_zip64_extra(b: ptr, at: int, total_len: int, e: *ZipEntry) {
-    p = at
-    stop = at + total_len
-    while p + 4 <= stop {
-        hid = u16(b, p)
-        hsz = u16(b, p + 2)
-        body = p + 4
-        if hid == 0x0001 {
-            q = body
-            if e.uncomp_size == U32_MAX && q + 8 <= stop { e.uncomp_size = u64(b, q); q = q + 8 }
-            if e.comp_size == U32_MAX && q + 8 <= stop { e.comp_size = u64(b, q); q = q + 8 }
-            if e.lfh_offset == U32_MAX && q + 8 <= stop { e.lfh_offset = u64(b, q); q = q + 8 }
-        }
-        p = body + hsz
+// The walk open() hands to cursor.build: find the end-of-central-directory
+// record (and the ZIP64 one it points at), then read the directory.
+fn read_archive(c: ptr, ar: *ZipArchive) {
+    len = ar.buf_len
+    eocd = find_eocd(c, len)
+    if eocd < 0 {
+        cursor.reject(c, "no end-of-central-directory record (not a zip, or truncated)")
+        return
     }
+    cursor.seek(c, eocd + 4)
+    disk = cursor.read_le_u16(c)
+    cd_disk = cursor.read_le_u16(c)
+    cursor.skip(c, 2) // entries on this disk
+    total = cursor.read_le_u16(c) as long
+    cursor.skip(c, 4) // central directory size
+    cd_off = read_u32l(c)
+
+    // ZIP64: any of these fields at their 0xFFFF/0xFFFFFFFF sentinel means the
+    // real values live in the ZIP64 EOCD record, located via the ZIP64 EOCD
+    // locator which sits 20 bytes before the EOCD.
+    if total == 0xFFFF || cd_off == U32_MAX || disk == 0xFFFF {
+        loc = eocd - 20
+        if loc >= 0 {
+            cursor.seek(c, loc)
+            if cursor.read_le_u32(c) == SIG_EOCD64_LOC {
+                cursor.skip(c, 4) // disk holding the ZIP64 record
+                // A 64-bit field read into a signed long: range-check it as
+                // a long, before any narrowing, so a value past 2^31 or 2^63
+                // is refused rather than wrapped into an in-range int.
+                z64 = cursor.read_le_u64(c)
+                if z64 >= 0 && z64 <= (len as long) - 56 {
+                    zi = z64 as int
+                    cursor.seek(c, zi)
+                    if cursor.read_le_u32(c) == SIG_EOCD64 {
+                        cursor.seek(c, zi + 16)
+                        cd_disk = cursor.read_le_u16(c)
+                        disk = cd_disk
+                        cursor.seek(c, zi + 32)
+                        total = cursor.read_le_u64(c)
+                        cursor.seek(c, zi + 48)
+                        cd_off = cursor.read_le_u64(c)
+                    }
+                }
+            }
+        }
+    }
+
+    if disk != cd_disk {
+        cursor.reject(c, "multi-disk / spanned archives are not supported")
+        return
+    }
+    if total < 0 {
+        cursor.reject(c, "entry count out of range")
+        return
+    }
+    if cd_off < 0 || cd_off > len as long {
+        cursor.reject(c, "central directory offset out of range")
+        return
+    }
+    parse_central_dir(c, ar, cd_off, total)
 }
 
 fn free_entries(lst: ptr) {
@@ -327,69 +396,20 @@ open(data: byte[]) -> (ptr, string) {
     if data.len < 0 { unbounded("open") }
     int len = data.len
     if len < 22 { return null, "zip: too small to be a zip archive" }
-    buf = bytes.from_slice(data)
-
-    eocd = find_eocd(buf, len)
-    if eocd < 0 {
-        bytes.free(buf)
-        return null, "zip: no end-of-central-directory record (not a zip, or truncated)"
-    }
-
-    disk = u16(buf, eocd + 4)
-    cd_disk = u16(buf, eocd + 6)
-    total = u16(buf, eocd + 10) as long
-    cd_off = u32l(buf, eocd + 16)
-
-    // ZIP64: any of these fields at their 0xFFFF/0xFFFFFFFF sentinel means the
-    // real values live in the ZIP64 EOCD record, located via the ZIP64 EOCD
-    // locator which sits 20 bytes before the EOCD.
-    need64 = 0
-    if total == 0xFFFF { need64 = 1 }
-    if cd_off == U32_MAX { need64 = 1 }
-    if disk == 0xFFFF { need64 = 1 }
-    if need64 == 1 {
-        loc = eocd - 20
-        if loc >= 0 && u32(buf, loc) == SIG_EOCD64_LOC {
-            // A 64-bit field read into a signed long: range-check it as a
-            // long, before any narrowing, so a value past 2^31 or 2^63 is
-            // refused rather than wrapped into an in-range int.
-            z64 = u64(buf, loc + 8)
-            if z64 >= 0 && z64 <= (len as long) - 56 {
-                zi = z64 as int
-                if u32(buf, zi) == SIG_EOCD64 {
-                    total = u64(buf, zi + 32)
-                    cd_off = u64(buf, zi + 48)
-                    cd_disk = u16(buf, zi + 16)
-                    disk = cd_disk
-                }
-            }
-        }
-    }
-
-    if disk != cd_disk {
-        bytes.free(buf)
-        return null, "zip: multi-disk / spanned archives are not supported"
-    }
-    if total < 0 {
-        bytes.free(buf)
-        return null, "zip: entry count out of range"
-    }
-    if cd_off < 0 || cd_off > len as long {
-        bytes.free(buf)
-        return null, "zip: central directory offset out of range"
-    }
-
-    entries, perr = parse_central_dir(buf, len, cd_off, total)
-    if string.equals(perr, "") != 1 {
-        bytes.free(buf)
-        return null, perr
-    }
-
     ar = malloc(sizeof(ZipArchive)) as *ZipArchive
-    ar.buf = buf
+    ar.buf = bytes.from_slice(data)
     ar.buf_len = len
-    ar.entries = entries
-    return ar as ptr, ""
+    ar.entries = list.new()
+    // One walk reads the directory and fills the archive; on any failure
+    // cursor.build closes it (buffer, entries and all) and names the first.
+    v, err = cursor.build(bytes.view(ar.buf), | c: ptr | {
+            read_archive(c, ar)
+            return ar as ptr
+        }, close)
+    if err != "" {
+        return null, "zip: ${err}"
+    }
+    return v, ""
 }
 
 close(arp: ptr) {
@@ -478,25 +498,26 @@ entry_read(arp: ptr, i: int) -> (string, int, string) {
         return "", 0, "zip: unsupported compression method"
     }
 
-    // Offsets and sizes are longs (ZIP64): bound them against the buffer as
-    // longs, and narrow to int only once they are known to fit.
-    blen_l = blen as long
-    if e.lfh_offset < 0 || e.lfh_offset > blen_l - 30 {
+    // The local header and the data's span, read through a strict cursor.
+    // Offsets and sizes are longs (ZIP64): `within` bounds them as longs,
+    // without adding them, and they are narrowed to int only once they fit.
+    c, _ce = cursor.from_slice(bytes.view(b)[0..blen])
+    defer cursor.free(c)
+    cursor.strict(c)
+    if !cursor.within(c, e.lfh_offset, 30) {
         return "", 0, "zip: bad local file header"
     }
-    lfh = e.lfh_offset as int
-    if u32(b, lfh) != SIG_LFH {
+    cursor.seek(c, e.lfh_offset as int)
+    if cursor.read_le_u32(c) != SIG_LFH {
         return "", 0, "zip: bad local file header"
     }
-    lname = u16(b, lfh + 26)
-    lextra = u16(b, lfh + 28)
-    data_at_l = (lfh as long) + 30 + lname + lextra
-    // data_at_l <= blen_l here, so the subtraction cannot wrap; the sum
-    // could, for a ZIP64 size near 2^63.
-    if e.comp_size < 0 || e.comp_size > blen_l - data_at_l {
+    cursor.skip(c, 22) // version, flags, method, time, date, crc, sizes
+    lname = cursor.read_le_u16(c)
+    lextra = cursor.read_le_u16(c)
+    if !cursor.skip(c, lname + lextra) || !cursor.within(c, cursor.pos(c) as long, e.comp_size) {
         return "", 0, "zip: entry data out of range"
     }
-    data_at = data_at_l as int
+    data_at = cursor.pos(c)
     comp = e.comp_size as int
 
     if e.method == METHOD_STORED {

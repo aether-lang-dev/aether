@@ -131,7 +131,8 @@ number of marks and links.
 
 `cursor.build(data, walk, drop)` reads in one walk that also builds: `walk`
 gets a strict cursor and returns what it built, and the value comes back only
-when nothing failed; otherwise `drop` releases it. This checks structure, not integrity (a checksum or a
+when nothing failed; otherwise `drop` releases it. `std.zip` reads its
+archives this way. This checks structure, not integrity (a checksum or a
 signature does that), and a walk that acts on what it read before it returns
 does so whatever the verdict. The tests in `std/bytes/cursor/test_cursor.ae`
 show a made-up format being read and the ways a bad file is refused.
