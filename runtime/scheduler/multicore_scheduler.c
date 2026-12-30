@@ -6416,10 +6416,11 @@ static int ask_relieve(Scheduler* sched) {
 static AETHER_TLS int ask_help_depth = 0;
 #define MAX_ASK_HELP_DEPTH 32
 
-void* scheduler_ask_message_status(ActorBase* target, void* msg_data, size_t msg_size,
-                                   int timeout_ms, int* status) {
-    int why_dummy;
-    if (!status) status = &why_dummy;
+/* Asks and waits: the reply's bytes, which are the caller's to free, with
+ * their size and what they carry in `size` and `value` (#4295), or NULL with
+ * the reason in `status`. */
+static void* ask_wait(ActorBase* target, void* msg_data, size_t msg_size, int timeout_ms,
+                      int* status, size_t* size, AetherReplyValue* value) {
     *status = AETHER_ASK_DEAD;
     if (!target || !msg_data) return NULL;
     /* A dead actor answers nothing: no message, no wait (#3151). What the
@@ -6582,6 +6583,12 @@ void* scheduler_ask_message_status(ActorBase* target, void* msg_data, size_t msg
     }
     void* result = slot->reply_ready ? slot->reply_data : NULL;
     if (slot->reply_ready) {
+        *size = slot->reply_size;
+        /* Field by field: read back whole just after it was written in
+         * parts, the copy waited for the writes (a stalled store forward). */
+        value->kind = slot->reply_value.kind;
+        value->offset = slot->reply_value.offset;
+        value->release = slot->reply_value.release;
         *status = AETHER_ASK_REPLIED;
     } else if (slot->failed) {
         *status = slot->failed;
@@ -6629,12 +6636,31 @@ void* scheduler_ask_message_status(ActorBase* target, void* msg_data, size_t msg
     return result;
 }
 
+void* scheduler_ask_message_status(ActorBase* target, void* msg_data, size_t msg_size,
+                                   int timeout_ms, int* status) {
+    int why;
+    size_t size;
+    AetherReplyValue value;
+    return ask_wait(target, msg_data, msg_size, timeout_ms, status ? status : &why, &size, &value);
+}
+
+void* scheduler_ask_value(ActorBase* target, void* msg_data, size_t msg_size, int timeout_ms,
+                          int* status, unsigned kind, void* out, size_t out_size) {
+    int why;
+    size_t size;
+    AetherReplyValue value;   /* both filled when there is a reply */
+    if (!status) status = &why;
+    void* reply = ask_wait(target, msg_data, msg_size, timeout_ms, status, &size, &value);
+    if (reply) *status = aether_reply_take(reply, size, &value, kind, out, out_size);
+    return out;
+}
+
 void* scheduler_ask_message(ActorBase* target, void* msg_data, size_t msg_size, int timeout_ms) {
     return scheduler_ask_message_status(target, msg_data, msg_size, timeout_ms, NULL);
 }
 
-void scheduler_reply_owned(ActorBase* self, void* data, size_t data_size,
-                           void (*release)(void*)) {
+void scheduler_reply_value(ActorBase* self, void* data, size_t data_size,
+                           void (*release)(void*), unsigned kind, size_t offset) {
     (void)self;
     ActorReplySlot* slot = (ActorReplySlot*)g_current_reply_slot;
     g_current_reply_slot = NULL;
@@ -6651,6 +6677,9 @@ void scheduler_reply_owned(ActorBase* self, void* data, size_t data_size,
             if (slot->reply_data) {
                 memcpy(slot->reply_data, data, data_size);
                 slot->reply_size = data_size;
+                slot->reply_value.kind = kind;
+                slot->reply_value.offset = offset;
+                slot->reply_value.release = release;
                 delivered = 1;
             } else {
                 slot->failed = AETHER_ASK_NO_MEMORY;
@@ -6666,6 +6695,11 @@ void scheduler_reply_owned(ActorBase* self, void* data, size_t data_size,
     if (!delivered && release && data) release(data);
 
     reply_slot_decref(slot);
+}
+
+void scheduler_reply_owned(ActorBase* self, void* data, size_t data_size,
+                           void (*release)(void*)) {
+    scheduler_reply_value(self, data, data_size, release, AETHER_REPLY_ANY, 0);
 }
 
 void scheduler_reply(ActorBase* self, void* data, size_t data_size) {

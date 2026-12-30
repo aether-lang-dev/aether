@@ -1,0 +1,111 @@
+// An ask reads what the actor it asks replies (#4295). It took its type from
+// the first actor of the program that answers a message of that name, so a
+// string was read as an int, and a reply of another type than the one read
+// was read through the wrong layout, or crashed.
+
+message Get { n: int }
+message GotNumber { v: int }
+message GotText { v: string }
+message GotRow { v: string, note: string }
+message GotBoth { v: int, note: string }
+
+struct Point { x: float, y: float }
+
+actor Numbers { receive { Get(n) -> { reply GotNumber { v: n + 40 } } } }
+actor Texts { receive { Get(n) -> { reply GotText { v: "text ${n}" } } } }
+actor Points { receive { Get(n) -> { reply Point { x: 1.5, y: 2.5 } } } }
+actor Longs { receive { Get(n) -> { reply 5000000000 + n } } }
+actor Halves { receive { Get(n) -> { reply 2.5 } } }
+actor Rows { receive { Get(n) -> { reply ["a${n}", "b"] } } }
+actor Any { receive { _ -> { reply "anything" } } }
+
+// One value from two messages, each released as the one that came.
+actor Mixed {
+    receive {
+        Get(n) -> {
+            if n == 0 { reply GotText { v: "short" } }
+            else { reply GotRow { v: "row ${n}", note: "note ${n}" } }
+        }
+    }
+}
+
+// The zero of any type beside a value.
+actor Maybe {
+    receive {
+        Get(n) -> {
+            if n == 0 { reply null }
+            if n == 1 { reply "one" }
+        }
+    }
+}
+
+actor Lists {
+    receive {
+        Get(n) -> {
+            names = make([]string, 0)
+            for i in 0..n { names.push("x${i}") }
+            if n == 0 { reply [] } else { reply names }
+        }
+    }
+}
+
+through(r: actor_ref, n: int) -> (string, string) {
+    // The reference names no actor: read as the first that answers, an int.
+    v, err = r ? Get { n: n }
+    return "${v}", err
+}
+
+var fails = 0
+check(what: string, got: string, want: string) {
+    if got != want {
+        println("FAIL ${what}: got '${got}', want '${want}'")
+        fails = fails + 1
+    }
+}
+
+main() {
+    a = spawn(Numbers()); b = spawn(Texts()); c = spawn(Points())
+    d = spawn(Longs()); e = spawn(Halves()); f = spawn(Rows()); g = spawn(Any())
+    m = spawn(Mixed()); q = spawn(Maybe()); l = spawn(Lists())
+
+    x = a ? Get { n: 2 }
+    check("a message's int", "${x}", "42")
+    y = b ? Get { n: 2 }
+    check("a message's string", y, "text 2")
+    p = c ? Get { n: 2 }
+    check("a struct", "${p.x} ${p.y}", "1.5 2.5")
+    big = d ? Get { n: 2 }
+    check("an int64", "${big}", "5000000002")
+    h = e ? Get { n: 2 }
+    check("a float", "${h}", "2.5")
+    rows = f ? Get { n: 2 }
+    check("a slice", "${rows.len} ${rows[0]} ${rows[1]}", "2 a2 b")
+    w = g ? Get { n: 2 }
+    check("a `_` arm's", w, "anything")
+    s, err = b ? Get { n: 3 }
+    check("the pair form", "${s}|${err}", "text 3|")
+    check("in place", "${b ? Get { n: 4 }}", "text 4")
+
+    m0 = m ? Get { n: 0 }
+    m1 = m ? Get { n: 1 }
+    check("two messages", "${m0}|${m1}", "short|row 1")
+    q1 = q ? Get { n: 1 }
+    check("beside null", "${q ? Get { n: 0 } == null} ${q1}", "true one")
+    l0 = l ? Get { n: 0 }
+    l1 = l ? Get { n: 2 }
+    check("beside []", "${l0.len} ${l1.len} ${l1[1]}", "0 2 x1")
+
+    v0, e0 = through(a, 2)
+    check("bare, the type read", "${v0}|${e0}", "42|")
+    v1, e1 = through(b, 2)
+    check("bare, a string", "${v1}|${e1}", "0|the reply is of another type")
+    v2, e2 = through(e, 2)
+    check("bare, a float", "${v2}|${e2}", "2|")
+    v3, e3 = through(f, 2)
+    check("bare, a slice", "${v3}|${e3}", "0|the reply is of another type")
+    v4, e4 = through(c, 2)
+    check("bare, a struct", "${v4}|${e4}", "0|the reply is of another type")
+
+    if fails > 0 { exit(1) }
+    println("ok")
+}

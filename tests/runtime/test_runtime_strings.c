@@ -556,3 +556,81 @@ TEST_CATEGORY(integral_double_text_matches_snprintf, TEST_CATEGORY_STDLIB) {
     for (size_t i = 0; i < sizeof(odd) / sizeof(odd[0]); i++) bad += !integral_text_matches(odd[i]);
     ASSERT_EQ(0, bad);
 }
+
+/* #3844: "%.<P>g" and "%.<F>f" of a double are written without snprintf. The same value as
+ * a long double still goes to libc, so that is what it is held to: values
+ * over the whole range, decimals as programs write them, and the neighbours
+ * of the powers of two and ten. (A billion texts were compared so once, off
+ * line; this is enough to notice a change.) */
+static int float_text_matches(double x) {
+    static const char* const f[] = { "%g", "%.9g", "%.15g", "%.16g", "%.17g", "%.1g",
+                                     "%f", "%.2f", "%.0f", "%.10f", "%.17f" };
+    static const char* const lf[] = { "%Lg", "%.9Lg", "%.15Lg", "%.16Lg", "%.17Lg", "%.1Lg",
+                                      "%Lf", "%.2Lf", "%.0Lf", "%.10Lf", "%.17Lf" };
+    for (int i = 0; i < 11; i++) {
+        char got[400], want[400];
+        int n = aether_c_snprintf_double(got, sizeof(got), f[i], x);
+        int w = aether_c_snprintf_long_double(want, sizeof(want), lf[i], (long double)x);
+        if (n != w || strcmp(got, want) != 0) {
+            fprintf(stderr, "%s of %a: %s, libc %s\n", f[i], x, got, want);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+TEST_CATEGORY(float_text_matches_libc, TEST_CATEGORY_STDLIB) {
+    int bad = 0;
+    unsigned long long r = 88172645463325252ULL;
+    for (int i = 0; i < 15000 && bad < 10; i++) {
+        r ^= r << 13; r ^= r >> 7; r ^= r << 17;
+        double x;
+        memcpy(&x, &r, sizeof x);
+        if (isfinite(x)) bad += !float_text_matches(x);
+        bad += !float_text_matches((double)(r % 1000000007ULL) / 1000.1);
+        bad += !float_text_matches(-(double)(r % 1009ULL) * 0.37 - 0.013);
+    }
+    for (int e = -1070; e <= 1023; e++) {
+        double x = ldexp(1.0, e);
+        bad += !float_text_matches(nextafter(x, 0.0));
+        bad += !float_text_matches(nextafter(x, INFINITY));
+    }
+    for (int e = -307; e <= 308; e++) {
+        char t[16];
+        snprintf(t, sizeof(t), "1e%d", e);
+        double x = aether_c_strtod(t, NULL);
+        bad += !float_text_matches(x);
+        bad += !float_text_matches(nextafter(x, 0.0));
+        bad += !float_text_matches(nextafter(x, INFINITY));
+    }
+    ASSERT_EQ(0, bad);
+}
+
+TEST_CATEGORY(float_text_forms, TEST_CATEGORY_STDLIB) {
+    static const struct { const char* fmt; double x; const char* text; } t[] = {
+        { "%g", 0.1, "0.1" }, { "%.17g", 0.1, "0.10000000000000001" },
+        { "%g", -0.25, "-0.25" }, { "%g", 0.0001, "0.0001" }, { "%g", 0.00001, "1e-05" },
+        { "%g", 999999.9, "1e+06" }, { "%g", 999999.4, "999999" }, { "%g", 9.9999996, "10" },
+        { "%g", 1e100, "1e+100" }, { "%.17g", 1.7976931348623157e308, "1.7976931348623157e+308" },
+        { "%.15g", 1234567890.125, "1234567890.125" }, { "%.17g", 1e22, "1e+22" },
+        { "%.16g", 2.2250738585072014e-308, "2.225073858507201e-308" },
+        { "%.1g", 0.95, "0.9" }, { "%.10g", 100.0, "100" }, { "%g", 0.0, "0" }, { "%.17g", -0.0, "-0" },
+        { "%f", 1.5, "1.500000" }, { "%f", -0.0, "-0.000000" }, { "%f", 0.0000004, "0.000000" },
+        { "%f", -0.0000005, "-0.000000" }, { "%f", 0.0000015, "0.000002" }, { "%.2f", 2.675, "2.67" },
+        { "%.2f", 0.995, "0.99" }, { "%.2f", 99.999, "100.00" }, { "%.0f", 0.5, "0" },
+        { "%.0f", 1.5, "2" }, { "%.0f", 2.5, "2" }, { "%.0f", 1e22, "10000000000000000000000" },
+        { "%.17f", 0.1, "0.10000000000000001" }, { "%.1f", 1234567890.25, "1234567890.2" },
+    };
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        char got[64];
+        int n = aether_c_snprintf_double(got, sizeof(got), t[i].fmt, t[i].x);
+        ASSERT_STREQ(t[i].text, got);
+        ASSERT_EQ((int)strlen(t[i].text), n);
+    }
+    /* C99's snprintf: cut to what fits, and the whole length returned. */
+    char small[4] = "xyz";
+    ASSERT_EQ(5, aether_c_snprintf_double(small, sizeof(small), "%g", 0.125));
+    ASSERT_STREQ("0.1", small);
+    ASSERT_EQ(5, aether_c_snprintf_double(small, 1, "%g", 0.125));
+    ASSERT_STREQ("", small);
+}

@@ -1,0 +1,155 @@
+// Regression (#4294): an actor's state, a reply and a message hold elements
+// that last, not a view of the handler's frame.
+//
+// `state xs: int[]` given an array literal, or a handler's own array, viewed
+// the stack of a step that was over, and so did a reply of either: the next
+// message read whatever ran since. Each now gets a copy of its own, in a
+// struct, an optional, a tuple and a slice of slices too. A state's first
+// value may be a list of elements, which was refused.
+
+extern exit(code: int)
+
+check(cond: bool, msg: string) {
+    if !cond {
+        println("FAIL #4294: ${msg}")
+        exit(1)
+    }
+}
+
+message Set {}
+message Fill { data: int[] }
+message Wrap { o: int[]?, h: Inner }
+message Check { step: int }
+message Got { data: int[] }
+message AskMsg {}
+message AskArray {}
+message AskOptional {}
+message AskTuple {}
+message AskStruct {}
+message AskRows {}
+message AskNames {}
+
+struct Inner { d: int[] }
+struct Box { name: string, h: Inner, grid: int[][] }
+
+var shared: int[] = []
+
+use_stack(n: int) -> int {
+    let b: int[64] = [n]
+    for i in 0..64 { b[i] = n + i }
+    s = 0
+    for i in 0..64 { s += b[i] }
+    return s
+}
+
+actor Keeper {
+    state first: int[] = [1, 2, 3]
+    state h = Inner { d: [] }
+    state o: int[]? = none
+    state rows: int[][] = []
+    state names: string[] = []
+    state b = Box { name: "x", h: Inner { d: [4, 5] }, grid: [] }
+    state t: (int[], int) = ([], 1)
+    state p: *Inner = null
+    state n = 0
+    receive {
+        Set() -> {
+            let arr: int[3] = [7, 8, 9]
+            w = "n"
+            h.d = [11, 22, 33]
+            o = arr
+            rows.push([1, 2])
+            rows.push(arr)
+            names = ["${w}1", "b"]
+            b.h.d = arr
+            b.grid.push([9, 9])
+            t = (arr[..2], 5)
+            shared = arr
+            q = heap.new(Inner)
+            q.d = arr // through a pointer the state then holds
+            p = q
+        }
+        Fill(data) -> { first = data; first.push(100) }
+        Wrap(o: q, h: i) -> { check(q![1] == 6 && i.d[0] == 8, "literals in a message") }
+        Check(step) -> {
+            check(use_stack(step) != 0, "stack")
+            if step == 1 {
+                check(first.len == 3 && first[2] == 3, "a state's first value")
+                check(b.h.d[1] == 5, "a struct state's first value")
+            } else {
+                check(h.d[0] == 11 && h.d[2] == 33, "a literal in a field")
+                check(o![2] == 9, "an array in an optional")
+                check(rows[0][1] == 2 && rows[1][0] == 7, "rows")
+                check(names[0] == "n1" && names[1] == "b", "strings")
+                check(b.h.d[0] == 7 && b.grid[0][1] == 9, "a struct in a struct")
+                t0, t1 = t
+                check(t0.len == 2 && t0[1] == 8 && t1 == 5, "a tuple")
+                check(shared[1] == 8, "a module-level var")
+                check(p.d[2] == 9, "a struct behind a pointer")
+                check(first[0] == 40 && first[2] == 42 && first[3] == 100, "a message's array")
+            }
+        }
+        AskMsg() -> { reply Got { data: [n + 5, 6, 7] } }
+        AskArray() -> { let a: int[3] = [n + 1, 2, 3]; reply a[..] }
+        AskOptional() -> { let a: int[3] = [4, 5, 6]; let v: int[]? = a[1..]; reply v }
+        AskTuple() -> { let a: int[3] = [4, 5, 6]; reply(a[..], "t") }
+        AskStruct() -> { let a: int[2] = [8, 9]; reply Inner { d: a } }
+        AskRows() -> {
+            let a: int[2] = [8, 9]
+            let c: int[3] = [1, 2, 3]
+            let rs: int[][] = [a, c]
+            reply rs
+        }
+        AskNames() -> { w = "q"; ns = ["${w}1", "${w}2"]; reply ns }
+    }
+}
+
+// Each message holds a list of its own: one static served every send of
+// `[1, 2, 3]`, and what the receiver wrote showed in the next message.
+message Bump { data: int[] }
+actor Bumper {
+    state last = 0
+    receive { Bump(data) -> { data[0] = data[0] + 10; last = data[0] } }
+}
+
+// The array is gone when this returns; the literal in the message is not.
+fill(k: actor_ref[Keeper], n: int) { k ! Fill { data: [n, n + 1, n + 2] } }
+
+main() {
+    k = spawn(Keeper())
+    k ! Check { step: 1 }
+    k ! Set {}
+    fill(k, 40)
+    check(use_stack(4) != 0, "stack")
+    k ! Wrap { o: [5, 6], h: Inner { d: [8] } }
+    k ! Check { step: 2 }
+    wait_for_idle()
+
+    let arr: int[3] = [40, 41, 42]
+    k ! Fill { data: arr } // a named array keeps its length
+    k ! Check { step: 3 }
+    wait_for_idle()
+
+    g = k ? AskMsg {}
+    a = k ? AskArray {}
+    o = k ? AskOptional {}
+    t = k ? AskTuple {}
+    h = k ? AskStruct {}
+    r = k ? AskRows {}
+    s = k ? AskNames {}
+    check(use_stack(5) != 0, "stack")
+    check(g.len == 3 && g[2] == 7, "a reply message's literal")
+    check(a[0] == 1 && a[2] == 3, "a replied array")
+    check(o![0] == 5, "a replied optional")
+    p, q = t
+    check(p[2] == 6 && q == "t", "a replied tuple")
+    check(h.d[1] == 9, "a replied struct")
+    check(r[0][1] == 9 && r[1][2] == 3, "replied rows")
+    check(s[0] == "q1" && s[1] == "q2", "replied strings")
+
+    b = spawn(Bumper())
+    for i in 0..3 { b ! Bump { data: [1, 2, 3] } }
+    wait_for_idle()
+    check(b.last == 11, "a list the receiver wrote to: ${b.last}")
+    println("PASS #4294")
+}

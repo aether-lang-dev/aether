@@ -406,6 +406,46 @@ Type* hoist_written_type(ASTNode* root, const char* name) {
     return NULL;
 }
 
+/* Two types of a tuple's names as the local's one, or NULL for no such type:
+ * numbers join, functions join by mode, and a `T` beside a `T?` is the `T?`,
+ * as for plain bindings (hoist_join_type). */
+static Type* slot_pair_join(Type* a, Type* b) {
+    if (types_equal(a, b)) return clone_type(a);
+    if (a->distinct_name || b->distinct_name) return NULL;
+    if (a->kind == TYPE_OPTIONAL && a->element_type && types_equal(a->element_type, b))
+        return clone_type(a);
+    if (b->kind == TYPE_OPTIONAL && b->element_type && types_equal(b->element_type, a))
+        return clone_type(b);
+    if (is_number_type(a) && is_number_type(b)) return branch_join_type(a, NULL, b, NULL);
+    return fn_type_mode_join(a, b);
+}
+
+Type* hoist_slot_type(ASTNode* root, const char* name) {
+    const HoistNameJoin* nj = body_binds(root, name);
+    Type* acc = NULL;
+    for (int i = 0; nj && i < nj->count; i++) {
+        const ASTNode* n = nj->binds[i];
+        if (!n->slot_escapes || !n->node_type || n->node_type->kind == TYPE_UNKNOWN ||
+            n->node_type->kind == TYPE_VOID) continue;
+        Type* j = acc ? slot_pair_join(acc, n->node_type) : clone_type(n->node_type);
+        if (!j) continue;   /* no one type: the first stands, the checker refuses the other */
+        free_type(acc);
+        acc = j;
+    }
+    if (!acc || acc->distinct_name || !is_number_type(acc)) return acc;
+    for (int i = 0; i < nj->count; i++) {
+        const ASTNode* n = nj->binds[i];
+        const ASTNode* v = NULL;
+        int written = 0;
+        Type* t = n->slot_escapes ? NULL : join_part(n, &v, &written);
+        if (t && !ast_number_holds(acc, t, v)) {
+            free_type(acc);
+            return NULL;
+        }
+    }
+    return acc;
+}
+
 /* Over the inferred bindings of `name` under `root`: sets `*strings` when
  * one is a string, `*others` when one is neither a string nor `null`. */
 static void null_string_binds(ASTNode* root, const char* name, int* strings, int* others) {
@@ -463,6 +503,17 @@ Type* hoist_join_type(ASTNode* scope_body, const char* name, Type* seed) {
         free_type(written);
         return NULL;
     }
+    /* #4267: a tuple's name has a type whatever the program writes, so where
+     * another branch's plain binding has none of its own (`null`, `none`, an
+     * enum's bare member, a literal beside a distinct type) it is that. */
+    Type* slot = hoist_slot_type(scope_body, name);
+    if (slot && slot->kind != TYPE_FUNCTION) {
+        if (!types_equal(slot, seed)) return slot;
+        free_type(slot);
+        return NULL;
+    }
+    if (slot && seed->kind != TYPE_FUNCTION) return slot;
+    free_type(slot);
     /* #2980 review: a local bound to functions in two branches is called
      * through the stronger mode at each parameter, where either may stand;
      * typed from the first binding alone, a `@keep` in the other was lost. */
@@ -540,6 +591,20 @@ static int branch_arms(ASTNode* stmt, ASTNode** arms, int cap) {
         }
     }
     return n;
+}
+
+/* The next declaration statement `s` makes for the hoisting rules, or NULL:
+ * a plain binding, or each marked name of a tuple destructure (#4267).
+ * `*at` starts at 0. */
+static ASTNode* next_decl(ASTNode* s, int* at) {
+    if (!s) return NULL;
+    if (s->type == AST_VARIABLE_DECLARATION) return (*at)++ == 0 && s->value ? s : NULL;
+    if (s->type != AST_TUPLE_DESTRUCTURE) return NULL;
+    while (*at + 1 < s->child_count) {
+        ASTNode* slot = s->children[(*at)++];
+        if (slot && slot->value && slot->slot_escapes) return slot;
+    }
+    return NULL;
 }
 
 /* Is `stmt` a statement whose arms branch_arms lists? */
@@ -716,11 +781,12 @@ static HoistNames* branch_hoists_build(ASTNode* body) {
         pattern_names(stmt, &bound);
         for (int j = 0; j < na; j++) {
             for (int k = 0; arms[j] && k < arms[j]->child_count; k++) {
-                ASTNode* d = arms[j]->children[k];
-                if (!d || d->type != AST_VARIABLE_DECLARATION || !d->value) continue;
-                int at = hoist_names_find(all, d->value);
-                if (at < 0) at = names_push(all, d->value);
-                if (!all->decls[at] && !strmap_has(&bound, d->value)) all->decls[at] = d;
+                int next = 0;
+                for (ASTNode* d; (d = next_decl(arms[j]->children[k], &next)) != NULL;) {
+                    int at = hoist_names_find(all, d->value);
+                    if (at < 0) at = names_push(all, d->value);
+                    if (!all->decls[at] && !strmap_has(&bound, d->value)) all->decls[at] = d;
+                }
             }
         }
         strmap_free(&bound);
@@ -776,10 +842,9 @@ static HoistNames* common_hoists_build_arms(ASTNode* stmt, ASTNode** arms, int n
     for (int j = 0; j < na; j++) {
         strmap_init(&firsts[j]);
         for (int k = 0; arms[j] && k < arms[j]->child_count; k++) {
-            ASTNode* d = arms[j]->children[k];
-            if (d && d->type == AST_VARIABLE_DECLARATION && d->value &&
-                !strmap_has(&firsts[j], d->value))
-                strmap_put(&firsts[j], d->value, d);
+            int next = 0;
+            for (ASTNode* d; (d = next_decl(arms[j]->children[k], &next)) != NULL;)
+                if (!strmap_has(&firsts[j], d->value)) strmap_put(&firsts[j], d->value, d);
         }
     }
     StrMap bound;
@@ -827,11 +892,12 @@ static void loop_decls_walk(ASTNode* body, LoopWalk* w) {
     for (int i = 0; i < body->child_count; i++) {
         ASTNode* child = body->children[i];
         if (!child) continue;
-        if (child->type == AST_VARIABLE_DECLARATION && child->value) {
+        int next = 0;
+        for (ASTNode* d; (d = next_decl(child, &next)) != NULL;) {
             int own = 0;
             for (int m = 0; m < w->depth && !own; m++)
-                own = match_pattern_binds(w->matches[m], child->value);
-            if (!own) w->visit(child, w->user);
+                own = match_pattern_binds(w->matches[m], d->value);
+            if (!own) w->visit(d, w->user);
         }
         /* A switch's children are its cases, whose own children are their
          * bodies: they are visited as an if's arms are (#2732). A match's
@@ -865,4 +931,214 @@ void hoist_loop_decls(ASTNode* body, HoistDeclVisitor visit, void* user) {
     w.cap = 0;
     loop_decls_walk(body, &w);
     free((void*)w.matches);
+}
+
+/* ---- #4267: which names of a tuple destructure outlive their block ------
+ *
+ * One walk of the program, scope by scope. A name bound in a scope is found
+ * from the scopes inside it. After an if, switch, match or while, each name a
+ * destructure in it binds is `pending` in the scope the statement stands in,
+ * unless a declaration in scope already has it (the destructure then binds
+ * that one). A use that reaches a pending name marks the destructure's slots;
+ * a new binding in the scope ends the wait. What the walk is not sure of it
+ * takes for bound, which leaves the name in its block. */
+
+typedef struct {
+    ASTNode** slots;   /* pending: what binds the name; NULL once it is bound */
+    int count;
+    int cap;
+} EscName;
+
+typedef struct EscScope {
+    struct EscScope* up;
+    StrMap names;      /* name -> EscName* */
+} EscScope;
+
+static void esc_open(EscScope* s, EscScope* up) {
+    s->up = up;
+    strmap_init(&s->names);
+}
+
+static void esc_close(EscScope* s) {
+    for (int i = 0; i < strmap_count(&s->names); i++) {
+        EscName* e = (EscName*)strmap_value_at(&s->names, i);
+        free(e->slots);
+        free(e);
+    }
+    strmap_free(&s->names);
+}
+
+static EscName* esc_lookup(EscScope* s, const char* name) {
+    for (; s; s = s->up) {
+        EscName* e = (EscName*)strmap_get(&s->names, name);
+        if (e) return e;
+    }
+    return NULL;
+}
+
+/* The entry of `name` in `s` itself, made when there is none. */
+static EscName* esc_entry(EscScope* s, const char* name) {
+    EscName* e = (EscName*)strmap_get(&s->names, name);
+    if (!e) {
+        e = (EscName*)aether_xrealloc(NULL, sizeof(*e));
+        memset(e, 0, sizeof(*e));
+        strmap_put(&s->names, name, e);
+    }
+    return e;
+}
+
+static void esc_bind(EscScope* s, const char* name) {
+    if (!name) return;
+    EscName* e = esc_entry(s, name);
+    free(e->slots);
+    memset(e, 0, sizeof(*e));
+}
+
+static int esc_bind_visit(const char* name, void* s) {
+    esc_bind((EscScope*)s, name);
+    return 0;
+}
+
+static void esc_use(EscScope* s, const char* name) {
+    EscName* e = name ? esc_lookup(s, name) : NULL;
+    if (!e || !e->slots) return;
+    for (int i = 0; i < e->count; i++) {
+        e->slots[i]->slot_escapes = 1;
+        /* It writes no type: an int slot beside a float one is a float. What
+         * it gives the name's other bindings, hoist_slot_type says. */
+        e->slots[i]->type_inferred = 1;
+    }
+    free(e->slots);
+    memset(e, 0, sizeof(*e));
+}
+
+static void esc_pend(EscScope* s, ASTNode* slot) {
+    EscName* e = esc_lookup(s, slot->value);
+    if (e && !e->slots) return;   /* it binds what is declared already */
+    e = esc_entry(s, slot->value);
+    if (e->count == e->cap) {
+        e->cap = e->cap ? e->cap * 2 : 2;
+        e->slots = (ASTNode**)aether_xrealloc(e->slots, (size_t)e->cap * sizeof(ASTNode*));
+    }
+    e->slots[e->count++] = slot;
+}
+
+/* `body`'s destructures, pending in `s`. A match's pattern names stay in
+ * their arm (match_pattern_binds). `deep`: a while's body, whose nested
+ * statements' names the rules declare before the while too. */
+static void esc_pend_body(EscScope* s, ASTNode* stmt, ASTNode* body, int deep) {
+    for (int i = 0; body && i < body->child_count; i++) {
+        ASTNode* c = body->children[i];
+        if (!c) continue;
+        if (c->type == AST_TUPLE_DESTRUCTURE) {
+            for (int k = 0; k + 1 < c->child_count; k++) {
+                ASTNode* v = c->children[k];
+                if (v && v->value && strcmp(v->value, "_") != 0 && !match_pattern_binds(stmt, v->value))
+                    esc_pend(s, v);
+            }
+        } else if (deep && (is_branching(c) || c->type == AST_WHILE_LOOP || c->type == AST_FOR_LOOP)) {
+            if (c->type == AST_MATCH_STATEMENT) {
+                int na = 0;
+                ASTNode** arms = branch_arms_all(c, &na);
+                for (int j = 0; j < na; j++) esc_pend_body(s, c, arms[j], 1);
+                free(arms);
+            } else {
+                for (int j = 0; j < c->child_count; j++) esc_pend_body(s, c, c->children[j], 1);
+            }
+        }
+    }
+}
+
+/* Does `t` hold its parts' names in a scope of its own? */
+static int esc_is_scope(ASTNodeType t) {
+    switch (t) {
+        case AST_BLOCK: case AST_IF_STATEMENT: case AST_WHILE_LOOP: case AST_FOR_LOOP:
+        case AST_SWITCH_STATEMENT: case AST_CASE_STATEMENT: case AST_MATCH_STATEMENT:
+        case AST_MATCH_ARM: case AST_TRY_STATEMENT: case AST_CATCH_CLAUSE: case AST_CLOSURE:
+        case AST_FUNCTION_DEFINITION: case AST_FUNCTION_CLAUSE: case AST_BUILDER_FUNCTION:
+        case AST_MAIN_FUNCTION: case AST_ACTOR_DEFINITION: case AST_RECEIVE_STATEMENT:
+        case AST_RECEIVE_ARM: case AST_TIMEOUT_ARM:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static void esc_walk(ASTNode* n, EscScope* s) {
+    if (!n) return;
+    EscScope in;
+    int own = esc_is_scope(n->type);
+    if (own) {
+        esc_open(&in, s);
+        s = &in;
+    }
+    switch (n->type) {
+        case AST_HIDE_DIRECTIVE: case AST_SEAL_DIRECTIVE: case AST_QUOTE:
+            return;   /* they read nothing here (identifier_names) */
+        case AST_IDENTIFIER: case AST_FUNCTION_CALL: case AST_COMPOUND_ASSIGNMENT:
+            esc_use(s, n->value);
+            break;
+        /* A `some(v)`, a list's or a struct pattern's names, a parameter, a
+         * message's fields, an actor's state, a caught reason. */
+        case AST_PATTERN_VARIABLE: case AST_PATTERN_FIELD: case AST_CLOSURE_PARAM:
+        case AST_STATE_DECLARATION: case AST_CATCH_CLAUSE:
+            esc_bind(s, n->value);
+            break;
+        case AST_MATCH_ARM:
+            if (n->child_count > 0) pattern_each_bound(n->children[0], esc_bind_visit, s);
+            break;
+        default:
+            break;
+    }
+    if (n->type == AST_TUPLE_DESTRUCTURE) {
+        if (n->child_count > 0) esc_walk(n->children[n->child_count - 1], s);
+        for (int i = 0; i + 1 < n->child_count; i++)
+            if (n->children[i]) esc_bind(s, n->children[i]->value);
+        return;
+    }
+    for (int i = 0; i < n->child_count; i++) {
+        ASTNode* c = n->children[i];
+        esc_walk(c, s);
+        if (!c) continue;
+        if (is_branching(c)) {
+            int na = 0;
+            ASTNode** arms = branch_arms_all(c, &na);
+            for (int j = 0; j < na; j++) esc_pend_body(s, c, arms[j], 0);
+            free(arms);
+        } else if (c->type == AST_WHILE_LOOP && c->child_count > 1) {
+            esc_pend_body(s, c, c->children[1], 1);
+        }
+    }
+    if (n->type == AST_VARIABLE_DECLARATION || n->type == AST_CONST_DECLARATION) esc_bind(s, n->value);
+    if (own) esc_close(&in);
+}
+
+void hoist_mark_tuple_slots(ASTNode* program) {
+    if (!program) return;
+    EscScope top;
+    esc_open(&top, NULL);
+    /* The program's own names and its imports': a use of one of those is
+     * theirs, whatever a branch bound. */
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* d = program->children[i];
+        if (d && d->type == AST_EXPORT_STATEMENT && d->child_count > 0) d = d->children[0];
+        if (!d) continue;
+        if (d->value) {
+            const char* dot = strrchr(d->value, '.');
+            esc_bind(&top, d->value);
+            if (dot) esc_bind(&top, dot + 1);
+        }
+        /* `k = red` may read an enum's member. */
+        if (d->type == AST_ENUM_DEFINITION)
+            for (int k = 0; k < d->child_count; k++)
+                if (d->children[k]) esc_bind(&top, d->children[k]->value);
+        if (d->type == AST_IMPORT_STATEMENT)
+            for (int k = 0; k < d->child_count; k++)
+                if (d->children[k]) {
+                    esc_bind(&top, d->children[k]->value);
+                    esc_bind(&top, d->children[k]->annotation);
+                }
+    }
+    for (int i = 0; i < program->child_count; i++) esc_walk(program->children[i], &top);
+    esc_close(&top);
 }

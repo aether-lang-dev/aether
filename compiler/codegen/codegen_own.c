@@ -12,6 +12,10 @@
  *                               other threads read (#2919)
  *   _ae_drop_unwind_<M>(p)      the drop the unwind journal runs on a place
  *                               a panic leaves (#2923)
+ *   _ae_keep_<M>(p)             copy every slice in *p that views storage of
+ *                               the running frame, for a place that outlives
+ *                               it (#4294); a slice type's takes the slice
+ *                               and returns it
  *
  * A fixed-size array's take the address of its first element. A struct's
  * are its _aether_copy_<Name> / _aether_drop_<Name> (codegen_func.c), which this file
@@ -176,6 +180,209 @@ static const char* own_slice_mangle(Type* t) {
     return own_mangle(t);
 }
 
+/* ---- #4294: slices of a frame's storage, copied for a place that outlives it ---- */
+
+static const char* own_ptr_type(Type* t);
+
+/* The types whose _ae_keep_<M> is emitted: those a state field, a reply or a
+ * message field holds, and their parts, that hold a slice. A slice whose
+ * elements hold none needs no function (aether_slice_keep). */
+static OwnType* g_keep_types = NULL;
+static int g_keep_count = 0;
+static int g_keep_cap = 0;
+
+static ASTNode* own_keep_struct(CodeGenerator* gen, Type* t) {
+    ASTNode* sd = gen && gen->program && t->struct_name
+                      ? find_struct_definition_by_name(gen->program, t->struct_name) : NULL;
+    /* C lays an `extern struct` out: its slice field is C's bare pointer. */
+    return sd && sd->annotation && strncmp(sd->annotation, "extern", 6) == 0 ? NULL : sd;
+}
+
+/* Does a value of type `t` hold a slice in itself, not behind a pointer or
+ * in a closure's environment? */
+int own_holds_slice(CodeGenerator* gen, Type* t) {
+    if (!t) return 0;
+    if (type_is_slice(t)) return 1;
+    switch (t->kind) {
+    case TYPE_ARRAY:
+    case TYPE_OPTIONAL:
+        return own_holds_slice(gen, t->element_type);
+    case TYPE_TUPLE:
+        for (int i = 0; t->tuple_types && i < t->tuple_count; i++)
+            if (own_holds_slice(gen, t->tuple_types[i])) return 1;
+        return 0;
+    case TYPE_STRUCT: {
+        ASTNode* sd = own_keep_struct(gen, t);
+        for (int i = 0; sd && i < sd->child_count; i++) {
+            ASTNode* f = sd->children[i];
+            if (f && f->type == AST_STRUCT_FIELD && own_holds_slice(gen, f->node_type)) return 1;
+        }
+        return 0;
+    }
+    case TYPE_SUM:
+        for (int i = 0; i < own_sum_arity(gen, t); i++) {
+            const char* v = own_sum_variant(gen, t, i);
+            if (!v) continue;
+            Type* vt = create_type(TYPE_STRUCT);
+            vt->struct_name = strdup(v);
+            int holds = own_holds_slice(gen, vt);
+            free_type(vt);
+            if (holds) return 1;
+        }
+        return 0;
+    default:
+        return 0;
+    }
+}
+
+static int own_keep_is_leaf(CodeGenerator* gen, Type* t) {
+    return type_is_slice(t) && !own_holds_slice(gen, t->element_type);
+}
+
+static void own_register_keep(CodeGenerator* gen, Type* t) {
+    if (!own_holds_slice(gen, t) || own_keep_is_leaf(gen, t)) return;
+    const char* m = own_mangle(t);
+    for (int i = 0; i < g_keep_count; i++)
+        if (strcmp(g_keep_types[i].mangled, m) == 0) return;
+    if (g_keep_count == g_keep_cap) {
+        g_keep_cap = g_keep_cap ? g_keep_cap * 2 : 8;
+        g_keep_types = (OwnType*)aether_xrealloc(g_keep_types, (size_t)g_keep_cap * sizeof(OwnType));
+    }
+    g_keep_types[g_keep_count].type = clone_type(t);
+    g_keep_types[g_keep_count].mangled = m;
+    g_keep_count++;
+    if (t->kind == TYPE_TUPLE) {
+        for (int i = 0; t->tuple_types && i < t->tuple_count; i++)
+            own_register_keep(gen, t->tuple_types[i]);
+    } else if (t->kind == TYPE_STRUCT) {
+        ASTNode* sd = own_keep_struct(gen, t);
+        for (int i = 0; sd && i < sd->child_count; i++)
+            if (sd->children[i] && sd->children[i]->type == AST_STRUCT_FIELD)
+                own_register_keep(gen, sd->children[i]->node_type);
+    } else if (t->kind == TYPE_SUM) {
+        for (int i = 0; i < own_sum_arity(gen, t); i++) {
+            const char* v = own_sum_variant(gen, t, i);
+            if (!v) continue;
+            Type* vt = create_type(TYPE_STRUCT);
+            vt->struct_name = strdup(v);
+            own_register_keep(gen, vt);
+            free_type(vt);
+        }
+    } else {
+        own_register_keep(gen, t->element_type);
+    }
+}
+
+static const char* own_keep_fn(CodeGenerator* gen, Type* t) {
+    const char* m = own_mangle(t);
+    for (int i = 0; i < g_keep_count; i++)
+        if (strcmp(g_keep_types[i].mangled, m) == 0) return cg_internf("_ae_keep_%s", m);
+    fprintf(stderr, "aetherc: internal error: no function copies the slices of %s out of a frame\n",
+            get_c_type(t));
+    (void)gen;
+    exit(1);
+}
+
+/* The C a slice value of type `t` is written after to be kept, and in
+ * `*close` what follows it. */
+const char* own_kept_slice(CodeGenerator* gen, Type* t, const char** close) {
+    if (own_keep_is_leaf(gen, t)) {
+        *close = cg_internf(", sizeof(%s), %s)", get_c_type(t->element_type),
+                            own_slice_ops(gen, t));
+        return "aether_slice_keep(";
+    }
+    *close = ")";
+    return cg_internf("%s(", own_keep_fn(gen, t));
+}
+
+/* The slices in the value of type `t` at lvalue `lv` that carry one of
+ * `marks`, copied, as one C expression; NULL when it holds no slice. */
+const char* own_keep_call(CodeGenerator* gen, Type* t, const char* lv) {
+    if (!own_holds_slice(gen, t)) return NULL;
+    if (type_is_slice(t)) {
+        const char* close;
+        const char* open = own_kept_slice(gen, t, &close);
+        return cg_internf("%s = %s%s%s", lv, open, lv, close);
+    }
+    return cg_internf("%s(%s%s)", own_keep_fn(gen, t), t->kind == TYPE_ARRAY ? "" : "&", lv);
+}
+
+static void own_emit_keep_part(CodeGenerator* gen, Type* t, const char* lv) {
+    const char* call = own_keep_call(gen, t, lv);
+    if (call) fprintf(gen->output, "    %s;\n", call);
+}
+
+static void own_emit_keep_head(CodeGenerator* gen, OwnType* kt, const char* end) {
+    if (type_is_slice(kt->type))
+        fprintf(gen->output, "static AETHER_MAYBE_UNUSED AetherSlice _ae_keep_%s(AetherSlice s)%s\n",
+                kt->mangled, end);
+    else
+        fprintf(gen->output, "static AETHER_MAYBE_UNUSED void _ae_keep_%s(%s p)%s\n",
+                kt->mangled, own_ptr_type(kt->type), end);
+}
+
+static void emit_keep_fns(CodeGenerator* gen) {
+    FILE* o = gen->output;
+    if (g_keep_count == 0) return;
+    fprintf(o, "\n/* #4294: slices of a frame's storage, copied for a place that outlives it. */\n");
+    for (int i = 0; i < g_keep_count; i++) own_emit_keep_head(gen, &g_keep_types[i], ";");
+    for (int i = 0; i < g_keep_count; i++) {
+        Type* t = g_keep_types[i].type;
+        own_emit_keep_head(gen, &g_keep_types[i], " {");
+        switch (t->kind) {
+        case TYPE_TUPLE:
+            for (int j = 0; t->tuple_types && j < t->tuple_count; j++)
+                own_emit_keep_part(gen, t->tuple_types[j], cg_internf("p->_%d", j));
+            break;
+        case TYPE_OPTIONAL:
+            fprintf(o, "  if (p->has) {\n");
+            own_emit_keep_part(gen, t->element_type, "p->val");
+            fprintf(o, "  }\n");
+            break;
+        case TYPE_STRUCT: {
+            ASTNode* sd = own_keep_struct(gen, t);
+            for (int j = 0; sd && j < sd->child_count; j++) {
+                ASTNode* f = sd->children[j];
+                if (f && f->value && f->type == AST_STRUCT_FIELD)
+                    own_emit_keep_part(gen, f->node_type, cg_internf("p->%s", f->value));
+            }
+            break;
+        }
+        case TYPE_SUM:
+            fprintf(o, "  switch (p->tag) {\n");
+            for (int j = 0; j < own_sum_arity(gen, t); j++) {
+                const char* v = own_sum_variant(gen, t, j);
+                if (!v) continue;
+                Type* vt = create_type(TYPE_STRUCT);
+                vt->struct_name = strdup(v);
+                fprintf(o, "  case %s__%s: {\n", t->struct_name, v);
+                own_emit_keep_part(gen, vt, cg_internf("p->data.%s_", v));
+                fprintf(o, "    break;\n  }\n");
+                free_type(vt);
+            }
+            fprintf(o, "  default: break;\n  }\n");
+            break;
+        default:
+            if (!type_is_slice(t)) {
+                fprintf(o, "  for (int _i = 0; _i < %d; _i++) {\n", t->array_size);
+                own_emit_keep_part(gen, t->element_type, "p[_i]");
+                fprintf(o, "  }\n");
+                break;
+            }
+            const char* ect = get_c_type(t->element_type);
+            fprintf(o, "    uint64_t _i = 0, _n = 0;\n");
+            fprintf(o, "    s = aether_slice_keep(s, sizeof(%s), %s);\n", ect,
+                    own_slice_ops(gen, t));
+            fprintf(o, "    %s* e = (%s*)aether_slice_keep_rows(s, &_i, &_n);\n", ect, ect);
+            fprintf(o, "  if (e) for (; _i < _n; _i++) {\n");
+            own_emit_keep_part(gen, t->element_type, "e[_i]");
+            fprintf(o, "  }\n    return s;\n");
+            break;
+        }
+        fprintf(o, "}\n");
+    }
+}
+
 static void own_register_sops(CodeGenerator* gen, Type* et);
 static void emit_slice_ops(CodeGenerator* gen);
 
@@ -195,10 +402,49 @@ static void own_collect_type(CodeGenerator* gen, Type* t, int depth) {
     }
 }
 
+/* #4294: the types of the places whose slices are copied out of a frame: a
+ * state field, a message field, a reply, a module-level `var`, and what a
+ * handler stores into, which may lie behind a pointer the state holds. */
+static int g_keep_in_actor = 0;
+
+static void own_collect_keeps(CodeGenerator* gen, ASTNode* node) {
+    ASTNode* first = node->child_count > 0 ? node->children[0] : NULL;
+    switch (node->type) {
+    case AST_STATE_DECLARATION:
+    case AST_MESSAGE_FIELD:
+        own_register_keep(gen, node->node_type);
+        return;
+    case AST_CONST_DECLARATION:
+        if (node->annotation && strcmp(node->annotation, "global_var") == 0)
+            own_register_keep(gen, node->node_type ? node->node_type : first ? first->node_type : NULL);
+        return;
+    case AST_REPLY_STATEMENT:
+    case AST_ASSIGNMENT:
+    case AST_BINARY_EXPRESSION:
+        if (first && (g_keep_in_actor || node->type == AST_REPLY_STATEMENT) &&
+            (node->type != AST_BINARY_EXPRESSION || (node->value && strcmp(node->value, "=") == 0)))
+            own_register_keep(gen, first->node_type);
+        return;
+    case AST_FUNCTION_CALL:
+        if (first && g_keep_in_actor && node->value && strncmp(node->value, "__slice_", 8) == 0) {
+            own_register_keep(gen, node->node_type);
+            own_register_keep(gen, first->node_type);
+            if (type_is_slice(first->node_type)) own_register_keep(gen, first->node_type->element_type);
+        }
+        return;
+    default:
+        return;
+    }
+}
+
 void own_collect_types(CodeGenerator* gen, ASTNode* node) {
     if (!node) return;
     own_collect_type(gen, node->node_type, 0);
+    own_collect_keeps(gen, node);
+    int in_actor = g_keep_in_actor;
+    if (node->type == AST_ACTOR_DEFINITION) g_keep_in_actor = 1;
     for (int i = 0; i < node->child_count; i++) own_collect_types(gen, node->children[i]);
+    g_keep_in_actor = in_actor;
 }
 
 static OwnType* own_find(CodeGenerator* gen, Type* t) {
@@ -353,6 +599,7 @@ static void own_emit_body(CodeGenerator* gen, Type* t, OwnOp op) {
 void emit_own_ops(CodeGenerator* gen) {
     if (g_own_count == 0) {
         emit_slice_ops(gen);
+        emit_keep_fns(gen);
         g_own_emitted = 1;
         return;
     }
@@ -396,6 +643,7 @@ void emit_own_ops(CodeGenerator* gen) {
         fprintf(o, "}\n");
     }
     emit_slice_ops(gen);
+    emit_keep_fns(gen);
     g_own_emitted = 1;
 }
 
@@ -413,7 +661,7 @@ const char* own_cell_release_fn(const char* c_type) {
  * volatile local (one a `try` body writes, #2690) seen through a plain
  * pointer, as the generated functions take it. */
 const char* own_place_lvalue(Type* t, const char* name) {
-    if (t->kind == TYPE_ARRAY) return cg_internf("((%s*)%s)", get_c_type(t->element_type), name);
+    if (type_is_sized_array(t)) return cg_internf("((%s*)%s)", get_c_type(t->element_type), name);
     return cg_internf("(*(%s*)&%s)", get_c_type(t), name);
 }
 
@@ -426,6 +674,25 @@ const char* own_unwind_fn(CodeGenerator* gen, Type* t) {
     const char* s = struct_owning_strings(gen, t);
     if (s) return cg_internf("_aether_udrop_%s", s);
     return own_fn(gen, t, "drop_unwind");
+}
+
+/* The value `lv` of owning type `t` (a slice too), which a place holds, made
+ * a reference of its own in place: one C expression, where own_emit_part
+ * writes statements. */
+const char* own_retain_expr(CodeGenerator* gen, Type* t, const char* lv) {
+    if (type_is_slice(t)) return cg_internf("aether_slice_retain(%s)", lv);
+    if (t->kind == TYPE_STRING) return cg_internf("(void)(%s = aether_uniform_heap_str(%s, 0))", lv, lv);
+    if (t->kind == TYPE_FUNCTION) return cg_internf("_aether_closure_env_retain(%s.env)", lv);
+    if (t->kind == TYPE_PTR) return cg_internf("(void)(%s = string_seq_retain(%s))", lv, lv);
+    const char* s = struct_owning_strings(gen, t);
+    if (s) return cg_internf("(void)(%s = _aether_copy_%s(%s))", lv, s, lv);
+    return cg_internf("%s(%s%s)", own_fn(gen, t, "retain"), type_is_sized_array(t) ? "" : "&", lv);
+}
+
+/* The value `lv` of owning type `t` (a slice too) given back, one C
+ * expression. */
+const char* own_drop_expr(CodeGenerator* gen, Type* t, const char* lv) {
+    return cg_internf("%s((void*)%s%s)", own_unwind_fn(gen, t), type_is_sized_array(t) ? "" : "&", lv);
 }
 
 const char* own_fn(CodeGenerator* gen, Type* t, const char* op) {
@@ -499,6 +766,10 @@ void own_reset(void) {
     g_sops_types = NULL;
     g_sops_count = g_sops_cap = 0;
     for (int i = 0; i < g_own_count; i++) free_type(g_own_types[i].type);
+    for (int i = 0; i < g_keep_count; i++) free_type(g_keep_types[i].type);
+    free(g_keep_types);
+    g_keep_types = NULL;
+    g_keep_count = g_keep_cap = 0;
     free(g_own_types);
     g_own_types = NULL;
     g_own_count = g_own_cap = 0;

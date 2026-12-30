@@ -440,6 +440,7 @@ void add_symbol(SymbolTable* table, const char* name, Type* type, int is_actor, 
     symbol->walk_id = 0;
     symbol->branch_hoisted = 0;
     symbol->hoist_written = 0;
+    symbol->hoist_apart = NULL;
     symbol->hoist_pending = 0;
     symbol->is_const = 0;
     symbol->inferred_closure = NULL;
@@ -548,6 +549,12 @@ Symbol* lookup_type_symbol(SymbolTable* table, const char* name) {
  * depended on what the program imported. A file that declares the extern
  * itself is checked against its own declaration. */
 static ASTNode* g_typecheck_program;
+
+/* #4295: the checker is typing an ask, its target's type as known as it will
+ * be (infer_type also runs before, over a program half typed). */
+static int g_ask_settled = 0;
+static AetherAsked asked_through(ASTNode* target, SymbolTable* table, int* known);
+static void warn_reply_types(ASTNode* node, ASTNode* program, SymbolTable* table);
 
 static int message_value_to_literal(ASTNode** slot, SymbolTable* table, int report);   /* #4018 */
 
@@ -940,6 +947,7 @@ void add_module_alias(SymbolTable* table, const char* alias, const char* module_
     symbol->walk_id = 0;
     symbol->branch_hoisted = 0;
     symbol->hoist_written = 0;
+    symbol->hoist_apart = NULL;
     symbol->hoist_pending = 0;
     symbol->is_const = 0;
     symbol->inferred_closure = NULL;
@@ -4555,7 +4563,9 @@ static void reject_argument_not_passed(ASTNode* call, ASTNode* arg, Type* arg_ty
      * not meet there: `int?` given a `ptr` reached C. */
     Type* inner = param_type->kind == TYPE_OPTIONAL && arg_type->kind != TYPE_OPTIONAL
                       ? param_type->element_type : NULL;
-    int wrap_cast = inner && arg_c_rep(arg_type) != arg_c_rep(inner) &&
+    /* An array is viewed as the slice in an optional one (slice_coerce_slot). */
+    int wrap_cast = inner && !(type_is_slice(inner) && type_is_sized_array(arg_type)) &&
+                    arg_c_rep(arg_type) != arg_c_rep(inner) &&
                     !arg_c_passes(arg_type, inner);
     if (is_type_compatible(arg_type, param_type) && !wrap_cast) return;
     /* An extern's call passes each argument through the C conversions it
@@ -5626,6 +5636,41 @@ static int named_fn_calls_right(SymbolTable* table, ASTNode* v, Type* slot) {
     return ok;
 }
 
+/* #2623, #3910: `value` given to a place of the typed C function pointer
+ * type `slot` (a variable, an actor's state field) `kind` `name` names, whose
+ * whole type is `spelled` (`fn(int)?` for an optional one). A function that a
+ * call through the slot calls right goes in as its address and is marked so,
+ * 1; another function is refused, 0; -1 when `value` names no function. */
+static int bind_fn_address(SymbolTable* table, ASTNode* value, Type* slot, Type* spelled,
+                           const char* kind, const char* name) {
+    int goes = named_fn_calls_right(table, value, slot);
+    if (goes < 0) return goes;
+    if (goes) {
+        refuse_moded_fn_in_fnptr_slot(table, value, slot);
+        set_node_type(value, clone_type(slot));
+        if (value->annotation) free(value->annotation);
+        value->annotation = strdup("fn_addr");
+        return 1;
+    }
+    char want[160];
+    snprintf(want, sizeof(want), "%s", type_spelled(spelled));
+    Symbol* fsym = NULL;
+    ASTNode* fdef = named_function_value(value, table, &fsym);
+    Type* got = fn_value_type_of(fdef, fsym->type);
+    /* A `@keep` or `@into` parameter is the reason it says. */
+    if (fn_type_has_modes(got))
+        refuse_moded_fn_in_fnptr_slot(table, value, slot);
+    else
+        type_error(aether_internf("%s '%s': expected %s, got %s; a function goes where a "
+                                  "call through the %s calls it right, the same "
+                                  "parameters and the same result",
+                                  kind, name ? name : "?", want, type_spelled(got),
+                                  strcmp(kind, "Variable") == 0 ? "variable" : "field"),
+                   value->line, value->column);
+    free_type(got);
+    return 0;
+}
+
 int is_assignable(Type* from, Type* to) {
     return is_type_compatible(from, to);
 }
@@ -6033,8 +6078,25 @@ Type* infer_type(ASTNode* expr, SymbolTable* table) {
             if (expr->child_count >= 2 && expr->children[1] &&
                 expr->children[1]->type == AST_MESSAGE_CONSTRUCTOR &&
                 expr->children[1]->value) {
-                Type* reply = aether_reply_type(aether_typecheck_program_node(),
-                                                expr->children[1]->value);
+                int known = 0;
+                AetherAsked asked = asked_through(expr->children[0], table, &known);
+                AetherReply other;
+                Type* reply = aether_reply_type(aether_typecheck_program_node(), asked,
+                                                expr->children[1]->value, NULL, &other);
+                /* #4295: while the target has no type yet, actors that answer
+                 * this request with different types leave the ask untyped: the
+                 * checker, which knows the target, settles it. */
+                if (reply && !known && other.stmt && !g_ask_settled) {
+                    Type* had = expr->node_type;
+                    return had ? clone_type(had) : create_type(TYPE_UNKNOWN);
+                }
+                /* Settled, it is the asked actor's reply, whatever an earlier
+                 * look took it for. A pair is `v, err`'s (#3151). */
+                if (reply && known && g_ask_settled && expr->node_type &&
+                    expr->node_type->kind != TYPE_TUPLE && !types_equal(expr->node_type, reply)) {
+                    free_type(expr->node_type);
+                    expr->node_type = NULL;
+                }
                 if (reply) {
                     /* Stamp the node too. Codegen reads node_type to decide
                      * whether the value the asker receives is an owned heap
@@ -9410,6 +9472,7 @@ static int typecheck_program_checked(ASTNode* program) {
     g_tc_ptr_to_closure = 0;
     tc_clauses_reset();   /* #2647: a program's clause sets, indexed afresh */
     hoist_cache_reset();  /* #3083: the hoisting answers, gathered afresh */
+    hoist_mark_tuple_slots(program);   /* #4267: before inference types the names */
     aether_protocols_collect(program);   /* #385: actor_ref[P] and the sends through it */
 
     /* #2631: a module file checked on its own (it has an `exports(...)`
@@ -10407,6 +10470,7 @@ static int typecheck_program_checked(ASTNode* program) {
     /* #385: sends through references that follow a protocol, in the order
      * it allows, asked of the checked program. */
     if (error_count == 0) error_count += check_actor_protocols(program);
+    if (error_count == 0) warn_reply_types(program, program, global_table);
     /* #3142: an owned pointer type's drop function, and the rules that keep
      * its values to one owner. */
     if (error_count == 0) {
@@ -10579,6 +10643,13 @@ int typecheck_node(ASTNode* node, SymbolTable* table) {
              * if-expression it skipped the branch typing that turns a bare
              * function name into a closure value (#2055). The expression path
              * does both. */
+            return typecheck_expression(node, table);
+        case AST_STRUCT_LITERAL:
+        case AST_TUPLE_LITERAL:
+        case AST_ARRAY_LITERAL:
+            /* A state field's first value: walked child by child, what goes
+             * into its fields and elements was never coerced to their types,
+             * so `state h = H { d: [4, 5] }` did not compile (#4294). */
             return typecheck_expression(node, table);
         case AST_BINARY_EXPRESSION:
             /* Likewise `return a == null` with `a: byte[]`: the default case
@@ -10794,7 +10865,8 @@ static void typecheck_message_constructor(ASTNode* constructor, SymbolTable* tab
             value_expr->node_type = clone_type(declared);
         } else if (actual && actual->kind != TYPE_UNKNOWN &&
             declared->kind != TYPE_UNKNOWN &&
-            !is_type_compatible(actual, declared)) {
+            !is_type_compatible(actual, declared) &&
+            !(value_expr->type == AST_NULL_LITERAL && type_is_slice(declared))) {
             const char* buf = "";
             buf = named_fn_slot_refusal(table, value_expr, declared,
                                         aether_internf("Field '%s' of message '%s'",
@@ -10813,6 +10885,10 @@ static void typecheck_message_constructor(ASTNode* constructor, SymbolTable* tab
                                           field_init->value, msg_name, why),
                            field_init->line, field_init->column);
         }
+        /* #4294: a field takes its value as a struct's does: an array is
+         * viewed for a slice, with its length. A named one reached C as its
+         * address alone, and the receiver read a slice of no elements. */
+        if (!seq_literal_match) slice_coerce_slot(&field_init->children[0], declared, 0);
         free_type(actual);
         free_type(declared);
     }
@@ -10897,6 +10973,94 @@ static ASTNode* actor_ref_target_actor(Type* t, SymbolTable* table) {
         return NULL;
     Symbol* s = lookup_type_symbol(table, t->element_type->struct_name);
     return s && s->node && s->node->type == AST_ACTOR_DEFINITION ? s->node : NULL;
+}
+
+/* #4295: whom an ask through `target` asks, by the type of the reference:
+ * its actor, its protocol, or anyone. `known` is 0 while the target has no
+ * type. */
+static AetherAsked asked_by_type(Type* t, SymbolTable* table, int* known) {
+    AetherAsked asked = { NULL, NULL };
+    *known = t && t->kind != TYPE_UNKNOWN;
+    asked.actor = actor_ref_target_actor(t, table);
+    if (!asked.actor && t && t->kind == TYPE_ACTOR_REF && t->element_type &&
+        t->element_type->kind == TYPE_STRUCT && aether_protocol_lookup(t->element_type->struct_name))
+        asked.protocol = t->element_type->struct_name;
+    return asked;
+}
+
+static AetherAsked asked_through(ASTNode* target, SymbolTable* table, int* known) {
+    Type* t = infer_type(target, table);
+    AetherAsked asked = asked_by_type(t, table, known);
+    if (t) free_type(t);
+    return asked;
+}
+
+/* #4295 [W1010]: replies an ask does not read whole. It reads one type, the
+ * first its handler replies with, and a reply of another is a number
+ * converted to it or no reply at all (AETHER_ASK_OTHER_TYPE). Such programs
+ * are left to run: the reply that comes may never be the other one. */
+static void warn_reply_type(ASTNode* at, const char* msg, const char* hint) {
+    AetherError w = {
+        .filename = at->source_file, .source_code = NULL, .line = at->line, .column = at->column,
+        .message = msg, .suggestion = hint, .context = NULL, .code = AETHER_WARN_REPLY_TYPE
+    };
+    aether_warning_report(&w);
+    warning_count++;
+}
+
+static const char* reply_type_effect(Type* want, Type* got) {
+    return aether_reply_reads_as(want, got) == 2
+               ? aether_internf("converts it to %s, which can lose part of it", type_spelled(want))
+               : "gets no reply from it";
+}
+
+typedef struct { const char* request; AetherReply first; } ArmReplies;
+
+static void warn_reply_beside_first(const AetherReply* r, void* ctx) {
+    ArmReplies* a = (ArmReplies*)ctx;
+    if (!a->first.type || !r->type || r->is_zero || r->stmt == a->first.stmt) return;
+    if (aether_reply_reads_as(a->first.type, r->type) == 1) return;
+    warn_reply_type(r->stmt,
+        aether_internf("the handler of '%s' replies with %s here and with %s at line %d: an ask reads %s, "
+                       "and %s", a->request, type_spelled(r->type), type_spelled(a->first.type),
+                       a->first.stmt->line, type_spelled(a->first.type),
+                       reply_type_effect(a->first.type, r->type)),
+        "reply with one type on every path: a message with a field for each, or an optional");
+}
+
+static void warn_reply_types(ASTNode* node, ASTNode* program, SymbolTable* table) {
+    if (!node) return;
+    if (node->type == AST_ACTOR_DEFINITION) {
+        for (int j = 0; j < node->child_count; j++) {
+            ASTNode* recv = node->children[j];
+            for (int k = 0; recv && recv->type == AST_RECEIVE_STATEMENT && k < recv->child_count; k++) {
+                ASTNode* pattern = receive_arm_message_pattern(recv->children[k]);
+                if (!pattern || !pattern->value || recv->children[k]->type != AST_RECEIVE_ARM) continue;
+                AetherAsked asked = { node, NULL };
+                ArmReplies a = { pattern->value, { 0 } };
+                aether_reply_type(program, asked, pattern->value, &a.first, NULL);
+                if (a.first.actor == node)
+                    aether_each_reply(program, node, recv->children[k]->children[1],
+                                      warn_reply_beside_first, &a);
+            }
+        }
+    }
+    if (node->type == AST_SEND_ASK && node->child_count >= 2 && node->children[0] && node->children[1] &&
+        node->children[1]->type == AST_MESSAGE_CONSTRUCTOR && node->children[1]->value) {
+        int known;
+        AetherReply first, other;
+        AetherAsked asked = asked_by_type(node->children[0]->node_type, table, &known);
+        aether_reply_type(program, asked, node->children[1]->value, &first, &other);
+        if (!asked.actor && other.stmt && other.actor != first.actor)
+            warn_reply_type(node,
+                aether_internf("this ask of '%s' reads %s, as actor '%s' replies, and actor '%s' replies "
+                               "with %s: the ask %s", node->children[1]->value, type_spelled(first.type),
+                               first.actor->value, other.actor->value, type_spelled(other.type),
+                               reply_type_effect(first.type, other.type)),
+                aether_internf("name the actor in the reference's type (`actor_ref[%s]`), or have both "
+                               "reply with one type", first.actor->value));
+    }
+    for (int i = 0; i < node->child_count; i++) warn_reply_types(node->children[i], program, table);
 }
 
 /* #385: whether `actor` takes messages named `msg`: an arm names it, or a
@@ -11018,13 +11182,23 @@ int typecheck_actor_definition(ASTNode* actor, SymbolTable* table) {
                 int unknown = refuse_unknown_type("the state field", child->value,
                                                   child->node_type, actor_table,
                                                   child->line, child->column);
-                Type* it = infer_type(init, actor_table);
+                /* A typed C function pointer takes a function's address and
+                 * no closure, as a variable of the type does. */
+                Type* fnptr = fnptr_held(child->node_type);
+                int fn_goes = fnptr ? bind_fn_address(actor_table, init, fnptr, child->node_type,
+                                                      "State", child->value) : -1;
+                Type* it = fn_goes == 1 ? clone_type(fnptr) : infer_type(init, actor_table);
+                int refused = fn_goes == 0 ||
+                              (fnptr && fn_goes < 0 &&
+                               reject_closure_in_fnptr_slot(actor_table, init, it, fnptr,
+                                                            FNPTR_SLOT_VARIABLE, child->value,
+                                                            init->line, init->column));
                 /* `null` goes where a binding, a field or a result of the
                  * type takes it (ast_type_takes_null): a string, a pointer,
                  * a closure, a slice. A slice alone was let through here,
                  * and `state string s = null`, which compiled before the
                  * state's value was checked, was refused. */
-                int fits = unknown || !it || it->kind == TYPE_UNKNOWN ||
+                int fits = unknown || refused || !it || it->kind == TYPE_UNKNOWN ||
                            is_assignable(it, child->node_type) ||
                            (init->type == AST_NULL_LITERAL && ast_type_takes_null(child->node_type));
                 if (!fits) {
@@ -11038,6 +11212,10 @@ int typecheck_actor_definition(ASTNode* actor, SymbolTable* table) {
                     type_error_hint(msg, "give the state a value of its written type, or change the type",
                                     init->line, init->column);
                 }
+                /* A `T[N]`, a list, `[]` or `null` in a `T[]` field is a
+                 * slice, and `null` in a closure's its empty one, as in a
+                 * variable of the type. */
+                if (fits && !unknown) slice_coerce_slot(&child->children[0], child->node_type, 0);
                 if (it) free_type(it);
             }
             add_symbol(actor_table, child->value, clone_type(child->node_type), 0, 0, 1);
@@ -16335,6 +16513,33 @@ static int bound_in_local_scope(SymbolTable* table, const char* name) {
     return 0;
 }
 
+#define HOIST_BY_SLOT 2
+
+/* Is `t`, the type of the hoisted local `name`, one a binding writes (#3070:
+ * 1) or one a tuple's name gives it (#4267: HOIST_BY_SLOT)? 0 for a join. */
+static int hoist_type_given(const char* name, Type* t) {
+    Type* w = t ? hoist_written_type(g_tc_fn_body, name) : NULL;
+    int given = w && types_equal(w, t);
+    if (!w && t && (w = hoist_slot_type(g_tc_fn_body, name)) != NULL && types_equal(w, t))
+        given = HOIST_BY_SLOT;
+    free_type(w);
+    return given;
+}
+
+/* Is `t` a function value, a struct in C (`fnptr` is a pointer)? */
+static int is_closure_type(const Type* t) {
+    return t && t->kind == TYPE_FUNCTION && !t->is_fnptr;
+}
+
+/* Are both plain numbers, which a hoisted local's bindings join? */
+static int plain_numbers(Type* a, Type* b) {
+    if (!a || !b || a->distinct_name || b->distinct_name) return 0;
+    Type* j = numeric_join_type(a, b);
+    int numbers = j != NULL;
+    free_type(j);
+    return numbers;
+}
+
 /* #2186: declare `name` in `table` where codegen declares it -- the rules
  * are hoist.h's, shared with codegen, so a read the C allows is a read the
  * checker allows, and no other. Typed as codegen types the hoisted
@@ -16358,10 +16563,7 @@ static void declare_hoisted_local(SymbolTable* table, const char* name, Type* t)
     Symbol* s = lookup_symbol_local(table, name);
     if (s) {
         s->branch_hoisted = 1;
-        /* #3070: its written type is its type (the join gave it). */
-        Type* w = hoist_written_type(g_tc_fn_body, name);
-        s->hoist_written = w && s->type && types_equal(w, s->type);
-        if (w) free_type(w);
+        s->hoist_written = hoist_type_given(name, s->type);
         /* #2683: declared ahead of its first binding, it must not hide a
          * function of its name before that binding (its own initializer
          * included): `if c { label = label() } else { ... }`. */
@@ -16412,6 +16614,18 @@ static int sibling_binding_other_type(Type* here, Type* hoisted, ASTNode* init) 
     if ((a->kind == TYPE_STRUCT && is_c_struct_name(a->struct_name)) ||
         (b->kind == TYPE_STRUCT && is_c_struct_name(b->struct_name))) return 0;
     return !is_type_compatible(here, hoisted);
+}
+
+/* A slice reads its buffer as its own element type (slice_coerce.c): an
+ * `int[]` and a `float[]` are one C type, and the one read as the other. Two
+ * bodies may bind one name to both, each reading what it bound; notes it on
+ * the hoisted local, for a read after them. */
+static void note_slice_apart(Symbol* bound, Type* here) {
+    if (!type_is_slice(here) || !type_is_slice(bound->type)) return;
+    Type* a = here->element_type;
+    Type* b = bound->type->element_type;
+    if (!a || !b || a->kind == TYPE_UNKNOWN || b->kind == TYPE_UNKNOWN || types_equal(a, b)) return;
+    bound->hoist_apart = aether_internf("%s", type_spelled(here));
 }
 
 /* #3070: `stmt` binds a hoisted local written as `w` in another branch or
@@ -17106,11 +17320,55 @@ static int destructure_slot_rebind(ASTNode* var, SymbolTable* table, ASTNode* rh
         }
         return 1;
     }
-    if (!bound || !bound->type || (bound->branch_hoisted && bound_in != table) ||
-        bound->is_state || bound->is_function || bound->is_actor || bound->is_module_alias)
+    if (!bound || !bound->type || bound->is_state || bound->is_function || bound->is_actor ||
+        bound->is_module_alias)
         return 1;
     Type* have = bound->type;
     Type* got = var->node_type;
+    if (bound->branch_hoisted && bound_in != table) {
+        /* #4267: the slot binds a local declared ahead of the statement it
+         * stands in. The local's type is the join of its bindings, for the
+         * reads after the statement, as for a plain binding in a branch; what
+         * no type holds, codegen's sibling check refuses. */
+        Type* joined = NULL;
+        if (bound->hoist_written == 1 || got->kind == TYPE_UNKNOWN || got->kind == TYPE_VOID)
+            return 1;
+        if (have->kind == TYPE_UNKNOWN) {
+            joined = hoist_join_type(g_tc_fn_body, var->value, got);
+            if (!joined) joined = clone_type(got);
+        } else if (plain_numbers(have, got) ||
+                   (got->kind == TYPE_OPTIONAL && got->element_type &&
+                    types_equal(got->element_type, have))) {
+            joined = branch_join_type(have, NULL, got, NULL);
+        }
+        if (joined) {
+            free_type(bound->type);
+            bound->type = have = joined;
+        }
+        /* A `T` beside a `T?` goes in wrapped, as into an optional local
+         * declared in the same block. */
+        if (have->kind == TYPE_OPTIONAL && got->kind != TYPE_OPTIONAL && is_assignable(got, have)) {
+            free_type(var->node_type);
+            var->node_type = clone_type(have);
+            return 1;
+        }
+        note_slice_apart(bound, got);
+        int c_struct = type_is_slice(have) || is_closure_type(have) || type_is_slice(got) ||
+                       is_closure_type(got);
+        int text_and_view = (have->kind == TYPE_STRING && got->kind == TYPE_PTR && got->element_type) ||
+                            (got->kind == TYPE_STRING && have->kind == TYPE_PTR && have->element_type);
+        if (!sibling_binding_other_type(got, have, NULL) && !text_and_view &&
+            (!c_struct || have->kind == got->kind))
+            return 1;
+        type_error(aether_internf("cannot bind '%s' as %s: it is bound as %s in another branch or "
+                                  "loop body of this function, and a local first bound inside a "
+                                  "branch or loop body is one variable for the whole function. Use "
+                                  "a new name for the %s value",
+                                  var->value, type_spelled(got), type_spelled(bound->type),
+                                  type_spelled(got)),
+                   var->line, var->column);
+        return 0;
+    }
     if (have->kind == TYPE_UNKNOWN || got->kind == TYPE_UNKNOWN || got->kind == TYPE_VOID)
         return 1;
     /* A string and a raw pointer convert freely, as for a bare re-bind. */
@@ -17928,42 +18186,21 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                  * fn(int)? = bump` was compared by is_type_compatible, where
                  * no result and `void` differ, and refused what an argument
                  * of the same type takes. */
-                int named_goes = fnptr_slot ? named_fn_calls_right(table, init, fnptr_slot) : -1;
+                Type* slot_t = stmt->node_type;
+                if (fnptr_slot && (!slot_t || slot_t->kind == TYPE_UNKNOWN)) {
+                    Symbol* bound_s = stmt->value ? lookup_symbol(table, stmt->value) : NULL;
+                    slot_t = bound_s && fnptr_held(bound_s->type) ? bound_s->type : fnptr_slot;
+                }
+                int named_goes = fnptr_slot ? bind_fn_address(table, init, fnptr_slot, slot_t,
+                                                              "Variable", stmt->value) : -1;
                 int fn_address = named_goes == 1;
                 if (named_goes == 0) {
-                    Type* slot_t = stmt->node_type;
-                    if (!slot_t || slot_t->kind == TYPE_UNKNOWN) {
-                        Symbol* bound_s = stmt->value ? lookup_symbol(table, stmt->value) : NULL;
-                        slot_t = bound_s && fnptr_held(bound_s->type) ? bound_s->type : fnptr_slot;
-                    }
-                    char want[160];
-                    snprintf(want, sizeof(want), "%s", type_spelled(slot_t));
-                    Symbol* fsym = NULL;
-                    ASTNode* fdef = named_function_value(init, table, &fsym);
-                    Type* got = fn_value_type_of(fdef, fsym->type);
-                    /* A `@keep` or `@into` parameter is the reason it says. */
-                    if (fn_type_has_modes(got))
-                        refuse_moded_fn_in_fnptr_slot(table, init, fnptr_slot);
-                    else
-                        type_error(aether_internf("Variable '%s': expected %s, got %s; a "
-                                                  "function goes where a call through the "
-                                                  "variable calls it right, the same "
-                                                  "parameters and the same result",
-                                                  stmt->value ? stmt->value : "?", want,
-                                                  type_spelled(got)),
-                                   init->line, init->column);
-                    free_type(got);
                     if (!stmt->type_inferred && stmt->node_type && stmt->value &&
                         !lookup_symbol_local(table, stmt->value))
                         add_symbol(table, stmt->value, clone_type(stmt->node_type), 0, 0, 0);
                     return 0;
                 }
-                if (fn_address) {
-                    refuse_moded_fn_in_fnptr_slot(table, init, fnptr_slot);
-                    set_node_type(init, clone_type(fnptr_slot));
-                    if (init->annotation) free(init->annotation);
-                    init->annotation = strdup("fn_addr");
-                } else if (function_value_annotate(init, table)) {
+                if (!fn_address && function_value_annotate(init, table)) {
                     /* A function is a value here, not a call. */
                 }
                 Type* init_type = fn_address ? clone_type(fnptr_slot)
@@ -18169,6 +18406,10 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                          * checked; so does the first binding checked here,
                          * joined over the body as declare_hoisted_local
                          * joins (#2611). */
+                        if (bound->hoist_written == HOIST_BY_SLOT &&
+                            plain_numbers(bound->type, init_type) &&
+                            !ast_number_holds(bound->type, init_type, init))
+                            bound->hoist_written = 0;
                         if (bound->hoist_written) {
                             /* #3070: the type written for it is its type, and
                              * is not joined away. */
@@ -18181,10 +18422,7 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                             Type* joined = hoist_join_type(g_tc_fn_body, stmt->value, init_type);
                             free_type(bound->type);
                             bound->type = joined ? joined : clone_type(init_type);
-                            /* #3070: as declare_hoisted_local marks it. */
-                            Type* w = hoist_written_type(g_tc_fn_body, stmt->value);
-                            bound->hoist_written = w && types_equal(w, bound->type);
-                            if (w) free_type(w);
+                            bound->hoist_written = hoist_type_given(stmt->value, bound->type);
                             if (bound->hoist_written &&
                                 report_unheld_binding(stmt, bound->type, init_type, init)) {
                                 free_type(init_type);
@@ -18210,13 +18448,21 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                                 "or loop body of this function, and a local first bound inside "
                                 "a branch or loop body is one variable for the whole function. "
                                 "Use a new name for the %s value",
-                                stmt->value, type_name(init_type), type_name(bound->type),
-                                type_name(init_type));
+                                stmt->value, type_spelled(init_type), type_spelled(bound->type),
+                                type_spelled(init_type));
                             type_error(rmsg, stmt->line, stmt->column);
                             free_type(init_type);
                             return 0;
                         }
-                        bound = NULL;
+                        /* A slice and a function value are C structs, which
+                         * `null` and an array literal go into as they do in
+                         * the block that binds the local: judged as there.
+                         * Another slice or function is this body's own. */
+                        note_slice_apart(bound, init_type);
+                        if (type_is_slice(bound->type) ? type_is_slice(init_type)
+                                                       : !is_closure_type(bound->type) ||
+                                                             is_closure_type(init_type))
+                            bound = NULL;
                     }
                     /* A binding in a SIBLING block is not looked at: it is
                      * a C variable of its own unless codegen hoists it
@@ -18294,6 +18540,8 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                        ptr_local_takes_string(bound))) &&
                     (!is_assignable(init_type, bound->type) ||
                      (init_type->kind == TYPE_STRING && bound->type->kind == TYPE_PTR) ||
+                     (init_type->kind == TYPE_PTR && is_closure_type(bound->type) &&
+                      init->type != AST_NULL_LITERAL) ||
                      /* int <-> ptr is assignable for C interop, but a
                       * number local re-bound to `null` (or a pointer to a
                       * number) is the C compiler's -Wint-conversion error. */
@@ -18660,10 +18908,13 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                         slice_coerce_slot(&stmt->children[0], gv->node_type, 0);
                         if (stmt->node_type) free_type(stmt->node_type);
                         stmt->node_type = clone_type(gv->node_type);
-                    } else if (gv && holds_closure_type(gv->node_type) &&
+                    } else if (gv && (holds_closure_type(gv->node_type) ||
+                                      (gv->node_type && gv->node_type->kind == TYPE_OPTIONAL &&
+                                       type_is_slice(gv->node_type->element_type))) &&
                                slice_coerce_slot(&stmt->children[0], gv->node_type, 0)) {
                         /* #3077: so does `null` into a module-level closure
-                         * or `fn?` var: the empty closure, as into a local. */
+                         * or `fn?` var: the empty closure, as into a local.
+                         * #4294: and an array into a `T[]?` one, viewed. */
                         if (stmt->node_type) free_type(stmt->node_type);
                         stmt->node_type = clone_type(gv->node_type);
                     } else if (gv && gv->node_type && gv->node_type->kind == TYPE_PTR &&
@@ -20783,6 +21034,15 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                 type_error(error_msg, expr->line, expr->column);
                 return 0;
             }
+            if (symbol->hoist_apart && symbol->branch_hoisted) {
+                type_error_hint(
+                    aether_internf("cannot read '%s' here: one branch or loop body of this function "
+                                   "binds it as %s and another as %s, and a slice reads its buffer "
+                                   "as one element type",
+                                   expr->value, type_spelled(symbol->type), symbol->hoist_apart),
+                    "use a name of its own for each", expr->line, expr->column);
+                return 0;
+            }
             set_node_type(expr, symbol->type ? clone_type(symbol->type)
                                              : create_type(TYPE_UNKNOWN));
             return 1;
@@ -22545,7 +22805,10 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                     typecheck_expression(message, table);
                 }
             }
+            int settled = g_ask_settled;
+            g_ask_settled = 1;
             Type* reply = infer_type(expr, table);   /* stamps node_type from the reply */
+            g_ask_settled = settled;
             if (reply) free_type(reply);
             return 1;
         }

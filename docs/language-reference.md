@@ -430,7 +430,7 @@ main() {
 - **`T[][]` is a slice of slices**, and `T[][][]` one deeper: each further `[]` wraps the type once more, in any position a type is written (a parameter, a return type, a field, a typed local, a function type). `make([]int[], n)` builds one; `g[i] = row` stores a row, `g[i][j]` reads an element and `g[i].len` is a row's length. The outer slice owns its rows: a store into `g[i]` releases the row it replaces, and releasing the outer slice (its owner's scope exit, or `free(g)`) releases every row first; `free(g[i])` releases a row early and leaves it empty. A row read out (`r = g[i]`) is a view of it. Only the empty `[]` repeats; there is no `T[][3]`.
 - **`T?[]` is a slice of optionals, `*T[]` a slice of struct pointers**, in any position a type is written (a parameter, a return type, a field, a typed local). The `?` and the `*` belong to the element: `int?[]` holds `int?` values, and `int[]?` is an optional slice. A literal takes each element as its slot does: `let xs: int?[] = [1, none, 3]` wraps `1` and `3`, and `let ps: *P[] = [&a, &b]` holds the two addresses; an element that its slot cannot hold (a `P` where a `*P` goes, a `string` in an `int?[]`) is refused at the element. An element store wraps the same way (`xs[1] = 5`, `xs[0] = none`), `xs[i] == none` tests one, and `for x in xs` and `match x { none -> … some(v) -> … }` read them. A `string?[]` holds its strings as a `string[]` does: a store takes the new string and releases the one it replaces. A `*T[]` holds addresses only, so the structs must outlive the slice; `ps[i].x = v` stores through one.
 - A slice does not own the storage it views. It is valid for exactly as long as that storage: an array in an enclosing scope, a `make` buffer until its owner releases it, a C buffer until C reclaims it. The elements are the storage's: a string read out of a `string[]` slice (`t = s[i]`, a return, a field) takes a reference of its own, and a store into an element (`s[i] = v`) takes the new string and releases the one it replaces, as a store into the array itself does. Memory C owns, viewed as `p as string[]`, owns nothing: a store there gives C the characters and takes no reference, and so does a store through a sub-slice of that view or a local bound only to such views (`v = (p as string[])[0..n]`, `v[i] = s`) ([memory-management.md](memory-management.md#ptr-slots)).
-- **A slice of a function's own storage stays in the function** (E0900). An array literal in a slice slot, and a function's own fixed-size array, live in its frame, which ends when the function returns. A slice of either may be used while the function runs and passed down to the functions it calls, but it may not leave the function: returned (alone, in a struct or tuple, or in a closure that captured it), stored in a module-level `var`, or stored in a field of something that may outlive the function: a struct behind a pointer, or a global (a struct value of the function's own may take it, and is then itself such a slice). A push is such a store (`rows.push([1, 2])` onto a module-level `var` or through a pointer), and so is a call to a function that keeps its slice parameter: one whose body stores what it is given where that outlives the call, or hands it to a function that does (`keep([1, 2, 3])` with `keep(xs: long[]) { kept.push(xs) }`), judged by what the callee does, not by `@keep`. An array pushed onto a slice of slices is a slice of it, as in any slice slot, so rows pushed onto a local and used while the function runs are fine. Each of those is refused at the value that leaves, `'lit' returns a slice of its own storage (an array literal)`. Keep such a slice in storage that lives as long as it: a `make([]T, n)` buffer, a slice the caller passed in, or a `const NAMES[] = ["a", "b"]` array of constants, which is static storage whether it is declared in the function or at module level (`return ["a", "b"]` is refused; `const NAMES[] = ["a", "b"]` then `return NAMES` is not). A slice parameter (`xs: int[]`) views the caller's storage and may be returned; a fixed-size array parameter (`a: int[3]`) is the function's own copy of the caller's array, so a slice of it is a slice of the function's storage. What a name holds where it leaves is what counts, path by path: a local or a field of a local struct re-bound to a `make` buffer before the `return` holds no slice of the frame any more, but one that still holds it on any path to the `return` (an `if` that re-binds it in one branch only, a loop that may `break` before the re-bind) is refused. A call of a closure the function binds (`reset()` after `reset = || { v = make([]int, 4) }`) counts what the closure re-binds for sure: a name of the function it binds on every way through its body before any `return` (both branches of an `if`, every arm of a `match` that covers its value, not a loop's body) holds what the closure gave it after the call. The name is the function's own when the function binds it ahead of the closure, in a block around it, and the closure does not declare one of its own first; a closure bound more than once, or called before it is bound, re-binds nothing that counts. A `try` around such a call starts its handler from what held a slice before any statement of its body ran, or after any. The other way is counted, conservatively: a closure that may store a slice of the function's storage into one of its names (`setview = || { v = arr }`) gives that name a slice from where the closure is written on, whether and whenever it is called, and a store a closure makes through a pointer or into a module-level `var` is judged as the same store written in the function. What the closure stores is judged as the function's own stores are: a fixed-size array of the function or an array literal, a name that holds such a slice at some point of the function, a local of the closure bound to one, or a parameter of the closure it is called with one for (any parameter that can hold a slice, when the closure is passed on or stored). A slice parameter of the function, a `make` buffer, a module-level `var` or `[]` stored by a closure leaves the name as it was. A call's result is taken to be no view of the caller, so a function that hands back the slice it was given is not seen through, in a closure (`v = same(arr)`) or not.
+- **A slice of a function's own storage stays in the function** (E0900). An array literal in a slice slot, and a function's own fixed-size array, live in its frame, which ends when the function returns. A slice of either may be used while the function runs and passed down to the functions it calls, but it may not leave the function: returned (alone, in a struct or tuple, or in a closure that captured it), stored in a module-level `var`, or stored in a field of something that may outlive the function: a struct behind a pointer, or a global (a struct value of the function's own may take it, and is then itself such a slice). A push is such a store (`rows.push([1, 2])` onto a module-level `var` or through a pointer), and so is a call to a function that keeps its slice parameter: one whose body stores what it is given where that outlives the call, or hands it to a function that does (`keep([1, 2, 3])` with `keep(xs: long[]) { kept.push(xs) }`), judged by what the callee does, not by `@keep`. An array pushed onto a slice of slices is a slice of it, as in any slice slot, so rows pushed onto a local and used while the function runs are fine. Inside the function a literal lasts as long as the slice it is given to: one bound, stored or pushed in an inner block or a loop is a buffer of its own that the place holds, so `rows.push([i, i * 10])` in a loop pushes a new row every time (#4294). An actor's state and a reply take a copy instead of being refused ([State Variables](#state-variables)), and an array sent in a message is [W1011](#an-array-of-the-senders-own-in-a-message-w1011). Each of those is refused at the value that leaves, `'lit' returns a slice of its own storage (an array literal)`. Keep such a slice in storage that lives as long as it: a `make([]T, n)` buffer, a slice the caller passed in, or a `const NAMES[] = ["a", "b"]` array of constants, which is static storage whether it is declared in the function or at module level (`return ["a", "b"]` is refused; `const NAMES[] = ["a", "b"]` then `return NAMES` is not). A slice parameter (`xs: int[]`) views the caller's storage and may be returned; a fixed-size array parameter (`a: int[3]`) is the function's own copy of the caller's array, so a slice of it is a slice of the function's storage. What a name holds where it leaves is what counts, path by path: a local or a field of a local struct re-bound to a `make` buffer before the `return` holds no slice of the frame any more, but one that still holds it on any path to the `return` (an `if` that re-binds it in one branch only, a loop that may `break` before the re-bind) is refused. A call of a closure the function binds (`reset()` after `reset = || { v = make([]int, 4) }`) counts what the closure re-binds for sure: a name of the function it binds on every way through its body before any `return` (both branches of an `if`, every arm of a `match` that covers its value, not a loop's body) holds what the closure gave it after the call. The name is the function's own when the function binds it ahead of the closure, in a block around it, and the closure does not declare one of its own first; a closure bound more than once, or called before it is bound, re-binds nothing that counts. A `try` around such a call starts its handler from what held a slice before any statement of its body ran, or after any. The other way is counted, conservatively: a closure that may store a slice of the function's storage into one of its names (`setview = || { v = arr }`) gives that name a slice from where the closure is written on, whether and whenever it is called, and a store a closure makes through a pointer or into a module-level `var` is judged as the same store written in the function. What the closure stores is judged as the function's own stores are: a fixed-size array of the function or an array literal, a name that holds such a slice at some point of the function, a local of the closure bound to one, or a parameter of the closure it is called with one for (any parameter that can hold a slice, when the closure is passed on or stored). A slice parameter of the function, a `make` buffer, a module-level `var` or `[]` stored by a closure leaves the name as it was. A call's result is taken to be no view of the caller, so a function that hands back the slice it was given is not seen through, in a closure (`v = same(arr)`) or not.
 
 **Growing a slice: `xs.push(v)` and `append(xs, v)`.** `xs.push(v)` makes the slice `xs` holds one element longer, with `v` at its end, in place: it is a statement, on a place that holds a slice (a local, a field, an element, a module-level `var`). `append(xs, v)` is the expression form: it gives the slice one element longer and consumes `xs`, so it is used as `xs = append(xs, v)`. Either grows the buffer in place: its capacity doubles when it is full, so `n` pushes cost O(n) in all, and between growths a push writes in place. The result is an ordinary `T[]` (`xs[i]`, `.len`, a `T[]` parameter, a sub-slice), released by the local that owns it ([Slice ownership](#slice-ownership)).
 
@@ -691,7 +691,7 @@ main() {
 
 **Keywords are not names.** A statement keyword used as a variable (`when = 0.0`, `message = "hi"`) is refused at the keyword: `'when' is a reserved keyword and cannot be used as an identifier; rename it`.
 
-**A local has one type: the one its first binding gave it.** A later bare assignment is an assignment, not a new variable, so `x = 5` then `x = "s"` (or `x = true`, `x = null`) is a compile error, *cannot re-bind 'x' as string: it was bound as int by its first assignment*, rather than a C error about `const char*`. Use a new name for the other value. A name first bound inside a branch or loop body and **used after it** is one variable for the whole function: it takes the join of every binding, the one an if-expression's branches take (`if a { n = 1 } else { n = 4000000000 }` makes `n` a `long`; `f = 1.5` in one branch and `f = 2` in the other keeps `f` a `float`; `x = -1` beside a `uint32` makes `x` a `long`, and a signed value beside a `uint64` is the error below, as it is in an if-expression), unless a binding writes its type: `uint64 x = 7` in one branch makes `x` a `uint64` wherever the others are, and a binding of a value it does not hold (`x = -1` or an `int` beside it, `x = 1.5` beside `int x = 0`, `x = 300` beside `uint8 x = 7`, `x = "s"` beside `int x = 1`), or one that writes another type, is a compile error in either order: *cannot bind 'x' to this int value: it is written as uint64 in another branch or loop body of this function, which does not hold the value*. A binding of another kind anywhere in the function, or of another struct or pointer type, is the same kind of error: *cannot bind 'v' as int: it is bound as string in another branch or loop body of this function*. A number bound to a float in one body and to an integer in another is, inside each body, what that body bound it to, whichever is written first: after `b = 7`, `b / 2` is 3, `half = b / 2` makes `half` an `int`, and `b` indexes, shifts and switches as any `int` does. Used after the bodies it is the join, a `float`. A `switch` case is a branch here as an `if` arm is, and so is the body of a `match` arm ([Match Statements](#match-statements)). A local of a `while` body is declared before the loop, and a name both arms of an `if`/`else` (or every case of a `switch` with a `default`, or every arm of a `match` that runs an arm for every value) bind is declared before the `if` (or `switch`, or `match`), so each is one variable whether or not it is used after them: `view = p as *Apple` in one `while` and `view = p as *Pear` in the next is that error, where a bare `ptr` or `null` binding would fit either. A read of such a local in the body before its binding, which sees the value the previous pass bound, has the binding's type (`out = "${out}${prev}"` ahead of `prev = "p${i}"` reads a string). A name bound in the bodies of separate `if`s or `for` loops and used only inside them is a separate variable per body, except a `string` local, which is always one variable for the whole function. The conversions the [table below](#casting-between-types) permits still apply at a re-bind, and the local keeps its first type: after `f = 1.5`, `f = 2` stores `2.0` and `f` stays a `float`; after `int x = 0`, `x = 2.5` stores `2`. A `string` accepts `null` (it is a nullable `const char*`), and a local first bound to `null` may be re-bound to a string and becomes one (`s = null` then `s = "x"`); one first bound to a real pointer may not (`p = getenv("X")` then `p = "x"`, or a `ptr!` slot `h, err = open()` then `h, n = pair()`): a string local holds a counted string, so the pointer would be replaced by a copy of the bytes it points at, and a handle lost (#4022). A value that would not fit an *inferred* `int` (a 64-bit integer, a `uint32`, a float) is the narrowing error described there. Each slot of a tuple destructure that names a bound local re-binds it the same way, whether the local is in the same scope or is an outer one a closure writes (`a, b = two()` in a closure after `a, b = names()`): a slot of another kind is the same error, reported at the slot, a slot C converts is stored as the local's type, and an `int` slot binds an inferred `int`, as `x = 5` does (#2762).
+**A local has one type: the one its first binding gave it.** A later bare assignment is an assignment, not a new variable, so `x = 5` then `x = "s"` (or `x = true`, `x = null`) is a compile error, *cannot re-bind 'x' as string: it was bound as int by its first assignment*, rather than a C error about `const char*`. Use a new name for the other value. A name first bound inside a branch or loop body and **used after it** is one variable for the whole function: it takes the join of every binding, the one an if-expression's branches take (`if a { n = 1 } else { n = 4000000000 }` makes `n` a `long`; `f = 1.5` in one branch and `f = 2` in the other keeps `f` a `float`; `x = -1` beside a `uint32` makes `x` a `long`, and a signed value beside a `uint64` is the error below, as it is in an if-expression), unless a binding writes its type: `uint64 x = 7` in one branch makes `x` a `uint64` wherever the others are, and a binding of a value it does not hold (`x = -1` or an `int` beside it, `x = 1.5` beside `int x = 0`, `x = 300` beside `uint8 x = 7`, `x = "s"` beside `int x = 1`), or one that writes another type, is a compile error in either order: *cannot bind 'x' to this int value: it is written as uint64 in another branch or loop body of this function, which does not hold the value*. A binding of another kind anywhere in the function, or of another struct or pointer type, is the same kind of error: *cannot bind 'v' as int: it is bound as string in another branch or loop body of this function*. Slices of two element types may share a name, each body reading its own; a read after them is an error, since it would take one's buffer for the other's. A number bound to a float in one body and to an integer in another is, inside each body, what that body bound it to, whichever is written first: after `b = 7`, `b / 2` is 3, `half = b / 2` makes `half` an `int`, and `b` indexes, shifts and switches as any `int` does. Used after the bodies it is the join, a `float`. A `switch` case is a branch here as an `if` arm is, and so is the body of a `match` arm ([Match Statements](#match-statements)). A local of a `while` body is declared before the loop, and a name both arms of an `if`/`else` (or every case of a `switch` with a `default`, or every arm of a `match` that runs an arm for every value) bind is declared before the `if` (or `switch`, or `match`), so each is one variable whether or not it is used after them: `view = p as *Apple` in one `while` and `view = p as *Pear` in the next is that error, where a bare `ptr` or `null` binding would fit either. A read of such a local in the body before its binding, which sees the value the previous pass bound, has the binding's type (`out = "${out}${prev}"` ahead of `prev = "p${i}"` reads a string). A name bound in the bodies of separate `if`s or `for` loops and used only inside them is a separate variable per body, except a `string` local, which is always one variable for the whole function. The conversions the [table below](#casting-between-types) permits still apply at a re-bind, and the local keeps its first type: after `f = 1.5`, `f = 2` stores `2.0` and `f` stays a `float`; after `int x = 0`, `x = 2.5` stores `2`. A `string` accepts `null` (it is a nullable `const char*`), and a local first bound to `null` may be re-bound to a string and becomes one (`s = null` then `s = "x"`); one first bound to a real pointer may not (`p = getenv("X")` then `p = "x"`, or a `ptr!` slot `h, err = open()` then `h, n = pair()`): a string local holds a counted string, so the pointer would be replaced by a copy of the bytes it points at, and a handle lost (#4022). A value that would not fit an *inferred* `int` (a 64-bit integer, a `uint32`, a float) is the narrowing error described there. Each slot of a tuple destructure that names a bound local re-binds it the same way, whether the local is in the same scope or is an outer one a closure writes (`a, b = two()` in a closure after `a, b = names()`): a slot of another kind is the same error, reported at the slot, a slot C converts is stored as the local's type, and an `int` slot binds an inferred `int`, as `x = 5` does (#2762).
 
 **A local's scope starts after its initializer.** In `count = count() + 1` the call is the function `count`, and from that binding on, to the end of the function, `count` is the local. So is a local declared ahead of its binding because both arms of an `if` bind it: until the checker reaches the first binding in source order, the name is still the function's. It lasts to the end of the function, not of the block that bound it: a local first bound in a loop or `if` body hides the function after that body too, so calling the function there is E0301. A closure's own local is the closure's, and after the closure the name is the function's again. A reference that comes before the binding, such as the function passed as a value, is the function too:
 
@@ -2335,7 +2335,7 @@ main() {
 
 The error convention: empty string `""` means no error, non-empty string is the error message. Use `!= ""` to check for errors.
 
-Tuple destructuring creates typed local variables. The compiler generates C structs for each unique tuple type (`_tuple_int_string`, etc.).
+Tuple destructuring creates typed local variables. The compiler generates C structs for each unique tuple type (`_tuple_int_string`, etc.). A name bound by one inside an `if`, `switch`, `match` or `while` may be read after it where a plainly bound name may ([Variables](#variables)): `if c { v, err = read() } else { v, err = cached() }`, then `err`. It is then one variable for the function, of one type: the tuple's, which a plain binding in the other branch takes when it is `null`, `none`, an enum's bare member or a literal that type holds; a `T` beside a `T?` is the `T?`, and numbers join. Not read after the statement, it is each branch's own, and two branches may bind it as two types, but for a `string`.
 
 A tuple value goes only where its own tuple type goes, at every place a tuple goes (an argument, a binding, a re-bind, a store, a return, a struct or message field, an array literal's element, a `??` default; into an optional of one as into the tuple): C holds it as the struct of its parts' types and converts no struct into another, so a `(int, int)` value where a `(long, int)` goes is a compile error, which names the form that goes: destructure it and build the other, `a, b = v` then `(a, b)` (#3907). A tuple literal is built as the slot's tuple wherever it stands, each part going in as C initializes a part of that type (a number into a number, a value wrapped into an optional, a variant into its sum, `null` into a pointer, string or closure part), so `let t: (long, int) = (1, 2)` and `take((1, 2))` with `take(t: (long, int))` compile.
 
@@ -2453,6 +2453,13 @@ checked_divide(x: int, d: int) -> int! {
 Used outside a `T!` function, `expr!` is *unwrap-or-trap*: it panics on a
 non-empty error slot (catchable with `try`/`catch`). Both `!` and `or` accept
 any `(value, err)` tuple, not just `T!` returns.
+
+The value either gives is yours, as a call's result is, whatever its type: a
+string, a struct, a slice, a closure, a fixed-size array. When the error slot
+is non-empty, the value beside it is released and `or`'s default is taken as a
+binding takes it, so `d` in `x = f() or d` is still `d`'s afterwards (a slice
+moves out of `d`, as it does in `x = d`). An optional's `??` follows the same
+rule.
 
 ### Panics: `panic`, `try` and `catch`
 
@@ -3771,11 +3778,18 @@ and a handler that sends nothing leaves the actor idle, so `wait_for_idle()` ret
 State persists across messages. A state takes its type from its value, or
 from a type written as a struct field's is, `state name: T = value` (#3163),
 for every type a field takes: a number of any width, a string, a struct, an
-enum, a tuple, an optional, a fixed-size array, a closure, and an
-`actor_ref`, which holds another actor's reference. The value is checked
+enum, a sum, a tuple, an optional, a fixed-size array, a slice, a closure, a
+typed function pointer, and an `actor_ref`, which holds another actor's
+reference. A slice starts as `[]`, `null`, a `make` buffer or a list of
+elements (`state rows: int[] = [11, 22, 33]`). A state outlives the handler
+that writes it, so a slice of an array literal or of an array of the
+handler's own is stored as a copy of its elements, in a struct, a tuple, an
+optional or a slice of slices too; any other slice is stored as it is, sharing
+its elements (#4294). The value is checked
 against a written type as a typed binding's is, and a state written with
-no value starts at its type's zero. The type-first form `state int[100]
-history` is accepted too. An array of references takes its size after
+no value starts at its type's zero. The type-first form is accepted too,
+as a local's is: `state int[100] history`, `state *Box box = heap.new(Box)`,
+`state Box? last = none`. An array of references takes its size after
 `actor_ref`, a number or a `const` of the file (`state members:
 actor_ref[8]`), and a typed one after its parameter
 (`actor_ref[Member][8]`): a name after `actor_ref[` that is not such a
@@ -3911,6 +3925,19 @@ label = store ? GetName {}   // string, from the replied expression
 size  = store ? GetSize {}   // int, from the reply message's first field
 ```
 
+The type is the one the asked actor replies with: `spawn(Store())` and
+`actor_ref[Store]` name it, so two actors can answer one request with values of
+different types and each ask reads its own (#4295). A bare `actor_ref` names no
+actor, and an ask through it takes its type from the first actor of the program
+that answers the request.
+
+What an ask reads is checked against what the reply says it is. A number is
+converted to the number the ask reads, and `null`, `none` and `[]` are the zero
+value of any type. A handler that replies `null` first and a string, a slice, a
+pointer or a closure elsewhere is read as the latter. A reply of another type is not read: the ask gives the zero
+value, and the two-name form below says why. The compiler warns where that can
+happen ([W1010](#replies-of-more-than-one-type-w1010)).
+
 A reply message hands back its **first declared field**, so put the value there.
 A string reply is deep-copied before it crosses back, so the asker's copy
 outlives the handler's own scope, and the asker owns it: it is reclaimed at
@@ -3941,6 +3968,7 @@ destructured from there (`p, err = store ? GetRange {}`, then `lo, hi = p`).
 | `"the handler returned without replying"` | the handler that took the ask finished without a `reply` |
 | `"the asking actor was killed"` | the actor whose handler asked was killed while it waited (`actors.kill`), and the ask ended at once |
 | `"the mailbox is full"` | the actor has a mailbox bound (`@mailbox(bound: N)`) and N messages it has not handled yet; the ask was refused at once |
+| `"the reply is of another type"` | the handler replied with a value of a type this ask does not read (#4295) |
 | `"out of memory"` | there was no memory to make the ask (its reply slot, or the copy of its message); nothing was sent, and inside a library call the call then ends with `AETHER_OUT_OF_MEMORY` (#3387) |
 
 An ask to a dead actor, in either form, ends at once rather than after the
@@ -6117,6 +6145,55 @@ pick(0, b: int = 7) -> b
 // a call that leaves it out takes the one at line 4, whichever clause it runs
 pick(a: int, b: int = 9) -> a + b
 ```
+
+### Replies of More Than One Type [W1010]
+
+An ask reads one type. A handler that replies with values of two types, or an
+ask through a bare `actor_ref` that two actors answer with different ones, is
+reported: a number is converted to the one the ask reads, which can cut a
+fraction or the high bits of a 64-bit value, and a reply of any other type gives
+no value.
+
+```aether,fragment
+actor Lookup {
+    receive {
+        Find(id) -> {
+            if id == 0 { reply "no such row" }
+            reply id * 2
+            // warning[W1010]: the handler of 'Find' replies with int here and
+            // with string at line 4: an ask reads string, and gets no reply
+            // from it
+        }
+    }
+}
+```
+
+Reply with a message that has a field for each, or with an optional. For an ask
+through a bare `actor_ref`, name the actor in the reference's type:
+`actor_ref[Lookup]`.
+
+### An Array of the Sender's Own in a Message [W1011]
+
+A slice in a message is a view, as it is anywhere: the actor reads the
+sender's elements, and a store on either side shows on the other. A fixed-size
+array lives in the frame of the function or the handler that declares it, and
+`!` does not wait, so the actor may read the array after that frame is gone.
+
+```aether,fragment
+fire(sink: actor_ref[Sink], n: int) {
+    let t: int[3] = [n, 2, 3]
+    sink ! Put { data: t }
+    // warning[W1011]: field 'data' of this 'Put' is a slice of the storage
+    // of 'fire' (the array `t`): the receiver may read it after 'fire'
+    // returns, which ends that storage
+    sink ! Put { data: [n, 2, 3] }   // a literal is the message's own
+}
+```
+
+Send a literal, or a `make([]T, n)` buffer, which the message keeps alive. An
+ask waits for its answer, so its arrays are not reported; nor are those of
+`main`, which ends after the messages are handled, unless the loop they are
+declared in may come round again first.
 
 ## Match Expressions
 

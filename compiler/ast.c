@@ -1150,6 +1150,7 @@ ASTNode* create_ast_node(ASTNodeType type, const char* value, int line, int colu
     node->child_capacity = 0;
     node->line = line;
     node->column = column;
+    node->slot_escapes = 0;
     node->annotation = NULL;
     node->is_imported = 0;
     node->is_inline = 0;
@@ -1236,6 +1237,7 @@ ASTNode* clone_ast_node(ASTNode* node) {
     clone->is_imported = node->is_imported;
     clone->is_inline = node->is_inline;
     clone->no_static = node->no_static;
+    clone->slot_escapes = node->slot_escapes;
     clone->bit_width = node->bit_width;
     clone->bit_lo = node->bit_lo;
     clone->bit_hi = node->bit_hi;

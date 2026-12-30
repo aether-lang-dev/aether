@@ -421,7 +421,7 @@ runs erased_args "erased 18"
 
 # --- message_arrays -----------------------------------------------------------
 # What the receiver reads past the send's block is undefined, so the case
-# reads the C: every array field's init is the static it was hoisted to.
+# reads the C: every array field's init is a buffer the message holds (#4294).
 mkdir -p "$TMP/message_arrays"
 awk 'BEGIN {
     printf "message Many { "
@@ -448,8 +448,8 @@ awk 'BEGIN {
 }' > "$TMP/message_arrays/main.ae"
 runs message_arrays "total 58"
 (cd "$TMP/message_arrays" && AETHER_HOME="" "$AETHERC" main.ae main.c >/dev/null 2>&1)
-n=$(grep -o 'aether_slice_make(_aether_arr_' "$TMP/message_arrays/main.c" 2>/dev/null | wc -l | tr -d ' ')
-[ "$n" = "20" ] || fail "message_arrays: $n of the 20 array fields read their hoisted static"
+n=$(grep -o '\.f[0-9]* = aether_slice_of(NULL, ' "$TMP/message_arrays/main.c" 2>/dev/null | wc -l | tr -d ' ')
+[ "$n" = "20" ] || fail "message_arrays: $n of the 20 array fields hold a buffer of their own"
 
 # --- bare_adapter -------------------------------------------------------------
 mkdir -p "$TMP/bare_adapter"

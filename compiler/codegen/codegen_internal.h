@@ -352,10 +352,9 @@ int message_has_array_fields(CodeGenerator* gen, ASTNode* message);
  * written, copied by emit_message_string_copy once the message exists. */
 void emit_message_field_inits(CodeGenerator* gen, ASTNode* message, MessageDef* msg_def,
                               int copy_strings);
-void emit_message_publishes(CodeGenerator* gen, ASTNode* message, const char* lv, TempSeq* s);
+void emit_message_publishes(CodeGenerator* gen, ASTNode* message, const char* lv, TempSeq* s, int reply);
 int message_needs_publish(CodeGenerator* gen, ASTNode* message);
 void emit_message_array_fills(CodeGenerator* gen, ASTNode* message, const char* lv, TempSeq* s);
-void emit_message_array_hoists(CodeGenerator* gen, ASTNode* message, MessageDef* msg_def);
 
 /* Statement generation (codegen_stmt.c) */
 void generate_statement(CodeGenerator* gen, ASTNode* stmt);
@@ -423,6 +422,7 @@ const char* message_binding_move_place(CodeGenerator* gen, ASTNode* init);
 ASTNode* message_field_init_expr(ASTNode* message, const char* name);
 /* #3963: the C type a reply travels in, for the replier and the asker. */
 const char* reply_slot_c_type(int kind, Type* t, const char* field_c_type);
+const char* reply_kind_c(Type* t, const char* c_type, const ASTNode* value);   /* #4295 */
 /* Does some return site of `fn_def` hand back a heap string? Memoised on
  * the definition; the callers' ownership decisions and the bare-fn adapter
  * read the same verdict. */
@@ -498,6 +498,7 @@ int actor_state_atomic_bits(CodeGenerator* gen, const char* name);
 void emit_state_store_open(CodeGenerator* gen, const char* name);
 /* #3775: whether state `decl` of `actor` is declared `void*`, and whether the
    actor struct ends with `AetherMsgInline _aether_step_inline`. */
+ASTNode* actor_state_decl(CodeGenerator* gen, const char* name);
 int actor_state_decl_is_void_ptr(CodeGenerator* gen, ASTNode* actor, ASTNode* decl);
 int actor_has_step_inline(ASTNode* actor);
 
@@ -726,6 +727,13 @@ int own_part_owns(CodeGenerator* gen, Type* t);
 int own_value_composite(CodeGenerator* gen, Type* t);
 void own_emit_part(CodeGenerator* gen, Type* pt, const char* lv, OwnOp op);
 const char* own_publish_call(CodeGenerator* gen, Type* pt, const char* lv);
+/* #4294: storage that ends with the frame, copied for a place that outlives it. */
+const char* own_keep_call(CodeGenerator* gen, Type* t, const char* lv);
+const char* own_kept_slice(CodeGenerator* gen, Type* t, const char** close);
+int own_holds_slice(CodeGenerator* gen, Type* t);
+int place_outlives_handler(CodeGenerator* gen, const ASTNode* place);
+void mark_static_array_declared(CodeGenerator* gen, const char* var_name);
+const char* slice_over_storage(CodeGenerator* gen, const ASTNode* storage);
 void own_emit_prototypes(CodeGenerator* gen, Type* t);
 void emit_composite_take(CodeGenerator* gen, ASTNode* e, Type* t);
 void emit_owning_store(CodeGenerator* gen, const char* lv, Type* t, ASTNode* rhs, int publish);
@@ -765,6 +773,14 @@ const char* own_fn(CodeGenerator* gen, Type* t, const char* op);
 const char* own_cell_release_fn(const char* c_type);
 const char* own_place_lvalue(Type* t, const char* name);
 const char* own_unwind_fn(CodeGenerator* gen, Type* t);
+const char* own_retain_expr(CodeGenerator* gen, Type* t, const char* lv);
+const char* own_drop_expr(CodeGenerator* gen, Type* t, const char* lv);
+int tuple_operand_handed_over(ASTNode* e);
+int array_value_in_struct(ASTNode* e);
+void generate_array_raw(CodeGenerator* gen, ASTNode* e);
+int tuple_type_has_array(const Type* t);
+void emit_tuple_with_arrays(CodeGenerator* gen, ASTNode* e, Type* t);
+void emit_result_value_take(CodeGenerator* gen, ASTNode* e, Type* t);
 /* #3568: the element ops a counted buffer of slice type `t` carries (or "NULL"). */
 const char* own_slice_ops(CodeGenerator* gen, Type* t);
 void own_reset(void);

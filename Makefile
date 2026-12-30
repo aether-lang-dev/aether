@@ -3645,9 +3645,8 @@ test-msvc-compat: compiler
 # builds (the list is tests/scripts/ae_sweep_list.sh, shared with it) at -O2
 # and at --quick (-O0 -g), runs both, and diffs stdout and the exit code.
 # `ae run` compiles at -O0 and the sweep only ever at -O2, so a bug that shows
-# only at -O0 passed every run. Not part of `ci`: CI runs it as its own step
-# on the Linux / GCC leg, after `make ci`, whose sweep has already put the -O2
-# builds in the build cache. CC is exported as `test-ae` exports it.
+# only at -O0 passed every run. Not part of `ci`: CI runs it as a job of its
+# own (ci.yml's ci-opt-diff). CC is exported as `test-ae` exports it.
 .PHONY: test-ae-opt-diff
 test-ae-opt-diff: compiler ae stdlib
 	@CC="$${CC:-$(BASE_CC)}" NPROC=$(NPROC) sh tests/differential/run_opt_diff.sh "$(AE_SWEEP_EXTRA_PRUNE)"

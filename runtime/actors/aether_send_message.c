@@ -243,6 +243,119 @@ int aether_ask_message(void* actor_ptr, void* message_data, size_t message_size,
     return 1;
 }
 
+/* A number of a reply, held as the widest of its class. */
+typedef struct { int is_float; int is_signed; int64_t i; uint64_t u; long double f; } ReplyNumber;
+
+static int reply_kind_is_number(unsigned kind) { return (kind & ~0xffu) == 0x100u; }
+
+static int reply_number_read(unsigned kind, const void* p, ReplyNumber* n) {
+    size_t size = (kind >> 1) & 0x1fu;
+    memset(n, 0, sizeof *n);
+    n->is_float = (kind & 0x80u) != 0;
+    n->is_signed = (kind & 0x40u) != 0;
+#define READ_AS(T, field) do { T v; memcpy(&v, p, sizeof v); n->field = v; return 1; } while (0)
+    if (n->is_float) {
+        if (size == sizeof(double)) READ_AS(double, f);
+        if (size == sizeof(float)) READ_AS(float, f);
+        if (size == sizeof(long double)) READ_AS(long double, f);
+        return 0;
+    }
+    if (n->is_signed) {
+        if (size == 8) READ_AS(int64_t, i);
+        if (size == 4) READ_AS(int32_t, i);
+        if (size == 2) READ_AS(int16_t, i);
+        if (size == 1) READ_AS(int8_t, i);
+        return 0;
+    }
+    if (size == 8) READ_AS(uint64_t, u);
+    if (size == 4) READ_AS(uint32_t, u);
+    if (size == 2) READ_AS(uint16_t, u);
+    if (size == 1) READ_AS(uint8_t, u);
+#undef READ_AS
+    return 0;
+}
+
+/* Writes `n` as a number of `kind`, as C converts it. A float outside the
+ * integer's range, which C leaves undefined, is the nearest end of it, and a
+ * NaN is 0. */
+static int reply_number_write(unsigned kind, const ReplyNumber* n, void* out) {
+    size_t size = (kind >> 1) & 0x1fu;
+#define WRITE_AS(T, value) do { T v = (T)(value); memcpy(out, &v, sizeof v); return 1; } while (0)
+    if (kind & 0x80u) {
+        long double f = n->is_float ? n->f : n->is_signed ? (long double)n->i : (long double)n->u;
+        if (size == sizeof(double)) WRITE_AS(double, f);
+        if (size == sizeof(float)) WRITE_AS(float, f);
+        if (size == sizeof(long double)) WRITE_AS(long double, f);
+        return 0;
+    }
+    if (size == 0 || size > 8) return 0;
+    uint64_t bits;
+    if (!n->is_float) {
+        bits = n->is_signed ? (uint64_t)n->i : n->u;
+    } else {
+        /* The range is [low, high], and high + 1 is a power of two, which
+         * every float type holds exactly. */
+        int is_signed = (kind & 0x40u) != 0;
+        uint64_t high = UINT64_MAX >> (64 - 8 * size + (is_signed ? 1 : 0));
+        uint64_t low = is_signed ? ~high : 0;
+        long double end = ((long double)(high / 2 + 1)) * 2;
+        if (n->f != n->f) bits = 0;
+        else if (n->f >= end) bits = high;
+        else if (n->f < 0) bits = !is_signed || n->f <= -end ? low : (uint64_t)(int64_t)n->f;
+        else bits = (uint64_t)n->f;
+    }
+    if (size == 8) WRITE_AS(uint64_t, bits);
+    if (size == 4) WRITE_AS(uint32_t, bits);
+    if (size == 2) WRITE_AS(uint16_t, bits);
+    if (size == 1) WRITE_AS(uint8_t, bits);
+#undef WRITE_AS
+    return 0;
+}
+
+/* #4295: may a value of kind `got` be read as the bytes of a `want`? The same
+ * type, one of which nothing is known, or two pointers one of which is bare. */
+static int reply_kind_reads_as(unsigned want, unsigned got) {
+    return want == got || want == AETHER_REPLY_ANY || got == AETHER_REPLY_ANY ||
+           ((want & got & 1u) && (want == AETHER_REPLY_PTR || got == AETHER_REPLY_PTR));
+}
+
+/* Moves a value out of a reply, whose release then skips what the asker took
+ * (#2528). Most are one number or pointer, written without a call. */
+static inline void reply_value_move(void* out, char* at, size_t size) {
+    if (size == 8) {
+        memcpy(out, at, 8);
+        memset(at, 0, 8);
+    } else if (size == 4) {
+        memcpy(out, at, 4);
+        memset(at, 0, 4);
+    } else {
+        memcpy(out, at, size);
+        memset(at, 0, size);
+    }
+}
+
+int aether_reply_take(void* reply, size_t size, const AetherReplyValue* value,
+                      unsigned want, void* out, size_t out_size) {
+    int status = AETHER_ASK_REPLIED;
+    int whole = 0;   /* the reply is the value, all of it the asker's now */
+    char* at = (char*)reply + value->offset;
+    if (value->kind == AETHER_REPLY_ZERO) {
+        /* `out` is the zero already */
+    } else if (reply_kind_reads_as(want, value->kind) && value->offset <= size &&
+               out_size <= size - value->offset) {
+        reply_value_move(out, at, out_size);
+        whole = out_size == size;
+    } else {
+        ReplyNumber n;
+        if (!(reply_kind_is_number(want) && reply_kind_is_number(value->kind) &&
+              reply_number_read(value->kind, at, &n) && reply_number_write(want, &n, out)))
+            status = AETHER_ASK_OTHER_TYPE;
+    }
+    if (value->release && !whole) value->release(reply);
+    free(reply);
+    return status;
+}
+
 // Send a typed message to an actor. The payload is copied (into the message
 // when it fits, #3534, else to the heap) and the message handed to the
 // scheduler, which delivers it whatever the actor count

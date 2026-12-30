@@ -1403,6 +1403,10 @@ void generate_actor_definition(CodeGenerator* gen, ASTNode* actor) {
             } else {
                 print_line(gen, "actor->%s = 0;", child->value);
             }
+            /* #4294: the storage of a literal in it ends with the spawn. */
+            const char* keep = child->child_count > 0
+                ? own_keep_call(gen, child->node_type, cg_internf("actor->%s", child->value)) : NULL;
+            if (keep) print_line(gen, "%s;", keep);
             /* R3: the field owns its initial string, a fresh one as it is
              * and any other taken. */
             if (state_field_owns_string(child)) {

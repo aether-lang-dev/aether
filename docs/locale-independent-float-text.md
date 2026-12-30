@@ -290,7 +290,10 @@ float  aether_c_strtof(const char* s, char** endptr);
 ```
 
 `fmt` is restricted to a caller-supplied float conversion (`"%g"`, `"%.17g"`, `"%f"`); it is not a
-general printf passthrough. Document that, and assert/reject anything with more than one conversion
+general printf passthrough. Since #3844 a plain `"%g"` or `"%f"`, or one with a precision up to 17, is
+written without libc, so it has no locale to follow. The backends below serve the other conversions, a
+long double, infinities, NaNs and subnormals, a `"%f"` of more than 17 digits, and the rare value whose
+rounding libc is left to decide. Document that, and assert/reject anything with more than one conversion
 specifier if cheap to do so.
 
 Each backend must:

@@ -209,6 +209,8 @@ An ask (`actor ? Msg {}`) sends its message with a reply slot (`Message._reply_s
 
 In either case, `value, err = actor ? Msg {}` reports `out of memory`, and a library call ends with `AETHER_OUT_OF_MEMORY`. Retrying an increment on that error alone can count it twice. If you need to retry, give the request an ID and have the actor recognize repeats.
 
+The reply says which of its bytes are the value, of what type, and what releases the rest (`AetherReplyValue`); the ask says which type it reads (#4295). `aether_reply_take` moves the value to the asker, converting a number to the number wanted, and releases what is left. A value of another type stays unread: the whole reply is released and the ask reports `the reply is of another type`.
+
 The slot rides in the ask's own message, which the ask builds itself (#3395). It is never handed to the send through the thread: the send can step its target inline, and a message that handler sends carries no slot.
 
 The ask a handler holds is part of its thread's step context, with the actor stepping. A step can run inside another (a send steps an idle actor of the same core inline, and a cooperative ask polls until its reply), so each step starts with no ask of its own and gives the enclosing step its context back when it ends: a handler that sends, or asks, before it replies still answers its own asker. The ask is one part of a step's context ("The delivery contract", item 5, has the rest).

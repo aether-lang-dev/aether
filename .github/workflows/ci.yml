@@ -68,7 +68,61 @@ permissions:
 
 jobs:
   # ============================================================
-  # Full CI suite — Linux (GCC), Linux (Clang), macOS (Clang)
+  # Whether the macOS jobs below have anything to test (#3598): on a push to
+  # main, not when a pull request's run passed them on these very files.
+  # .github/scripts/macos_tested.sh says how that is known and why it is
+  # asked. They run when this job fails, too.
+  # ============================================================
+  macos-tested:
+    name: macOS already tested?
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tested: ${{ steps.ask.outputs.tested }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      if: github.event_name == 'push'
+    - name: Look for a pull request's run that passed these files
+      id: ask
+      if: github.event_name == 'push'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        run=$(sh .github/scripts/macos_tested.sh check "$(sh .github/scripts/macos_tested.sh key)")
+        if [ -n "$run" ]; then
+          echo "tested=true" >> "$GITHUB_OUTPUT"
+          echo "The macOS jobs passed on these files in $run" | tee -a "$GITHUB_STEP_SUMMARY"
+        else
+          echo "No pull request's run passed them: the macOS jobs run."
+        fi
+
+  # Said once every macOS job of a pull request's run has passed.
+  macos-passed:
+    name: macOS passed
+    needs: [ci-macos, ci-macos-leaks, ci-contrib-macos]
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Name the files
+      id: files
+      run: |
+        key=$(sh .github/scripts/macos_tested.sh key)
+        echo "key=$key" >> "$GITHUB_OUTPUT"
+        echo "$key" > "$RUNNER_TEMP/macos-passed.txt"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: macos-passed-${{ steps.files.outputs.key }}
+        path: ${{ runner.temp }}/macos-passed.txt
+        overwrite: true
+        retention-days: 30
+
+  # ============================================================
+  # Full CI suite — Linux (GCC), Linux (Clang); ci-macos: macOS (Clang)
   # Runs `make ci` which is the single source of truth:
   #   compiler (-Werror), ae, stdlib, unit tests,
   #   .ae integration tests (includes REPL tests), examples.
@@ -114,6 +168,150 @@ jobs:
             apt: "gcc make bc pkg-config libgtk-4-dev"
             install: pip install --retries 10 --timeout 120 --break-system-packages websockets 2>/dev/null || pip install --retries 10 --timeout 120 websockets
 
+    steps: &ci_steps
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    # The Linux legs' packages, from a cache of their .deb files (#3602):
+    # the mirror served one leg in three at 39 kB/s, five minutes or more.
+    - name: Install packages
+      if: matrix.apt != ''
+      uses: ./.github/actions/apt-install
+      with:
+        packages: ${{ matrix.apt }}
+        scope: ci ${{ matrix.name }}
+
+    - name: Install toolchain
+      if: matrix.install != ''
+      run: ${{ matrix.install }}
+
+    # Cache the compiled miniaudio object (std.audio's ~96k-line vendored
+    # header costs ~1 min to compile, and `make ci` starts with a clean).
+    # Keyed per-OS + per-compiler + per-build-variant + the header/source
+    # content, so a hit is only ever a byte-identical object; the Makefile's
+    # audio-cache-restore double-checks a content stamp before reusing it and
+    # falls back to a fresh compile on any mismatch. Never shared across
+    # platforms (matrix.os/matrix.cc are in the key).
+    #
+    # Split restore/save: every run RESTORES, but only a trusted push to main
+    # SAVES, and only on a cache MISS. So PR builds (throwaway) read the cache
+    # but never fill it; the cache is populated once from the merge and shared
+    # to every subsequent PR (GitHub lets PR runs read the default branch's
+    # cache). The key embeds the source hash, so an unchanged miniaudio source
+    # is a key hit → nothing new to save. A miss simply recompiles miniaudio;
+    # correctness never depends on a cache hit.
+    - name: Restore miniaudio object cache
+      id: audio_cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-cache
+        key: audio-obj-${{ matrix.os }}-${{ matrix.cc }}-h${{ matrix.harden }}-${{ hashFiles('std/audio/miniaudio.h', 'std/audio/stb_vorbis.c', 'std/audio/aether_audio.c', 'std/audio/aether_audio.h') }}
+
+    # AE_SWEEP_KEEP_C=1 on the Linux / GCC leg keeps the C each .ae build of
+    # the sweep compiled (build/test_<name>.c), for the strict C11 step below.
+    - name: Run full CI suite
+      run: AE_SWEEP_TIMINGS_OUT="$RUNNER_TEMP/sweep-timings.txt" HARDEN=${{ matrix.harden }} CC=${{ matrix.cc }} AE_SWEEP_SHARD=${{ matrix.shard }} CI_SWEEP_UNIT=${{ matrix.unit }} AE_SWEEP_KEEP_C=${{ matrix.name == 'Linux / GCC' && '1' || '0' }} make ${{ matrix.target || 'ci' }}
+
+    # Every test's time, for the cost-split shards (#3601).
+    - name: Upload the sweep's timings
+      if: always()
+      # Data for the shard weights (#3601), not a check: a failed upload
+      # (the runner could not reach the artifact service, ENOTFOUND on a
+      # macOS runner of PR #3671) does not fail a job whose tests passed.
+      continue-on-error: true
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: sweep-timings-${{ github.job }}-${{ strategy.job-index }}
+        path: ${{ runner.temp }}/sweep-timings.txt
+        if-no-files-found: ignore
+        retention-days: 14
+
+    # The cross-version ABI matrix (#2957, docs/abi-policy.md): this tree's
+    # libraries and hosts against the latest published release's, on the
+    # toolchain `make ci` just built. One Linux and one macOS leg (the
+    # release workflow runs it on every platform it ships); without the
+    # release in AETHER_ABI_OLD_HOME the sweep above skipped it.
+    - name: ABI matrix against the latest release
+      if: matrix.name == 'Linux / GCC' || matrix.name == 'macOS / Clang (ARM64) [1/2]'
+      timeout-minutes: 15
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        # The release's shared runtime links libfyaml (std.yaml) since
+        # 0.894.0, so it cannot be loaded without it. Installed here, after
+        # `make ci`, so the build above stays as it was.
+        case "${{ matrix.os }}" in
+          ubuntu*) target=linux-x86_64
+                   sudo apt-get install -y libfyaml-dev ||
+                       { sudo apt-get update && sudo apt-get install -y libfyaml-dev; } ;;
+          *) target=macos-arm64
+             brew list libfyaml >/dev/null 2>&1 || brew install libfyaml ;;
+        esac
+        prev="$RUNNER_TEMP/aether-prev"
+        mkdir -p "$prev"
+        gh release download --repo "${{ github.repository }}" --pattern "aether-*-$target.tar.gz" --dir "$RUNNER_TEMP"
+        tar -xzf "$RUNNER_TEMP"/aether-*-"$target".tar.gz -C "$prev"
+        echo "against $(cat "$prev/VERSION")"
+        AETHER_ABI_OLD_HOME="$prev" CC=${{ matrix.cc }} sh tests/integration/abi_matrix/test_abi_matrix.sh
+
+    # The C a program gets on the non-GCC path (AETHER_GCC_COMPAT 0, what MSVC
+    # compiles) as strict C11 (#2725). windows.yml's MSVC job compiles the
+    # same programs with cl.exe. The script runs on the aetherc `make ci`
+    # built, so nothing is rebuilt; it also builds and runs the #2765
+    # programs with AETHER_GCC_COMPAT forced to 0, hence the longer limit.
+    # MSVC_COMPAT_SWEEP=1 checks the C of every sweep program too (#2885),
+    # a syntax pass over the C the sweep above kept (AE_SWEEP_KEEP_C=1).
+    - name: Generated C without GCC extensions (strict C11)
+      if: matrix.name == 'Linux / GCC'
+      timeout-minutes: 15
+      run: MSVC_COMPAT_CC=gcc MSVC_COMPAT_SWEEP=1 NPROC=$(nproc) bash tests/compiler/test_msvc_compat.sh
+
+    # The hardened leg must produce a hardened toolchain, and a program built
+    # by it must carry the mitigations too. Before this, `make HARDEN=1` after
+    # an ordinary build recompiled nothing and relinked the same unhardened
+    # objects, so the leg could pass while testing the flags it never applied.
+    - name: Assert the hardened build is hardened
+      if: matrix.harden == '1'
+      run: |
+        ./build/ae checksec build/aetherc
+        ./build/ae checksec --require canary,fortify build/aetherc
+        # The probe carries a sized libc copy of its own, so whether it ends
+        # up with a fortified call is decided by the flags rather than by
+        # whichever calls the generated C happened to make.
+        printf '#include <string.h>\nstatic char small[16];\nint probe_copy(int n) {\n    memcpy(small, "0123456789abcdef", (size_t)n);\n    return small[0];\n}\n' > /tmp/harden_copy.c
+        printf 'import std.mem\n\nextern probe_copy(n: int) -> int\n\nfill(n: int) -> long {\n    byte[64] scratch\n    mem.set_long(scratch, 0, n * 3)\n    return mem.get_long(scratch, 0)\n}\n\nmain() {\n    probe_copy(8)\n    println("v=${fill(7)}")\n}\n' > /tmp/harden_probe.ae
+        # -o /tmp/harden_probe puts the generated C at /tmp/harden_probe.c, so
+        # the extra source cannot share that name (see the refusal in ae build).
+        ./build/ae build /tmp/harden_probe.ae --extra /tmp/harden_copy.c -o /tmp/harden_probe
+        ./build/ae checksec --require pie,nx,relro-full,canary,fortify /tmp/harden_probe
+
+    # One job per leg saves (#2757): the jobs of a split leg build the same
+    # object, and a second save of one key fails. That is the `make ci` job,
+    # or on a leg of two sweeps the one that runs the unit tests.
+    - name: Save miniaudio object cache (merge to main, on miss only)
+      if: >-
+        github.event_name == 'push' && github.ref == 'refs/heads/main'
+        && steps.audio_cache.outputs.cache-hit != 'true'
+        && (matrix.target != 'ci-sweep' || matrix.unit == '1')
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-cache
+        key: audio-obj-${{ matrix.os }}-${{ matrix.cc }}-h${{ matrix.harden }}-${{ hashFiles('std/audio/miniaudio.h', 'std/audio/stb_vorbis.c', 'std/audio/aether_audio.c', 'std/audio/aether_audio.h') }}
+
+  # ============================================================
+  # The same suite on macOS, a job of its own so that main can skip it
+  # (macos-tested above): the steps are the ones above.
+  # ============================================================
+  ci-macos:
+    name: ${{ matrix.name }}
+    needs: macos-tested
+    if: ${{ !cancelled() && needs.macos-tested.outputs.tested != 'true' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
           # Two jobs (#3598): one runner ran all of
           # `make ci` in 11 to 13 min on a fast runner and 23 to 29.5 min on
           # a slow one, against the 30 min cap, and a slow runner cancelled
@@ -179,145 +377,47 @@ jobs:
             shard: "3/3"
             target: ci-sweep
 
+    steps: *ci_steps
+
+  # ============================================================
+  # The .ae corpus at -O0 (what `ae run` compiles at) against -O2 (what the
+  # sweep in `make ci` compiles at), diffing stdout and exit code (#2488).
+  # One platform is enough to catch a program that behaves differently at
+  # -O0.
+  #
+  # A job of its own: it was a step of Linux / GCC, after `make ci`, which
+  # had put the -O2 builds in the build cache. That leg took 27 to 29 min in
+  # five of six runs against its 30 min cap, and on a slow one (PR #4291: 21.3
+  # min of suite, 7.6 of this) the cap cancelled it with every test passing.
+  # Here the -O2 half is compiled again, on a runner nothing waits for.
+  # ============================================================
+  ci-opt-diff:
+    name: Linux / GCC, -O0 against -O2
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-    # The Linux legs' packages, from a cache of their .deb files (#3602):
-    # the mirror served one leg in three at 39 kB/s, five minutes or more.
+    # The Linux / GCC leg's packages.
     - name: Install packages
-      if: matrix.apt != ''
       uses: ./.github/actions/apt-install
       with:
-        packages: ${{ matrix.apt }}
-        scope: ci ${{ matrix.name }}
+        packages: gcc make bc pkg-config libgtk-4-dev
+        scope: ci opt-diff
 
-    - name: Install toolchain
-      if: matrix.install != ''
-      run: ${{ matrix.install }}
-
-    # Cache the compiled miniaudio object (std.audio's ~96k-line vendored
-    # header costs ~1 min to compile, and `make ci` starts with a clean).
-    # Keyed per-OS + per-compiler + per-build-variant + the header/source
-    # content, so a hit is only ever a byte-identical object; the Makefile's
-    # audio-cache-restore double-checks a content stamp before reusing it and
-    # falls back to a fresh compile on any mismatch. Never shared across
-    # platforms (matrix.os/matrix.cc are in the key).
-    #
-    # Split restore/save: every run RESTORES, but only a trusted push to main
-    # SAVES, and only on a cache MISS. So PR builds (throwaway) read the cache
-    # but never fill it; the cache is populated once from the merge and shared
-    # to every subsequent PR (GitHub lets PR runs read the default branch's
-    # cache). The key embeds the source hash, so an unchanged miniaudio source
-    # is a key hit → nothing new to save. A miss simply recompiles miniaudio;
-    # correctness never depends on a cache hit.
     - name: Restore miniaudio object cache
-      id: audio_cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .ci-cache
-        key: audio-obj-${{ matrix.os }}-${{ matrix.cc }}-h${{ matrix.harden }}-${{ hashFiles('std/audio/miniaudio.h', 'std/audio/stb_vorbis.c', 'std/audio/aether_audio.c', 'std/audio/aether_audio.h') }}
+        key: audio-obj-ubuntu-22.04-gcc-h0-${{ hashFiles('std/audio/miniaudio.h', 'std/audio/stb_vorbis.c', 'std/audio/aether_audio.c', 'std/audio/aether_audio.h') }}
 
-    # AE_SWEEP_KEEP_C=1 on the Linux / GCC leg keeps the C each .ae build of
-    # the sweep compiled (build/test_<name>.c), for the strict C11 step below.
-    - name: Run full CI suite
-      run: AE_SWEEP_TIMINGS_OUT="$RUNNER_TEMP/sweep-timings.txt" HARDEN=${{ matrix.harden }} CC=${{ matrix.cc }} AE_SWEEP_SHARD=${{ matrix.shard }} CI_SWEEP_UNIT=${{ matrix.unit }} AE_SWEEP_KEEP_C=${{ matrix.name == 'Linux / GCC' && '1' || '0' }} make ${{ matrix.target || 'ci' }}
-
-    # Every test's time, for the cost-split shards (#3601).
-    - name: Upload the sweep's timings
-      if: always()
-      # Data for the shard weights (#3601), not a check: a failed upload
-      # (the runner could not reach the artifact service, ENOTFOUND on a
-      # macOS runner of PR #3671) does not fail a job whose tests passed.
-      continue-on-error: true
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: sweep-timings-${{ strategy.job-index }}
-        path: ${{ runner.temp }}/sweep-timings.txt
-        if-no-files-found: ignore
-        retention-days: 14
-
-    # The cross-version ABI matrix (#2957, docs/abi-policy.md): this tree's
-    # libraries and hosts against the latest published release's, on the
-    # toolchain `make ci` just built. One Linux and one macOS leg (the
-    # release workflow runs it on every platform it ships); without the
-    # release in AETHER_ABI_OLD_HOME the sweep above skipped it.
-    - name: ABI matrix against the latest release
-      if: matrix.name == 'Linux / GCC' || matrix.name == 'macOS / Clang (ARM64) [1/2]'
-      timeout-minutes: 15
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: |
-        # The release's shared runtime links libfyaml (std.yaml) since
-        # 0.894.0, so it cannot be loaded without it. Installed here, after
-        # `make ci`, so the build above stays as it was.
-        case "${{ matrix.os }}" in
-          ubuntu*) target=linux-x86_64
-                   sudo apt-get install -y libfyaml-dev ||
-                       { sudo apt-get update && sudo apt-get install -y libfyaml-dev; } ;;
-          *) target=macos-arm64
-             brew list libfyaml >/dev/null 2>&1 || brew install libfyaml ;;
-        esac
-        prev="$RUNNER_TEMP/aether-prev"
-        mkdir -p "$prev"
-        gh release download --repo "${{ github.repository }}" --pattern "aether-*-$target.tar.gz" --dir "$RUNNER_TEMP"
-        tar -xzf "$RUNNER_TEMP"/aether-*-"$target".tar.gz -C "$prev"
-        echo "against $(cat "$prev/VERSION")"
-        AETHER_ABI_OLD_HOME="$prev" CC=${{ matrix.cc }} sh tests/integration/abi_matrix/test_abi_matrix.sh
-
-    # The .ae corpus at -O0 (what `ae run` compiles at) against -O2 (what the
-    # sweep in `make ci` compiles at), diffing stdout and exit code (#2488).
-    # One leg is enough to catch a program that behaves differently at -O0,
-    # and this one costs least: the sweep above has just put every -O2 build
-    # in the build cache, so only the -O0 half is compiled. Same environment
-    # as `make ci`, so nothing is rebuilt.
     - name: .ae corpus at -O0 against -O2
-      if: matrix.name == 'Linux / GCC'
-      timeout-minutes: 40
-      run: HARDEN=${{ matrix.harden }} CC=${{ matrix.cc }} make test-ae-opt-diff
-
-    # The C a program gets on the non-GCC path (AETHER_GCC_COMPAT 0, what MSVC
-    # compiles) as strict C11 (#2725). windows.yml's MSVC job compiles the
-    # same programs with cl.exe. The script runs on the aetherc `make ci`
-    # built, so nothing is rebuilt; it also builds and runs the #2765
-    # programs with AETHER_GCC_COMPAT forced to 0, hence the longer limit.
-    # MSVC_COMPAT_SWEEP=1 checks the C of every sweep program too (#2885),
-    # a syntax pass over the C the sweep above kept (AE_SWEEP_KEEP_C=1).
-    - name: Generated C without GCC extensions (strict C11)
-      if: matrix.name == 'Linux / GCC'
-      timeout-minutes: 15
-      run: MSVC_COMPAT_CC=gcc MSVC_COMPAT_SWEEP=1 NPROC=$(nproc) bash tests/compiler/test_msvc_compat.sh
-
-    # The hardened leg must produce a hardened toolchain, and a program built
-    # by it must carry the mitigations too. Before this, `make HARDEN=1` after
-    # an ordinary build recompiled nothing and relinked the same unhardened
-    # objects, so the leg could pass while testing the flags it never applied.
-    - name: Assert the hardened build is hardened
-      if: matrix.harden == '1'
       run: |
-        ./build/ae checksec build/aetherc
-        ./build/ae checksec --require canary,fortify build/aetherc
-        # The probe carries a sized libc copy of its own, so whether it ends
-        # up with a fortified call is decided by the flags rather than by
-        # whichever calls the generated C happened to make.
-        printf '#include <string.h>\nstatic char small[16];\nint probe_copy(int n) {\n    memcpy(small, "0123456789abcdef", (size_t)n);\n    return small[0];\n}\n' > /tmp/harden_copy.c
-        printf 'import std.mem\n\nextern probe_copy(n: int) -> int\n\nfill(n: int) -> long {\n    byte[64] scratch\n    mem.set_long(scratch, 0, n * 3)\n    return mem.get_long(scratch, 0)\n}\n\nmain() {\n    probe_copy(8)\n    println("v=${fill(7)}")\n}\n' > /tmp/harden_probe.ae
-        # -o /tmp/harden_probe puts the generated C at /tmp/harden_probe.c, so
-        # the extra source cannot share that name (see the refusal in ae build).
-        ./build/ae build /tmp/harden_probe.ae --extra /tmp/harden_copy.c -o /tmp/harden_probe
-        ./build/ae checksec --require pie,nx,relro-full,canary,fortify /tmp/harden_probe
-
-    # One job per leg saves (#2757): the jobs of a split leg build the same
-    # object, and a second save of one key fails. That is the `make ci` job,
-    # or on a leg of two sweeps the one that runs the unit tests.
-    - name: Save miniaudio object cache (merge to main, on miss only)
-      if: >-
-        github.event_name == 'push' && github.ref == 'refs/heads/main'
-        && steps.audio_cache.outputs.cache-hit != 'true'
-        && (matrix.target != 'ci-sweep' || matrix.unit == '1')
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: .ci-cache
-        key: audio-obj-${{ matrix.os }}-${{ matrix.cc }}-h${{ matrix.harden }}-${{ hashFiles('std/audio/miniaudio.h', 'std/audio/stb_vorbis.c', 'std/audio/aether_audio.c', 'std/audio/aether_audio.h') }}
+        export HARDEN=0 CC=gcc
+        make audio-cache-restore
+        make -j"$(nproc)" compiler ae stdlib
+        make test-ae-opt-diff
 
   # ============================================================
   # macOS leaks(1) gate (#468), a job of its own (#2757)
@@ -336,6 +436,8 @@ jobs:
   # ============================================================
   ci-macos-leaks:
     name: macOS leaks gate (ARM64) [${{ matrix.shard }}]
+    needs: macos-tested
+    if: ${{ !cancelled() && needs.macos-tested.outputs.tested != 'true' }}
     runs-on: macos-latest
     # Two jobs, half the suite each (#2772, tests/scripts/sweep_shard.sh):
     # macos-latest hands out 3-core and 5-core runners alike, and on a
@@ -1125,6 +1227,8 @@ jobs:
   # ============================================================
   ci-contrib-macos:
     name: macOS / GPU, 64-bit, ASan and UBSan
+    needs: macos-tested
+    if: ${{ !cancelled() && needs.macos-tested.outputs.tested != 'true' }}
     runs-on: macos-latest
 
     # `shell: bash` is what GitHub runs with -o pipefail; the default does

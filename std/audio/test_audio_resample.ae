@@ -288,6 +288,122 @@ fn test_group() -> int {
     return fails
 }
 
+// The rate of the tone in the measured frames, from its first upward
+// crossing of zero to its last.
+fn heard() -> float {
+    first = 0.0
+    last = 0.0
+    crossings = 0
+    k = 1
+    while k < N {
+        a = audio.rendered_sample(SKIP + k - 1, 0)
+        b = audio.rendered_sample(SKIP + k, 0)
+        if a < 0.0 && b >= 0.0 {
+            last = (k as float) - b / (b - a)
+            if crossings == 0 { first = last }
+            crossings = crossings + 1
+        }
+        k = k + 1
+    }
+    if crossings < 2 { return 0.0 }
+    return (crossings - 1) as float * 48000.0 / (last - first)
+}
+
+// A pitch is heard where it was asked for, not at the thousandth below it
+// (#4266): 0.10075 played at 0.1, and a 44.1 kHz source, 0.91875 of the
+// engine's rate, at 0.918 once a pitch had been set, 1 included.
+fn test_fine_pitch() -> int {
+    fails = 0
+    kinds = [audio.RESAMPLER_LINEAR, audio.RESAMPLER_SINC]
+    names = ["linear", "sinc"]
+    rates = [48000, 44100]
+    pitches = [0.03025, 0.10075, 0.9995, 1.0, 1.0005]
+    i = 0
+    while i < 2 {
+        r = 0
+        while r < 2 {
+            if !audio.set_resampler(kinds[i]) || !audio.open_headless(48000, 2) {
+                return fails + ck(false, "${names[i]}: the engine opens")
+            }
+            pcm, n = two_tones(rates[r], rates[r], 1000.0, 1000.0)
+            src, err = audio.load_pcm(pcm, n, rates[r], 1, audio.FORMAT_S16)
+            if err != "" {
+                audio.close()
+                return fails + ck(false, "${names[i]}: ${err}")
+            }
+            _ = audio.looping(src, true)
+            _ = audio.pitch(src, 0.5) // so that a pitch of 1 is one set
+            _ = audio.play(src)
+            _ = audio.render(480)
+            p = 0
+            while p < 5 {
+                _ = audio.pitch(src, pitches[p])
+                _ = audio.render(SKIP + N)
+                want = pitches[p] * 1000.0
+                got = heard()
+                fails = fails + ck(absf(got / want - 1.0) < 0.0001, "${names[i]}: ${rates[r]} Hz at pitch ${pitches[p]} plays 1 kHz at ${want} Hz (${got})")
+                p = p + 1
+            }
+            audio.unload(src)
+            audio.close()
+            r = r + 1
+        }
+        i = i + 1
+    }
+    if fails == 0 { println("ok fine pitch: within a ten thousandth of the one asked for") }
+    return fails
+}
+
+// The place between two source samples is carried over when the pitch
+// changes: a 1 kHz tone under a pitch that is set anew every 48 frames has
+// no jump in it. The bend from sample to sample stays under 0.007, the
+// tone's own curve and the corners of the linear resampler's lines; a
+// place carried over wrong bent it by 0.024.
+fn test_glide() -> int {
+    fails = 0
+    kinds = [audio.RESAMPLER_LINEAR, audio.RESAMPLER_SINC]
+    names = ["linear", "sinc"]
+    i = 0
+    while i < 2 {
+        if !audio.set_resampler(kinds[i]) || !audio.open_headless(48000, 2) {
+            return fails + ck(false, "${names[i]}: the engine opens")
+        }
+        pcm, n = two_tones(44101, 44101, 1000.0, 1000.0)
+        src, err = audio.load_pcm(pcm, n, 44101, 1, audio.FORMAT_S16)
+        if err != "" {
+            audio.close()
+            return fails + ck(false, "${names[i]}: ${err}")
+        }
+        _ = audio.volume(src, 0.5)
+        _ = audio.play(src)
+        _ = audio.render(480)
+        a = audio.rendered_sample(478, 0)
+        b = audio.rendered_sample(479, 0)
+        worst = 0.0
+        step = 0
+        while step < 400 {
+            _ = audio.pitch(src, 0.7 + (step as float) * 0.00037)
+            _ = audio.render(48)
+            k = 0
+            while k < 48 {
+                c = audio.rendered_sample(k, 0)
+                bend = absf(c - 2.0 * b + a)
+                if bend > worst { worst = bend }
+                a = b
+                b = c
+                k = k + 1
+            }
+            step = step + 1
+        }
+        fails = fails + ck(worst < 0.012, "${names[i]}: a gliding pitch has no jump in it (bend ${worst})")
+        audio.unload(src)
+        audio.close()
+        i = i + 1
+    }
+    if fails == 0 { println("ok glide: no jump where the pitch changes") }
+    return fails
+}
+
 main() {
     fails = 0
     fails = fails + test_setting()
@@ -295,6 +411,8 @@ main() {
     fails = fails + test_images()
     fails = fails + test_unit_ratio()
     fails = fails + test_moving_pitch()
+    fails = fails + test_fine_pitch()
+    fails = fails + test_glide()
     fails = fails + test_group()
     if fails > 0 {
         println("${fails} failure(s)")

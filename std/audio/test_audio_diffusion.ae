@@ -1,0 +1,435 @@
+// std.audio's tap diffusion (#4263), held to numbers on a headless engine.
+//
+// A tap is its source again. Beside it, about as strong and a few
+// milliseconds late, the two make a comb: even hollows that sweep as
+// either moves. tap_diffusion spreads the copy in time and leaves its
+// level at every frequency:
+//   - an amount of 0 is the exact copy, to the bit;
+//   - the copy alone is as strong at every frequency, at any amount;
+//   - the comb of source and copy goes, most of it at 0.5;
+//   - nothing is heard before the tap's delay;
+//   - after `stop` the copy rings down, then the source is silent;
+//   - a twin's taps spread as its origin's, and another source's do not;
+//   - a moved amount glides: no click.
+//
+// The source plays hard left and its tap hard right, so each is a channel.
+
+import std.audio
+import std.bytes
+import std.math
+
+extern exit(code: int)
+
+const SR = 48000
+const TWO_PI = 6.283185307179586
+
+fn ck(cond: bool, msg: string) -> int {
+    if !cond { println("FAIL: ${msg}"); return 1 }
+    return 0
+}
+
+// A mono source on an engine that is open: one impulse of half of full
+// scale (kind 0), noise (1), or a 600 Hz sine (2).
+fn load(kind: int, frames: int) -> ptr {
+    b = bytes.new(frames * 2)
+    seed = 12345
+    i = 0
+    while i < frames {
+        v = 0
+        if kind == 0 && i == 0 { v = 16384 }
+        if kind == 1 {
+            seed = (seed * 1103 + 12345) % 65521
+            v = seed / 4 - 8190
+        }
+        if kind == 2 { v = (12000.0 * math.sin(TWO_PI * 600.0 * (i as float) / (SR as float))) as int }
+        bytes.set_le16(b, i * 2, v & 65535)
+        i = i + 1
+    }
+    src, err = audio.load_pcm(bytes.finish(b, frames * 2), frames * 2, SR, 1, audio.FORMAT_S16)
+    if err != "" { println("FAIL: load_pcm: ${err}"); exit(1) }
+    return src
+}
+
+fn open_engine() {
+    if !audio.open_headless(SR, 2) { println("FAIL: open_headless: ${audio.last_error()}"); exit(1) }
+}
+
+fn grab(n: int, ch: int) -> float[] {
+    out = make([]float, n)
+    i = 0
+    while i < n {
+        out[i] = audio.rendered_sample(i, ch)
+        i = i + 1
+    }
+    return out
+}
+
+// What a tap `delay_ms` late at `amount` plays of `load(kind)`, and of the
+// source itself (`ch` 0). An amount below 0 is one never set.
+fn heard(kind: int, frames: int, delay_ms: float, amount: float, ch: int) -> float[] {
+    open_engine()
+    src = load(kind, frames)
+    _ = audio.pan(src, -1.0)
+    _ = audio.tap(src, 0, delay_ms, 1.0, 1.0)
+    if amount >= 0.0 { _ = audio.tap_diffusion(src, 0, amount) }
+    // A tap fades in over 50 ms: a gain of 1 from the first sample is one
+    // that has faded in on silence.
+    _ = audio.render(4800)
+    _ = audio.play(src)
+    _ = audio.render(frames)
+    out = grab(frames, ch)
+    audio.unload(src)
+    audio.close()
+    return out
+}
+
+// The first frame of `v` that is not 0, or -1.
+fn first(v: float[]) -> int {
+    i = 0
+    while i < v.len {
+        if v[i] != 0.0 { return i }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn same(a: float[], b: float[]) -> int {
+    n = 0
+    i = 0
+    while i < a.len {
+        if a[i] == b[i] { n = n + 1 }
+        i = i + 1
+    }
+    return n
+}
+
+// The spectrum of `v` from frame `at` at `f` Hz.
+fn dft(v: float[], at: int, f: float) -> (float, float) {
+    w = TWO_PI * f / (SR as float)
+    // The angle turned by the sum formulas: one sine and cosine a frequency.
+    tc = math.cos(w)
+    ts = math.sin(w)
+    c = 1.0
+    s = 0.0
+    re = 0.0
+    im = 0.0
+    i = at
+    while i < v.len {
+        re = re + v[i] * c
+        im = im - v[i] * s
+        nc = c * tc - s * ts
+        s = s * tc + c * ts
+        c = nc
+        i = i + 1
+    }
+    return re, im
+}
+
+fn db_power(p: float) -> float { return 10.0 * math.log10(p) }
+
+fn test_refusals() -> int {
+    fails = 0
+    open_engine()
+    src = load(0, 480)
+    fails = fails + ck(!audio.tap_diffusion(src, 4, 0.5), "tap 4 is refused")
+    fails = fails + ck(audio.last_error() == "audio: tap index must be 0 to 3", "the index error (${audio.last_error()})")
+    fails = fails + ck(!audio.tap_diffusion(src, 0 - 1, 0.5), "tap -1 is refused")
+    fails = fails + ck(!audio.tap_diffusion(src, 0, 1.01), "an amount over 1 is refused")
+    fails = fails + ck(audio.last_error() == "audio: tap diffusion must be in [0, 1]", "the amount error (${audio.last_error()})")
+    fails = fails + ck(!audio.tap_diffusion(src, 0, 0.0 - 0.01), "an amount below 0 is refused")
+    zero = 0.0
+    fails = fails + ck(!audio.tap_diffusion(src, 0, zero / zero), "an amount that is not a number is refused")
+    fails = fails + ck(audio.tap_diffusion(src, 0, 0.0) && audio.tap_diffusion(src, 3, 1.0), "0 and 1 are taken, before any tap")
+    fails = fails + ck(audio.last_error() == "", "and leave no error")
+    audio.unload(src)
+    audio.close()
+    return fails
+}
+
+fn test_zero_is_exact() -> int {
+    fails = 0
+    n = 12000
+    never = heard(1, n, 1.5, 0.0 - 1.0, 1)
+    zero = heard(1, n, 1.5, 0.0, 1)
+    fails = fails + ck(first(never) >= 0 && same(never, zero) == n, "an amount of 0 is the exact copy (${same(never, zero)} of ${n})")
+    // Up and down again while it plays: exact once the glide is over.
+    open_engine()
+    src = load(1, n)
+    _ = audio.pan(src, -1.0)
+    _ = audio.tap(src, 0, 1.5, 1.0, 1.0)
+    _ = audio.render(4800)
+    _ = audio.play(src)
+    _ = audio.render(1000)
+    _ = audio.tap_diffusion(src, 0, 0.7)
+    _ = audio.render(3000)
+    _ = audio.tap_diffusion(src, 0, 0.0)
+    _ = audio.render(4000)
+    _ = audio.render(4000)
+    back = 0
+    i = 0
+    while i < 4000 {
+        if audio.rendered_sample(i, 1) == never[8000 + i] { back = back + 1 }
+        i = i + 1
+    }
+    fails = fails + ck(back == 4000, "set back to 0, it is exact again (${back} of 4000)")
+    audio.unload(src)
+    audio.close()
+    return fails
+}
+
+// The copy of an impulse: when it starts, and its level by frequency.
+fn test_level_and_start() -> int {
+    fails = 0
+    n = 9600
+    at = first(heard(0, n, 2.5, 0.0 - 1.0, 0))
+    amounts = [0.25, 0.5, 1.0]
+    k = 0
+    while k < 3 {
+        v = heard(0, n, 2.5, amounts[k], 1)
+        from = first(v)
+        // The first arrival has gone straight through the four stages.
+        fails = fails + ck(from == at + 120, "at ${amounts[k]} the copy starts 2.5 ms after the source (frame ${from}, the source's ${at})")
+        fails = fails + ck(math.abs_float(v[from] - 0.5 / 16.0) < 0.000001, "with a sixteenth of the impulse (${v[from]})")
+        worst = 0.0
+        f = 31.5
+        while f < 20000.0 {
+            re, im = dft(v, from, f)
+            off = math.abs_float(db_power((re * re + im * im) / 0.25))
+            if off > worst { worst = off }
+            f = f * 1.0594630943592953 // a semitone
+        }
+        fails = fails + ck(worst < 0.001, "at ${amounts[k]} the copy is as strong as the exact one at every semitone (${worst} dB off)")
+        k = k + 1
+    }
+    return fails
+}
+
+// The steady comb of the source and a copy at 0.97 of it: the ripple in dB
+// rms of the power from 1 to 8 kHz, averaged over 250 Hz.
+fn ripple(delay_ms: float, amount: float) -> float {
+    n = 4800
+    l = heard(0, n, delay_ms, amount, 0)
+    r = heard(0, n, delay_ms, amount, 1)
+    i = 0
+    while i < n { l[i] = l[i] + 0.97 * r[i]; i = i + 1 }
+    at = first(l)
+    bands = make([]float, 28)
+    mean = 0.0
+    b = 0
+    while b < 28 {
+        p = 0.0
+        j = 0
+        while j < 10 {
+            re, im = dft(l, at, 1000.0 + 250.0 * (b as float) + 25.0 * (j as float))
+            p = p + re * re + im * im
+            j = j + 1
+        }
+        bands[b] = db_power(p)
+        mean = mean + bands[b] / 28.0
+        b = b + 1
+    }
+    sum = 0.0
+    b = 0
+    while b < 28 {
+        sum = sum + (bands[b] - mean) * (bands[b] - mean)
+        b = b + 1
+    }
+    return math.sqrt(sum / 28.0)
+}
+
+fn test_comb() -> int {
+    fails = 0
+    delays = [0.5, 1.5, 2.5]
+    k = 0
+    while k < 3 {
+        exact = ripple(delays[k], 0.0)
+        half = ripple(delays[k], 0.5)
+        full = ripple(delays[k], 1.0)
+        println("comb at ${delays[k]} ms: ${exact} dB rms exact, ${half} at 0.5, ${full} at 1")
+        fails = fails + ck(half < exact * 0.6, "${delays[k]} ms late, 0.5 takes most of the comb (${half} of ${exact} dB)")
+        fails = fails + ck(full < exact * 0.45, "and 1 more (${full} of ${exact} dB)")
+        k = k + 1
+    }
+    return fails
+}
+
+fn test_tail() -> int {
+    fails = 0
+    open_engine()
+    src = load(1, 48000)
+    _ = audio.tap(src, 0, 10.0, 0.9, 0.0)
+    _ = audio.tap_diffusion(src, 0, 1.0)
+    _ = audio.render(480)
+    fails = fails + ck(!audio.is_sounding(src), "not sounding before play")
+    _ = audio.play(src)
+    _ = audio.render(9600)
+    _ = audio.stop(src)
+    // The delay is over after 480 frames; the all-passes ring on.
+    _ = audio.render(960)
+    ringing = 0
+    i = 500
+    while i < 960 {
+        if audio.rendered_sample(i, 0) != 0.0 { ringing = ringing + 1 }
+        i = i + 1
+    }
+    fails = fails + ck(ringing == 460 && audio.is_sounding(src), "past the delay it rings, and says so (${ringing} of 460)")
+    waited = 0
+    while audio.is_sounding(src) && waited < 200 { _ = audio.render(480); waited = waited + 1 }
+    fails = fails + ck(waited > 5 && waited < 100, "it rings down (${waited * 10} ms)")
+    _ = audio.render(4800)
+    left = 0
+    i = 0
+    while i < 4800 {
+        if audio.rendered_sample(i, 0) != 0.0 || audio.rendered_sample(i, 1) != 0.0 { left = left + 1 }
+        i = i + 1
+    }
+    fails = fails + ck(left == 0 && !audio.is_sounding(src), "then it is silent, to the bit (${left} frames are not)")
+    audio.unload(src)
+    audio.close()
+    return fails
+}
+
+fn set_taps(src: ptr) {
+    _ = audio.tap(src, 0, 1.5, 0.9, -0.4)
+    _ = audio.tap(src, 1, 6.0, 0.5, 0.7)
+    _ = audio.tap_diffusion(src, 0, 0.6)
+    _ = audio.tap_diffusion(src, 1, 1.0)
+}
+
+// `pair` 0: a source at 1. 1: the source and a twin of it, at 0.5 each. 2:
+// the same with a second source of the same sound for the twin.
+fn render_pair(pair: int) -> float[] {
+    n = 9600
+    open_engine()
+    a = load(1, n)
+    set_taps(a)
+    b = null
+    if pair == 1 { b = audio.twin(a) or { println("FAIL: twin"); exit(1) } }
+    if pair == 2 { b = load(1, n) }
+    if pair > 0 {
+        set_taps(b)
+        _ = audio.volume(a, 0.5)
+        _ = audio.volume(b, 0.5)
+        _ = audio.play(b)
+    }
+    _ = audio.play(a)
+    _ = audio.render(n)
+    out = grab(n, 0)
+    if pair > 0 { audio.unload(b) }
+    audio.unload(a)
+    audio.close()
+    return out
+}
+
+fn farthest(a: float[], b: float[]) -> float {
+    far = 0.0
+    i = 4800
+    while i < a.len {
+        d = math.abs_float(a[i] - b[i])
+        if d > far { far = d }
+        i = i + 1
+    }
+    return far
+}
+
+fn test_twin() -> int {
+    fails = 0
+    one = render_pair(0)
+    again = render_pair(0)
+    fails = fails + ck(same(one, again) == one.len, "a render repeats, to the bit")
+    twins = farthest(one, render_pair(1))
+    fails = fails + ck(twins < 0.000001, "a source and its twin at half each are the source (${twins} off)")
+    others = farthest(one, render_pair(2))
+    fails = fails + ck(others > 0.01, "another source spreads in its own way (${others} off)")
+    return fails
+}
+
+fn max_step(from: int, n: int) -> float {
+    worst = 0.0
+    i = from + 1
+    while i < n {
+        d = math.abs_float(audio.rendered_sample(i, 1) - audio.rendered_sample(i - 1, 1))
+        if d > worst { worst = d }
+        i = i + 1
+    }
+    return worst
+}
+
+// The lengths glide. All the way in one call, that bends the copy's pitch
+// and swells it for 50 ms, on a sine to a step 1.6 times the steady one; a
+// jump would be over 10 times it. A little at a time, as a game moves it,
+// next to nothing.
+fn test_glide() -> int {
+    fails = 0
+    open_engine()
+    src = load(2, 48000)
+    _ = audio.pan(src, -1.0)
+    _ = audio.tap(src, 0, 20.0, 1.0, 1.0)
+    _ = audio.play(src)
+    _ = audio.render(9600)
+    steady = max_step(4800, 9600)
+    amounts = [1.0, 0.0, 0.5, 0.45, 0.4]
+    most = [2.0, 2.0, 2.0, 1.05, 1.05]
+    k = 0
+    while k < 5 {
+        last = audio.rendered_sample(if k == 0 { 9599 } else { 4799 }, 1)
+        _ = audio.tap_diffusion(src, 0, amounts[k])
+        _ = audio.render(4800)
+        across = max_step(0, 4800)
+        edge = math.abs_float(audio.rendered_sample(0, 1) - last)
+        if edge > across { across = edge }
+        fails = fails + ck(across < steady * most[k], "to ${amounts[k]} it glides: largest step ${across} against the steady ${steady}")
+        k = k + 1
+    }
+    audio.unload(src)
+    audio.close()
+    return fails
+}
+
+// The copy over 50 ms and more after its amount goes to 0.6, the tap set
+// again every 10 ms or only once.
+fn after_amount(again: bool) -> float[] {
+    open_engine()
+    src = load(1, 14400)
+    _ = audio.pan(src, -1.0)
+    _ = audio.tap(src, 0, 2.5, 1.0, 1.0)
+    _ = audio.render(4800)
+    _ = audio.play(src)
+    _ = audio.render(960)
+    _ = audio.tap_diffusion(src, 0, 0.6)
+    out = make([]float, 7200)
+    i = 0
+    while i < 7200 {
+        if again { _ = audio.tap(src, 0, 2.5, 1.0, 1.0) }
+        _ = audio.render(480)
+        k = 0
+        while k < 480 { out[i + k] = audio.rendered_sample(k, 1); k = k + 1 }
+        i = i + 480
+    }
+    audio.unload(src)
+    audio.close()
+    return out
+}
+
+// A game sets its taps every frame: the lengths still arrive in 50 ms.
+fn test_set_every_frame() -> int {
+    once = after_amount(false)
+    alike = same(once, after_amount(true))
+    return ck(alike == once.len, "a tap set again every 10 ms glides as one set once (${alike} of ${once.len})")
+}
+
+main() {
+    fails = test_refusals()
+    fails = fails + test_zero_is_exact()
+    fails = fails + test_level_and_start()
+    fails = fails + test_comb()
+    fails = fails + test_tail()
+    fails = fails + test_twin()
+    fails = fails + test_glide()
+    fails = fails + test_set_every_frame()
+    if fails > 0 {
+        println("${fails} diffusion check(s) failed")
+        exit(1)
+    }
+    println("audio tap diffusion: all checks passed")
+}

@@ -259,3 +259,106 @@ TEST_CATEGORY(ask_copy_failure_leaves_nothing_set, TEST_CATEGORY_RUNTIME) {
     free(b);
     free(d);
 }
+
+/* A reply of generated code (#4295): the value an ask reads and one the
+ * reply's release gives back, as a reply message holds them. */
+typedef struct {
+    int type;
+    const void* taken;
+    int number;
+    const void* rest;
+} AmReply;
+
+static const void* g_released_taken;
+static const void* g_released_rest;
+static int g_releases;
+static void am_release_reply(void* bytes) {
+    AmReply* r = (AmReply*)bytes;
+    g_released_taken = r->taken;
+    g_released_rest = r->rest;
+    g_releases++;
+}
+
+static void* am_reply_copy(const void* bytes, size_t size) {
+    void* p = malloc(size);
+    if (p) memcpy(p, bytes, size);
+    return p;
+}
+
+#define AM_TEXT 0x80000003u    /* as reply_kind_c numbers a string, and a struct */
+#define AM_STRUCT 0x80000010u
+
+/* The value goes to the asker and the reply's release does not see it; the
+ * rest is released. A value of another type is not read: all of it is. */
+TEST_CATEGORY(ask_reply_take_moves_one_value, TEST_CATEGORY_RUNTIME) {
+    static const char text[] = "text", rest[] = "rest";
+    AmReply r = { 7, text, 5, rest };
+    AetherReplyValue v = { AM_TEXT, offsetof(AmReply, taken), am_release_reply };
+    const void* got = NULL;
+    g_releases = 0;
+    int status = aether_reply_take(am_reply_copy(&r, sizeof r), sizeof r, &v, AM_TEXT, &got, sizeof got);
+    ASSERT_EQ(AETHER_ASK_REPLIED, status);
+    ASSERT_TRUE(got == text);
+    ASSERT_EQ(1, g_releases);
+    ASSERT_TRUE(g_released_taken == NULL);
+    ASSERT_TRUE(g_released_rest == rest);
+
+    int number = 0;
+    status = aether_reply_take(am_reply_copy(&r, sizeof r), sizeof r, &v, AETHER_REPLY_NUMBER(int),
+                               &number, sizeof number);
+    ASSERT_EQ(AETHER_ASK_OTHER_TYPE, status);
+    ASSERT_EQ(0, number);
+    ASSERT_EQ(2, g_releases);
+    ASSERT_TRUE(g_released_taken == text);
+    ASSERT_TRUE(g_released_rest == rest);
+
+    /* Two pointers, one bare: read as it is. Two that both say: not. */
+    got = NULL;
+    status = aether_reply_take(am_reply_copy(&r, sizeof r), sizeof r, &v, AETHER_REPLY_PTR, &got, sizeof got);
+    ASSERT_EQ(AETHER_ASK_REPLIED, status);
+    ASSERT_TRUE(got == text);
+    got = NULL;
+    status = aether_reply_take(am_reply_copy(&r, sizeof r), sizeof r, &v, AM_TEXT + 2, &got, sizeof got);
+    ASSERT_EQ(AETHER_ASK_OTHER_TYPE, status);
+    ASSERT_TRUE(got == NULL);
+
+    /* A reply shorter than what is wanted is never read past its end, and
+     * `null` is the zero of anything. */
+    char wide[64] = { 0 };
+    int one = 1;
+    AetherReplyValue any = { AETHER_REPLY_ANY, 0, NULL };
+    status = aether_reply_take(am_reply_copy(&one, sizeof one), sizeof one, &any, AM_STRUCT, wide, sizeof wide);
+    ASSERT_EQ(AETHER_ASK_OTHER_TYPE, status);
+    AetherReplyValue zero = { AETHER_REPLY_ZERO, 0, NULL };
+    status = aether_reply_take(am_reply_copy(&one, 1), 1, &zero, AM_STRUCT, wide, sizeof wide);
+    ASSERT_EQ(AETHER_ASK_REPLIED, status);
+    ASSERT_EQ(0, wide[0]);
+}
+
+/* A number is converted to the one wanted, and a float past the integers'
+ * range or no number at all has a value too. */
+TEST_CATEGORY(ask_reply_take_converts_numbers, TEST_CATEGORY_RUNTIME) {
+#define TAKE(FROM, value, TO, want) do { \
+        FROM from = (value); TO to = 0; \
+        AetherReplyValue v = { AETHER_REPLY_NUMBER(FROM), 0, NULL }; \
+        ASSERT_EQ(AETHER_ASK_REPLIED, aether_reply_take(am_reply_copy(&from, sizeof from), sizeof from, \
+                                                        &v, AETHER_REPLY_NUMBER(TO), &to, sizeof to)); \
+        ASSERT_TRUE(to == (want)); \
+    } while (0)
+    TAKE(int, -3, int64_t, -3);
+    TAKE(int, -3, double, -3.0);
+    TAKE(int64_t, 5000000001, double, 5000000001.0);
+    TAKE(unsigned char, 200, int, 200);
+    TAKE(double, 2.75, int, 2);
+    TAKE(double, -2.75, int64_t, -2);
+    TAKE(float, 0.5f, double, 0.5);
+    TAKE(uint64_t, UINT64_MAX, uint64_t, UINT64_MAX);
+    TAKE(double, 1e300, int64_t, INT64_MAX);
+    TAKE(double, -1e300, int64_t, INT64_MIN);
+    TAKE(double, 3e9, int, INT32_MAX);
+    TAKE(double, 3e9, uint32_t, 3000000000u);
+    TAKE(double, -1.0, uint64_t, 0);
+    volatile double none = 0.0;
+    TAKE(double, none / none, int, 0);
+#undef TAKE
+}

@@ -200,6 +200,11 @@ int aether_audio_filter(void* sound, int stage, int kind, double hz, double q,
 int aether_audio_tap(void* sound, int index, double delay_ms, double gain, double pan);
 int aether_audio_tap_filter(void* sound, int index, int kind, double hz, double q,
                             double gain_db);
+/* Spreads tap `index`'s copy in time (#4263): `amount` is 0, the exact copy
+ * and the default, to 1. The copy goes through four all-passes before the
+ * tap's filter, so its level by frequency stays; it starts at the tap's
+ * delay, and its middle comes about 7 ms * amount later. */
+int aether_audio_tap_diffusion(void* sound, int index, double amount);
 /* The same two stages on a group: everything routed through it (#3816). */
 int aether_audio_group_filter(void* group, int stage, int kind, double hz, double q,
                               double gain_db);

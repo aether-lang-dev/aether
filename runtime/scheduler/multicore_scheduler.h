@@ -35,6 +35,27 @@
 // Legacy compatibility - use g_aether_config instead
 #define g_sched_features g_aether_config
 
+/* What a reply carries (#4295). A handler replies with values of the types it
+ * likes, and an ask through a bare `actor_ref` cannot know which actor will
+ * answer, so the reply says itself which bytes are its value (`offset`), what
+ * type they have (`kind`) and what gives back what the reply owns (`release`,
+ * NULL for nothing). The ask names the kind it wants (aether_reply_take).
+ *
+ * A kind is one of these, a number's (AETHER_REPLY_NUMBER, from the C type,
+ * whose size only the C compiler knows) or, from 0x10000 up, a hash the
+ * compiler takes of the type (reply_kind_c). A pointer's kind is odd. */
+typedef struct AetherReplyValue {
+    unsigned kind;
+    size_t   offset;
+    void   (*release)(void*);
+} AetherReplyValue;
+#define AETHER_REPLY_ANY  0u   /* nothing is known of it: read as the bytes it is */
+#define AETHER_REPLY_PTR  1u   /* a bare pointer, which any pointer may be read as, and back */
+#define AETHER_REPLY_ZERO 2u   /* null, none or []: the zero value of whatever is wanted */
+/* bit 8 a number, bit 7 a float, bit 6 signed, bits 1 to 5 its size in bytes */
+#define AETHER_REPLY_NUMBER(T) \
+    (0x100u | ((double)(T)0.5 == 0.5 ? 0x80u : (T)-1 < (T)1 ? 0x40u : 0u) | ((unsigned)sizeof(T) << 1))
+
 // Reply slot for ask/reply pattern (experimental)
 // Reused across asks (#3533): made once, with its mutex and condition
 // variable, and lent to an ask while its count is above zero; at zero both
@@ -43,6 +64,7 @@
 typedef struct ActorReplySlot {
     void*              reply_data;   // malloc'd reply payload; returned to caller, caller must free
     size_t             reply_size;   // size of reply_data
+    AetherReplyValue   reply_value;  // where the reply's value is, and of what type (#4295)
     volatile int       reply_ready;  // 1 when reply has been set
     volatile int       timed_out;    // 1 when asker has given up
     volatile int       failed;       // AETHER_ASK_DEAD / _DIED: no reply can come (#3151)
@@ -989,12 +1011,19 @@ void* scheduler_ask_message(ActorBase* target, void* msg_data, size_t msg_size, 
 #define AETHER_ASK_NO_REPLY   5   /* the handler returned without replying */
 #define AETHER_ASK_KILLED     6   /* the asking actor was killed while it waited (#2974) */
 #define AETHER_ASK_FULL       7   /* the actor's mailbox bound was reached (#2974) */
+#define AETHER_ASK_OTHER_TYPE 8   /* it replied with a value of another type (#4295) */
 /* The message at msg_data is the ask's from the call on (#3847): handed to
  * the target, or, where it is not (the target dead, no reply slot, no
  * memory), given back through the target's release
  * (aether_ask_message_unsent), as a dropped message is. */
 void* scheduler_ask_message_status(ActorBase* target, void* msg_data, size_t msg_size,
                                    int timeout_ms, int* status);
+/* The ask of generated code (#4295): the reply's value, wanted as `kind`,
+ * goes whole into the `out_size` bytes at `out`, which come in zeroed and
+ * stay so when there is none, and `out` is returned. The value is the
+ * asker's; the rest of the reply is released, and its buffer freed. */
+void* scheduler_ask_value(ActorBase* target, void* msg_data, size_t msg_size, int timeout_ms,
+                          int* status, unsigned kind, void* out, size_t out_size);
 
 // Reply to the pending ask (called from inside an actor's receive handler).
 // data/data_size describe the reply payload; it is copied internally.
@@ -1005,6 +1034,10 @@ void scheduler_reply(ActorBase* self, void* data, size_t data_size);
  * back; delivered, they are the asker's with the bytes (#2528). */
 void scheduler_reply_owned(ActorBase* self, void* data, size_t data_size,
                            void (*release)(void*));
+/* As scheduler_reply_owned, and says which of the bytes are the reply's value
+ * and of what type (#4295): what generated code replies with. */
+void scheduler_reply_value(ActorBase* self, void* data, size_t data_size,
+                           void (*release)(void*), unsigned kind, size_t offset);
 
 // The cooperative (no-threads) runtime's dispatch: step every actor with
 // messages, at most max_per_actor messages each (0 = 1024), and return how
@@ -1034,6 +1067,12 @@ int  aether_ask_message(void* actor, void* message_data, size_t message_size,
 /* An ask's message that is not handed over, given back through the
  * target's release (#3847). */
 void aether_ask_message_unsent(void* actor, void* message_data);
+/* Moves the value of `reply` (scheduler_reply_value's bytes, `size` of them)
+ * into `out` as the `want` kind, releases the rest and frees the buffer
+ * (#4295). A number is converted to the number wanted. Returns
+ * AETHER_ASK_REPLIED, or AETHER_ASK_OTHER_TYPE with `out` untouched. */
+int aether_reply_take(void* reply, size_t size, const AetherReplyValue* value,
+                      unsigned want, void* out, size_t out_size);
 void aether_send_built(ActorBase* actor, Message msg);
 
 #endif

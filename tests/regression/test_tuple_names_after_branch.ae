@@ -1,0 +1,305 @@
+// #4267: a name a tuple destructure binds inside an `if`, `switch`, `match` or
+// `while`, read after it, is one variable for the function, as a plainly bound
+// name is. The rules that declare such a local ahead of the statement looked
+// at plain bindings only, so the read was "Undefined variable".
+//
+// A name that is not read after its statement stays each branch's own, so two
+// branches may bind it as two types (`apart`), and a use that names something
+// else, an outer local or a module's variable, is still that.
+
+import std.string
+
+extern exit(code: int)
+
+struct Box { name: string, n: int }
+
+nums() -> (float, string) { return 1.5, "" }
+whole() -> (int, string) { return 7, "none" }
+text(n: int) -> (string, int) { return string.concat("t", string.from_int(n)), n }
+box(n: int) -> (Box, string) { return Box { name: string.concat("b", string.from_int(n)), n: n }, "" }
+fun(n: int) -> (fn, int) { return | x: int | { return x + n }, n }
+slice(n: int) -> (int[], int) {
+    a = make([]int, 3)
+    a[0] = n
+    return a[0..2], n
+}
+
+type Unit = distinct int
+enum Color { red, green }
+
+ptr_box(n: int) -> (*Box, int) {
+    b = heap.new(Box)
+    b.name = "p"
+    b.n = n
+    return b, n
+}
+maybe(n: int) -> (int?, int) { if n > 0 { return n, 1 }; return none, 0 }
+maybe_text(n: int) -> (string?, int) { return string.concat("m", string.from_int(n)), n }
+units() -> (Unit, int) { return 9 as Unit, 1 }
+colors() -> (Color, int) { return Color.green, 1 }
+small() -> (uint8, int) { return 200 as uint8, 1 }
+unit_value(u: Unit) -> int { return u as int }
+
+var level = 3
+
+check(name: string, got: string, want: string) {
+    if got != want {
+        println("FAIL ${name}: got '${got}', want '${want}'")
+        exit(1)
+    }
+}
+
+both(c: bool) -> string {
+    if c { b, _e = nums() } else { b, _f = nums() }
+    return "${b}"
+}
+
+mixed(c: bool) -> string {
+    if c { b, _e = nums() } else { b = 2.5 }
+    return "${b}"
+}
+
+wider(c: bool) -> float {
+    if c { b, _e = whole() } else { b, _f = nums() }
+    return b / 2
+}
+
+one_literal(c: bool) -> string {
+    if c { s, _a = text(3) } else { s = "lit" }
+    return s
+}
+
+inferred(c: bool) {
+    if c { s, _a = text(18) } else { s, _b = text(19) }
+    return s
+}
+
+nested(c: bool, d: bool) -> string {
+    if d {
+        if c { s, k = text(4) } else {
+            s = "four"
+            k = 40
+        }
+        return "${s} ${k}"
+    }
+    return "none"
+}
+
+boxes(c: bool) -> string {
+    if c { b, _e = box(6) } else { b, _f = box(7) }
+    return "${b.name} ${b.n}"
+}
+
+funs(c: bool) -> int {
+    if c { f, _a = fun(10) } else { f, _b = fun(20) }
+    return f(1)
+}
+
+slices(c: bool) -> string {
+    if c { v, _a = slice(8) } else { v, _b = slice(9) }
+    return "${v[0]} ${v.len}"
+}
+
+switched(n: int) -> string {
+    switch n {
+        case 1: s, _a = text(11)
+        default: s, _b = text(12)
+    }
+    return s
+}
+
+matched(n: int) -> string {
+    match n {
+        1 -> { s, _a = text(13) }
+        _ -> { s, _b = text(14) }
+    }
+    return s
+}
+
+looped(times: int) -> string {
+    i = 0
+    while i < times {
+        s, k = text(i)
+        i = i + 1
+    }
+    return "${s} ${k}"
+}
+
+one_arm(c: bool) -> string {
+    if c { s, k = text(15) }
+    return "[${s}] ${k}"
+}
+
+captured(c: bool) -> string {
+    if c { s, k = text(20) } else { s, k = text(21) }
+    bump = || { k = k + 1 }
+    bump()
+    return "${s} ${k}"
+}
+
+error_after(c: bool) -> int {
+    if c { v, err = whole() } else { v, err = whole() }
+    if err != "" { return v }
+    return 0
+}
+
+// One name, two types, each read where it is bound.
+apart(c: bool) -> string {
+    if c {
+        v, n = whole()
+        return "${v} ${n}"
+    } else {
+        v, n = nums()
+        return "${v} ${n}"
+    }
+}
+
+// What the names already mean is what they go on meaning.
+outer(c: bool) -> string {
+    s = "outer"
+    if c { s, _a = text(5) } else { s, _b = text(6) }
+    return s
+}
+
+rebound(c: bool) -> string {
+    if c { v, _a = whole() } else { v, _b = whole() }
+    v, _c = nums()
+    return "${v}"
+}
+
+global_kept(c: bool) -> int {
+    if c { level, _a = whole() } else { level, _b = whole() }
+    return level
+}
+
+// A plain binding in the other branch that has no type of its own, or a
+// literal, takes the tuple's: these compiled before a tuple's names counted.
+or_null(c: bool) -> int {
+    if c { b = null } else { b, _e = ptr_box(5) }
+    if b == null { return 0 }
+    n = b.n
+    heap.free(b)
+    return n
+}
+
+or_none(c: bool) -> int {
+    if c { o = none } else { o, _e = maybe(3) }
+    return o ?? 9
+}
+
+none_after(c: bool) -> int {
+    if c { o, _e = maybe(3) } else { o = none }
+    return o ?? 9
+}
+
+or_literal(c: bool) -> int {
+    if c { u = 5 } else { u, _e = units() }
+    return unit_value(u)
+}
+
+or_member(c: bool) -> int {
+    if c { k = red } else { k, _e = colors() }
+    if k == Color.red { return 1 }
+    return 2
+}
+
+or_byte(c: bool) -> int {
+    if c { v = 7 } else { v, _e = small() }
+    v = v + (100 as uint8)
+    return v
+}
+
+// A `T` beside a `T?` is the `T?`, whichever is first.
+optional(c: bool) -> int {
+    if c { o, _e = maybe(0) } else { o, _f = whole() }
+    return o ?? 8
+}
+
+optional_text(c: bool) -> string {
+    if c { o, _e = text(16) } else { o, _e = maybe_text(17) }
+    return o ?? "no"
+}
+
+// A bare member of an enum is the member, not a tuple's name in a branch.
+member(c: bool) -> int {
+    if c { red, _e = whole(); println("${red}") } else { red, _e = whole(); println("${red}") }
+    k = Color.green
+    k = red
+    if k == Color.red { return 1 }
+    return 0
+}
+
+// Bound plainly: a function value or a slice and `null` or an array literal.
+plain_fun(c: bool) -> int {
+    if c { f = | x: int | { return x + 30 } } else { f = null }
+    if c { return f(1) }
+    return 0
+}
+
+plain_slice(c: bool) -> string {
+    if c { v = make([]int, 3) } else { v = [4, 5] }
+    return "${v[1]} ${v.len}"
+}
+
+// One name for slices of two types and functions of two shapes, each read in
+// the loop that binds it; and bound again after both, read as that.
+own_slices() -> string {
+    out = ""
+    i = 0
+    while i < 1 {
+        v = make([]int, 2)
+        v[1] = 6
+        g = | x: int | { return x + v.len }
+        out = "${v[1]} ${g(1)}"
+        i = i + 1
+    }
+    while i < 2 {
+        v = make([]float, 3)
+        v[1] = 1.5
+        g = | s: string | { return string.concat(s, "!") }
+        out = "${out} ${v[1]} ${g("a")}"
+        i = i + 1
+    }
+    while i < 3 {
+        v, n = slice(40)
+        out = "${out} ${v[0]} ${n}"
+        i = i + 1
+    }
+    v = make([]int, 5)
+    return "${out} ${v.len}"
+}
+
+main() {
+    check("own_slices", own_slices(), "6 3 1.5 a! 40 40 5")
+    check("or_null", "${or_null(true)} ${or_null(false)}", "0 5")
+    check("or_none", "${or_none(true)} ${or_none(false)}", "9 3")
+    check("none_after", "${none_after(true)} ${none_after(false)}", "3 9")
+    check("or_literal", "${or_literal(true)} ${or_literal(false)}", "5 9")
+    check("or_member", "${or_member(true)} ${or_member(false)}", "1 2")
+    check("or_byte", "${or_byte(true)} ${or_byte(false)}", "107 44")
+    check("optional", "${optional(true)} ${optional(false)}", "8 7")
+    check("optional_text", "${optional_text(true)} ${optional_text(false)}", "t16 m17")
+    check("member", "${member(true)}", "1")
+    check("plain_fun", "${plain_fun(true)} ${plain_fun(false)}", "31 0")
+    check("plain_slice", "${plain_slice(true)} ${plain_slice(false)}", "0 3 5 2")
+    check("both", "${both(true)} ${both(false)}", "1.5 1.5")
+    check("mixed", "${mixed(true)} ${mixed(false)}", "1.5 2.5")
+    check("wider", "${wider(true)} ${wider(false)}", "3.5 0.75")
+    check("one_literal", "${one_literal(true)} ${one_literal(false)}", "t3 lit")
+    check("inferred", "${inferred(true)} ${inferred(false)}", "t18 t19")
+    check("nested", "${nested(true, true)}, ${nested(false, true)}, ${nested(true, false)}", "t4 4, four 40, none")
+    check("boxes", "${boxes(true)} ${boxes(false)}", "b6 6 b7 7")
+    check("funs", "${funs(true)} ${funs(false)}", "11 21")
+    check("slices", "${slices(true)} ${slices(false)}", "8 2 9 2")
+    check("switched", "${switched(1)} ${switched(2)}", "t11 t12")
+    check("matched", "${matched(1)} ${matched(2)}", "t13 t14")
+    check("looped", "${looped(3)} ${looped(1)}", "t2 2 t0 0")
+    check("one_arm", "${one_arm(true)} ${one_arm(false)}", "[t15] 15 [] 0")
+    check("captured", "${captured(true)} ${captured(false)}", "t20 21 t21 22")
+    check("error_after", "${error_after(true)}", "7")
+    check("apart", "${apart(true)}, ${apart(false)}", "7 none, 1.5 ")
+    check("outer", "${outer(true)} ${outer(false)}", "t5 t6")
+    check("rebound", "${rebound(true)}", "1.5")
+    check("global_kept", "${global_kept(true)} ${level}", "7 7")
+    println("PASS: a tuple's names after the branch that binds them")
+}

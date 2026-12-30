@@ -696,8 +696,6 @@ CodeGenerator* create_code_generator(FILE* output) {
     strmap_init(&gen->extern_registry_index);
     // MSVC compat: counter for ask-operator temp variables
     gen->ask_temp_counter = 0;
-    // Counter for message-send array hoist variables
-    gen->msg_arr_counter = 0;
     // #line-directive dedup state
     gen->last_line_file = NULL;
     gen->last_line_num = 0;
@@ -777,10 +775,6 @@ CodeGenerator* create_code_generator(FILE* output) {
     gen->str_arrays = NULL;
     // `string?` heap-ownership tracking — same zero-init requirement as
     // the seq registry above (field-initialised, not calloc'd).
-    // Ask/reply type map
-    gen->reply_type_map = NULL;
-    gen->reply_type_count = 0;
-    gen->reply_type_capacity = 0;
     // Typed fn-pointer locals
     gen->fnptr_locals = NULL;
     gen->fnptr_local_count = 0;
@@ -1053,6 +1047,7 @@ void code_generator_release(CodeGenerator* gen) {
             free(gen->declared_vars);
         }
         strmap_free(&gen->declared_index);
+        strmap_free(&gen->static_arrays);
         strmap_free(&gen->reads_index);
         if (gen->module_global_vars) {
             for (int i = 0; i < gen->module_global_var_count; i++) {
@@ -1088,13 +1083,6 @@ void code_generator_release(CodeGenerator* gen) {
             }
             free(gen->extern_registry);
             strmap_free(&gen->extern_registry_index);
-        }
-        if (gen->reply_type_map) {
-            for (int i = 0; i < gen->reply_type_count; i++) {
-                free(gen->reply_type_map[i].request_msg);
-                free(gen->reply_type_map[i].reply_msg);
-            }
-            free(gen->reply_type_map);
         }
     }
 }
@@ -1198,6 +1186,8 @@ void truncate_declared_vars(CodeGenerator* gen, int saved_count) {
          * suffix. */
         if ((intptr_t)strmap_get(&gen->declared_index, gen->declared_vars[i]) == i + 1)
             strmap_put(&gen->declared_index, gen->declared_vars[i], NULL);
+        if ((intptr_t)strmap_get(&gen->static_arrays, gen->declared_vars[i]) == i + 1)
+            strmap_put(&gen->static_arrays, gen->declared_vars[i], NULL);
         free(gen->declared_vars[i]);
         if (gen->declared_var_types && gen->declared_var_types[i]) {
             free_type(gen->declared_var_types[i]);
@@ -1254,6 +1244,70 @@ void clear_declared_vars(CodeGenerator* gen) {
     gen->declared_var_count = 0;
     strmap_free(&gen->declared_index);
     strmap_init(&gen->declared_index);
+    strmap_free(&gen->static_arrays);
+    strmap_init(&gen->static_arrays);
+}
+
+/* #4294: `var_name`, a local `const NAMES[] = [...]`: declared, and static
+ * storage, so a slice of it outlives the frame. */
+void mark_static_array_declared(CodeGenerator* gen, const char* var_name) {
+    mark_var_declared(gen, var_name);
+    intptr_t slot = gen->declared_var_count;
+    if ((intptr_t)strmap_get(&gen->declared_index, var_name) == slot)
+        strmap_put(&gen->static_arrays, var_name, (void*)slot);
+}
+
+/* #4294: is `name` a local, a parameter or a closure's capture here: does
+ * its storage end with the frame? */
+static int name_is_in_frame(CodeGenerator* gen, const char* name) {
+    if (is_var_declared(gen, name))
+        return strmap_get(&gen->static_arrays, name) != strmap_get(&gen->declared_index, name);
+    for (int i = 0; i < gen->current_env_capture_count; i++)
+        if (gen->current_env_captures[i] && strcmp(gen->current_env_captures[i], name) == 0)
+            return 1;
+    return 0;
+}
+
+/* #4294: is `storage`, an array's value, in the running frame: a literal, a
+ * local, a field or an element of one? */
+static int storage_in_frame(CodeGenerator* gen, const ASTNode* storage) {
+    if (!storage) return 0;
+    while ((storage->type == AST_MEMBER_ACCESS || storage->type == AST_ARRAY_ACCESS) &&
+           storage->child_count > 0 && storage->children[0]) {
+        Type* ht = storage->children[0]->node_type;
+        if (ht && (ht->kind == TYPE_PTR || ht->kind == TYPE_ACTOR_REF ||
+                   (storage->type == AST_ARRAY_ACCESS && type_is_slice(ht))))
+            return 0;
+        storage = storage->children[0];
+    }
+    if (storage->type == AST_IDENTIFIER)
+        return storage->value && name_is_in_frame(gen, storage->value);
+    return storage->type != AST_NULL_LITERAL;
+}
+
+/* A slice over the array `storage`: the C before its pointer, which `))`
+ * closes after its length. */
+const char* slice_over_storage(CodeGenerator* gen, const ASTNode* storage) {
+    /* #3072: a view of elements something else holds owns nothing. */
+    return storage_in_frame(gen, storage) ? "aether_slice_in_frame(aether_slice_make("
+                                          : "aether_slice_borrowed(aether_slice_make(";
+}
+
+/* #4294: in an actor's handler, is `place` one that outlives it: part of the
+ * actor's state or of a module-level `var`, of another actor's state, through
+ * its reference, or of what a pointer leads to, which the state may hold? A
+ * function that stores a view of its own array there is refused (E0900). */
+int place_outlives_handler(CodeGenerator* gen, const ASTNode* place) {
+    if (!gen->current_actor) return 0;
+    while (place && (place->type == AST_MEMBER_ACCESS || place->type == AST_ARRAY_ACCESS) &&
+           place->child_count > 0) {
+        place = place->children[0];
+        Type* t = place ? place->node_type : NULL;
+        if (t && (t->kind == TYPE_ACTOR_REF || t->kind == TYPE_PTR)) return 1;
+    }
+    return place && place->type == AST_IDENTIFIER && place->value &&
+           !is_var_declared(gen, place->value) &&
+           (is_actor_state_var(gen, place->value) || is_module_global_var(gen, place->value));
 }
 
 // Helper: check if variable currently holds a heap-allocated string
@@ -7041,13 +7095,23 @@ static void ensure_result_typedef(CodeGenerator* gen, Type* t) {
 }
 
 /* Every array a function returns (closures and function types return
- * none: the type checker refuses them), and an extern declared `-> T[N]
- * @aether` (#4258). */
+ * none: the type checker refuses them), an extern declared `-> T[N]
+ * @aether` (#4258), and every one an ask, a reply, an `or` or a `!` hands
+ * over. */
 void collect_result_typedefs(CodeGenerator* gen, ASTNode* node) {
     if (!node) return;
     if ((node->type == AST_FUNCTION_DEFINITION || node->type == AST_BUILDER_FUNCTION ||
          node->type == AST_EXTERN_FUNCTION) && node->node_type)
         ensure_result_typedef(gen, node->node_type);
+    /* So does every other expression that hands one over in its struct
+     * (array_value_in_struct), and a reply of one. */
+    if (node->type == AST_SEND_ASK || node->type == AST_OR_ELSE || node->type == AST_TUPLE_UNWRAP)
+        ensure_result_typedef(gen, node->node_type);
+    if (node->type == AST_SEND_ASK && node->node_type && node->node_type->kind == TYPE_TUPLE &&
+        node->node_type->tuple_count > 0)   /* `v, err = a ? Msg {}` */
+        ensure_result_typedef(gen, node->node_type->tuple_types[0]);
+    if (node->type == AST_REPLY_STATEMENT && node->child_count > 0 && node->children[0])
+        ensure_result_typedef(gen, node->children[0]->node_type);
     if (node->type == AST_IMPORT_STATEMENT && node->value) {
         AetherModule* m = module_find(node->value);
         for (int i = 0; m && m->ast && i < m->ast->child_count; i++)
@@ -11024,19 +11088,11 @@ static void emit_message_definition(CodeGenerator* gen, ASTNode* child) {
                 field_def->name = strdup(field->value);
                 field_def->type_kind = field->node_type ? field->node_type->kind : TYPE_UNKNOWN;
                 field_def->c_type = NULL;
-                field_def->element_c_type = NULL;
                 field_def->owned = tc_type_is_owned(field->node_type);   /* #3142 */
                 if (field->node_type) {
                     const char* resolved = get_c_type(field->node_type);
                     if (resolved) {
                         field_def->c_type = strdup(resolved);
-                    }
-                    if (field->node_type->kind == TYPE_ARRAY &&
-                        field->node_type->element_type) {
-                        const char* elem = get_c_type(field->node_type->element_type);
-                        if (elem) {
-                            field_def->element_c_type = strdup(elem);
-                        }
                     }
                 }
                 field_def->next = NULL;
@@ -12920,27 +12976,7 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
         print_line(gen, "    return 0;");
         print_line(gen, "#endif");
         print_line(gen, "}");
-        // MSVC ask-operator helper: does ask, extracts field by offset, frees reply
-        print_line(gen, "#if !AETHER_GCC_COMPAT");
-        print_line(gen, "#include <stddef.h>");
-        /* #2528: `release` is the reply message's field release, NULL when
-         * it owns nothing: the field read out is zeroed in the buffer and
-         * the rest released with it, the rule the GCC path spells inline.
-         * The field is delivered whole into `out`, a zeroed buffer of
-         * field_size the call site provides (a compound literal of the
-         * field's type), and `out` is returned so the call site reads it
-         * as that type: a closure reply (16 bytes) round-trips as on the
-         * GCC path; a missing reply leaves the zero. */
-        /* `status`, NULL or the AETHER_ASK_* why no reply came (#3151). */
-        print_line(gen, "static void* _aether_ask_helper(ActorBase* target, void* msg, size_t msg_size, int timeout_ms, size_t field_offset, size_t field_size, void (*release)(void*), void* out, int* status) {");
-        print_line(gen, "    void* reply = scheduler_ask_message_status(target, msg, msg_size, timeout_ms, status);");
-        print_line(gen, "    if (!reply) return out;");
-        print_line(gen, "    memcpy(out, (char*)reply + field_offset, field_size);");
-        print_line(gen, "    if (release) { memset((char*)reply + field_offset, 0, field_size); release(reply); }");
-        print_line(gen, "    free(reply);");
-        print_line(gen, "    return out;");
-        print_line(gen, "}");
-        print_line(gen, "#endif");
+        print_line(gen, "#include <stddef.h>");   /* offsetof: a reply's value (#4295) */
         /* #2528: the release of a closure handed back by an expression
          * reply, for a reply the asker never took. */
         print_line(gen, "static AETHER_MAYBE_UNUSED void _aether_release_closure_buf(void* p) { if (p) _aether_closure_env_release(((_AeClosure*)p)->env); }");
@@ -13681,53 +13717,6 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     /* #3574: the nodes held ahead of their statements for their depth,
      * found before any function body is written. */
     codegen_mark_depth(gen, program);
-
-    // Pre-pass: build request->reply type map from actor receive handlers.
-    // This lets the ? operator know the reply message type at codegen time.
-    for (int i = 0; i < program->child_count; i++) {
-        ASTNode* actor = program->children[i];
-        if (!actor || actor->type != AST_ACTOR_DEFINITION) continue;
-        for (int j = 0; j < actor->child_count; j++) {
-            ASTNode* recv = actor->children[j];
-            if (!recv || recv->type != AST_RECEIVE_STATEMENT) continue;
-            for (int k = 0; k < recv->child_count; k++) {
-                ASTNode* arm = recv->children[k];
-                if (!arm || arm->type != AST_RECEIVE_ARM || arm->child_count < 2) continue;
-                ASTNode* pattern = arm->children[0];
-                ASTNode* body = arm->children[1];
-                if (!pattern || !pattern->value || !body) continue;
-                const char* req_msg = pattern->value;
-                /* One resolver, shared with the type checker, so the type of
-                 * the ask EXPRESSION and the type of the variable receiving
-                 * it cannot disagree. They did before #1537: this map knew a
-                 * reply was a string and inference did not, so the value slot
-                 * was declared int and the C compile failed. It searches the
-                 * whole arm body, so a `reply` inside a branch still maps
-                 * (#736). */
-                AetherReplyShape shape;
-                if (aether_resolve_reply(program, req_msg, &shape)) {
-                    const char* reply_msg = shape.reply_msg;
-                    ASTNode* reply_expr = shape.reply_expr;
-                    if (gen->reply_type_count >= gen->reply_type_capacity) {
-                        gen->reply_type_capacity = gen->reply_type_capacity ? gen->reply_type_capacity * 2 : 16;
-                        gen->reply_type_map = aether_xrealloc(gen->reply_type_map,
-                            gen->reply_type_capacity * sizeof(*gen->reply_type_map));
-                    }
-                    gen->reply_type_map[gen->reply_type_count].request_msg = strdup(req_msg);
-                    gen->reply_type_map[gen->reply_type_count].reply_msg =
-                        reply_msg ? strdup(reply_msg) : NULL;
-                    gen->reply_type_map[gen->reply_type_count].scalar_kind =
-                        reply_expr
-                            ? (reply_expr->node_type ? (int)reply_expr->node_type->kind
-                                                     : (int)TYPE_INT)
-                            : (int)TYPE_UNKNOWN;
-                    gen->reply_type_map[gen->reply_type_count].value_type =
-                        reply_expr ? reply_expr->node_type : NULL;
-                    gen->reply_type_count++;
-                }
-            }
-        }
-    }
 
     // (reachable_funcs computed earlier, before the forward-decl loop.)
 

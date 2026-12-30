@@ -63,6 +63,9 @@ typedef struct {
     // #3083: name -> its first slot in declared_vars + 1 (NULL: not
     // declared), so a lookup is one probe, not a scan of every local.
     StrMap declared_index;
+    // #4294: a local `const NAMES[] = [...]`, static storage: name -> its
+    // slot in declared_vars + 1.
+    StrMap static_arrays;
     // #3083: every name `reads_root` (the function being emitted) reads, by
     // tree_reads_name's rule, gathered by one walk of it.
     const ASTNode* reads_root;
@@ -388,13 +391,6 @@ typedef struct {
      * NULL for an ask whose failure reads as the zero value. */
     const char* ask_status_var;
 
-    // Counter for message-send array hoist variables (_aether_arr_N). Every
-    // `msg ! Foo { field: [a, b, c] }` with a composite array field
-    // allocates a `static const T _aether_arr_N[] = {...}` at the send
-    // site so the array's storage outlives the send-expression block and
-    // the receiving actor can safely read through the pointer.
-    int msg_arr_counter;
-
     // Match-as-expression: when non-NULL, match arms assign to this variable
     const char* match_result_var;
     // #2461: the result variable is an owning string local: each value arm
@@ -630,9 +626,11 @@ typedef struct {
     // Used to emit free() on reassignment and avoid freeing string literals.
     char** heap_string_vars;
     int heap_string_var_count;
-    // #2894: a call returning an array is wanted as its result struct
-    // (a fill or a return takes it), not held in a statement temporary.
-    int array_call_raw;
+    // #2894: the array value written as its result struct (c_result_type) for
+    // what takes the elements out of it, not held in a temporary of the
+    // statement (generate_array_raw). This node alone: an array given to the
+    // call it is, `f(g())`, is an argument, an array like any other.
+    const ASTNode* array_raw;
     // #2690: parallel to heap_string_vars, how many `try` bodies of the
     // function enclose each one's C declaration (gen->try_frame_depth when
     // it was marked). A store nested in more of them journals the string
@@ -662,20 +660,6 @@ typedef struct {
     void* str_arrays;
 
 
-
-    // Ask/reply type map: request message name -> reply shape.
-    // Built by scanning actor receive handlers for reply statements.
-    struct ReplyTypeEntry {
-        char* request_msg;   // e.g. "Add"
-        char* reply_msg;     // e.g. "Result"; NULL for expression replies
-        int scalar_kind;     // TypeKind of a bare-expression reply
-                             // (`reply count`, #1324); TYPE_UNKNOWN for
-                             // message-constructor replies
-        Type* value_type;    // #3963: that reply's type, the expression's
-                             // own (the tree holds it); NULL otherwise
-    }* reply_type_map;
-    int reply_type_count;
-    int reply_type_capacity;
 
     // Typed C function-pointer locals: variables whose source-level
     // type was `fn(T1, T2, ...) -> R` (or that got that type via an

@@ -53261,9 +53261,10 @@ static void ma_linear_resampler_adjust_timer_for_new_rate(ma_linear_resampler* p
     ma_uint32 oldRateTimeWhole = pResampler->inTimeFrac / oldSampleRateOut;  /* <-- This should almost never be anything other than 0, but leaving it here to make this more general and robust just in case. */
     ma_uint32 oldRateTimeFract = pResampler->inTimeFrac % oldSampleRateOut;
 
+    /* Aether patch (#4266), upstream through v0.11.26: the product in 64 bits. Two rates over 65535 passed 32. */
     pResampler->inTimeFrac =
          (oldRateTimeWhole * newSampleRateOut) +
-        ((oldRateTimeFract * newSampleRateOut) / oldSampleRateOut);
+        (ma_uint32)(((ma_uint64)oldRateTimeFract * newSampleRateOut) / oldSampleRateOut);
 
     /* Make sure the fractional part is less than the output sample rate. */
     pResampler->inTimeInt += pResampler->inTimeFrac / pResampler->config.sampleRateOut;
@@ -54384,8 +54385,20 @@ MA_API ma_result ma_resampler_set_rate_ratio(ma_resampler* pResampler, float rat
         return MA_INVALID_ARGS;
     }
 
-    d = 1000;
-    n = (ma_uint32)(ratio * d);
+    /*
+    Aether patch (#4266), upstream through v0.11.26: the nearest millionth. Upstream took the whole
+    thousandth below, so a slow pitch glide moved in steps, 1 % each at a ratio of 0.1, and
+    44.1 kHz in a 48 kHz engine played at 0.918 for 0.91875 once its pitch had been set. Past
+    what 32 bits of millionths hold the step is a thousandth again.
+    */
+    d = 1000000;
+    if (ratio >= 4294.0f) {
+        d = 1000;
+        if (ratio >= 4294967.0f) {
+            return MA_INVALID_ARGS; /* Ratio too large. */
+        }
+    }
+    n = (ma_uint32)((double)ratio * d + 0.5);
 
     if (n == 0) {
         return MA_INVALID_ARGS; /* Ratio too small. */

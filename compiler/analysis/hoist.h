@@ -31,6 +31,15 @@
 #include "../ast.h"
 #include "../aether_strmap.h"
 
+/* #4267: a name a tuple destructure binds (`v, err = f()`) counts in the three
+ * rules only where something after the statement reads it and no declaration
+ * in scope is what it reads: this marks those names, ASTNode.slot_escapes,
+ * over the whole program, once, before inference. A plain binding counts
+ * always. Were every tuple's names to count, `v, err = f()` in one branch and
+ * `v, err = g()` in another, each read where it is bound, would be one `v`
+ * for the function, and refused where f and g return different types. */
+void hoist_mark_tuple_slots(ASTNode* program);
+
 /* The type a hoisted declaration of `decl` is given: its own node_type, else
  * its initializer's. Borrowed; NULL when neither is known. */
 Type* hoist_decl_type(ASTNode* decl);
@@ -56,6 +65,12 @@ Type* hoist_numeric_join(ASTNode* root, const char* name);
  * excluded) that writes its type writes, of any kind: a fresh Type, or
  * NULL. It is the local's type (hoist_join_type). */
 Type* hoist_written_type(ASTNode* root, const char* name);
+
+/* #4267: the type the marked tuple names of `name` under `root` give it, a
+ * fresh Type: their one type, or their join. NULL when there are none, when
+ * none's type is known, or when a plain binding is a number it does not hold
+ * (`x = 1.5` beside an int slot), where the numbers join instead. */
+Type* hoist_slot_type(ASTNode* root, const char* name);
 
 /* #3064: hoist_numeric_join for every name bound under `root`, for a walk
  * that types its bindings in the order they are written (the early

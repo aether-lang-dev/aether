@@ -495,6 +495,21 @@ static int rebindable_symbol(InferenceContext* ctx, Symbol* existing) {
     return existing->walk_id == ctx->walk_id;
 }
 
+/* Is `node` a bare binding of the slice or optional `existing`, in the body
+ * that declares it or one inside, with a value of another type it takes? */
+static int keeps_slot_type(InferenceContext* ctx, const Symbol* existing, const ASTNode* node) {
+    const Type* have = existing->type;
+    if (ctx->walk_id == 0 || node->type != AST_VARIABLE_DECLARATION || !node->type_inferred ||
+        !have || !(type_is_slice(have) || have->kind == TYPE_OPTIONAL))
+        return 0;
+    /* A parameter's entry names no owner; a local's body must be open. */
+    if (existing->inferred_in && !existing->open_in) return 0;
+    /* The value's own type: a named array's binding is typed `ptr` here. */
+    Type* v = node->child_count > 0 && node->children[0] ? node->children[0]->node_type : NULL;
+    return v && v->kind != TYPE_UNKNOWN && !types_equal(v, existing->type) &&
+           is_assignable(v, existing->type);
+}
+
 /* Add a symbol for the walk in progress, stamped as the walk's own. */
 static void add_walk_symbol(InferenceContext* ctx, const char* name, Type* type) {
     add_symbol(ctx->symbols, name, type, 0, 0, 0);
@@ -946,6 +961,12 @@ void collect_expression_constraints(ASTNode* node, InferenceContext* ctx) {
             if (node->value && node->node_type && node->node_type->kind != TYPE_UNKNOWN && ctx->symbols) {
                 Symbol* existing = lookup_symbol_local(ctx->symbols, node->value);
                 if (existing && !rebindable_symbol(ctx, existing)) existing = NULL;
+                /* A slice or an optional bound again with a value it takes (an
+                 * array viewed, a bare value wrapped) is the slice or the
+                 * optional still: with the value's type, `w = u` after
+                 * `u = [2, 5]` on an `int[] u` read `u` as an array, which a
+                 * name decays to a `ptr` (#4294). */
+                if (existing && keeps_slot_type(ctx, existing, node)) break;
                 if (existing) {
                     /* A name bound again. This table is flat: the entry is
                      * what a use AFTER sibling branches resolves to, and

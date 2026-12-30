@@ -134,11 +134,16 @@ downstream C consumers; `dtoa.c` the one exception", plus the lzf precedent):
   product cannot wrap from Aether. The other 32-bit size products CodeQL
   flags in the file (period, cache and intermediary buffer sizes) multiply
   values miniaudio itself bounds far below 4 GiB.
-- **It carries one local patch, to re-apply when re-vendoring**:
+- **It carries two local patches, to re-apply when re-vendoring**. The
+  patched lines say so in a comment headed "Aether patch".
+  `ma_resampler_set_rate_ratio` takes a sound's pitch to the nearest
+  millionth, where upstream takes the thousandth below, and
+  `ma_linear_resampler_adjust_timer_for_new_rate` multiplies two rates in 64
+  bits, which millionths need (#4266). And
   `ma_node_input_bus_attach` detaches a re-attached output bus from the bus
   it is attached to now, under that bus's lock (#3690); upstream, through
   0.11.26, passes the new bus, which races another thread's attach on the old
-  one. The patched lines say so in a comment headed "Aether patch".
+  one.
 - **The alternatives lose on the same axes**: PortAudio is a system dependency
   with no decoders; SDL_mixer drags SDL; OpenAL is 3D-game-shaped;
   per-platform hand C is five backends of Tier-3 work we'd own forever.

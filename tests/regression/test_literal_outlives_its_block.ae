@@ -1,0 +1,166 @@
+// Regression (#4294): an array literal lasts as long as the slice it is
+// given to, and what its elements hold is released with it.
+//
+// A literal in a slice slot was storage of the block it was written in. A
+// slice bound to one in an inner block, or pushed on every turn of a loop,
+// viewed storage the next use of the stack wrote over: `rows.push([i])` in a
+// loop gave every row the last one's elements. The strings a literal made
+// (`[name(i)]`) were released by no one. A literal stored where it may
+// outlive its block is now a buffer the place holds, and one that makes
+// strings is a buffer whoever takes it, or its block, gives back.
+//
+// One the frame does hold was a C compound literal, whose storage ends with
+// the C braces it is written in. The store of an optional or a struct is
+// written in braces of its own, and so is a statement that needs a sequence:
+// what they stored viewed storage that was gone (under AddressSanitizer,
+// stack-use-after-scope). The storage is now declared ahead of the statement.
+
+extern exit(code: int)
+
+check(cond: bool, msg: string) {
+    if !cond {
+        println("FAIL #4294: ${msg}")
+        exit(1)
+    }
+}
+
+struct Holder { names: string[] }
+struct Grid { cells: int[] extra: int[]? }
+struct Nest { grid: Grid opt: Grid? }
+
+name(i: int) -> string { return "a name long enough to be a string of its own ${i}" }
+count(xs: string[]) -> int { return xs.len }
+same(xs: string[]) -> string[] { return xs }
+first(xs: string[]) -> string { return xs[0] }
+
+// Writes over the stack and the allocator's free blocks.
+churn(a: int) -> int {
+    let x: int[64] = [a]
+    for i in 0..64 { x[i] = a + i }
+    var n = 0
+    for i in 0..64 {
+        n = n + x[i]
+        if name(i + 7000) == "x" { n = 0 }
+    }
+    return n
+}
+
+numbers(a: int[]) -> int[] { return a }
+some(yes: bool) -> int[]? {
+    if !yes { return none }
+    made = make([]int, 2)
+    made[1] = 5
+    return made
+}
+parsed(yes: bool) -> (int, string) {
+    if yes { return 6, "" }
+    return 0, "no"
+}
+
+// Number literals bound again, or stored, in the block that holds the place.
+in_one_block(k: int, yes: bool) {
+    var o: int[]? = [k, 1]
+    check(o![1] == 1, "an optional declared with a literal")
+    o = [k, 2]
+    var g = Grid { cells: [k], extra: none }
+    g = Grid { cells: [k, 3], extra: [k, 4] }
+    var n = Nest { grid: Grid { cells: [k], extra: [k] }, opt: none }
+    n.opt = Grid { cells: [k, 5], extra: [k, 6] }
+    n.grid.extra = [k, 7]
+    var gs: Grid[2] = [Grid { cells: [k], extra: none }, Grid { cells: [k], extra: none }]
+    gs[1] = Grid { cells: [k, 8], extra: none }
+    gs[0].extra = if yes { [k, 9] } else { [k, 10] }
+    var p: int[]? = none
+    p = numbers([k, 11])
+    check(churn(3) != 0, "churn")
+    check(o![0] == k && o![1] == 2, "an optional bound again")
+    check(g.cells[1] == 3 && g.extra![1] == 4, "a struct bound again")
+    check(n.opt!.cells[1] == 5 && n.opt!.extra![1] == 6, "an optional struct field")
+    check(n.grid.extra![1] == 7, "an optional field of a field")
+    check(gs[1].cells[1] == 8, "an element")
+    check(gs[0].extra![1] == (if yes { 9 } else { 10 }), "an element's optional field")
+    check(p![0] == k && p![1] == 11, "a literal passed through a call into an optional")
+}
+
+// A value of a `match` arm, and of a statement that needs a sequence.
+in_braces(k: int, yes: bool) {
+    let g: Grid = match k {
+        0 -> { Grid { cells: [k, 1], extra: [k, 2] } }
+        _ -> { Grid { cells: [k, 3], extra: none } }
+    }
+    var h = Grid { cells: [k], extra: none }
+    h = match k {
+        0 -> { Grid { cells: [k, 4], extra: none } }
+        _ -> { Grid { cells: [k, 5], extra: [k, 6] } }
+    }
+    let s = Grid { cells: [parsed(yes) or 7, 8], extra: some(yes) ?? [k, 9] }
+    check(churn(4) != 0, "churn")
+    check(g.cells[0] == k && g.cells[1] == (if k == 0 { 1 } else { 3 }), "a match arm's struct")
+    check(h.cells[1] == (if k == 0 { 4 } else { 5 }), "a match arm's struct bound again")
+    if k == 0 {
+        check(g.extra![1] == 2 && h.extra == none, "a match arm's optional field")
+    } else {
+        check(h.extra![1] == 6 && g.extra == none, "a match arm's optional field")
+    }
+    check(s.cells[0] == (if yes { 6 } else { 7 }) && s.cells[1] == 8, "a sequence's literal")
+    check(s.extra![1] == (if yes { 5 } else { 9 }), "a `??` in a struct")
+}
+
+main() {
+    in_one_block(1, true)
+    in_one_block(2, false)
+    in_braces(0, true)
+    in_braces(1, false)
+
+    // Strings: a field, a local, an optional, a row and a call's result.
+    var h = Holder { names: [name(1)] }
+    var xs: string[] = [name(1)]
+    var o: string[]? = none
+    var r: string[] = [name(1)]
+    rows = make([]string[], 0)
+    for i in 0..3 {
+        h = Holder { names: [name(i), "x"] }
+        xs = [name(i + 10)]
+        o = [name(i + 20)]
+        r = same([name(i + 30)])
+        rows.push([name(i + 40)])
+        check(count([name(i), name(i)]) == 2, "a literal argument")
+    }
+    check(churn(1) != 0, "churn")
+    check(h.names[0] == name(2) && h.names[1] == "x", "a struct bound in a loop")
+    check(xs[0] == name(12), "a local bound in a loop")
+    check(o![0] == name(22), "an optional bound in a loop")
+    check(r[0] == name(32), "a literal passed through a call")
+    check(rows[0][0] == name(40) && rows[2][0] == name(42), "rows pushed in a loop")
+    check(first([name(5)]) == name(5), "a string read out of a literal argument")
+
+    // The literal takes a reference to a string it is given by name.
+    s = name(9)
+    h.names = [s, "lit", s]
+    check(h.names[0] == name(9) && s == name(9), "a named string in a literal")
+
+    // Numbers.
+    var g = Grid { cells: [1], extra: none }
+    var u: int[] = [1]
+    nums = make([]int[], 0)
+    for i in 0..3 {
+        g.cells = [i, i + 1]
+        g.cells = [g.cells[1], g.cells[0]] // read before it is written
+        u = [i, 5]
+        nums.push([i, i * 10])
+        if i == 1 { nums.push(g.cells) } // shared: the next store leaves it
+    }
+    g.extra = [7, 8]
+    check(churn(2) != 0, "churn")
+    check(g.cells[0] == 3 && g.cells[1] == 2, "a field stored in a loop")
+    check(g.extra![1] == 8, "an optional field")
+    check(nums[0][1] == 0 && nums[1][1] == 10 && nums[3][1] == 20, "number rows")
+    check(nums[2][0] == 2 && nums[2][1] == 1, "a row another place holds")
+    check(u[0] == 2 && u[1] == 5, "a number slice bound in a loop")
+    u.push(6)
+    check(u.len == 3 && u[2] == 6, "a push onto one")
+    w = u[..]
+    if w.len == 3 { u = [0, 0, 0] }
+    check(w[2] == 6 && u[2] == 0, "a copy keeps its elements")
+    println("PASS #4294")
+}

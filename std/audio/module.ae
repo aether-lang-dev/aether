@@ -49,7 +49,7 @@ exports(
     RESAMPLER_LINEAR, RESAMPLER_SINC, set_resampler, resampler, set_period, period,
     FILTER_OFF, FILTER_LOW_PASS, FILTER_HIGH_SHELF, FILTER_HIGH_PASS,
     group_filter, twin,
-    filter, tap, tap_filter, is_sounding,
+    filter, tap, tap_filter, tap_diffusion, is_sounding,
     unload
 )
 
@@ -119,6 +119,7 @@ extern aether_audio_period() -> int
 extern aether_audio_filter(sound: ptr, stage: int, kind: int, hz: float, q: float, gain_db: float) -> int
 extern aether_audio_tap(sound: ptr, index: int, delay_ms: float, gain: float, pan: float) -> int
 extern aether_audio_tap_filter(sound: ptr, index: int, kind: int, hz: float, q: float, gain_db: float) -> int
+extern aether_audio_tap_diffusion(sound: ptr, index: int, amount: float) -> int
 extern aether_audio_is_sounding(sound: ptr) -> int
 extern aether_audio_group_filter(group: ptr, stage: int, kind: int, hz: float, q: float, gain_db: float) -> int
 extern aether_audio_twin(sound: ptr) -> ptr
@@ -558,7 +559,9 @@ get_pan(src: ptr) -> float { return aether_audio_get_pan(src) }
 
 // Set the playback-rate ratio: 2.0 plays an octave up in half the time,
 // 0.5 an octave down in twice. Doppler, an engine note, variation between
-// repeats of a clip. A ratio <= 0 is refused (false, see `last_error`).
+// repeats of a clip. It is played to the nearest millionth, so a slow
+// glide has no steps in it. A ratio <= 0 is refused (false, see
+// `last_error`).
 pitch(src: ptr, ratio: float) -> bool {
     return aether_audio_set_pitch(src, ratio) == 1
 }
@@ -643,6 +646,18 @@ tap(src: ptr, index: int, delay_ms: float, gain: float, pan: float) -> bool {
 // absorption of the face a reflection comes off).
 tap_filter(src: ptr, index: int, kind: int, hz: float, q: float, gain_db: float) -> bool {
     return aether_audio_tap_filter(src, index, kind, hz, q, gain_db) == 1
+}
+
+// Spread the copy tap 0 to 3 plays, from 0 (the exact copy, the default) to
+// 1. An exact copy a few milliseconds behind its source, and about as
+// strong, makes a comb with it that sweeps as either moves, heard as a
+// flanger; a real wall scatters part of what it sends back. The copy goes
+// through four short all-passes before the tap's filter, so it stays as
+// strong at every frequency. It still starts at the tap's delay, and its
+// middle comes about 7 ms times `amount` later. Each tap spreads in a way
+// of its own; a twin's taps, as those of the source it was made from.
+tap_diffusion(src: ptr, index: int, amount: float) -> bool {
+    return aether_audio_tap_diffusion(src, index, amount) == 1
 }
 
 // True while the source plays, or after it stops while its taps drain.
