@@ -1296,14 +1296,16 @@ const char* slice_over_storage(CodeGenerator* gen, const ASTNode* storage) {
 }
 
 /* #4294: in an actor's handler, is `place` one that outlives it: part of the
- * actor's state or of a module-level `var`, by value or through a pointer it
- * holds, or of another actor's state, through its reference? */
+ * actor's state or of a module-level `var`, of another actor's state, through
+ * its reference, or of what a pointer leads to, which the state may hold? A
+ * function that stores a view of its own array there is refused (E0900). */
 int place_outlives_handler(CodeGenerator* gen, const ASTNode* place) {
     if (!gen->current_actor) return 0;
     while (place && (place->type == AST_MEMBER_ACCESS || place->type == AST_ARRAY_ACCESS) &&
            place->child_count > 0) {
         place = place->children[0];
-        if (place && place->node_type && place->node_type->kind == TYPE_ACTOR_REF) return 1;
+        Type* t = place ? place->node_type : NULL;
+        if (t && (t->kind == TYPE_ACTOR_REF || t->kind == TYPE_PTR)) return 1;
     }
     return place && place->type == AST_IDENTIFIER && place->value &&
            !is_var_declared(gen, place->value) &&

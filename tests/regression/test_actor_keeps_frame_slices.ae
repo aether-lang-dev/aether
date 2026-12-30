@@ -50,6 +50,7 @@ actor Keeper {
     state names: string[] = []
     state b = Box { name: "x", h: Inner { d: [4, 5] }, grid: [] }
     state t: (int[], int) = ([], 1)
+    state p: *Inner = null
     state n = 0
     receive {
         Set() -> {
@@ -64,6 +65,9 @@ actor Keeper {
             b.grid.push([9, 9])
             t = (arr[..2], 5)
             shared = arr
+            q = heap.new(Inner)
+            q.d = arr // through a pointer the state then holds
+            p = q
         }
         Fill(data) -> { first = data; first.push(100) }
         Wrap(o: q, h: i) -> { check(q![1] == 6 && i.d[0] == 8, "literals in a message") }
@@ -81,6 +85,7 @@ actor Keeper {
                 t0, t1 = t
                 check(t0.len == 2 && t0[1] == 8 && t1 == 5, "a tuple")
                 check(shared[1] == 8, "a module-level var")
+                check(p.d[2] == 9, "a struct behind a pointer")
                 check(first[0] == 40 && first[2] == 42 && first[3] == 100, "a message's array")
             }
         }
