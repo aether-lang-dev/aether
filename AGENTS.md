@@ -377,6 +377,9 @@ plays that role), no interfaces.
   path access is Phase 2. Don't hand-roll a Mustache or own-syntax
   templater unless you have a specific reason, this is the supported
   path.
+- **Untrusted bytes: `std.bytes.cursor` has a strict mode, experimental.**
+  `cursor.strict(c)` and `cursor.build(data, walk, drop)`; `std.zip` reads
+  through it. See `std/bytes/README.md` before relying on it.
 - **HTTP client lives in two tiers, server in one.** `import
   std.http` gives v1 client one-liners (`http.get(url) -> (body,
   err)`, `http.post`, `http.put`, `http.delete`) plus the entire
