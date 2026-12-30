@@ -440,6 +440,7 @@ void add_symbol(SymbolTable* table, const char* name, Type* type, int is_actor, 
     symbol->walk_id = 0;
     symbol->branch_hoisted = 0;
     symbol->hoist_written = 0;
+    symbol->hoist_apart = NULL;
     symbol->hoist_pending = 0;
     symbol->is_const = 0;
     symbol->inferred_closure = NULL;
@@ -940,6 +941,7 @@ void add_module_alias(SymbolTable* table, const char* alias, const char* module_
     symbol->walk_id = 0;
     symbol->branch_hoisted = 0;
     symbol->hoist_written = 0;
+    symbol->hoist_apart = NULL;
     symbol->hoist_pending = 0;
     symbol->is_const = 0;
     symbol->inferred_closure = NULL;
@@ -16427,13 +16429,6 @@ static int sibling_binding_other_type(Type* here, Type* hoisted, ASTNode* init) 
         return apart;
     }
     if (!here || !hoisted || here->kind != hoisted->kind) return 0;
-    /* A slice reads its buffer as its own element type (slice_coerce.c): an
-     * `int[]` and a `float[]` are one C type, and the one read as the other. */
-    if (type_is_slice(here) && type_is_slice(hoisted))
-        return here->element_type && hoisted->element_type &&
-               here->element_type->kind != TYPE_UNKNOWN &&
-               hoisted->element_type->kind != TYPE_UNKNOWN &&
-               !types_equal(here->element_type, hoisted->element_type);
     if (here->kind == TYPE_STRUCT || here->kind == TYPE_SUM)
         return here->struct_name && hoisted->struct_name &&
                strcmp(here->struct_name, hoisted->struct_name) != 0;
@@ -16444,6 +16439,18 @@ static int sibling_binding_other_type(Type* here, Type* hoisted, ASTNode* init) 
     if ((a->kind == TYPE_STRUCT && is_c_struct_name(a->struct_name)) ||
         (b->kind == TYPE_STRUCT && is_c_struct_name(b->struct_name))) return 0;
     return !is_type_compatible(here, hoisted);
+}
+
+/* A slice reads its buffer as its own element type (slice_coerce.c): an
+ * `int[]` and a `float[]` are one C type, and the one read as the other. Two
+ * bodies may bind one name to both, each reading what it bound; notes it on
+ * the hoisted local, for a read after them. */
+static void note_slice_apart(Symbol* bound, Type* here) {
+    if (!type_is_slice(here) || !type_is_slice(bound->type)) return;
+    Type* a = here->element_type;
+    Type* b = bound->type->element_type;
+    if (!a || !b || a->kind == TYPE_UNKNOWN || b->kind == TYPE_UNKNOWN || types_equal(a, b)) return;
+    bound->hoist_apart = aether_internf("%s", type_spelled(here));
 }
 
 /* #3070: `stmt` binds a hoisted local written as `w` in another branch or
@@ -17170,6 +17177,7 @@ static int destructure_slot_rebind(ASTNode* var, SymbolTable* table, ASTNode* rh
             var->node_type = clone_type(have);
             return 1;
         }
+        note_slice_apart(bound, got);
         int c_struct = type_is_slice(have) || is_closure_type(have) || type_is_slice(got) ||
                        is_closure_type(got);
         int text_and_view = (have->kind == TYPE_STRING && got->kind == TYPE_PTR && got->element_type) ||
@@ -18294,8 +18302,13 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                         }
                         /* A slice and a function value are C structs, which
                          * `null` and an array literal go into as they do in
-                         * the block that binds the local: judged as there. */
-                        if (!type_is_slice(bound->type) && !is_closure_type(bound->type)) bound = NULL;
+                         * the block that binds the local: judged as there.
+                         * Another slice or function is this body's own. */
+                        note_slice_apart(bound, init_type);
+                        if (type_is_slice(bound->type) ? type_is_slice(init_type)
+                                                       : !is_closure_type(bound->type) ||
+                                                             is_closure_type(init_type))
+                            bound = NULL;
                     }
                     /* A binding in a SIBLING block is not looked at: it is
                      * a C variable of its own unless codegen hoists it
@@ -20862,6 +20875,15 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                     }
                 }
                 type_error(error_msg, expr->line, expr->column);
+                return 0;
+            }
+            if (symbol->hoist_apart && symbol->branch_hoisted) {
+                type_error_hint(
+                    aether_internf("cannot read '%s' here: one branch or loop body of this function "
+                                   "binds it as %s and another as %s, and a slice reads its buffer "
+                                   "as one element type",
+                                   expr->value, type_spelled(symbol->type), symbol->hoist_apart),
+                    "use a name of its own for each", expr->line, expr->column);
                 return 0;
             }
             set_node_type(expr, symbol->type ? clone_type(symbol->type)

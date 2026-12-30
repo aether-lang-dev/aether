@@ -264,17 +264,6 @@ jobs:
         echo "against $(cat "$prev/VERSION")"
         AETHER_ABI_OLD_HOME="$prev" CC=${{ matrix.cc }} sh tests/integration/abi_matrix/test_abi_matrix.sh
 
-    # The .ae corpus at -O0 (what `ae run` compiles at) against -O2 (what the
-    # sweep in `make ci` compiles at), diffing stdout and exit code (#2488).
-    # One leg is enough to catch a program that behaves differently at -O0,
-    # and this one costs least: the sweep above has just put every -O2 build
-    # in the build cache, so only the -O0 half is compiled. Same environment
-    # as `make ci`, so nothing is rebuilt.
-    - name: .ae corpus at -O0 against -O2
-      if: matrix.name == 'Linux / GCC'
-      timeout-minutes: 40
-      run: HARDEN=${{ matrix.harden }} CC=${{ matrix.cc }} make test-ae-opt-diff
-
     # The C a program gets on the non-GCC path (AETHER_GCC_COMPAT 0, what MSVC
     # compiles) as strict C11 (#2725). windows.yml's MSVC job compiles the
     # same programs with cl.exe. The script runs on the aetherc `make ci`
@@ -318,6 +307,46 @@ jobs:
       with:
         path: .ci-cache
         key: audio-obj-${{ matrix.os }}-${{ matrix.cc }}-h${{ matrix.harden }}-${{ hashFiles('std/audio/miniaudio.h', 'std/audio/stb_vorbis.c', 'std/audio/aether_audio.c', 'std/audio/aether_audio.h') }}
+
+  # ============================================================
+  # The .ae corpus at -O0 (what `ae run` compiles at) against -O2 (what the
+  # sweep in `make ci` compiles at), diffing stdout and exit code (#2488).
+  # One platform is enough to catch a program that behaves differently at
+  # -O0.
+  #
+  # A job of its own: it was a step of Linux / GCC, after `make ci`, which
+  # had put the -O2 builds in the build cache. That leg took 27 to 29 min in
+  # five of six runs against its 30 min cap, and on a slow one (PR #4291: 21.3
+  # min of suite, 7.6 of this) the cap cancelled it with every test passing.
+  # Here the -O2 half is compiled again, on a runner nothing waits for.
+  # ============================================================
+  ci-opt-diff:
+    name: Linux / GCC, -O0 against -O2
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    # The Linux / GCC leg's packages.
+    - name: Install packages
+      uses: ./.github/actions/apt-install
+      with:
+        packages: gcc make bc pkg-config libgtk-4-dev
+        scope: ci opt-diff
+
+    - name: Restore miniaudio object cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-cache
+        key: audio-obj-ubuntu-22.04-gcc-h0-${{ hashFiles('std/audio/miniaudio.h', 'std/audio/stb_vorbis.c', 'std/audio/aether_audio.c', 'std/audio/aether_audio.h') }}
+
+    - name: .ae corpus at -O0 against -O2
+      run: |
+        export HARDEN=0 CC=gcc
+        make audio-cache-restore
+        make -j"$(nproc)" compiler ae stdlib
+        make test-ae-opt-diff
 
   # ============================================================
   # macOS leaks(1) gate (#468), a job of its own (#2757)

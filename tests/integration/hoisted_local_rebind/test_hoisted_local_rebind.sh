@@ -80,7 +80,7 @@ main() {
     println("${v[0]}")
 }
 AE
-expect_error "$tmp/slices.ae" "cannot bind 'v' as float\[\]: it is bound as int\[\] in another branch" "a slice of another element type in the other branch was not refused"
+expect_error "$tmp/slices.ae" "cannot read 'v' here: one branch or loop body of this function binds it as int\[\] and another as float\[\]" "a read of a slice of two element types was not refused"
 
 cat > "$tmp/tuple_slices.ae" <<'AE'
 ints() -> (int[], int) { return make([]int, 2), 1 }
@@ -90,7 +90,7 @@ main() {
     println("${v[0]}")
 }
 AE
-expect_error "$tmp/tuple_slices.ae" "cannot bind 'v' as float\[\]: it is bound as int\[\] in another branch" "a tuple's slice of another element type was not refused"
+expect_error "$tmp/tuple_slices.ae" "cannot read 'v' here: one branch or loop body of this function binds it as int\[\] and another as float\[\]" "a read of a tuple's slice of two element types was not refused"
 
 # A function value and a slice are structs in C, which no pointer goes into.
 cat > "$tmp/fun_ptr.ae" <<'AE'

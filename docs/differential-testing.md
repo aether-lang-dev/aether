@@ -107,10 +107,10 @@ program that prints `argv[0]` agrees with itself. A difference fails the
 target and prints both sides; a program that fails to build at either level
 fails it too.
 
-CI runs it on the Linux / GCC leg only, after `make ci`. The sweep there has
-just built every program at `-O2` with the same compiler and flags, so those
-builds are normally served from the build cache and the step costs about one
-`-O0` sweep.
+CI runs it in a job of its own on Linux with GCC (`ci.yml` `ci-opt-diff`). It
+was a step after `make ci`, served the `-O2` builds from the build cache, until
+the two together neared the job's time limit on a slow runner. After a local
+`make ci` the `-O2` builds still come from the cache.
 
 Its carveouts live in `tests/differential/opt_diff_carveouts.txt`, as
 `<program> <reason>`, and follow the rules above: reported on every run, an

@@ -4,7 +4,7 @@
   `switch`, a `match` and a `while`. A name bound as two types that share one
   variable is now the language's error at the binding, not a C error. (#4267)
 - **A slice or a function value bound in one branch, and something else in the
-  other.** `v = make([]int, 2)` beside `v = make([]float, 2)` was accepted and
+  other.** After `v = make([]int, 2)` beside `v = make([]float, 2)`, `v[0]`
   read the floats as ints; it is refused. `null` beside a function value and
   an array literal beside a slice, which reached the C compiler as errors, now
   work as they do in one block, and `null` or a pointer beside a slice, or a

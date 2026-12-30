@@ -241,7 +241,36 @@ plain_slice(c: bool) -> string {
     return "${v[1]} ${v.len}"
 }
 
+// One name for slices of two types and functions of two shapes, each read in
+// the loop that binds it; and bound again after both, read as that.
+own_slices() -> string {
+    out = ""
+    i = 0
+    while i < 1 {
+        v = make([]int, 2)
+        v[1] = 6
+        g = | x: int | { return x + v.len }
+        out = "${v[1]} ${g(1)}"
+        i = i + 1
+    }
+    while i < 2 {
+        v = make([]float, 3)
+        v[1] = 1.5
+        g = | s: string | { return string.concat(s, "!") }
+        out = "${out} ${v[1]} ${g("a")}"
+        i = i + 1
+    }
+    while i < 3 {
+        v, n = slice(40)
+        out = "${out} ${v[0]} ${n}"
+        i = i + 1
+    }
+    v = make([]int, 5)
+    return "${out} ${v.len}"
+}
+
 main() {
+    check("own_slices", own_slices(), "6 3 1.5 a! 40 40 5")
     check("or_null", "${or_null(true)} ${or_null(false)}", "0 5")
     check("or_none", "${or_none(true)} ${or_none(false)}", "9 3")
     check("none_after", "${none_after(true)} ${none_after(false)}", "3 9")

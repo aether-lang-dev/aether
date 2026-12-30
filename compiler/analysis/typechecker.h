@@ -54,6 +54,11 @@ typedef struct Symbol {
     // HOIST_BY_SLOT: its type is what a tuple's name gives it (#4267), and a
     // number that one does not hold joins with it.
     int hoist_written;
+    // A hoisted slice that another branch or loop body binds with other
+    // elements: that type as a message spells it (interned), else NULL. Each
+    // body reads its own binding; a read after them would take one's buffer
+    // for the other's, and is refused.
+    const char* hoist_apart;
     // #2683: a hoisted local named after a function, not yet bound in source
     // order. A local's scope starts after its initializer, so until the
     // checker reaches its first binding the name is still the function's:
