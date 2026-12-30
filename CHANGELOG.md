@@ -14,6 +14,34 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1050.0]
+
+### Added
+
+- **`audio.pan_ms(src, p, ms)` glides a source's pan.** `pan` sets it in one
+  sample, so a source that changed side while it sounded stepped down in one
+  ear and up in the other, and ticked. `pan_ms` turns the angle a sample at a
+  time over `ms`, at equal power all along, for mono and stereo sources, with
+  or without filters and taps. `pan` just before it says where it starts. A
+  source whose pan does not move mixes to the bit as before. `pan` now
+  refuses a value that is not a number. (#4288)
+
+### Fixed
+
+- **A module file run or checked directly takes its own structs and enums for
+  its own.** Under the module's own prefix (`twin.Point`, `twin.Color.RED`),
+  and beside an import with the same last name, they were the import's: the
+  enum gave the import's value with no error, and the struct was refused. The
+  enum was refused without such an import too. Both now give what they give
+  when the module is imported. (#4284)
+
+- **A compiled package's structs may hold one another by value again.** An
+  importer of a package library was refused (`module 'aebi_pk_core' has no type
+  'Model'`) when a struct of the package held another by value, or a function
+  passed one, and a second module of the package named it. Since 0.1043.0. A
+  type that only a C header defines is still left out, and a call that needs it
+  still says which. (#4290)
+
 ## [0.1049.0]
 
 ### Fixed
