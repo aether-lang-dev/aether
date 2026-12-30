@@ -1,0 +1,753 @@
+// std.bytes.cursor unit tests, strict mode and varints (#1584 layout: next
+// to the module). The lenient reads keep their regression tests under
+// tests/regression (test_bytes_cursor, test_issue2301_cursor_slices).
+//
+// Strict mode is for input the program does not trust, so much of this is
+// shaped like an attacker: a well-formed image of the made-up "NPI1" node
+// pool format (magic, uleb count, 10-byte nodes whose u32le fields are
+// offsets into the image), then the ways we thought of that a bad file can
+// break it: truncated, extended, wrong magic, a count bomb, a count whose
+// product overflows, non-shortest varints, tags out of range, links to
+// nowhere, offsets past the end. The last describe runs random images
+// through a generic walker and checks that the verdict agrees with the
+// error and that nothing crashes. Moved here, with the module's checks,
+// from the experimental std.verify.
+
+import std.spec
+import std.bytes
+import std.bytes.cursor
+import std.bytes.cursor.links
+
+extern exit(code: int)
+
+// A bytes handle over `vals`, length published. The caller keeps it alive
+// until the cursor over it is freed.
+fn image(vals: int[]) -> ptr {
+    b = bytes.new(vals.len)
+    i = 0
+    while i < vals.len {
+        bytes.set(b, i, vals[i])
+        i = i + 1
+    }
+    bytes.set_length(b, vals.len)
+    return b
+}
+
+// A strict cursor over `b`.
+fn strict_over(b: ptr) -> ptr {
+    c, _e = cursor.new(b)
+    return cursor.strict(c)
+}
+
+// Encode an NPI1 image: magic "NPI1" (u32be), the node count as one uleb
+// byte, then `nodes` as flat stride-4 records [tag, payload, left, right]
+// with left/right absolute image offsets (0 = none). Each node is 10 bytes:
+// tag u8, payload u8, left u32le, right u32le. Node i starts at 5 + 10*i.
+fn npi(nodes: int[]) -> ptr {
+    n = nodes.len / 4
+    total = 5 + 10 * n
+    out = make([]int, total)
+    out[0] = 0x4E
+    out[1] = 0x50
+    out[2] = 0x49
+    out[3] = 0x31
+    out[4] = n
+    i = 0
+    while i < n {
+        at = 5 + 10 * i
+        out[at] = nodes[4 * i]
+        out[at + 1] = nodes[4 * i + 1]
+        l = nodes[4 * i + 2]
+        r = nodes[4 * i + 3]
+        out[at + 2] = l & 0xFF
+        out[at + 3] = (l >> 8) & 0xFF
+        out[at + 4] = (l >> 16) & 0xFF
+        out[at + 5] = (l >> 24) & 0xFF
+        out[at + 6] = r & 0xFF
+        out[at + 7] = (r >> 8) & 0xFF
+        out[at + 8] = (r >> 16) & 0xFF
+        out[at + 9] = (r >> 24) & 0xFF
+        i = i + 1
+    }
+    return image(out)
+}
+
+// The three-node tree of the happy path: a root branch at 5 linking forward
+// to leaves at 15 ('A') and 25 ('B').
+const THREE_NODE_NODES: int[] = [2, 0, 15, 25, 1, 65, 0, 0, 1, 66, 0, 0]
+
+// Walk an NPI1 image and build its payload bytes as it goes: magic, the
+// count gated by declared before it bounds a loop, then the nodes (tag
+// range-checked, start marked, links queued), the exact end, and the links
+// resolved. Returns a fresh std.bytes buffer of the payloads; the caller
+// may use it only when the cursor has not failed.
+fn walk_npi(c: ptr) -> ptr {
+    l = links.new()
+    defer links.free(l)
+    magic = cursor.read_be_u32(c)
+    if magic != 0x4E504931 {
+        cursor.reject(c, "not an NPI1 image (offset ${cursor.pos(c)})")
+    }
+    count = cursor.read_uleb(c)
+    cursor.declared(c, count, 10)
+    if cursor.failed(c) {
+        return null
+    }
+    out = bytes.new(count as int)
+    i = 0
+    while i < count && !cursor.failed(c) {
+        start = cursor.pos(c)
+        _tag = cursor.read_u8_range(c, 1, 2)
+        payload = cursor.read_u8(c)
+        left = cursor.read_le_u32(c)
+        right = cursor.read_le_u32(c)
+        links.mark(l, c, start as long)
+        links.link_or_null(l, c, (left as long) & 0xFFFFFFFF)
+        links.link_or_null(l, c, (right as long) & 0xFFFFFFFF)
+        bytes.set(out, i as int, payload)
+        i = i + 1
+    }
+    cursor.expect_end(c)
+    links.resolve(l, c)
+    return out
+}
+
+// walk_npi on a strict cursor over `b`, the payloads freed: the verdict
+// and the error.
+fn check_npi(b: ptr) -> (bool, string) {
+    c = strict_over(b)
+    out = walk_npi(c)
+    if out != null {
+        bytes.free(out)
+    }
+    ok = !cursor.failed(c)
+    e = cursor.error(c)
+    cursor.free(c)
+    return ok, e
+}
+
+// A generic walker for the random-image sweep: a uleb count gated by
+// declared, that many bytes, the exact end.
+fn walk_generic(c: ptr) -> bool {
+    count = cursor.read_uleb(c)
+    cursor.declared(c, count, 1)
+    if cursor.failed(c) {
+        return false
+    }
+    i = 0
+    while i < count && !cursor.failed(c) {
+        _b = cursor.read_u8(c)
+        i = i + 1
+    }
+    cursor.expect_end(c)
+    return !cursor.failed(c)
+}
+
+var drops = 0
+
+fn free_payload(v: ptr) {
+    bytes.free(v)
+}
+
+fn drop_payloads(v: ptr) {
+    drops = drops + 1
+    bytes.free(v)
+}
+
+main() {
+    fw = spec.init()
+
+    spec.describe(fw, "std.bytes.cursor strict mode") {
+        spec.it("a lenient cursor records nothing and keeps reading") callback {
+            b = image([0x01])
+            c, _e = cursor.new(b)
+            spec.assert_eq(cursor.read_be_u16(c), -1, "the short read returns -1")
+            spec.assert_false(cursor.failed(c), "nothing is recorded")
+            spec.assert_str_eq(cursor.error(c), "", "no error")
+            spec.assert_eq(cursor.read_u8(c), 1, "the next read still works")
+            cursor.seek(c, 99)
+            spec.assert_eq(cursor.pos(c), 1, "seek is clamped")
+            cursor.free(c)
+            bytes.free(b)
+        }
+        spec.it("an empty input refuses every read") callback {
+            b = image([])
+            c = strict_over(b)
+            spec.assert_eq(cursor.read_u8(c), -1, "the failed read returns -1")
+            spec.assert_true(cursor.failed(c), "the failure is recorded")
+            spec.assert_contains(cursor.error(c), "1 bytes wanted, 0 remain", "the reason names the emptiness")
+            cursor.free(c)
+            bytes.free(b)
+        }
+        spec.it("the failure sticks and the cursor freezes") callback {
+            b = image([0x01, 0x02])
+            c = strict_over(b)
+            _x = cursor.read_be_u32(c)
+            spec.assert_true(cursor.failed(c), "the short read fails")
+            spec.assert_contains(cursor.error(c), "read u32 at offset 0: 4 bytes wanted, 2 remain", "the remainder is named")
+            spec.assert_eq(cursor.pos(c), 0, "the offset froze at the start of the read")
+            spec.assert_eq(cursor.read_u8(c), -1, "a read that would fit does nothing")
+            spec.assert_eq(cursor.peek(c), -1, "peek too")
+            spec.assert_eq(cursor.pos(c), 0, "still frozen")
+            spec.assert_false(cursor.reject(c, "second"), "a later reject is not recorded")
+            spec.assert_contains(cursor.error(c), "read u32", "the first failure stands")
+            cursor.free(c)
+            bytes.free(b)
+        }
+        spec.it("strict works over a slice too") callback {
+            b = image([0x05, 0x06])
+            c, err = cursor.from_slice(bytes.view(b))
+            spec.assert_ok(err, "from_slice")
+            cursor.strict(c)
+            spec.assert_eq(cursor.read_le_u16(c), 0x0605, "the read")
+            spec.assert_true(cursor.expect_end(c), "the end")
+            spec.assert_false(cursor.failed(c), "nothing failed")
+            cursor.free(c)
+            bytes.free(b)
+        }
+        spec.it("a null cursor is failed") callback {
+            spec.assert_true(cursor.failed(null), "failed(null)")
+            cursor.free(null)
+        }
+    }
+
+    spec.describe(fw, "std.bytes.cursor framing") {
+        spec.it("accepts a walk that ends exactly at the end") callback {
+            nb = npi(THREE_NODE_NODES)
+            ok, e = check_npi(nb)
+            bytes.free(nb)
+            spec.assert_true(ok, "the well-formed image passes")
+            spec.assert_str_eq(e, "", "no failure is named")
+        }
+        spec.it("refuses truncation before it can ask for an allocation") callback {
+            // 34 of 35 bytes: the declared gate (3 nodes x 10 bytes, 29
+            // remaining) refuses the count before any read of the tail.
+            b = npi(THREE_NODE_NODES)
+            bytes.set_length(b, 34)
+            ok, e = check_npi(b)
+            spec.assert_false(ok, "the truncated image is refused")
+            spec.assert_contains(e, "declared length 3 x 10", "the count gate names the shortfall")
+            bytes.free(b)
+        }
+        spec.it("refuses trailing garbage") callback {
+            enc = npi(THREE_NODE_NODES)
+            vals = make([]int, 38)
+            i = 0
+            while i < 35 {
+                vals[i] = bytes.get(enc, i)
+                i = i + 1
+            }
+            vals[35] = 0xAA
+            vals[36] = 0xBB
+            vals[37] = 0xCC
+            bytes.free(enc)
+            b = image(vals)
+            ok, e = check_npi(b)
+            spec.assert_false(ok, "the extended image is refused")
+            spec.assert_contains(e, "3 bytes left of 38", "expect_end names the garbage")
+            bytes.free(b)
+        }
+        spec.it("refuses a wrong magic") callback {
+            b = npi(THREE_NODE_NODES)
+            bytes.set(b, 0, 0x4F)
+            ok, e = check_npi(b)
+            spec.assert_false(ok, "the wrong magic is refused")
+            spec.assert_str_eq(e, "not an NPI1 image (offset 4)", "the reject message is recorded as given")
+            bytes.free(b)
+        }
+        spec.it("expect_end and eof agree") callback {
+            b = image([0x01, 0x02, 0x03])
+            c = strict_over(b)
+            spec.assert_eq(cursor.eof(c), 0, "not at the end yet")
+            spec.assert_false(cursor.expect_end(c), "expect_end refuses")
+            spec.assert_contains(cursor.error(c), "3 bytes left", "the count is named")
+            cursor.free(c)
+            c2 = strict_over(b)
+            spec.assert_true(cursor.skip(c2, 3), "skip to the end")
+            spec.assert_eq(cursor.eof(c2), 1, "at the end")
+            spec.assert_true(cursor.expect_end(c2), "expect_end accepts")
+            cursor.free(c2)
+            bytes.free(b)
+        }
+    }
+
+    spec.describe(fw, "std.bytes.cursor declared lengths") {
+        spec.it("refuses a count that cannot fit") callback {
+            b = npi([2, 0, 15, 25, 1, 65, 0, 0])
+            // 127 is the largest one-byte uleb: 127 nodes x 10 bytes cannot
+            // fit in the 20 bytes that remain.
+            bytes.set(b, 4, 127)
+            ok, e = check_npi(b)
+            spec.assert_false(ok, "the count bomb is refused")
+            spec.assert_contains(e, "declared length 127 x 10", "the declared shape is named")
+            bytes.free(b)
+        }
+        spec.it("refuses a count whose product would overflow") callback {
+            // uleb 2^60 (0x80 x8, 0x10): n * 10 overflows a long, so the
+            // check must be the division form and never compute the product.
+            vals = make([]int, 35)
+            vals[0] = 0x4E
+            vals[1] = 0x50
+            vals[2] = 0x49
+            vals[3] = 0x31
+            i = 4
+            while i < 12 {
+                vals[i] = 0x80
+                i = i + 1
+            }
+            vals[12] = 0x10
+            j = 13
+            while j < 35 {
+                vals[j] = 0x41
+                j = j + 1
+            }
+            b = image(vals)
+            ok, e = check_npi(b)
+            spec.assert_false(ok, "the overflowing count is refused")
+            spec.assert_contains(e, "declared length 1152921504606846976", "the count is named in full")
+            bytes.free(b)
+        }
+        spec.it("refuses a negative declared length") callback {
+            b = image([0x01, 0x02])
+            c = strict_over(b)
+            got = cursor.declared(c, -5, 1)
+            spec.assert_eq_long(got, -1, "-1 comes back")
+            spec.assert_contains(cursor.error(c), "negative", "the reason is named")
+            cursor.free(c)
+            bytes.free(b)
+        }
+        spec.it("accepts a count that fits exactly, without moving") callback {
+            b = image([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A])
+            c = strict_over(b)
+            spec.assert_eq_long(cursor.declared(c, 1, 10), 1, "the count comes back")
+            spec.assert_eq_long(cursor.declared(c, 2, 5), 2, "a second declaration of the same span")
+            spec.assert_eq_long(cursor.declared(c, 0, 1000), 0, "zero elements always fit")
+            spec.assert_eq(cursor.pos(c), 0, "declared does not move")
+            spec.assert_false(cursor.failed(c), "nothing failed")
+            cursor.free(c)
+            bytes.free(b)
+        }
+        spec.it("declared answers a lenient cursor without recording") callback {
+            b = image([0x01])
+            c, _e = cursor.new(b)
+            spec.assert_eq_long(cursor.declared(c, 2, 1), -1, "too many")
+            spec.assert_false(cursor.failed(c), "a lenient cursor records nothing")
+            cursor.free(c)
+            bytes.free(b)
+        }
+    }
+
+    spec.describe(fw, "std.bytes.cursor varints") {
+        spec.it("accepts canonical uleb128") callback {
+            b = image([0x00, 0x7F, 0x80, 0x01, 0x80, 0x80, 0x01])
+            c = strict_over(b)
+            spec.assert_eq_long(cursor.read_uleb(c), 0, "zero")
+            spec.assert_eq_long(cursor.read_uleb(c), 127, "one byte max")
+            spec.assert_eq_long(cursor.read_uleb(c), 128, "two bytes min")
+            spec.assert_eq_long(cursor.read_uleb(c), 16384, "three bytes")
+            spec.assert_true(cursor.expect_end(c), "all of it read")
+            cursor.free(c)
+            bytes.free(b)
+        }
+        spec.it("refuses non-shortest uleb128 and leaves the cursor at it") callback {
+            b = image([0x80, 0x00])
+            c = strict_over(b)
+            spec.assert_eq_long(cursor.read_uleb(c), -1, "-1 comes back")
+            spec.assert_contains(cursor.error(c), "uleb128 at offset 0: non-shortest encoding", "the padded zero is refused")
+            spec.assert_eq(cursor.pos(c), 0, "the cursor is at the varint")
+            cursor.free(c)
+            bytes.free(b)
+            b2 = image([0xFF, 0x00])
+            c2 = strict_over(b2)
+            _g2 = cursor.read_uleb(c2)
+            spec.assert_contains(cursor.error(c2), "non-shortest encoding", "127 padded to two bytes is refused")
+            cursor.free(c2)
+            bytes.free(b2)
+        }
+        spec.it("the lenient varint reads take padded encodings") callback {
+            // 1 padded to four bytes, 127 to two, -1 padded to three, and
+            // the largest value with a padding byte that brings it to 10.
+            b = image([0x81, 0x80, 0x80, 0x00, 0xFF, 0x00, 0xFF, 0xFF, 0x7F,
+                    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01])
+            c = strict_over(b)
+            spec.assert_eq_long(cursor.read_uleb_lenient(c), 1, "1 in four bytes")
+            spec.assert_eq_long(cursor.read_uleb_lenient(c), 127, "127 in two bytes")
+            spec.assert_eq_long(cursor.read_sleb_lenient(c), -1, "-1 in three bytes")
+            spec.assert_eq_long(cursor.read_uleb_lenient(c), -1, "2^64-1 in ten bytes (its bit pattern)")
+            spec.assert_false(cursor.failed(c), "nothing failed")
+            spec.assert_true(cursor.expect_end(c), "all of it read")
+            cursor.free(c)
+            bytes.free(b)
+        }
+        spec.it("the lenient reads still refuse overlong, unterminated and wide varints") callback {
+            // ten bytes that each say another follows, then a terminator
+            long_vals = make([]int, 11)
+            i = 0
+            while i < 10 {
+                long_vals[i] = 0x80
+                i = i + 1
+            }
+            long_vals[10] = 0x00
+            b = image(long_vals)
+            c = strict_over(b)
+            _g = cursor.read_uleb_lenient(c)
+            spec.assert_contains(cursor.error(c), "more than 10 bytes", "eleven bytes are refused")
+            cursor.free(c)
+            bytes.free(b)
+            open_end = image([0x81, 0x80])
+            c2 = strict_over(open_end)
+            _g2 = cursor.read_sleb_lenient(c2)
+            spec.assert_contains(cursor.error(c2), "unterminated", "a continuation at the end is refused")
+            cursor.free(c2)
+            bytes.free(open_end)
+            wide = image([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02])
+            c3 = strict_over(wide)
+            _g3 = cursor.read_uleb_lenient(c3)
+            spec.assert_contains(cursor.error(c3), "exceeds 64 bits", "a bit past 64 is refused")
+            cursor.free(c3)
+            bytes.free(wide)
+        }
+        spec.it("refuses unterminated and overlong uleb128") callback {
+            b = image([0x80, 0x80])
+            c = strict_over(b)
+            _got = cursor.read_uleb(c)
+            spec.assert_contains(cursor.error(c), "unterminated", "a continuation at the end is refused")
+            cursor.free(c)
+            bytes.free(b)
+            long_vals = make([]int, 12)
+            i = 0
+            while i < 12 {
+                long_vals[i] = 0x80
+                i = i + 1
+            }
+            b2 = image(long_vals)
+            c2 = strict_over(b2)
+            _g2 = cursor.read_uleb(c2)
+            spec.assert_contains(cursor.error(c2), "more than 10 bytes", "an endless varint is refused")
+            cursor.free(c2)
+            bytes.free(b2)
+        }
+        spec.it("refuses uleb128 beyond 64 bits") callback {
+            vals = make([]int, 10)
+            i = 0
+            while i < 9 {
+                vals[i] = 0x80
+                i = i + 1
+            }
+            vals[9] = 0x7F
+            b = image(vals)
+            c = strict_over(b)
+            _got = cursor.read_uleb(c)
+            spec.assert_contains(cursor.error(c), "exceeds 64 bits", "the wide payload is refused")
+            cursor.free(c)
+            bytes.free(b)
+        }
+        spec.it("accepts the largest uleb128") callback {
+            b = image([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01,
+                    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01])
+            c = strict_over(b)
+            spec.assert_eq_long(cursor.read_uleb(c), -1, "2^64-1 as its bit pattern")
+            uint64 top = cursor.read_uleb(c) as uint64
+            uint64 want = 0x8000000000000000
+            spec.assert_true(top == want, "2^63, held in a uint64")
+            spec.assert_false(cursor.failed(c), "nothing failed")
+            cursor.free(c)
+            bytes.free(b)
+        }
+        spec.it("accepts canonical sleb128") callback {
+            b = image([0x7F, 0x40, 0x80, 0x7F, 0x80, 0x01, 0x00])
+            c = strict_over(b)
+            spec.assert_eq_long(cursor.read_sleb(c), -1, "minus one")
+            spec.assert_eq_long(cursor.read_sleb(c), -64, "one byte min")
+            spec.assert_eq_long(cursor.read_sleb(c), -128, "two bytes")
+            spec.assert_eq_long(cursor.read_sleb(c), 128, "positive two bytes")
+            spec.assert_eq_long(cursor.read_sleb(c), 0, "zero")
+            spec.assert_false(cursor.failed(c), "nothing failed")
+            cursor.free(c)
+            bytes.free(b)
+        }
+        spec.it("accepts the 64-bit extremes of sleb128") callback {
+            // The ten-byte forms: the tenth byte carries the sign bit and
+            // its extension, 0x7F for a negative and 0x00 for a positive.
+            b = image([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x7F,
+                    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00,
+                    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xBF, 0x7F])
+            c = strict_over(b)
+            max = 9223372036854775807
+            spec.assert_eq_long(cursor.read_sleb(c), 0 - max - 1, "the smallest long")
+            spec.assert_eq_long(cursor.read_sleb(c), max, "the largest long")
+            spec.assert_eq_long(cursor.read_sleb(c), 0 - 4611686018427387904 - 1, "one below -2^62")
+            spec.assert_str_eq(cursor.error(c), "", "nothing failed")
+            cursor.free(c)
+            bytes.free(b)
+        }
+        spec.it("refuses a sleb128 tenth byte that is not a sign extension") callback {
+            b = image([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01])
+            c = strict_over(b)
+            _got = cursor.read_sleb(c)
+            spec.assert_contains(cursor.error(c), "exceeds 64 bits", "the unextended sign is refused")
+            cursor.free(c)
+            bytes.free(b)
+            b2 = image([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x3F])
+            c2 = strict_over(b2)
+            _g2 = cursor.read_sleb(c2)
+            spec.assert_contains(cursor.error(c2), "exceeds 64 bits", "a tenth byte with stray bits is refused")
+            cursor.free(c2)
+            bytes.free(b2)
+        }
+        spec.it("refuses non-shortest sleb128") callback {
+            b = image([0xFF, 0x7F])
+            c = strict_over(b)
+            _got = cursor.read_sleb(c)
+            spec.assert_contains(cursor.error(c), "non-shortest encoding", "padded minus one is refused")
+            cursor.free(c)
+            bytes.free(b)
+            b2 = image([0x80, 0x00])
+            c2 = strict_over(b2)
+            _g2 = cursor.read_sleb(c2)
+            spec.assert_contains(cursor.error(c2), "non-shortest encoding", "padded zero is refused")
+            cursor.free(c2)
+            bytes.free(b2)
+        }
+        spec.it("a lenient cursor's failed varint leaves it where it was") callback {
+            b = image([0x80, 0x00, 0x05])
+            c, _e = cursor.new(b)
+            spec.assert_eq_long(cursor.read_uleb(c), -1, "refused")
+            spec.assert_eq(cursor.pos(c), 0, "unchanged")
+            spec.assert_eq_long(cursor.read_uleb_lenient(c), 0, "the lenient read takes it")
+            spec.assert_eq_long(cursor.read_uleb(c), 5, "and the next")
+            cursor.free(c)
+            bytes.free(b)
+        }
+        spec.it("u64 reads carry the bit pattern") callback {
+            b = image([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+            c = strict_over(b)
+            spec.assert_eq_long(cursor.read_be_u64(c), -1, "all-ones big-endian")
+            spec.assert_eq_long(cursor.read_le_u64(c), 1, "one little-endian")
+            spec.assert_false(cursor.failed(c), "nothing failed")
+            cursor.free(c)
+            bytes.free(b)
+        }
+    }
+
+    spec.describe(fw, "std.bytes.cursor tags and rejects") {
+        spec.it("refuses an out-of-range tag") callback {
+            nb = npi([9, 0, 0, 0, 1, 65, 0, 0])
+            ok, e = check_npi(nb)
+            bytes.free(nb)
+            spec.assert_false(ok, "the bad tag is refused")
+            spec.assert_contains(e, "outside 1..2", "the range is named")
+        }
+        spec.it("expect_u8 matches, refuses, and names both bytes") callback {
+            b = image([0x42])
+            c = strict_over(b)
+            spec.assert_true(cursor.expect_u8(c, 0x42), "the match passes")
+            spec.assert_eq(cursor.eof(c), 1, "the byte was consumed")
+            cursor.free(c)
+            c2 = strict_over(b)
+            spec.assert_false(cursor.expect_u8(c2, 0x43), "the mismatch is refused")
+            spec.assert_contains(cursor.error(c2), "expected byte 67", "the wanted byte is named")
+            spec.assert_contains(cursor.error(c2), "found 66", "the found byte is named")
+            spec.assert_eq(cursor.pos(c2), 0, "the cursor stays at the bad byte")
+            cursor.free(c2)
+            bytes.free(b)
+        }
+        spec.it("reject records the caller's message, first one only") callback {
+            b = image([0x01])
+            c = strict_over(b)
+            spec.assert_true(cursor.reject(c, "first"), "the reject is recorded")
+            spec.assert_false(cursor.reject(c, "second"), "the second is not")
+            spec.assert_str_eq(cursor.error(c), "first", "the first refusal stands")
+            cursor.free(c)
+            c2, _e = cursor.new(b)
+            spec.assert_false(cursor.reject(c2, "lenient"), "a lenient cursor records no reject")
+            spec.assert_false(cursor.failed(c2), "nor fails")
+            cursor.free(c2)
+            bytes.free(b)
+        }
+    }
+
+    spec.describe(fw, "std.bytes.cursor offsets") {
+        spec.it("a strict seek refuses out of range and freezes") callback {
+            b = image([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A])
+            c = strict_over(b)
+            cursor.seek(c, 11)
+            spec.assert_true(cursor.failed(c), "past the end is refused")
+            spec.assert_contains(cursor.error(c), "outside the 10-byte input", "the bound is named")
+            spec.assert_eq(cursor.pos(c), 0, "the offset froze")
+            cursor.free(c)
+            c2 = strict_over(b)
+            cursor.seek(c2, 10)
+            spec.assert_eq(cursor.pos(c2), 10, "the exact end is allowed")
+            cursor.seek(c2, -1)
+            spec.assert_true(cursor.failed(c2), "negative is refused")
+            cursor.free(c2)
+            bytes.free(b)
+        }
+        spec.it("skip refuses negative and past the end") callback {
+            b = image([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A])
+            c = strict_over(b)
+            spec.assert_false(cursor.skip(c, -1), "negative is refused")
+            spec.assert_contains(cursor.error(c), "negative", "the reason is named")
+            cursor.free(c)
+            c2 = strict_over(b)
+            spec.assert_false(cursor.skip(c2, 11), "past the end is refused")
+            spec.assert_contains(cursor.error(c2), "11 bytes wanted, 10 remain", "both counts are named")
+            cursor.free(c2)
+            c3 = strict_over(b)
+            spec.assert_true(cursor.skip(c3, 4), "the legal skip passes")
+            spec.assert_true(cursor.skip(c3, 6), "the exact remainder passes")
+            spec.assert_eq(cursor.eof(c3), 1, "at the end")
+            cursor.free(c3)
+            bytes.free(b)
+        }
+        spec.it("within checks ranges without overflowing") callback {
+            b = npi(THREE_NODE_NODES)
+            c, _e = cursor.new(b)
+            spec.assert_true(cursor.within(c, 5, 30), "the interior range passes")
+            spec.assert_false(cursor.within(c, 31, 10), "past the end is refused")
+            spec.assert_false(cursor.within(c, -1, 5), "negative is refused")
+            spec.assert_false(cursor.within(c, 0, 100), "longer than the input is refused")
+            spec.assert_false(cursor.within(c, 4611686018427387904, 1), "a huge offset is refused")
+            spec.assert_false(cursor.within(c, 1, 9223372036854775807), "a huge length is refused")
+            cursor.free(c)
+            c2 = strict_over(b)
+            spec.assert_false(cursor.within(c2, 31, 10), "strict: refused")
+            spec.assert_contains(cursor.error(c2), "outside the 35-byte input", "the bound is named")
+            cursor.free(c2)
+            bytes.free(b)
+        }
+        spec.it("read_view borrows and refuses short views") callback {
+            b = npi(THREE_NODE_NODES)
+            c = strict_over(b)
+            v, err = cursor.read_view(c, 4)
+            spec.assert_ok(err, "the view")
+            spec.assert_eq(v.len, 4, "four bytes")
+            spec.assert_eq(v[0] as int, 0x4E, "its first byte")
+            spec.assert_eq(cursor.pos(c), 4, "advanced past the view")
+            v2, err2 = cursor.read_view(c, 100)
+            spec.assert_err(err2, "the long view is refused")
+            spec.assert_eq(v2.len, 0, "an empty view")
+            spec.assert_contains(cursor.error(c), "100 bytes wanted, 31 remain", "the remainder is named")
+            cursor.free(c)
+            bytes.free(b)
+        }
+        spec.it("a zero-length view of an empty input is not a failure") callback {
+            b = image([])
+            c = strict_over(b)
+            v, err = cursor.read_view(c, 0)
+            spec.assert_ok(err, "nothing asked, nothing missing")
+            spec.assert_eq(v.len, 0, "empty")
+            spec.assert_false(cursor.failed(c), "not failed")
+            cursor.free(c)
+            bytes.free(b)
+        }
+    }
+
+    spec.describe(fw, "std.bytes.cursor with links") {
+        spec.it("a link into the middle of an element is refused") callback {
+            // node 0's left link points at 16, inside node 1 (which starts at 15)
+            nb = npi([2, 0, 16, 25, 1, 65, 0, 0, 1, 66, 0, 0])
+            ok, e = check_npi(nb)
+            bytes.free(nb)
+            spec.assert_false(ok, "refused")
+            spec.assert_contains(e, "16 is not a marked element start", "the target is named")
+        }
+    }
+
+    spec.describe(fw, "std.bytes.cursor.build") {
+        spec.it("hands back what the walk built when nothing failed") callback {
+            b = npi(THREE_NODE_NODES)
+            drops = 0
+            v, err = cursor.build(bytes.view(b), walk_npi, drop_payloads)
+            spec.assert_ok(err, "the image passes")
+            spec.assert_not_null(v, "the value")
+            spec.assert_eq(bytes.get(v, 1), 65, "the walk built it")
+            spec.assert_eq(drops, 0, "nothing dropped")
+            bytes.free(v)
+            bytes.free(b)
+        }
+        spec.it("drops what the walk built when anything failed") callback {
+            b = npi([2, 0, 16, 25, 1, 65, 0, 0, 1, 66, 0, 0])
+            drops = 0
+            v, err = cursor.build(bytes.view(b), walk_npi, drop_payloads)
+            spec.assert_null(v, "no value")
+            spec.assert_contains(err, "16 is not a marked element start", "the first failure")
+            spec.assert_eq(drops, 1, "the value was dropped")
+            bytes.free(b)
+        }
+        spec.it("a walk that stops before it builds drops nothing") callback {
+            b = image([0x4E, 0x50])
+            drops = 0
+            v, err = cursor.build(bytes.view(b), walk_npi, drop_payloads)
+            spec.assert_null(v, "no value")
+            spec.assert_contains(err, "read u32 at offset 0", "the short magic")
+            spec.assert_eq(drops, 0, "nothing to drop")
+            bytes.free(b)
+        }
+        spec.it("takes closures") callback {
+            b = image([0x03, 0x01, 0x02, 0x03])
+            sum = 0
+            v, err = cursor.build(bytes.view(b), | c: ptr | {
+                    n = cursor.read_uleb(c)
+                    cursor.declared(c, n, 1)
+                    out = bytes.new(1)
+                    i = 0
+                    while i < n && !cursor.failed(c) {
+                        sum = sum + cursor.read_u8(c)
+                        i = i + 1
+                    }
+                    cursor.expect_end(c)
+                    return out
+                }, free_payload)
+            spec.assert_ok(err, "passes")
+            spec.assert_eq(sum, 6, "the walk ran")
+            bytes.free(v)
+            bytes.free(b)
+        }
+        spec.it("a walk that returns null without a failure is an error") callback {
+            b = image([0x01])
+            v, err = cursor.build(bytes.view(b), | c: ptr | { return null }, free_payload)
+            spec.assert_null(v, "no value")
+            spec.assert_contains(err, "no value", "named")
+            bytes.free(b)
+        }
+    }
+
+    spec.describe(fw, "std.bytes.cursor verdict consistency") {
+        spec.it("random images never crash and the verdict agrees with the error") callback {
+            long seed = 20261217
+            round = 0
+            while round < 300 {
+                seed = ((seed * 69069) + 1) & 0x7FFFFFFF
+                n = 1 + (seed % 40)
+                vals = make([]int, n)
+                j = 0
+                while j < n {
+                    seed = ((seed * 69069) + 1) & 0x7FFFFFFF
+                    vals[j] = seed % 256
+                    j = j + 1
+                }
+                b = image(vals)
+                c = strict_over(b)
+                ok = walk_generic(c)
+                e = cursor.error(c)
+                p = cursor.pos(c)
+                spec.assert_true(p >= 0 && p <= n, "the offset never leaves the input")
+                if ok {
+                    spec.assert_str_eq(e, "", "a pass names no failure")
+                } else {
+                    spec.assert_err(e, "a refusal names its reason")
+                    spec.assert_true(cursor.failed(c), "a refusal is failed()")
+                }
+                cursor.free(c)
+                bytes.free(b)
+                round = round + 1
+            }
+            spec.assert_true(true, "300 random images, no crash, verdict consistent")
+        }
+    }
+
+    return spec.run_summary(fw)
+}

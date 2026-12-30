@@ -1,0 +1,129 @@
+// std.bytes.cursor.links unit tests (#1584 layout: next to the module).
+// Moved, with the module, from the experimental std.verify's marks and
+// links. A walk that uses links on a made-up format is in
+// std/bytes/cursor/test_cursor.ae.
+
+import std.spec
+import std.bytes
+import std.bytes.cursor
+import std.bytes.cursor.links
+
+// A zeroed `n`-byte buffer.
+fn zeros(n: int) -> ptr {
+    b = bytes.new(n)
+    if n > 0 {
+        bytes.set(b, n - 1, 0)
+    }
+    bytes.set_length(b, n)
+    return b
+}
+
+// A strict cursor over `b`.
+fn strict_over(b: ptr) -> ptr {
+    c, _e = cursor.new(b)
+    return cursor.strict(c)
+}
+
+main() {
+    fw = spec.init()
+
+    spec.describe(fw, "std.bytes.cursor.links") {
+        spec.it("a link to an unmarked offset fails at resolve") callback {
+            b = zeros(35)
+            c = strict_over(b)
+            l = links.new()
+            links.mark(l, c, 5)
+            links.mark(l, c, 15)
+            links.mark(l, c, 25)
+            spec.assert_true(links.link(l, c, 15), "the link queues")
+            spec.assert_true(links.link(l, c, 9999), "the bad link queues too; resolve judges")
+            spec.assert_false(links.resolve(l, c), "resolve refuses")
+            spec.assert_contains(cursor.error(c), "9999 is not a marked element start", "the target is named")
+            links.free(l)
+            cursor.free(c)
+            bytes.free(b)
+        }
+        spec.it("a link may point forward, to a start marked later") callback {
+            b = zeros(35)
+            c = strict_over(b)
+            l = links.new()
+            links.link(l, c, 25)
+            links.mark(l, c, 25)
+            spec.assert_true(links.resolve(l, c), "resolved at the end")
+            links.free(l)
+            cursor.free(c)
+            bytes.free(b)
+        }
+        spec.it("a zero link fails link and passes link_or_null") callback {
+            b = zeros(10)
+            c = strict_over(b)
+            l = links.new()
+            links.link(l, c, 0)
+            spec.assert_false(links.resolve(l, c), "zero is not a mark")
+            links.free(l)
+            cursor.free(c)
+            c2 = strict_over(b)
+            l2 = links.new()
+            spec.assert_true(links.link_or_null(l2, c2, 0), "zero is none")
+            spec.assert_true(links.resolve(l2, c2), "resolves with no marks")
+            links.free(l2)
+            cursor.free(c2)
+            bytes.free(b)
+        }
+        spec.it("marks outside the input are refused") callback {
+            b = zeros(35)
+            c = strict_over(b)
+            l = links.new()
+            spec.assert_false(links.mark(l, c, 9001), "past the end is refused")
+            spec.assert_contains(cursor.error(c), "outside the 35-byte input", "the bound is named")
+            links.free(l)
+            cursor.free(c)
+            c2 = strict_over(b)
+            l2 = links.new()
+            spec.assert_false(links.mark(l2, c2, -1), "negative is refused")
+            links.free(l2)
+            cursor.free(c2)
+            c3 = strict_over(b)
+            l3 = links.new()
+            spec.assert_false(links.mark(l3, c3, 35), "the end itself is not a start")
+            links.free(l3)
+            cursor.free(c3)
+            bytes.free(b)
+        }
+        spec.it("resolve again sees what was added, and a failure is final") callback {
+            b = zeros(10)
+            c = strict_over(b)
+            l = links.new()
+            links.mark(l, c, 5)
+            links.link(l, c, 5)
+            spec.assert_true(links.resolve(l, c), "the marked link passes")
+            links.link(l, c, 6)
+            spec.assert_false(links.resolve(l, c), "the new unmarked one is refused")
+            first = cursor.error(c)
+            links.mark(l, c, 6)
+            spec.assert_false(links.resolve(l, c), "marking afterwards cannot revive it")
+            spec.assert_str_eq(cursor.error(c), first, "the first failure stands")
+            links.free(l)
+            cursor.free(c)
+            bytes.free(b)
+        }
+        spec.it("many marks resolve in any order") callback {
+            n = 2000
+            b = zeros(n)
+            c = strict_over(b)
+            l = links.new()
+            i = n - 1
+            while i >= 0 {
+                links.mark(l, c, (i * 7 % n) as long)
+                links.link(l, c, (i * 13 % n) as long)
+                i = i - 1
+            }
+            spec.assert_true(links.resolve(l, c), "every offset marked once, every link found")
+            links.free(l)
+            cursor.free(c)
+            bytes.free(b)
+        }
+    }
+
+    return spec.run_summary(fw)
+}
