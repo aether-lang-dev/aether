@@ -14,6 +14,106 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1051.0]
+
+### Added
+
+- **`audio.tap_diffusion(src, index, amount)`** spreads the copy a tap
+  plays, from 0 (the exact copy, as before) to 1. An exact copy a few
+  milliseconds behind its source makes a comb with it, heard as a flanger; a
+  real wall scatters part of what it sends back. The copy is as strong at
+  every frequency at any amount. (#4263)
+
+### Fixed
+
+- **A name a tuple destructure binds in a branch can be read after it.** `if c
+  { v, err = read() } else { v, err = cached() }` followed by `err` was
+  "Undefined variable", where the same names bound plainly were not. So were a
+  `switch`, a `match` and a `while`. A name bound as two types that share one
+  variable is now the language's error at the binding, not a C error. (#4267)
+- **A slice or a function value bound in one branch, and something else in the
+  other.** After `v = make([]int, 2)` beside `v = make([]float, 2)`, `v[0]`
+  read the floats as ints; it is refused. `null` beside a function value and
+  an array literal beside a slice, which reached the C compiler as errors, now
+  work as they do in one block, and `null` or a pointer beside a slice, or a
+  pointer beside a function value, is the language's error.
+
+- **`std.audio` plays the pitch it is given.** A pitch was taken to the
+  thousandth below: at 0.1 a slow glide moved in steps of 1 %, a pitch under
+  0.001 was not applied at all, and a 44.1 kHz source in a 48 kHz mix played
+  0.08 % flat once its pitch had been set, to 1 included. It is now the
+  nearest millionth, under both resamplers and with Doppler. (#4266)
+
+- **A compiled package imported by its own name says which modules to
+  import** when two of them have a function of one name. It was refused as
+  "this clause of 'big_get' can never run", at a line the program has not
+  got, used or not. While each name is in one module, `import big` is all of
+  them, as before.
+
+- **A value from `x or d`, `x!`, `o ?? d` or an ask is owned once, whatever
+  its type.** Only strings were. A struct with a string, a slice, a closure, a
+  tuple, a sum or an array leaked once per `or` or `!`, and `a = f() or d` with
+  a string local `d` freed it twice.
+- **Fixed-size arrays and slices go through `or`, `!`, `??` and an ask.** Many
+  of these forms were errors from the C compiler. So were an array-returning
+  call given to a function that returns an array, a tuple in a tuple holding an
+  array, and a sum's variant assigned in one branch beside the sum in another.
+
+- **An actor's state field takes the first value a variable of its type
+  takes.** `state v: int[] = []`, `state cb: fn(int) -> int = double` with a
+  call of `cb(3)`, and a sum given one of its variants were refused or failed
+  in the C compiler. The type-first forms `state *Box b`, `state Box? b`,
+  `state geo.Box b` and `state Box[][] rows` are read as a local's are.
+- **A narrowed state field is read from its actor.** `if last != none {
+  last.n }` and a `match` on a sum in state did not compile in a handler.
+
+- **An ask reads what the actor it asks replies (#4295).** It took its type
+  from the first actor of the program that answers a message of that name, so
+  with two actors answering one request with an int and with a string, the
+  string was read as an int. A handler that replied with two types crashed.
+  The reply now says what it carries: a number is converted to the one the ask
+  reads, `null`, `none` and `[]` are the zero value of any type, and a reply of
+  another type gives the zero value, with `the reply is of another type` as the
+  reason in `v, err = actor ? Msg {}`. W1010 warns where that can happen. Where
+  the first reply is `null`, the ask has the type of the one with a value: it
+  was a `ptr`, and a string replied there leaked.
+- **`reply []` compiles.** It has no element type of its own, and failed in the
+  C compiler.
+
+- **A slice an actor keeps or replies with no longer views a finished
+  handler.** `xs = [1, 2, 3]` into a `T[]` state, or an array of the handler's
+  own stored in one or replied, left a view of the stack: the next message read
+  whatever had run since. A state, a reply and a module-level `var` written
+  from a handler now get a copy of the elements, also in a struct, a tuple, an
+  optional or a slice of slices. A literal in a message is the message's own,
+  and a list of elements works as a state's first value (it was refused). An
+  array sent by name with `!` stays a shared view, with a new warning (W1011)
+  where the sender's frame can end before the actor reads it. (#4294)
+- **Each message holds a list of its own.** Every send of `Put { data: [1, 2,
+  3] }` shared one static array, so what a receiver wrote to it showed in the
+  next message, and `[i, 2]` there did not compile. A send of a list of
+  constants now allocates.
+- **An array literal lasts as long as the slice it is given to.**
+  `rows.push([i])` in a loop gave every row the last one's elements, and a
+  slice bound to a literal in an inner block could read storage reused since.
+  Such a literal is now a buffer the place holds. One in a `match` arm, or in
+  the store of an optional or a struct, no longer ends before the place that
+  took it. The strings a literal makes
+  (`f([name(i)])`, `H { names: [name(i)] }`) are released: each was leaked.
+- **Slices fit more places as written.** An array or a literal goes into an
+  optional slice (`o = [3, 4]` on an `int[]?`), and an array named in a message
+  field arrives with its length, not 0. `w = u` after `u = [2, 5]` on a slice
+  `u` is a slice; it was typed `ptr`.
+
+### Performance
+
+- **Floats are written 3 to 8 times faster** in `${x}`, `print`,
+  `string.from_float` and JSON, with the same text. On Windows a JSON number
+  such as `7.65` took 550 ns and takes 66, an interpolated one 341 and 77,
+  and a million `println(x)` to a file 0.6 s and 0.2.
+  The digits are computed exactly in 128-bit integers, and a value too close
+  to halfway between two texts still goes to the C library. (#3844)
+
 ## [0.1050.0]
 
 ### Added
