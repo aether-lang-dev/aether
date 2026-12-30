@@ -360,10 +360,13 @@ static bool g_shared_runtime = false;
 static bool g_binimport_actors = false;
 static bool g_bce_lines = false;
 static bool g_contract_lines = false;   /* --contract-lines (#4192) */
-/* The report flags aetherc is run with. */
+static bool g_stack_check = false;      /* --stack-check */
+/* The report flags aetherc is run with, and --stack-check. */
 static const char* report_flags(void) {
-    if (g_bce_lines && g_contract_lines) return " --bce-lines --contract-lines";
-    return g_bce_lines ? " --bce-lines" : g_contract_lines ? " --contract-lines" : "";
+    static char flags[64];
+    snprintf(flags, sizeof(flags), "%s%s%s", g_bce_lines ? " --bce-lines" : "",
+             g_contract_lines ? " --contract-lines" : "", g_stack_check ? " --stack-check" : "");
+    return flags;
 }
 static bool g_emit_csrc = false;  // #996 --emit=csrc: emit .c + catalog .h, no gcc
 /* --emit=staticlib: one .a holding the program's objects AND the runtime +
@@ -5922,6 +5925,14 @@ static const char* win_avx_stack_flags(const char* cc, const char* user_cflags) 
 // Returns empty string if not found or no aether.toml
 bool ae_build_size_mode(void) { return g_size; }
 
+/* --stack-check's own C flag. The C compiler makes a loop of a recursion
+ * whose call comes last (`return f(n + 1)`, `return 1 + f(n + 1)`, two
+ * functions that call each other), and one without end then never uses up
+ * the stack the check reads. */
+const char* ae_stack_check_cflags(void) {
+    return g_stack_check ? " -fno-optimize-sibling-calls" : "";
+}
+
 /* `flags` (owned, may be NULL) with the environment variable `env_name`'s
  * value appended after a space when it is set and not empty: the manifest's
  * flags first, the environment's after, so a one-off build can add to a
@@ -7975,7 +7986,8 @@ static char* generated_c_compile_flags(const char* cc, bool optimize, const char
 #else
     const char* avx = "";
 #endif
-    return ae_strdup_printf("%s%s%s%s%s%s%s%s", base_opt, gcc_inline_budget_flags(cc, optimize),
+    return ae_strdup_printf("%s%s%s%s%s%s%s%s%s", base_opt, ae_stack_check_cflags(),
+                            gcc_inline_budget_flags(cc, optimize),
                             harden_cflags(optimize), user_cflags[0] ? " " : "", user_cflags,
                             avx, g_trace ? " -DAETHER_TRACE" : "", bracket_depth_flags(cc));
 }
@@ -11251,6 +11263,7 @@ static void build_usage(FILE* out) {
     fprintf(out, "  --contract-lines   Report which contracts are proven and which are checked at run time\n");
     fprintf(out, "  --quick            Compile with -O0 -g for faster iteration (default: -O2)\n");
     fprintf(out, "  --profile          Compile with -O2 -g -fno-omit-frame-pointer (for perf/gdb)\n");
+    fprintf(out, "  --stack-check      Panic, which try catches, when the stack is nearly used up\n");
     fprintf(out, "  --size             Compile with -Oz -g0 and strip at link, for a shipped\n");
     fprintf(out, "                     artifact (biggest win on --target, where zig emits DWARF\n");
     fprintf(out, "                     by default: a wasm --emit=lib drops ~38x)\n");
@@ -13892,6 +13905,8 @@ static int cmd_build(int argc, char** argv) {
             g_contract_lines = true;
         } else if (strcmp(argv[i], "--quick") == 0) {
             quick = true;
+        } else if (strcmp(argv[i], "--stack-check") == 0) {
+            g_stack_check = true;
         } else if (strcmp(argv[i], "--profile") == 0) {
             /* -O2 -g -fno-omit-frame-pointer: the code that ships, with
              * enough left in the binary for `perf record -g` to attribute
@@ -14774,6 +14789,7 @@ static int cmd_build(int argc, char** argv) {
         if (g_coverage) strncat(build_mode, "+coverage", sizeof(build_mode) - strlen(build_mode) - 1);
         if (g_profile)  strncat(build_mode, "+profile",  sizeof(build_mode) - strlen(build_mode) - 1);
         if (g_size)     strncat(build_mode, "+size",     sizeof(build_mode) - strlen(build_mode) - 1);
+        if (g_stack_check) strncat(build_mode, "+stack", sizeof(build_mode) - strlen(build_mode) - 1);
         char* libs_salt = ae_binimport_salt();
         char* build_mode_full = libs_salt ? ae_strdup_printf("%s%s", build_mode, libs_salt) : NULL;
         free(libs_salt);

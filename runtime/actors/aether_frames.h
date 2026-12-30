@@ -73,7 +73,7 @@ typedef struct {
  * reason) are made on first use and given back by aether_frames_release
  * when the thread ends or the task's context is detached. */
 typedef struct AetherFrames {
-    AetherJmpFrame   frames[AETHER_PANIC_MAX_DEPTH];
+    AetherJmpFrame   frames[AETHER_FRAMES_MAX];
     int              depth;    /* live frames; the innermost is frames[depth-1] */
     AetherExecRecord exec[AETHER_PANIC_MAX_DEPTH];
     int              exec_depth;
@@ -92,6 +92,12 @@ typedef struct AetherFrames {
     struct AetherUnwindEntry* journal;
     int              journal_count;
     int              journal_capacity;
+    /* Its index by address, once it is long: slots of an entry's position
+     * plus 1, or 0. `journal_mask` is the slots in use less 1, 0 while the
+     * journal is short enough to scan. */
+    int*             journal_index;
+    int              journal_index_size;
+    int              journal_mask;
     /* The deadline of this thread's calls (aether_resource_caps.c):
      * monotonic-clock ns, 0 for none, and the sticky trip flag. */
     int64_t          deadline_at_ns;

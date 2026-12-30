@@ -16,6 +16,18 @@
 #include <string.h>
 #include <stddef.h>
 #include <stdatomic.h>
+#include <stdint.h>
+#if !defined(_WIN32) && !defined(AETHER_NO_THREADING) && !defined(__wasm__) && !defined(__EMSCRIPTEN__) && \
+    !(defined(__STDC_HOSTED__) && __STDC_HOSTED__ == 0)
+#include <pthread.h>
+#if defined(__FreeBSD__)
+#include <pthread_np.h>
+#elif defined(__linux__)
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+#endif
 
 // Stack-trace capture (issue #347). Three platform paths:
 //
@@ -839,6 +851,100 @@ void aether_panic_owned(const char* reason, void (*release)(const void*)) {
     abort();
 }
 
+/* ---- --stack-check -------------------------------------------------------
+ *
+ * The stack a thread may use, from the C library or the kernel, less a
+ * reserve for what runs without a check: C functions, the panic's drain and
+ * the drops and defers it runs. A thread whose stack cannot be told is not
+ * checked. */
+#define STACK_RESERVE ((uintptr_t)128 * 1024)
+
+/* The calling thread's stack, lowest address and end; 0 when unknown. */
+static int stack_bounds(uintptr_t* low, uintptr_t* end) {
+#if defined(_WIN32)
+    MEMORY_BASIC_INFORMATION m;
+    char here = 0;   /* any address on this stack */
+    if (!VirtualQuery(&here, &m, sizeof(m))) return 0;
+    *low = (uintptr_t)m.AllocationBase;   /* of the whole reservation */
+    *end = (uintptr_t)m.BaseAddress + m.RegionSize;
+    return 1;
+#elif defined(AETHER_NO_THREADING) || defined(__wasm__) || defined(__EMSCRIPTEN__) || \
+      (defined(__STDC_HOSTED__) && __STDC_HOSTED__ == 0)
+    (void)low; (void)end;
+    return 0;
+#elif defined(__APPLE__)
+    pthread_t self = pthread_self();
+    *end = (uintptr_t)pthread_get_stackaddr_np(self);
+    *low = *end - pthread_get_stacksize_np(self);
+    return 1;
+#elif defined(__linux__) || defined(__FreeBSD__)
+    pthread_attr_t attr;
+    void* base = NULL;
+    size_t size = 0;
+#if defined(__FreeBSD__)
+    if (pthread_attr_init(&attr) != 0) return 0;
+    int ok = pthread_attr_get_np(pthread_self(), &attr) == 0;
+#else
+    if (pthread_getattr_np(pthread_self(), &attr) != 0) return 0;
+    int ok = 1;
+#endif
+    ok = ok && pthread_attr_getstack(&attr, &base, &size) == 0;
+    pthread_attr_destroy(&attr);
+    if (!ok || !base) return 0;
+    *low = (uintptr_t)base;
+    *end = *low + size;
+#if defined(__linux__)
+    /* The first thread's grows to its limit; musl reports what it has grown
+     * to so far. */
+    if (syscall(SYS_gettid) == (long)getpid()) {
+        struct rlimit lim;
+        if (getrlimit(RLIMIT_STACK, &lim) != 0) return 0;
+        if (lim.rlim_cur == RLIM_INFINITY || (uintptr_t)lim.rlim_cur >= *end) *low = 0;
+        else *low = *end - (uintptr_t)lim.rlim_cur;
+    }
+#endif
+    return 1;
+#else
+    (void)low; (void)end;
+    return 0;
+#endif
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline, cold))
+#endif
+int aether_stack_exhausted(uintptr_t* inv_floor) {
+    char here = 0;
+    uintptr_t at = (uintptr_t)&here;
+    if (*inv_floor == 0) {
+        uintptr_t low = 0, end = 0;
+        if (!stack_bounds(&low, &end) || low == 0) {
+            *inv_floor = ~(uintptr_t)0;   /* a floor of 0: never below it */
+            return 0;
+        }
+        /* On a stack of the program's own making: not this thread's, so
+         * nothing to remember for it. */
+        if (at < low || at >= end) return 0;
+        uintptr_t reserve = (end - low) / 4;
+        if (reserve > STACK_RESERVE) reserve = STACK_RESERVE;
+        *inv_floor = ~(low + reserve);
+    }
+    return at < ~*inv_floor;
+}
+
+#define AETHER_STR_(x) #x
+#define AETHER_STR(x) AETHER_STR_(x)
+
+/* A program's `try`. Past the limit it is a panic of the frame it is in: it
+ * used to abort the process, which no `try` outside saw. */
+AetherJmpFrame* aether_try_push(void) {
+    if (aether_try_depth() >= AETHER_PANIC_MAX_DEPTH) {
+        aether_panic("try/catch nested deeper than " AETHER_STR(AETHER_PANIC_MAX_DEPTH)
+                     " on one thread");
+    }
+    return aether_frame_push();
+}
+
 // ---------------------------------------------------------------------------
 // Signal handlers (opt-in via AETHER_CATCH_SIGNALS=1)
 // ---------------------------------------------------------------------------
@@ -859,14 +965,41 @@ void aether_panic_owned(const char* reason, void (*release)(const void*)) {
 // "convert SIGSEGV into a panic" feature is POSIX-only.
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__) && !defined(__wasi__) && !(defined(__STDC_HOSTED__) && __STDC_HOSTED__ == 0)
 
+/* A read or write through a null pointer (of a field up to 64 KB in, the
+ * lowest addresses no target maps), or an integer division fault: the
+ * instruction did nothing, and the program is as it was before it. Told from
+ * the address only where the kernel gives one: x86-64 reports a
+ * non-canonical address as 0, under another si_code, and a signal another
+ * process sent has a si_code of 0 or less. */
+static int sig_is_precise(int sig, const siginfo_t* info) {
+#if !defined(SEGV_MAPERR) || !defined(FPE_INTDIV)
+    /* A C library with sigaction and no fault codes (newlib, on the ESP32). */
+    (void)sig; (void)info;
+    return 0;
+#else
+    if (!info) return 0;
+    if (sig == SIGFPE) return info->si_code == FPE_INTDIV || info->si_code == FPE_INTOVF;
+    if ((uintptr_t)info->si_addr >= 65536) return 0;
+    if (sig == SIGSEGV) return info->si_code == SEGV_MAPERR || info->si_code == SEGV_ACCERR;
+#if defined(__APPLE__)
+    if (sig == SIGBUS) return info->si_code > 0;   /* how x86-64 macOS may tell a null access */
+#endif
+    return 0;
+#endif
+}
+
 static void aether_sig_handler(int sig, siginfo_t* info, void* ucontext) {
-    (void)info;
     (void)ucontext;
 
-    // Only attempt recovery if we're in an actor step. Otherwise restore
-    // default handler and let the OS take us down — this avoids re-entering
-    // the signal handler if the scheduler itself faulted.
-    if (!g_aether_in_actor_step) {
+    // Any fault of an actor step is its panic. Outside one, only a null
+    // access or an integer division, and only inside a `try` (the frame
+    // below). Otherwise restore the default handler and let the OS take us
+    // down: this avoids re-entering the signal handler if the scheduler
+    // itself faulted, and a wild pointer or an exhausted stack may have left
+    // the C library half way through something (--stack-check is the way to
+    // catch the latter).
+    int precise = sig_is_precise(sig, info);
+    if (!g_aether_in_actor_step && !precise) {
         signal(sig, SIG_DFL);
         raise(sig);
         return;
@@ -881,7 +1014,8 @@ static void aether_sig_handler(int sig, siginfo_t* info, void* ucontext) {
 
     const char* reason;
     switch (sig) {
-        case SIGSEGV: reason = "signal: SIGSEGV (invalid memory access)"; break;
+        case SIGSEGV: reason = precise ? "signal: SIGSEGV (null pointer access)"
+                                       : "signal: SIGSEGV (invalid memory access)"; break;
         case SIGFPE:  reason = "signal: SIGFPE (arithmetic fault)";       break;
         case SIGBUS:  reason = "signal: SIGBUS (bus error)";              break;
         default:      reason = "signal: unknown";                         break;
@@ -889,6 +1023,12 @@ static void aether_sig_handler(int sig, siginfo_t* info, void* ucontext) {
     f->reason = reason;
     f->reason_release = NULL;
     unwind_sandbox_levels();
+    // The journal's entries of this frame are its panic's to release, where
+    // the heap can be trusted. After any other fault they are dropped: left
+    // in, those of a `try` inside the step went to the step's frame, and a
+    // later panic there wrote to slots of functions long gone.
+    if (precise) aether_unwind_drain_current();
+    else aether_unwind_discard_current();
     aether_jump_to(f);
 }
 
@@ -954,7 +1094,7 @@ int aether_contain(void (*fn)(void*), void* arg, const char** reason,
     AetherFrames* F = aether_frames_here();
     int on_its_way = F->interrupting;
     F->interrupting = 0;
-    AetherJmpFrame* f = aether_try_push();
+    AetherJmpFrame* f = aether_frame_push();
     if (AETHER_SIGSETJMP(f->buf, 1) == 0) {
         fn(arg);
         aether_try_pop();

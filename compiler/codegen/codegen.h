@@ -441,6 +441,10 @@ typedef struct {
     // Cooperative preemption: insert sched_yield() at loop back-edges
     int preempt_loops;
 
+    // `--stack-check`: a function that calls anything panics at its entry
+    // when its thread's stack is nearly used up.
+    int stack_check;
+
     // Nonzero while the series collapse emits the loop it could not replace
     // (its overflow fallback), so that loop is emitted as written (#2271).
     int series_collapse_off;

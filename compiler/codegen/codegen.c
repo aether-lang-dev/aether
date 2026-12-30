@@ -709,6 +709,7 @@ CodeGenerator* create_code_generator(FILE* output) {
     gen->match_result_replace = 0;
     gen->match_result_cell = NULL;
     gen->preempt_loops = 0;
+    gen->stack_check = 0;
     gen->series_collapse_off = 0;
     gen->in_string_closure = 0;
     gen->current_func_return_type = NULL;
@@ -7499,6 +7500,14 @@ static void begin_main_c_function(CodeGenerator* gen) {
     enter_scope(gen);
 }
 
+static int program_has_try(const ASTNode* n) {
+    if (!n) return 0;
+    if (n->type == AST_TRY_STATEMENT) return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (program_has_try(n->children[i])) return 1;
+    return 0;
+}
+
 static void emit_main_prologue(CodeGenerator* gen, int runs_scheduler, int needs_main_exit) {
     // On Windows: UTF-8 console code pages so programs can print Unicode,
     // and stdout/stderr in binary mode so printf does not translate every
@@ -7516,6 +7525,13 @@ static void emit_main_prologue(CodeGenerator* gen, int runs_scheduler, int needs
     // capability mode here — after rtld has loaded every shared library,
     // before any user code or file/socket access. No-op otherwise.
     print_line(gen, "aether_capsicum_autosandbox();");
+    // AETHER_CATCH_SIGNALS=1 for a `try`. The threaded scheduler installs the
+    // handlers too, for actors (doing it twice is harmless); a program with
+    // no actors, or on the cooperative one, has only this. A program with a
+    // `try` links the panic frames already.
+    if (program_has_try(gen->program)) {
+        print_line(gen, "aether_panic_install_signal_handlers();");
+    }
     // main_exit_ret and main_exit: label are needed when actors exist
     // (scheduler cleanup) or when main() contains return statements.
     if (needs_main_exit) {
@@ -11916,6 +11932,20 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     print_line(gen, "#    define unlikely(x) (x)");
     print_line(gen, "#  endif");
     print_line(gen, "#endif");
+    /* --stack-check: one comparison at a function's entry, against this
+     * unit's copy of the thread's limit (0 until it is asked for). A static
+     * copy, not the runtime's variable: Windows cannot import a
+     * thread-local from the shared runtime. */
+    if (gen->stack_check) {
+        print_line(gen, "#if (defined(__GNUC__) || defined(__clang__)) && !defined(__wasm__)");
+        print_line(gen, "static AETHER_TLS_SHARED uintptr_t _aether_stack_inv;");
+        print_line(gen, "#define AETHER_STACK_CHECK(fn) do { \\");
+        print_line(gen, "    if (__builtin_expect((uintptr_t)__builtin_frame_address(0) < ~_aether_stack_inv, 0) && \\");
+        print_line(gen, "        aether_stack_exhausted(&_aether_stack_inv)) aether_panic(\"stack exhausted in \" fn); } while (0)");
+        print_line(gen, "#else");
+        print_line(gen, "#define AETHER_STACK_CHECK(fn) ((void)0)");
+        print_line(gen, "#endif");
+    }
     // Cooperative preemption: reduction counter for loop yield points
     if (gen->preempt_loops) {
         print_line(gen, "static int _aether_reductions = 10000;");
