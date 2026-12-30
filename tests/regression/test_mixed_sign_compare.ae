@@ -1,0 +1,101 @@
+// Regression: a signed integer compared with an unsigned one compares their
+// values.
+//
+// The comparison went straight to C, whose usual arithmetic conversions turn
+// the signed operand into the unsigned type first: a `uint64` 3 was not
+// greater than a `long` -5, an `int` -1 was not less than a `uint32`
+// 4000000000, and a `uint64` holding 2^64-1 equalled an `int` -1. That is the
+// mistake a reader of untrusted input makes when it holds a count in a
+// `uint64` and compares it with a signed remainder. The pairs C got wrong
+// (`int` beside `uint32`, `int` or `long` beside `uint64`) now compare by
+// value, each operand evaluated once. A constant on either side still takes
+// the other side's type, as in C, so a bit pattern written as a wide hex
+// literal (`get_le64(b, 0) != 0xFFFFFFFFFFFFFFFF`) still compares bits.
+
+extern exit(code: int)
+
+fn check(cond: bool, msg: string) {
+    if !cond {
+        println("FAIL mixed-sign compare: ${msg}")
+        exit(1)
+    }
+}
+
+fn neg_long(n: long) -> long { return 0 - n }
+fn neg_int(n: int) -> int { return 0 - n }
+
+var calls = 0
+
+fn counted(v: uint64) -> uint64 {
+    calls = calls + 1
+    return v
+}
+
+fn bits_of(v: long) -> long { return v }
+
+main() {
+    uint64 three = 3
+    uint64 top = 0xFFFFFFFFFFFFFFFF
+    uint32 big32 = 4000000000
+    long m5 = neg_long(5)
+    int m1 = neg_int(1)
+    long lm1 = neg_long(1)
+
+    // uint64 against a negative long, both orders, every operator.
+    check(three > m5, "uint64 3 > long -5")
+    check(three >= m5, "uint64 3 >= long -5")
+    check(!(three < m5), "!(uint64 3 < long -5)")
+    check(!(three <= m5), "!(uint64 3 <= long -5)")
+    check(three != m5, "uint64 3 != long -5")
+    check(!(three == m5), "!(uint64 3 == long -5)")
+    check(m5 < three, "long -5 < uint64 3")
+    check(m5 <= three, "long -5 <= uint64 3")
+    check(!(m5 > three), "!(long -5 > uint64 3)")
+    check(!(m5 >= three), "!(long -5 >= uint64 3)")
+
+    // The all-ones uint64 is not -1.
+    check(top != m1, "uint64 max != int -1")
+    check(top != lm1, "uint64 max != long -1")
+    check(top > lm1, "uint64 max > long -1")
+
+    // int against uint32.
+    check(m1 < big32, "int -1 < uint32 4000000000")
+    check(big32 > m1, "uint32 4000000000 > int -1")
+    check(big32 != m1, "uint32 4000000000 != int -1")
+
+    // Equal values still compare equal, and order by value when both are
+    // in range.
+    long five = neg_long(-5)
+    uint64 five_u = 5
+    check(five == five_u, "long 5 == uint64 5")
+    check(five <= five_u && five >= five_u, "long 5 <= and >= uint64 5")
+    check(neg_long(-6) > five_u, "long 6 > uint64 5")
+    uint64 huge = 0x8000000000000000
+    long max_long = 0x7FFFFFFFFFFFFFFF
+    check(max_long < huge, "long max < uint64 2^63")
+
+    // A long beside a uint32 was right already, and stays so.
+    check(lm1 < big32, "long -1 < uint32 4000000000")
+
+    // Each operand is evaluated once.
+    check(counted(three) > m5, "a call operand")
+    check(calls == 1, "the call operand is evaluated once")
+
+    // A branch condition, a loop condition and a bool binding take it too.
+    loops = 0
+    while three > m5 && loops < 2 {
+        loops = loops + 1
+    }
+    check(loops == 2, "while condition")
+    v = if three > m5 { 1 } else { 0 }
+    check(v == 1, "if-expression condition")
+    b = m5 < three
+    check(b, "bool binding")
+
+    // A constant takes the other side's type: wide hex literals compare bits.
+    check(bits_of(lm1) == 0xFFFFFFFFFFFFFFFF, "long -1 == 0xFFFFFFFFFFFFFFFF (bits)")
+    check(bits_of(neg_long(0x7FFFFFFFFFFFFFFF) - 1) == 0x8000000000000000,
+        "long min == 0x8000000000000000 (bits)")
+    check(three > 0, "uint64 > literal 0")
+    println("PASS mixed-sign compare")
+}

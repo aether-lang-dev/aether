@@ -177,6 +177,8 @@ true 0.05
 
 The other widths follow C's usual arithmetic conversions: `uint8`/`uint16` promote to `int`, `uint32 op int → uint32` (`unsigned int` wins over `int`, so `u + 1` with `u = 4000000000` is `4000000001`, not a negative `int`), and any 64-bit operand makes the result 64-bit. A shift (`<<`, `>>`) has the type of its promoted left operand; the count's type does not take part (`-8 >> n` is `-1` whatever `n`'s width). `print("%d", b)` is the right conversion for a `byte`/`uint8`/`uint16` argument; a `uint32` takes `%u`, and the compiler corrects a mismatched specifier with a warning.
 
+**A comparison of a signed and an unsigned integer compares their values.** `<`, `<=`, `>`, `>=`, `==` and `!=` between an `int` and a `uint32`, or an `int` or `long` and a `uint64`, give the answer for the two numbers, not C's (which converts the signed one to the unsigned type, so that `-1 < u` would be false): with `uint64 n = 3` and `long r = -5`, `n > r` is true, and a `uint64` holding 2^64-1 is not equal to an `int` -1. Each operand is evaluated once. A constant on either side takes the other side's type, as in C, which is how a bit pattern too wide for a signed literal is written: `get_le64(b, 0) != 0xFFFFFFFFFFFFFFFF` compares the 64 bits, and `u > -1` is false for any unsigned `u` (`-1` is read as 2^64-1 there).
+
 #### `f32x4`, `f64x2`, `i32x4`, `f32x8`, `f64x4` SIMD lanes
 
 Four single-precision values in one register, two double-precision ones,

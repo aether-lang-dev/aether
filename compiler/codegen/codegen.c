@@ -11282,6 +11282,13 @@ static void emit_message_definition(CodeGenerator* gen, ASTNode* child) {
  * Clang, cl.exe, emcc and the ESP32 toolchain. A constant divisor other than
  * 0 and -1, or a float constant, never reaches them. */
 static void emit_int_edge_helpers(CodeGenerator* gen) {
+    /* A signed integer against an unsigned one, by value (emit_mixed_sign_
+     * compare, codegen_expr.c): -1, 0 or 1 as s is below, at or above u. */
+    fprintf(gen->output,
+        "static inline AETHER_MAYBE_UNUSED int _ae_cmp_su(int64_t s, uint64_t u) {\n"
+        "    if (s < 0) return -1;\n"
+        "    return (uint64_t)s < u ? -1 : (uint64_t)s > u ? 1 : 0;\n"
+        "}\n");
     fprintf(gen->output,
         "#if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__)\n"
         "static inline AETHER_MAYBE_UNUSED int _ae_shift_add_i32(int x, int y, unsigned k) {\n"

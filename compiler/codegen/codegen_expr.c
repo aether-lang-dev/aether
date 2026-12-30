@@ -9429,6 +9429,73 @@ static void ie_emit_operand(CodeGenerator* gen, ASTNode* n, const char* text) {
     else generate_read(gen, n);
 }
 
+/* A comparison of a signed integer with an unsigned one compares their
+ * values. C converts the signed operand to the unsigned type first (its
+ * usual arithmetic conversions), so `-1 < u` was false for every `uint32`
+ * or `uint64` u, and a `uint64` 3 was not greater than a `long` -5: the
+ * hazard in any reader that holds a count read from its input in a
+ * `uint64` and compares it with a signed remainder. Only the pairs C gets
+ * wrong take this path: an `int` beside a `uint32`, and an `int` or `long`
+ * beside a `uint64`. A `long` beside a `uint32` is right already (the
+ * `uint32` widens to `long`), and the narrower unsigned types promote to
+ * `int`. A comparison with a constant on either side keeps C's operator
+ * (the constant takes the other side's type). Otherwise the operands go
+ * through _ae_cmp_su (the prelude), each evaluated once. */
+static int ie_signed_kind(const Type* t) {
+    return t && (t->kind == TYPE_INT || t->kind == TYPE_INT64);
+}
+
+static int mixed_sign_compare(const ASTNode* e, int* signed_left) {
+    if (!e || e->type != AST_BINARY_EXPRESSION || e->child_count != 2 || !e->value) return 0;
+    const char* op = e->value;
+    if (strcmp(op, "<") && strcmp(op, "<=") && strcmp(op, ">") && strcmp(op, ">=") &&
+        strcmp(op, "==") && strcmp(op, "!="))
+        return 0;
+    const Type* lt = e->children[0]->node_type;
+    const Type* rt = e->children[1]->node_type;
+    if (!lt || !rt) return 0;
+    const Type* st;
+    const Type* ut;
+    if (ie_signed_kind(lt) && (rt->kind == TYPE_UINT32 || rt->kind == TYPE_UINT64)) {
+        st = lt; ut = rt; *signed_left = 1;
+    } else if (ie_signed_kind(rt) && (lt->kind == TYPE_UINT32 || lt->kind == TYPE_UINT64)) {
+        st = rt; ut = lt; *signed_left = 0;
+    } else {
+        return 0;
+    }
+    /* `long` beside `uint32`: C widens the uint32 to long and is right. */
+    if (st->kind == TYPE_INT64 && ut->kind == TYPE_UINT32) return 0;
+    return 1;
+}
+
+static int emit_mixed_sign_compare(CodeGenerator* gen, ASTNode* e) {
+    int signed_left = 0;
+    if (!mixed_sign_compare(e, &signed_left)) return 0;
+    /* A constant on either side takes the other side's type, as in C:
+     * `get_le64(b, 0) != 0xFFFFFFFFFFFFFFFF` compares the bits it names,
+     * and that is how a bit pattern too wide for a signed literal is
+     * written. Only two values neither of which is a constant compare by
+     * value. */
+    int64_t ignored = 0;
+    if (gen->in_const_init || contract_eval_int64(e->children[0], gen->program, &ignored) ||
+        contract_eval_int64(e->children[1], gen->program, &ignored))
+        return 0;
+    ASTNode* s = e->children[signed_left ? 0 : 1];
+    ASTNode* u = e->children[signed_left ? 1 : 0];
+    const char* op = e->value;
+    /* `s op u` is `cmp op 0`; `u op s` is `0 op cmp`. */
+    fprintf(gen->output, "(");
+    if (!signed_left) fprintf(gen->output, "0 %s ", op);
+    fprintf(gen->output, "_ae_cmp_su((int64_t)(");
+    generate_read(gen, s);
+    fprintf(gen->output, "), (uint64_t)(");
+    generate_read(gen, u);
+    fprintf(gen->output, "))");
+    if (signed_left) fprintf(gen->output, " %s 0", op);
+    fprintf(gen->output, ")");
+    return 1;
+}
+
 /* #3524: emits `l op r` for an integer `/`, `%`, `<<` or `>>` where C's own
  * operator is not defined for every value, and returns 1. Returns 0 having
  * emitted nothing where it is (a constant operand that keeps it so), or when
@@ -12656,6 +12723,9 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 } else if (!is_assignment && expr->value && !strcmp(expr->value, "%") &&
                            emit_serial_remainder(gen, expr)) {
                     /* A loop-carried scalar remainder with a constant divisor. */
+                } else if (!is_assignment && emit_mixed_sign_compare(gen, expr)) {
+                    /* A signed integer compared with a uint32 or uint64, by
+                     * value rather than by C's conversion. */
                 } else if (!is_assignment &&
                            emit_int_edge_op(gen, expr->value, expr->children[0], NULL,
                                             expr->children[0]->node_type, expr->children[1],
