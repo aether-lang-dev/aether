@@ -972,6 +972,11 @@ AetherJmpFrame* aether_try_push(void) {
  * non-canonical address as 0, under another si_code, and a signal another
  * process sent has a si_code of 0 or less. */
 static int sig_is_precise(int sig, const siginfo_t* info) {
+#if !defined(SEGV_MAPERR) || !defined(FPE_INTDIV)
+    /* A C library with sigaction and no fault codes (newlib, on the ESP32). */
+    (void)sig; (void)info;
+    return 0;
+#else
     if (!info) return 0;
     if (sig == SIGFPE) return info->si_code == FPE_INTDIV || info->si_code == FPE_INTOVF;
     if ((uintptr_t)info->si_addr >= 65536) return 0;
@@ -980,6 +985,7 @@ static int sig_is_precise(int sig, const siginfo_t* info) {
     if (sig == SIGBUS) return info->si_code > 0;   /* how x86-64 macOS may tell a null access */
 #endif
     return 0;
+#endif
 }
 
 static void aether_sig_handler(int sig, siginfo_t* info, void* ucontext) {
