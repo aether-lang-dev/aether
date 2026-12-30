@@ -183,6 +183,14 @@ fn test_headless() -> int {
         fails = fails + ck(audio.stream_underruns(short) == 0, "a ring of ${asked} never runs dry (got ${audio.stream_underruns(short)})")
         audio.unload(short)
     }
+    // Pitched up, a frame of the mix takes more than one of the ring's: render
+    // mixes no more between two fills than the ring's whole blocks make.
+    fast, _ = audio.generator_open(RATE, 1, | s: ptr, o: ptr, n: int | { sine_fill(s, o, n) }, own, 1500)
+    _ = audio.pitch(fast, 1.5)
+    _ = audio.play(fast)
+    _ = audio.render(20000)
+    fails = fails + ck(audio.stream_underruns(fast) == 0, "a ring of 1500 at pitch 1.5 never runs dry (got ${audio.stream_underruns(fast)})")
+    audio.unload(fast)
     free(own)
     neg_gen, nerr = audio.generator_open(RATE, 1, | s: ptr, o: ptr, n: int | { sine_fill(s, o, n) }, st, -1)
     fails = fails + ck(neg_gen == null && nerr != "", "a ring of -1 is refused (${nerr})")

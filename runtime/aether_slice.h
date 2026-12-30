@@ -373,12 +373,36 @@ AETHER_SLICE_COLD_PATH AetherSlice aether_slice_keep_copy(AetherSlice s, size_t 
     return c;
 }
 
-/* #4294: `s` for a place that outlives the running frame. A view of the
- * frame's storage becomes a counted buffer of its own, each element taken;
- * any other slice is given back as it is, for one flag test. */
+/* #4300: the fixed arrays of the blocks a value leaves, for a place outside
+ * them: what looks into one of them is copied, and a view of any other array
+ * of the frame, or of a caller's, stays one, so a write through it is seen
+ * there. `left` counts those the walk met. */
+typedef struct {
+    const void* at;
+    size_t size;
+} AetherSpan;
+
+typedef struct {
+    int count;
+    int left;
+    const AetherSpan* span;
+} AetherSpans;
+
+AETHER_SLICE_COLD_PATH int aether_slice_in_spans(AetherSlice s, AetherSpans* in) {
+    for (int i = 0; i < in->count; i++)
+        if ((uintptr_t)s.ptr - (uintptr_t)in->span[i].at < in->span[i].size) return 1;
+    in->left++;
+    return 0;
+}
+
+/* #4294: `s` for a place that outlives the running frame (`in` NULL), or the
+ * blocks whose arrays `in` names. A view of that storage becomes a counted
+ * buffer of its own, each element taken; any other slice is given back as it
+ * is, for one flag test. */
 static inline AetherSlice aether_slice_keep(AetherSlice s, size_t elem_size,
-                                            const AetherSliceOps* ops) {
-    return s.flags & AETHER_SLICE_FRAME ? aether_slice_keep_copy(s, elem_size, ops) : s;
+                                            const AetherSliceOps* ops, AetherSpans* in) {
+    return (s.flags & AETHER_SLICE_FRAME) && (!in || aether_slice_in_spans(s, in))
+               ? aether_slice_keep_copy(s, elem_size, ops) : s;
 }
 
 /* #4294: the elements of the counted buffer `s` views that hold slices and
@@ -398,6 +422,12 @@ static inline void* aether_slice_keep_rows(AetherSlice s, uint64_t* from, uint64
     *to = h->len;
     h->kept = h->len > UINT32_MAX ? UINT32_MAX : (uint32_t)h->len;
     return (char*)h + AETHER_SLICE_HEAD;
+}
+
+/* #4300: the elements of `s` from `from` on still hold views of arrays that
+ * go on living, which a place further out has to look at again. */
+static inline void aether_slice_keep_again(AetherSlice s, uint64_t from) {
+    aether_slice_buf(s)->kept = (uint32_t)from;
 }
 
 /* #3570: `v`, a view of the characters of the counted string `header`, as

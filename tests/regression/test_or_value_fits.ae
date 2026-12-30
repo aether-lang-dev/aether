@@ -21,6 +21,14 @@ check(cond: bool, msg: string) {
 struct Row { name: string cells: int[] }
 enum Color { Red, Blue }
 
+// A function's name, for a typed function pointer and for a closure.
+type Op = fn(int) -> int
+twice(a: int) -> int { return a * 2 }
+thrice(a: int) -> int { return a * 3 }
+op(ok: bool) -> (Op, string) { if !ok { return thrice, "bad" } return thrice, "" }
+four() -> int { return 4 }
+closure_of(ok: bool) -> (fn, string) { if !ok { return null, "bad" } return || { return 1 }, "" }
+
 name(i: int) -> string { return string.concat("a name long enough to be a string of its own ", "${i}") }
 
 ints(ok: bool) -> int[]! { if !ok { return [], "bad" } return make([]int, 5) }
@@ -69,6 +77,25 @@ main() {
     check((text(false) or { null }) == null, "null for a string, in a block")
     g = call_of(false) or null
     check(g == null, "null for a closure")
+
+    f = op(false) or twice
+    h = op(true) or twice
+    check(f(4) == 8 && h(4) == 12, "a function for a function pointer")
+    k = closure_of(false) or four
+    check(call(k) == 4, "a function for a closure")
+    let none_yet: fn? = none
+    check(call(none_yet ?? four) == 4, "a function after ??")
+
+    // Each block has names of its own.
+    p = num(false) or {
+        let q: int[2] = [1, 7]
+        q[1]
+    }
+    r = num(false) or {
+        let q: int[2] = [1, 8]
+        q[1]
+    }
+    check(p == 7 && r == 8, "the same name in two blocks")
 
     // What C converts, it still does, in both forms.
     check((num(false) or true) == 1 && (num(false) or { true }) == 1, "a bool for an int")

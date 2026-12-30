@@ -1293,14 +1293,59 @@ const char* slice_over_storage(CodeGenerator* gen, const ASTNode* storage) {
                                           : "aether_slice_borrowed(aether_slice_make(";
 }
 
+/* #4300: the C array each literal a call was given stands in, by the number
+ * slice ownership gave the literal (`frame_lit:<n>`). */
+static const char** g_frame_literals = NULL;
+static int g_frame_literals_n = 0;
+
+void frame_literal_named(const ASTNode* lit, const char* c_name) {
+    const char* at = lit->annotation ? strstr(lit->annotation, "frame_lit:") : NULL;
+    if (!at) return;
+    int id = atoi(at + strlen("frame_lit:"));
+    if (id >= g_frame_literals_n) {
+        int n = id + 64;
+        g_frame_literals = (const char**)aether_xrealloc(g_frame_literals, (size_t)n * sizeof(char*));
+        for (int i = g_frame_literals_n; i < n; i++) g_frame_literals[i] = NULL;
+        g_frame_literals_n = n;
+    }
+    g_frame_literals[id] = c_name;
+}
+
+/* #4300: the arrays of the blocks a value leaves, which slice ownership named
+ * at `marked` (`frame_of:row,#3`: locals, and literals by number), as the C
+ * argument of the functions that copy what looks into them. NULL for none. */
+const char* keep_spans(CodeGenerator* gen, const ASTNode* marked) {
+    const char* p = marked && marked->annotation ? strstr(marked->annotation, "frame_of:") : NULL;
+    if (!p) return NULL;
+    p += strlen("frame_of:");
+    const char* spans = "";
+    int count = 0;
+    while (*p && *p != ';') {
+        int n = (int)strcspn(p, ",;");
+        const char* arr = NULL;
+        if (*p == '#') {
+            int id = atoi(p + 1);
+            arr = id < g_frame_literals_n ? g_frame_literals[id] : NULL;
+        } else {
+            const char* name = cg_internf("%.*s", n, p);
+            arr = is_promoted_capture(gen, name) ? cg_internf("(*%s)", name) : safe_value_name(name);
+        }
+        if (arr) {
+            spans = cg_internf("%s%s{ (const void*)&(%s), sizeof(%s) }", spans, count ? ", " : "", arr, arr);
+            count++;
+        }
+        p += n;
+        if (*p == ',') p++;
+    }
+    return count ? cg_internf("&(AetherSpans){ %d, 0, (const AetherSpan[]){ %s } }", count, spans)
+                 : NULL;
+}
+
 /* #4294: in an actor's handler, is `place` one that outlives it: part of the
  * actor's state or of a module-level `var`, of another actor's state, through
  * its reference, or of what a pointer leads to, which the state may hold? A
- * function that stores a view of its own array there is refused (E0900).
- * Slice ownership marks (`frame_keep`) a place outside the block of an array
- * it is given a view of, in any function (#4300). */
+ * function that stores a view of its own array there is refused (E0900). */
 int place_outlives_handler(CodeGenerator* gen, const ASTNode* place) {
-    if (place && annotation_has_marker(place->annotation, "frame_keep")) return 1;
     if (!gen->current_actor) return 0;
     while (place && (place->type == AST_MEMBER_ACCESS || place->type == AST_ARRAY_ACCESS) &&
            place->child_count > 0) {
@@ -1311,6 +1356,16 @@ int place_outlives_handler(CodeGenerator* gen, const ASTNode* place) {
     return place && place->type == AST_IDENTIFIER && place->value &&
            !is_var_declared(gen, place->value) &&
            (is_actor_state_var(gen, place->value) || is_module_global_var(gen, place->value));
+}
+
+/* What a store into `place` copies of the frame's storage, as the `in` of
+ * own_keep_call: NULL for nothing; all of it when the place outlives the
+ * handler; the arrays of the blocks inside the place's own that slice
+ * ownership marked it with (`frame_keep`, #4300), in any function. */
+const char* place_keep(CodeGenerator* gen, const ASTNode* place) {
+    if (!place) return NULL;
+    if (place_outlives_handler(gen, place)) return "NULL";
+    return annotation_has_marker(place->annotation, "frame_keep") ? keep_spans(gen, place) : NULL;
 }
 
 // Helper: check if variable currently holds a heap-allocated string

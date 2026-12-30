@@ -180,6 +180,183 @@ loops() {
     check(churn(9) == 9 && picked[0] == 4 && picked[1] == 5, "a match arm's own array")
 }
 
+// Writes `src` at the start of `dst` and gives what is left of `dst`.
+put(dst: int[], src: int[]) -> int[] {
+    for i in 0..src.len { dst[i] = src[i] }
+    return dst[src.len..]
+}
+encode(out: int[]) {
+    var rest: int[] = out
+    for i in 0..3 {
+        let rec: int[2] = [i + 1, 7]
+        rest = put(rest, rec[..])
+    }
+}
+encode_literals(out: int[]) {
+    var rest: int[] = out
+    for i in 0..3 { rest = put(rest, [i + 1, 7]) }
+}
+is_encoded(a: int[]) -> bool {
+    return a[0] == 1 && a[1] == 7 && a[2] == 2 && a[3] == 7 && a[4] == 3 && a[5] == 7
+}
+add_row(rows: int[][], x: int[]) -> int[][] {
+    var r = rows
+    r.push(x)
+    return r
+}
+give_or(p: int[], inner: bool) {
+    var cur: int[] = p
+    for i in 0..2 {
+        let t: int[1] = [i]
+        cur = if inner { t[..] } else { p }
+    }
+    cur[0] = 100
+}
+
+// A store that might take an inner array's view and takes one of an outer
+// array, or of the caller's, still views it: what is written shows there.
+outer_arrays() {
+    var a: int[6] = [0]
+    encode(a[..])
+    check(is_encoded(a[..]), "a view of the caller's array through a call")
+    var b: int[6] = [0]
+    encode_literals(b[..])
+    check(is_encoded(b[..]), "a view of the caller's array, a literal beside it")
+    var c: int[6] = [0]
+    var rest: int[] = c[..]
+    for i in 0..3 {
+        let rec: int[2] = [i + 1, 7]
+        rest = put(rest, rec[..])
+    }
+    check(is_encoded(c[..]), "a view of an outer array through a call")
+    var d: int[2] = [1, 2]
+    give_or(d[..], false)
+    check(d[0] == 100, "the arm of an if that gives the parameter")
+    give_or(d[..], true)
+    check(d[0] == 100, "the arm of an if that gives the inner array")
+    var cur: int[] = d[..]
+    for i in 0..2 {
+        let t: int[1] = [i]
+        var v: int[] = d[..]
+        if i == 5 { v = t[..] }
+        cur = v
+    }
+    cur[1] = 50
+    check(d[1] == 50, "a name that may view either")
+    var all: int[][] = []
+    all.push(d[..])
+    for i in 0..4 {
+        let x: int[1] = [i]
+        all = add_row(all, x[..])
+    }
+    all[0][0] = 3
+    check(d[0] == 3 && all[1][0] == 0 && all[2][0] == 1 && all[4][0] == 3, "rows of both")
+    var kept: int[][] = []
+    for i in 0..3 {
+        kept.push(same([i, 9]))
+        let v = same([i, 8])
+        if i == 1 { kept.push(v) }
+    }
+    check(kept[0][0] == 0 && kept[1][0] == 1 && kept[2][1] == 8 && kept[3][0] == 2,
+        "a literal a call gave back")
+}
+
+row_or_bad(n: int) -> Row! {
+    if n == 0 { return Row { cells: [], id: 0 }, "bad" }
+    return Row { cells: [], id: n }, ""
+}
+cells_or_bad(n: int) -> int[]! {
+    if n == 0 { return [], "bad" }
+    return make([]int, n), ""
+}
+
+// The value of an arm is copied before the arm's block ends.
+arms() {
+    for i in 0..3 {
+        let g: int[] = match i {
+            0 -> {
+                let q: int[2] = [i, 4]
+                match q[1] {
+                    4 -> {
+                        let z: int[1] = [40]
+                        z[..]
+                    }
+                    _ -> { q[..] }
+                }
+            }
+            1 -> {
+                let q: int[2] = [i, 5]
+                match q[1] { 4 -> { same([0]) } _ -> { q[..] } }
+            }
+            _ -> same([i, 6])
+        }
+        r = match i {
+            1 -> {
+                let q: int[2] = [i, 9]
+                Row { cells: q[..], id: 1 }
+            }
+            _ -> { Row { cells: [i], id: 2 } }
+        }
+        s = row_or_bad(0) or {
+            let q: int[2] = [i, 7]
+            Row { cells: q[..], id: 3 }
+        }
+        t = cells_or_bad(0) or {
+            let q: int[2] = [i, 8]
+            q[..]
+        }
+        check(churn(3) == 3 && g[0] == (if i == 0 { 40 } else { i }), "nested arms")
+        check(r.cells[0] == i && s.cells[0] == i && s.cells[1] == 7, "a struct from an arm")
+        check(t[0] == i && t[1] == 8, "an or block's own array")
+    }
+}
+
+// Names a destructure or a pattern gives a part of an inner array.
+patterns() {
+    pairs = make([]int[], 0)
+    literals = make([]int[], 0)
+    options = make([]int[], 0)
+    fields = make([]int[], 0)
+    var tail: int[] = []
+    for i in 0..3 {
+        let x: int[2] = [i, 7]
+        a, _ = pair(x[..])
+        pairs.push(a)
+        let u: int[] = [i, 2]
+        b, _ = pair(u)
+        literals.push(b)
+        let o: int[]? = x[..]
+        match o { some(v) -> { options.push(v) } none -> {} }
+        k = Row { cells: x[..], id: i }
+        match k { Row { cells: c, id: d } -> { if d < 9 { fields.push(c) } } }
+        match x[..] { [] -> {}[h | t] -> { if h == 1 { tail = t } } }
+    }
+    check(churn(4) == 4, "")
+    for i in 0..3 {
+        check(pairs[i][0] == i && literals[i][0] == i, "a destructured name")
+        check(options[i][0] == i && fields[i][0] == i, "a pattern's name")
+    }
+    check(tail.len == 1 && tail[0] == 7, "a list pattern's tail")
+}
+
+struct Table { rows: Row[2] }
+
+// Whole arrays of structs that hold slices.
+arrays_of_structs() {
+    var two: Row[2] = [Row { cells: [0], id: 0 }, Row { cells: [0], id: 0 }]
+    var t = Table { rows: [Row { cells: [0], id: 0 }, Row { cells: [0], id: 0 }] }
+    for i in 0..3 {
+        let x: int[1] = [i]
+        let ps: Row[2] = [Row { cells: x[..], id: 1 }, Row { cells: x[..], id: 2 }]
+        if i == 1 {
+            two = ps
+            t.rows = ps
+        }
+    }
+    check(two[0].cells[0] == 1 && two[1].cells[0] == 1 && two[1].id == 2, "a whole array")
+    check(t.rows[0].cells[0] == 1 && t.rows[1].cells[0] == 1, "a whole array field")
+}
+
 message Keep { n: int }
 
 actor Keeper {
@@ -200,6 +377,10 @@ main() {
     variables()
     shared_storage()
     loops()
+    outer_arrays()
+    arms()
+    patterns()
+    arrays_of_structs()
     k = spawn(Keeper())
     k ! Keep { n: 5 }
     println("PASS #4300")

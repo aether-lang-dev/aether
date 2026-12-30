@@ -728,10 +728,13 @@ int own_value_composite(CodeGenerator* gen, Type* t);
 void own_emit_part(CodeGenerator* gen, Type* pt, const char* lv, OwnOp op);
 const char* own_publish_call(CodeGenerator* gen, Type* pt, const char* lv);
 /* #4294: storage that ends with the frame, copied for a place that outlives it. */
-const char* own_keep_call(CodeGenerator* gen, Type* t, const char* lv);
-const char* own_kept_slice(CodeGenerator* gen, Type* t, const char** close);
+const char* own_keep_call(CodeGenerator* gen, Type* t, const char* lv, const char* in);
+const char* own_kept_slice(CodeGenerator* gen, Type* t, const char* in, const char** close);
 int own_holds_slice(CodeGenerator* gen, Type* t);
 int place_outlives_handler(CodeGenerator* gen, const ASTNode* place);
+const char* keep_spans(CodeGenerator* gen, const ASTNode* marked);
+const char* place_keep(CodeGenerator* gen, const ASTNode* place);
+void frame_literal_named(const ASTNode* lit, const char* c_name);
 void mark_static_array_declared(CodeGenerator* gen, const char* var_name);
 const char* slice_over_storage(CodeGenerator* gen, const ASTNode* storage);
 void own_emit_prototypes(CodeGenerator* gen, Type* t);

@@ -2924,8 +2924,8 @@ static int store_publishes(ASTNode* lv) {
  * lvalue `lv`: an actor's state outlives the handler, so what it took of the
  * handler's storage is copied. */
 static void emit_state_keep(CodeGenerator* gen, const ASTNode* place, const char* lv, Type* t) {
-    const char* keep = place_outlives_handler(gen, place) ? own_keep_call(gen, t, lv)
-                                                        : NULL;
+    const char* in = place_keep(gen, place);
+    const char* keep = in ? own_keep_call(gen, t, lv, in) : NULL;
     if (keep) fprintf(gen->output, " %s;", keep);
 }
 
@@ -8277,7 +8277,7 @@ void emit_module_slice_store(CodeGenerator* gen, const char* name, ASTNode* v) {
     /* #4294: a var outlives the handler that stores into it. */
     const char* close = "";
     if (gen->current_actor && type_is_slice(v->node_type))
-        fputs(own_kept_slice(gen, v->node_type, &close), gen->output);
+        fputs(own_kept_slice(gen, v->node_type, "NULL", &close), gen->output);
     generate_expression(gen, v);
     fprintf(gen->output, "%s)", close);
 }
@@ -9245,7 +9245,7 @@ static void emit_state_name_keep(CodeGenerator* gen, const char* name) {
     if (is_var_declared(gen, name) || !is_actor_state_var(gen, name)) return;
     ASTNode* sd = actor_state_decl(gen, name);
     const char* self = gen->state_self_alias ? gen->state_self_alias : "self";
-    const char* keep = sd ? own_keep_call(gen, sd->node_type, cg_internf("%s->%s", self, name)) : NULL;
+    const char* keep = sd ? own_keep_call(gen, sd->node_type, cg_internf("%s->%s", self, name), "NULL") : NULL;
     if (keep) print_line(gen, "%s;", keep);
 }
 
@@ -9253,12 +9253,17 @@ static void emit_state_name_keep(CodeGenerator* gen, const char* name) {
  * given a view of an array of a block inside its own: copied. */
 static void emit_name_keep(CodeGenerator* gen, ASTNode* at, const char* name, Type* t) {
     if (!name || strcmp(name, "_") == 0 || !t || !own_holds_slice(gen, t)) return;
+    const char* in = keep_spans(gen, at);
+    if (!in) return;
+    /* An array is kept through its first element. */
+    int array = type_is_sized_array(t);
+    const char* ct = get_c_type(array ? t->element_type : t);
     ASTNode* id = create_ast_node(AST_IDENTIFIER, name, at->line, at->column);
     id->node_type = clone_type(t);
     print_indent(gen);
-    fprintf(gen->output, "{ %s* _ae_kp = (%s*)&(", get_c_type(t), get_c_type(t));
+    fprintf(gen->output, "{ %s* _ae_kp = (%s*)%s(", ct, ct, array ? "" : "&");
     generate_expression(gen, id);
-    fprintf(gen->output, "); %s; }\n", own_keep_call(gen, t, "(*_ae_kp)"));
+    fprintf(gen->output, "); %s; }\n", own_keep_call(gen, t, array ? "_ae_kp" : "(*_ae_kp)", in));
     free_ast_node(id);
 }
 
@@ -9283,14 +9288,14 @@ static void emit_local_keep(CodeGenerator* gen, ASTNode* stmt) {
  * (emit_slice_own_intrinsic). */
 static void emit_state_binding_keep(CodeGenerator* gen, ASTNode* stmt) {
     if (annotation_has_marker(stmt->annotation, "frame_keep")) emit_local_keep(gen, stmt);
-    if (!gen->current_actor) return;
     if (stmt->type == AST_VARIABLE_DECLARATION && stmt->value && stmt->child_count > 0) {
+        if (!gen->current_actor) return;
         ASTNode* v = stmt->children[0];
         if (v && v->type == AST_FUNCTION_CALL && v->value &&
             strcmp(v->value, "__slice_set_shared") == 0) return;
         emit_state_name_keep(gen, stmt->value);
     } else if (stmt->type == AST_TUPLE_DESTRUCTURE) {
-        for (int i = 0; i + 1 < stmt->child_count; i++)
+        for (int i = 0; gen->current_actor && i + 1 < stmt->child_count; i++)
             if (stmt->children[i] && stmt->children[i]->value)
                 emit_state_name_keep(gen, stmt->children[i]->value);
     } else {
@@ -9301,7 +9306,7 @@ static void emit_state_binding_keep(CodeGenerator* gen, ASTNode* stmt) {
                         (store->type == AST_BINARY_EXPRESSION && store->value &&
                          strcmp(store->value, "=") == 0)) ? store->children[0] : NULL;
         if (!lhs || lhs->type != AST_MEMBER_ACCESS || !type_is_sized_array(lhs->node_type) ||
-            !own_holds_slice(gen, lhs->node_type) || !place_outlives_handler(gen, lhs)) return;
+            !own_holds_slice(gen, lhs->node_type) || !place_keep(gen, lhs)) return;
         print_indent(gen);
         fprintf(gen->output, "{ %s* _ae_kp = ", get_c_type(lhs->node_type->element_type));
         generate_expression(gen, lhs);
@@ -16362,7 +16367,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                             fprintf(gen->output, "{ %s _ae_reply_val = {0}; ", c_type);
                             emit_array_fill(gen, "_ae_reply_val.a", reply_expr, rt);
                             fprintf(gen->output, "; ");
-                            const char* keep = own_keep_call(gen, rt, "_ae_reply_val.a");
+                            const char* keep = own_keep_call(gen, rt, "_ae_reply_val.a", "NULL");
                             if (keep) fprintf(gen->output, "%s; ", keep);   /* #4294 */
                             const char* pub = own_publish_call(gen, rt, "_ae_reply_val.a");
                             if (pub) fprintf(gen->output, "%s; ", pub);
@@ -16375,7 +16380,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                             fprintf(gen->output, "{ %s _ae_reply_val = ", c_type);
                             emit_value_take(gen, reply_expr, rt);
                             fprintf(gen->output, "; ");
-                            const char* keep = own_keep_call(gen, rt, "_ae_reply_val");
+                            const char* keep = own_keep_call(gen, rt, "_ae_reply_val", "NULL");
                             if (keep) fprintf(gen->output, "%s; ", keep);   /* #4294 */
                             const char* pub = own_publish_call(gen, rt, "_ae_reply_val");
                             if (pub) fprintf(gen->output, "%s; ", pub);

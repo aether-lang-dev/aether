@@ -3146,15 +3146,32 @@ static void gen_fill_pass(int worker) {
     gen_unlock();
 }
 
-/* The smallest half-ring of the headless generators: the most render mixes
- * between two fills. 0 when there are none. */
+/* The most render mixes between two fills of the headless generators, 0 when
+ * there are none: half the shortest ring, and no more than its fastest reader
+ * makes of the whole blocks the ring holds. A sound pulls SOUND_BLOCK_FRAMES
+ * at a time, `pitch` times its rate over the engine's for a frame of the mix:
+ * half a ring of 1500 at pitch 1.5 is three blocks, and it holds two. */
 static ma_uint32 gen_render_chunk(void) {
     ma_uint32 chunk = 0;
+    double engine_rate = (double)ma_engine_get_sample_rate(&g_engine);
     gen_lock();
     for (AudioGen* g = g_gens; g; g = g->next) {
         if (g->by_worker || g->dead) continue;
         ma_uint32 half = g->q->capacity / 2;
         if (chunk == 0 || half < chunk) chunk = half;
+        double fastest = 0.0;
+        pthread_mutex_lock(&g->q->lock);
+        for (StreamSource* r = g->q->readers; r; r = r->next) {
+            const AudioSound* s = (const AudioSound*)((const char*)r - offsetof(AudioSound, stream));
+            if (!s->have_sound) continue;
+            double pitch = (double)ma_sound_get_pitch(&s->sound);
+            if (pitch > fastest) fastest = pitch;
+        }
+        pthread_mutex_unlock(&g->q->lock);
+        double held = (double)(g->q->capacity / SOUND_BLOCK_FRAMES * SOUND_BLOCK_FRAMES) - 2.0;
+        double pull = engine_rate > 0.0 ? fastest * (double)g->q->rate / engine_rate : 0.0;
+        if (pull > 0.0 && held / pull < (double)chunk)
+            chunk = held > pull ? (ma_uint32)(held / pull) : 1;
     }
     gen_unlock();
     return chunk;

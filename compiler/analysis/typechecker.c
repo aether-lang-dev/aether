@@ -11138,6 +11138,14 @@ static int c_converts_kind(Type* t) {
 static void check_or_value(ASTNode** slot, Type* want, SymbolTable* table, int in_block) {
     ASTNode* v = *slot;
     if (refuse_valueless(v, table, "use")) return;
+    /* A function's name is that function here, as in a binding. */
+    Type* fnptr = fnptr_held(want);
+    Type* closure = want && want->kind == TYPE_OPTIONAL ? want->element_type : want;
+    if (fnptr && named_fn_calls_right(table, v, fnptr) > 0) {
+        bind_fn_address(table, v, fnptr, want, "`or` value", v->value);
+        return;
+    }
+    if (fnptr || (closure && closure->kind == TYPE_FUNCTION)) function_value_annotate(v, table);
     Type* have = infer_type(v, table);
     if (have && want && have->kind != TYPE_UNKNOWN && want->kind != TYPE_UNKNOWN) {
         const char* form = in_block ? "`or { }` handler yields" : "`or` gives";
@@ -11172,6 +11180,8 @@ static void warn_idle_actor_statement(ASTNode* actor, ASTNode* stmt, SymbolTable
     int binds = (stmt->type == AST_VARIABLE_DECLARATION || stmt->type == AST_CONST_DECLARATION) &&
                 stmt->value != NULL;
     Symbol* state = binds ? lookup_symbol_local(actor_table, stmt->value) : NULL;
+    /* A store into a module's `var` binds nothing of its own. */
+    if (binds && !state && rebound_global_var(stmt, actor_table)) binds = 0;
     AetherError w = {
         .filename = stmt->source_file, .source_code = NULL, .line = stmt->line, .column = stmt->column,
         .message = binds && !state
@@ -20831,6 +20841,8 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                                    : create_type(TYPE_UNKNOWN))
                 : clone_type(o->tuple_types[0]);
             refuse_valueless(expr->children[1], table, "use");
+            if (value_t->kind == TYPE_FUNCTION && !value_t->is_fnptr)
+                function_value_annotate(expr->children[1], table);
             Type* d = infer_type(expr->children[1], table);
             if (d && value_t->kind != TYPE_UNKNOWN && d->kind != TYPE_UNKNOWN &&
                 !is_assignable(d, value_t)) {

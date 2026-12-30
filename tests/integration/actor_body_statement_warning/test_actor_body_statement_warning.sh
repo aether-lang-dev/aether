@@ -76,6 +76,28 @@ main() {
 AE
 checked read 1 "warning[W1012]: 'STEP' in the body" "error[E0300]: Undefined variable 'STEP'"
 
+# A store into a module's `var` binds no name of the actor's: the handlers see
+# the var, and `state shared` would hide it.
+cat > "$TMP/shared.ae" <<'AE'
+message Tick { n: int }
+var shared = 1
+actor Counter {
+    shared = 4
+    receive { Tick(n) -> { println("${n + shared}") } }
+}
+main() {
+    c = spawn(Counter())
+    c ! Tick { n: 1 }
+    wait_for_idle()
+}
+AE
+checked shared 0 "warning[W1012]: this statement in the body of actor 'Counter' never runs" \
+    "shared.ae:4:5"
+if (cd "$TMP" && "$AE" check shared.ae 2>&1) | grep -q "state shared"; then
+    echo "  [FAIL] shared: a state that hides the var is suggested"
+    fails=$((fails + 1))
+fi
+
 if [ "$fails" -ne 0 ]; then
     echo "  [FAIL] actor_body_statement_warning: $fails failure(s)"
     exit 1
