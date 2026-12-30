@@ -413,7 +413,7 @@ const char* own_cell_release_fn(const char* c_type) {
  * volatile local (one a `try` body writes, #2690) seen through a plain
  * pointer, as the generated functions take it. */
 const char* own_place_lvalue(Type* t, const char* name) {
-    if (t->kind == TYPE_ARRAY) return cg_internf("((%s*)%s)", get_c_type(t->element_type), name);
+    if (type_is_sized_array(t)) return cg_internf("((%s*)%s)", get_c_type(t->element_type), name);
     return cg_internf("(*(%s*)&%s)", get_c_type(t), name);
 }
 
@@ -426,6 +426,25 @@ const char* own_unwind_fn(CodeGenerator* gen, Type* t) {
     const char* s = struct_owning_strings(gen, t);
     if (s) return cg_internf("_aether_udrop_%s", s);
     return own_fn(gen, t, "drop_unwind");
+}
+
+/* The value `lv` of owning type `t` (a slice too), which a place holds, made
+ * a reference of its own in place: one C expression, where own_emit_part
+ * writes statements. */
+const char* own_retain_expr(CodeGenerator* gen, Type* t, const char* lv) {
+    if (type_is_slice(t)) return cg_internf("aether_slice_retain(%s)", lv);
+    if (t->kind == TYPE_STRING) return cg_internf("(void)(%s = aether_uniform_heap_str(%s, 0))", lv, lv);
+    if (t->kind == TYPE_FUNCTION) return cg_internf("_aether_closure_env_retain(%s.env)", lv);
+    if (t->kind == TYPE_PTR) return cg_internf("(void)(%s = string_seq_retain(%s))", lv, lv);
+    const char* s = struct_owning_strings(gen, t);
+    if (s) return cg_internf("(void)(%s = _aether_copy_%s(%s))", lv, s, lv);
+    return cg_internf("%s(%s%s)", own_fn(gen, t, "retain"), type_is_sized_array(t) ? "" : "&", lv);
+}
+
+/* The value `lv` of owning type `t` (a slice too) given back, one C
+ * expression. */
+const char* own_drop_expr(CodeGenerator* gen, Type* t, const char* lv) {
+    return cg_internf("%s((void*)%s%s)", own_unwind_fn(gen, t), type_is_sized_array(t) ? "" : "&", lv);
 }
 
 const char* own_fn(CodeGenerator* gen, Type* t, const char* op) {

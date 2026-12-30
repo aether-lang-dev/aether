@@ -7041,13 +7041,23 @@ static void ensure_result_typedef(CodeGenerator* gen, Type* t) {
 }
 
 /* Every array a function returns (closures and function types return
- * none: the type checker refuses them), and an extern declared `-> T[N]
- * @aether` (#4258). */
+ * none: the type checker refuses them), an extern declared `-> T[N]
+ * @aether` (#4258), and every one an ask, a reply, an `or` or a `!` hands
+ * over. */
 void collect_result_typedefs(CodeGenerator* gen, ASTNode* node) {
     if (!node) return;
     if ((node->type == AST_FUNCTION_DEFINITION || node->type == AST_BUILDER_FUNCTION ||
          node->type == AST_EXTERN_FUNCTION) && node->node_type)
         ensure_result_typedef(gen, node->node_type);
+    /* So does every other expression that hands one over in its struct
+     * (array_value_in_struct), and a reply of one. */
+    if (node->type == AST_SEND_ASK || node->type == AST_OR_ELSE || node->type == AST_TUPLE_UNWRAP)
+        ensure_result_typedef(gen, node->node_type);
+    if (node->type == AST_SEND_ASK && node->node_type && node->node_type->kind == TYPE_TUPLE &&
+        node->node_type->tuple_count > 0)   /* `v, err = a ? Msg {}` */
+        ensure_result_typedef(gen, node->node_type->tuple_types[0]);
+    if (node->type == AST_REPLY_STATEMENT && node->child_count > 0 && node->children[0])
+        ensure_result_typedef(gen, node->children[0]->node_type);
     if (node->type == AST_IMPORT_STATEMENT && node->value) {
         AetherModule* m = module_find(node->value);
         for (int i = 0; m && m->ast && i < m->ast->child_count; i++)

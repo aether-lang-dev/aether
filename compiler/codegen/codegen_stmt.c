@@ -1901,25 +1901,19 @@ int is_heap_string_expr(CodeGenerator* gen, ASTNode* expr) {
         return 1;
     }
 
-    /* `fallible or handler` whose result is a string and whose success
-     * value slot is heap: the `or` lowering takes the handler's value
-     * via aether_uniform_heap_str so BOTH paths hand over one reference,
-     * making the whole expression uniformly heap; the caller moves it into
-     * its place. Must stay in lock-step with the boxing in the AST_OR_ELSE
-     * codegen — both gate on or_fallible_value_slot_is_heap. */
+    /* `fallible or handler` whose result is a string: both paths give the
+     * caller one of its own (AST_OR_ELSE, emit_result_value_take). */
     /* The `or`-node's own node_type is not reliably stamped in every
      * position (e.g. a `return f() or { … }` node can reach here with a
      * NULL node_type), so derive string-ness from the fallible's VALUE
-     * slot type (`tuple_types[0]`) rather than the `or`-node itself —
-     * that is the type the expression actually yields, and it is what
-     * or_fallible_value_slot_is_heap already keys on. */
-    if (expr->type == AST_OR_ELSE && expr->child_count >= 1 &&
+     * slot type (`tuple_types[0]`) rather than the `or`-node itself:
+     * that is the type the expression actually yields. */
+    if (expr->type == AST_OR_ELSE && expr->child_count >= 2 &&
         expr->children[0] && expr->children[0]->node_type &&
         expr->children[0]->node_type->kind == TYPE_TUPLE &&
         expr->children[0]->node_type->tuple_count >= 2 &&
         expr->children[0]->node_type->tuple_types[0] &&
-        expr->children[0]->node_type->tuple_types[0]->kind == TYPE_STRING &&
-        or_fallible_value_slot_is_heap(gen, expr->children[0])) {
+        expr->children[0]->node_type->tuple_types[0]->kind == TYPE_STRING) {
         return 1;
     }
 
@@ -3274,7 +3268,7 @@ static void emit_array_field_take(CodeGenerator* gen, int kind, const char* es, 
         }
         return;
     }
-    if (src && src->type == AST_FUNCTION_CALL) {
+    if (array_value_in_struct(src)) {
         /* #2894: a call's result, its elements handed over. */
         fprintf(gen->output, " ");
         emit_array_fill(gen, into, src, at);
@@ -3316,7 +3310,7 @@ void emit_struct_literal_array_field(CodeGenerator* gen, const char* sname, ASTN
     ASTNode* src = field_init->children[0];
     if (src && src->type == AST_SLICE_FROM_ARRAY && src->child_count > 0) src = src->children[0];
     const char* into = cg_internf("%s.%s", slit, field_init->value);
-    if (src && src->type == AST_FUNCTION_CALL) {
+    if (array_value_in_struct(src)) {
         emit_array_fill(gen, into, src, at);   /* #2894, #2886 */
         return;
     }
@@ -3775,6 +3769,30 @@ void emit_composite_take(CodeGenerator* gen, ASTNode* e, Type* t) {
         fprintf(gen->output, ")");
         return;
     }
+    /* `x ?? d` gives `x`'s payload, moved in where a call or an ask handed
+     * `x` over and nothing else holds it, retained where a place or a
+     * temporary of the statement does, or `d` taken as any value is, as
+     * struct_optional_take does for a struct. Copied whole, a fresh `d` was
+     * retained and its own reference leaked. Evaluated ahead, its temporary
+     * views what those hold: copied, below. */
+    if (e->type == AST_NULL_COALESCE && e->child_count >= 2 && e->children[0] &&
+        e->children[0]->node_type && e->children[0]->node_type->kind == TYPE_OPTIONAL &&
+        !operand_evaluated_ahead(e)) {
+        ASTNode* x = e->children[0];
+        TempSeq cs;
+        seq_open(gen, &cs);
+        const char* ov = seq_let(gen, &cs, get_c_type(x->node_type), "_ae_co");
+        generate_expression(gen, x);
+        seq_next(gen, &cs);
+        const char* v = cg_internf("%s.val", ov);
+        if (struct_value_handed_over(x) && !stmt_struct_temp_of(x))
+            fprintf(gen->output, "%s.has ? %s : ", ov, v);
+        else
+            fprintf(gen->output, "%s.has ? (%s, %s) : ", ov, own_retain_expr(gen, t, v), v);
+        emit_composite_take(gen, e->children[1], t);
+        seq_close(gen, &cs);
+        return;
+    }
     /* A tuple literal is a fresh value, its compound literal with each
      * position taken. */
     if (e->type == AST_TUPLE_LITERAL && t->kind == TYPE_TUPLE) {
@@ -3791,7 +3809,7 @@ void emit_composite_take(CodeGenerator* gen, ASTNode* e, Type* t) {
      * of it is not released again (#2528). It is moved in, as a struct's is
      * (struct_value_handed_over). Copied, every part was retained once
      * more and leaked. */
-    if (e->type == AST_SEND_ASK) {
+    if (e->type != AST_FUNCTION_CALL && struct_value_handed_over(e)) {
         generate_expression(gen, e);
         return;
     }
@@ -3863,7 +3881,7 @@ void emit_array_fill(CodeGenerator* gen, const char* dst, ASTNode* e, Type* at) 
     }
     TempSeq s;
     seq_open(gen, &s);
-    if (e->type == AST_FUNCTION_CALL) {
+    if (array_value_in_struct(e)) {
         const char* w = seq_let(gen, &s, c_result_type(at), "_ae_ar");
         gen->array_call_raw++;
         generate_expression(gen, e);
@@ -3899,7 +3917,7 @@ void emit_array_fill_c(CodeGenerator* gen, const char* dst, const char* src, Typ
  * array type `at`: a call's result passes through, anything else is put in
  * the result's struct (emit_array_fill). */
 void emit_array_result_value(CodeGenerator* gen, ASTNode* e, Type* at) {
-    if (e->type == AST_FUNCTION_CALL) {
+    if (array_value_in_struct(e)) {
         gen->array_call_raw++;
         generate_expression(gen, e);
         gen->array_call_raw--;
@@ -4701,7 +4719,8 @@ int is_owned_opt_string_call(CodeGenerator* gen, ASTNode* e) {
     /* #3963: an ask's `string?` is the asker's, as every reply is (the
      * replier took it for the asker): a temporary of the expression that
      * uses it, under `!`, `??`, a comparison or thrown away. */
-    if (e && e->type == AST_SEND_ASK) return is_opt_string_type(e->node_type);
+    if (e && e->type != AST_FUNCTION_CALL && struct_value_handed_over(e))
+        return is_opt_string_type(e->node_type);   /* an `or`'s and a `!`'s too */
     if (!gen || !e || e->type != AST_FUNCTION_CALL || !e->value ||
         !is_opt_string_type(e->node_type) || strcmp(e->value, "call") == 0 ||
         typed_fnptr_call(gen, e)) return 0;
@@ -4755,7 +4774,7 @@ int is_fresh_heap_string_temp(CodeGenerator* gen, ASTNode* e) {
 static int is_heap_opt_string_rhs(CodeGenerator* gen, ASTNode* rhs) {
     if (!rhs || rhs->type == AST_NONE_LITERAL) return 0;
     if (rhs->node_type && rhs->node_type->kind == TYPE_OPTIONAL)
-        return rhs->type == AST_FUNCTION_CALL;
+        return struct_value_handed_over(rhs);
     return is_heap_string_expr(gen, rhs);
 }
 
@@ -6993,6 +7012,17 @@ static const char* value_temp_drop(CodeGenerator* gen, Type* t, const char* name
  * operator's own temporary, which nothing dropped. A `string?` or `fn?`
  * has rules of its own (#2750, #3078): its payload is handed on. */
 static ASTNode* optional_operand_temp(CodeGenerator* gen, ASTNode* e) {
+    /* `f() == none` reads the optional and keeps nothing of it. */
+    if (e && e->type == AST_BINARY_EXPRESSION && e->value && e->child_count == 2 &&
+        (strcmp(e->value, "==") == 0 || strcmp(e->value, "!=") == 0) &&
+        e->children[0] && e->children[1]) {
+        ASTNode* o = e->children[1]->type == AST_NONE_LITERAL ? e->children[0]
+                     : e->children[0]->type == AST_NONE_LITERAL ? e->children[1] : NULL;
+        Type* ot = o ? o->node_type : NULL;
+        return ot && ot->kind == TYPE_OPTIONAL && ot->element_type && !is_opt_string_type(ot) &&
+               ot->element_type->kind != TYPE_FUNCTION && struct_value_handed_over(o) &&
+               own_value_composite(gen, ot) ? o : NULL;
+    }
     if (!e || e->child_count < 1 ||
         (e->type != AST_OPTIONAL_CHAIN && e->type != AST_NULL_COALESCE &&
          e->type != AST_TUPLE_UNWRAP)) return NULL;
@@ -7003,9 +7033,10 @@ static ASTNode* optional_operand_temp(CodeGenerator* gen, ASTNode* e) {
         !own_value_composite(gen, xt)) return NULL;
     /* `f()!` over a slice optional: the slice is the reference the call
      * handed over, which the slice pass moves into what keeps it or releases
-     * as a temporary of its own (unwrap_of_fresh in slice_own.c). Dropped
+     * as a temporary of its own (unwrap_of_fresh in slice_own.c), and so is
+     * the one `f() ?? d` gives (rewrite_choice there). Dropped
      * here too, the buffer was freed while the loop or local still read it. */
-    if (e->type == AST_TUPLE_UNWRAP && type_is_slice(xt->element_type)) return NULL;
+    if (e->type != AST_OPTIONAL_CHAIN && type_is_slice(xt->element_type)) return NULL;
     return x;
 }
 
@@ -7676,12 +7707,42 @@ static int struct_optional_take(CodeGenerator* gen, ASTNode* e, const char* snam
 /* #3958: a struct value handed over to what holds it, which nothing else
  * holds: a call's result (R3's return hands the caller one reference) or an
  * ask's, the reply's first field, which the asker takes out of the reply
- * (the reply's release then skips it). Whatever holds it owns its strings:
+ * (the reply's release then skips it), an `or`'s, whose both paths give one
+ * of the caller's own, and the value unwrapped from a result a call or an
+ * ask gave (`f()!`). Whatever holds it owns its strings:
  * a local destroys it at scope exit, a statement that keeps nothing of it
  * destroys it as a temporary. An ask used to be none of these, and every
  * struct reply holding a string leaked it. */
 int struct_value_handed_over(ASTNode* e) {
+    if (!e) return 0;
+    if (e->type == AST_FUNCTION_CALL || e->type == AST_SEND_ASK || e->type == AST_OR_ELSE) return 1;
+    return e->type == AST_TUPLE_UNWRAP && e->child_count > 0 && e->children[0] &&
+           e->children[0]->node_type && e->children[0]->node_type->kind == TYPE_TUPLE &&
+           tuple_operand_handed_over(e->children[0]);
+}
+
+/* Is the tuple `e` gives one nothing else holds, every part of it handed
+ * over (R3): a call's, or an ask's? */
+int tuple_operand_handed_over(ASTNode* e) {
     return e && (e->type == AST_FUNCTION_CALL || e->type == AST_SEND_ASK);
+}
+
+/* Is the fixed-size array `e` gives handed over in its result struct
+ * (c_result_type), C having no array values: a call's, an ask's, an `or`'s,
+ * or the array unwrapped from a result (`f()!`)? */
+int array_value_in_struct(ASTNode* e) {
+    if (!e) return 0;
+    if (e->type == AST_FUNCTION_CALL || e->type == AST_SEND_ASK || e->type == AST_OR_ELSE) return 1;
+    return e->type == AST_TUPLE_UNWRAP && e->child_count > 0 && e->children[0] &&
+           e->children[0]->node_type && e->children[0]->node_type->kind == TYPE_TUPLE;
+}
+
+/* `e` as the value of type `t` an `or` gives, the caller's own: taken as a
+ * place takes it, an array in its result struct. */
+void emit_result_value_take(CodeGenerator* gen, ASTNode* e, Type* t) {
+    if (type_is_sized_array(t)) emit_array_result_value(gen, e, t);
+    else if (t->kind == TYPE_STRING) emit_string_take(gen, e, NULL);
+    else emit_value_take(gen, e, t);
 }
 
 /* Does local `name` own its struct value: is its scope-exit destroy
@@ -7753,7 +7814,11 @@ int closure_value_is_fresh(CodeGenerator* gen, ASTNode* e) {
     if (!e) return 0;
     if (env_scan_is_real_closure(e)) return 1;
     /* #2528: a reply's closure was taken for the asker. */
-    if (e->type == AST_SEND_ASK) return 1;
+    if (e->type == AST_SEND_ASK || e->type == AST_OR_ELSE) return 1;
+    /* `f()!` over a result: the closure the call or ask handed over. */
+    if (e->type == AST_TUPLE_UNWRAP && e->child_count > 0 && e->children[0] &&
+        e->children[0]->node_type && e->children[0]->node_type->kind == TYPE_TUPLE)
+        return tuple_operand_handed_over(e->children[0]);
     /* R3: every call hands its closure over, but a C function's, which
      * lends it (R4), unless its extern says `-> fn @heap`: an Aether
      * library's export, handing over the reference its return gives
@@ -7806,6 +7871,21 @@ void emit_closure_take(CodeGenerator* gen, ASTNode* e) {
         generate_expression(gen, e);
         return;
     }
+    /* `o ?? d` over a place's `fn?`: the place's closure retained, `d` taken
+     * as any is; retained whole, a fresh `d` leaked its own reference. */
+    if (e->type == AST_NULL_COALESCE && e->child_count >= 2 && e->children[0] &&
+        e->children[0]->node_type && e->children[0]->node_type->kind == TYPE_OPTIONAL &&
+        !operand_evaluated_ahead(e)) {
+        TempSeq cs;
+        seq_open(gen, &cs);
+        const char* ov = seq_let(gen, &cs, get_c_type(e->children[0]->node_type), "_ae_cc");
+        generate_expression(gen, e->children[0]);
+        seq_next(gen, &cs);
+        fprintf(gen->output, "%s.has ? _aether_closure_retain(%s.val) : ", ov, ov);
+        emit_closure_take(gen, e->children[1]);
+        seq_close(gen, &cs);
+        return;
+    }
     fprintf(gen->output, "_aether_closure_retain(");
     generate_expression(gen, e);
     fprintf(gen->output, ")");
@@ -7822,7 +7902,7 @@ static int value_is_fresh(CodeGenerator* gen, ASTNode* e) {
                !is_captured_string(gen, e) && is_heap_string_expr(gen, e);
     if (e->node_type->kind == TYPE_FUNCTION) return closure_value_is_fresh(gen, e);
     if (e->type == AST_FUNCTION_CALL) return !call_is_extern(gen, e);
-    if (e->type == AST_SEND_ASK) return 1;   /* #3963: the asker's own */
+    if (struct_value_handed_over(e)) return 1;   /* #3963: an ask's is the asker's own */
     return e->type == AST_STRUCT_LITERAL || e->type == AST_ARRAY_LITERAL ||
            e->type == AST_TUPLE_LITERAL;
 }
@@ -8493,7 +8573,7 @@ static void emit_opt_string_return(CodeGenerator* gen, ASTNode* v, Type* rt) {
         fprintf(gen->output, " }");
         return;
     }
-    if (v->type == AST_FUNCTION_CALL) {
+    if (struct_value_handed_over(v)) {
         generate_expression(gen, v);
         return;
     }
@@ -8670,7 +8750,8 @@ static void emit_tuple_call_discard(CodeGenerator* gen, ASTNode* call) {
  * ask answered with a string, an owned `string?` unwrapped. Freed. */
 static int discarded_string_owned(CodeGenerator* gen, ASTNode* e) {
     return e && (e->type == AST_FUNCTION_CALL || e->type == AST_STRING_INTERP ||
-                 e->type == AST_SEND_ASK || is_owned_string_unwrap(gen, e)) &&
+                 e->type == AST_SEND_ASK || e->type == AST_OR_ELSE ||
+                 is_owned_string_unwrap(gen, e)) &&
            is_heap_string_expr(gen, e);
 }
 
@@ -8686,7 +8767,13 @@ static int discarded_string_owned(CodeGenerator* gen, ASTNode* e) {
  * sequence stopped the compiler (no drop function of its own). */
 static int discarded_value_owns(CodeGenerator* gen, ASTNode* e) {
     Type* t = e ? e->node_type : NULL;
-    return t && (e->type == AST_STRUCT_LITERAL || struct_value_handed_over(e)) &&
+    /* `f()!` over an optional gives a struct or a closure moved out of it;
+     * any other payload stays the optional's, the statement's temporary. */
+    int payload = t && e->type == AST_TUPLE_UNWRAP && e->child_count > 0 &&
+                  (t->kind == TYPE_STRUCT || t->kind == TYPE_FUNCTION) &&
+                  struct_value_handed_over(e->children[0]);
+    return t && (e->type == AST_STRUCT_LITERAL || e->type == AST_NULL_COALESCE || payload ||
+                 struct_value_handed_over(e)) &&
            t->kind != TYPE_STRING && t->kind != TYPE_ARRAY && !type_is_slice(t) &&
            own_type_owns(gen, t);
 }
@@ -11478,14 +11565,19 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 print_indent(gen);
                 fprintf(gen->output, "int _ae_ask_st%d = 0;\n", tmp_id);
                 print_indent(gen);
-                fprintf(gen->output, "%s _ae_ask_v%d = ", get_c_type(rhs_type->tuple_types[0]), tmp_id);
+                /* A fixed array comes in its result struct, and C initializes
+                 * no array from one: filled in after. */
+                int ask_array = type_is_sized_array(rhs_type->tuple_types[0]);
+                fprintf(gen->output, "%s _ae_ask_v%d = ", c_result_type(rhs_type->tuple_types[0]), tmp_id);
                 gen->ask_status_var = cg_internf("_ae_ask_st%d", tmp_id);
+                if (ask_array) gen->array_call_raw++;
                 generate_expression(gen, rhs);
+                if (ask_array) gen->array_call_raw--;
                 gen->ask_status_var = NULL;
                 fprintf(gen->output, ";\n");
                 print_indent(gen);
                 fprintf(gen->output,
-                        "%s _ae_tup%d = { _ae_ask_v%d, _ae_ask_st%d == AETHER_ASK_REPLIED ? \"\" : "
+                        "%s _ae_tup%d = { %s, _ae_ask_st%d == AETHER_ASK_REPLIED ? \"\" : "
                         "_ae_ask_st%d == AETHER_ASK_TIMED_OUT ? \"ask timed out after %d ms\" : "
                         "_ae_ask_st%d == AETHER_ASK_DEAD ? \"the actor is dead\" : "
                         "_ae_ask_st%d == AETHER_ASK_DIED ? \"the actor died before it replied\" : "
@@ -11493,8 +11585,11 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         "_ae_ask_st%d == AETHER_ASK_KILLED ? \"the asking actor was killed\" : "
                         "_ae_ask_st%d == AETHER_ASK_FULL ? \"the mailbox is full\" : "
                         "\"out of memory\" };\n",
-                        tuple_type_name, tmp_id, tmp_id, tmp_id, tmp_id, to, tmp_id, tmp_id, tmp_id,
-                        tmp_id, tmp_id);
+                        tuple_type_name, tmp_id, ask_array ? "{0}" : cg_internf("_ae_ask_v%d", tmp_id),
+                        tmp_id, tmp_id, to, tmp_id, tmp_id, tmp_id, tmp_id, tmp_id);
+                if (ask_array)
+                    print_line(gen, "memcpy((void*)_ae_tup%d._0, (const void*)_ae_ask_v%d.a, "
+                                    "sizeof(_ae_ask_v%d.a));", tmp_id, tmp_id, tmp_id);
             } else {
                 print_indent(gen);
                 fprintf(gen->output, "%s _ae_tup%d = ", tuple_type_name, tmp_id);
@@ -12663,7 +12758,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         /* #2894, #2921: an array of owning elements, or a
                          * call's result, takes the new value whole. */
                         if (own_type_owns(gen, hoisted) ||
-                            stmt->children[0]->type == AST_FUNCTION_CALL) {
+                            array_value_in_struct(stmt->children[0])) {
                             if (own_type_owns(gen, hoisted)) {
                                 emit_owning_array_store(gen, stmt->value, hoisted, stmt->children[0]);
                             } else {
@@ -14139,6 +14234,19 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     fprintf(gen->output, "%s _ae_om%d = ", oc, id);
                     generate_expression(gen, match_expr);
                     fprintf(gen->output, ";\n");
+                    /* An optional a call or an ask handed over is the
+                     * match's, whatever it holds: dropped at its every exit,
+                     * the `some` binding a view of it. A string's or a
+                     * closure's is the arm's (below). */
+                    int om_owned = struct_value_handed_over(match_expr) &&
+                                   own_value_composite(gen, match_expr->node_type) &&
+                                   !is_opt_string_type(match_expr->node_type) &&
+                                   inner && inner->kind != TYPE_FUNCTION;
+                    if (om_owned) {
+                        enter_scope(gen);
+                        push_own_drop(gen, cg_internf("_ae_om%d", id), match_expr->node_type,
+                                      stmt->line, stmt->column);
+                    }
                     print_indent(gen);
                     fprintf(gen->output, "if (!_ae_om%d.has) {\n", id);
                     indent(gen);
@@ -14230,7 +14338,12 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     int saved_some_vars = gen->declared_var_count;
                     if (some_bind) {
                         print_indent(gen);
-                        fprintf(gen->output, "%s %s = _ae_om%d.val;\n", inner_c, some_bind, id);
+                        if (type_is_sized_array(inner))   /* C initializes no array from one */
+                            fprintf(gen->output, "%s; memcpy((void*)%s, (const void*)_ae_om%d.val, "
+                                                 "sizeof(%s)); (void)%s;\n",
+                                    c_member_decl(inner, some_bind), some_bind, id, some_bind, some_bind);
+                        else
+                            fprintf(gen->output, "%s %s = _ae_om%d.val;\n", inner_c, some_bind, id);
                         /* A local of the arm, declared here: a `v = ...` in
                          * the arm rebinds it, and no hoist in the arm declares
                          * it again in the same C block ("redefinition"). */
@@ -14240,6 +14353,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     truncate_declared_vars(gen, saved_some_vars);
                     unindent(gen);
                     print_line(gen, "}");
+                    if (om_owned) exit_scope(gen);
                     unindent(gen);
                     print_line(gen, "}");
                     break;
@@ -14264,6 +14378,12 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     fprintf(gen->output, "%s _ae_sm%d = ", sname, id);
                     generate_expression(gen, match_expr);
                     fprintf(gen->output, ";\n");
+                    /* A sum a call or an ask handed over is the match's. */
+                    int sm_owned = struct_value_handed_over(match_expr) && own_type_owns(gen, st);
+                    if (sm_owned) {
+                        enter_scope(gen);
+                        push_own_drop(gen, cg_internf("_ae_sm%d", id), st, stmt->line, stmt->column);
+                    }
                     print_indent(gen);
                     fprintf(gen->output, "switch (_ae_sm%d.tag) {\n", id);
                     indent(gen);
@@ -14330,6 +14450,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     gen->c_break_depth--;
                     unindent(gen);
                     print_line(gen, "}");
+                    if (sm_owned) exit_scope(gen);
                     unindent(gen);
                     print_line(gen, "}");
                     break;
@@ -16039,7 +16160,23 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         const char* c_type = reply_slot_c_type(k, rt, NULL);
                         int aggregate = k == TYPE_STRUCT || k == TYPE_TUPLE ||
                                         k == TYPE_OPTIONAL || k == TYPE_SUM;
-                        if (rt && strcmp(c_type, "int") != 0 && own_type_owns(gen, rt)) {
+                        if (type_is_sized_array(rt)) {
+                            /* A fixed array in its result struct, each owning
+                             * element taken as the owning value below is. */
+                            fprintf(gen->output, "{ %s _ae_reply_val = {0}; ", c_type);
+                            emit_array_fill(gen, "_ae_reply_val.a", reply_expr, rt);
+                            fprintf(gen->output, "; ");
+                            const char* pub = own_publish_call(gen, rt, "_ae_reply_val.a");
+                            if (pub) fprintf(gen->output, "%s; ", pub);
+                            if (own_type_owns(gen, rt))
+                                fprintf(gen->output,
+                                        "scheduler_reply_owned((ActorBase*)self, &_ae_reply_val, "
+                                        "sizeof(_ae_reply_val), (void (*)(void*))%s); }\n",
+                                        own_unwind_fn(gen, rt));
+                            else
+                                fprintf(gen->output, "scheduler_reply((ActorBase*)self, &_ae_reply_val, "
+                                                     "sizeof(_ae_reply_val)); }\n");
+                        } else if (rt && strcmp(c_type, "int") != 0 && own_part_owns(gen, rt)) {
                             fprintf(gen->output, "{ %s _ae_reply_val = ", c_type);
                             emit_value_take(gen, reply_expr, rt);
                             fprintf(gen->output, "; ");

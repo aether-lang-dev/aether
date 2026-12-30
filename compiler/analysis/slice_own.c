@@ -1058,6 +1058,11 @@ static Use child_use(ASTNode* p, int i) {
             return p->value && strcmp(p->value, "=") == 0 && i == 1 ? C_MOVE : C_BORROW;
         case AST_IF_EXPRESSION:
             return i == 0 ? C_BORROW : C_MOVE;
+        case AST_OR_ELSE: case AST_NULL_COALESCE:
+            /* The value given instead (`f() or d`, `o ?? d`) is the
+             * expression's, as an `if`'s branch is; what is tried first is
+             * a tuple or an optional, no slice. */
+            return i == 1 ? C_MOVE : C_LEND;
         case AST_MEMBER_ACCESS: case AST_ARRAY_ACCESS: case AST_SLICE_EXPR:
         case AST_UNARY_EXPRESSION: case AST_PRINT_STATEMENT: case AST_STRING_INTERP:
         case AST_IF_STATEMENT: case AST_WHILE_LOOP: case AST_FOR_LOOP: case AST_MATCH_STATEMENT:
@@ -1545,6 +1550,7 @@ static ASTNode* mk_store(const char* name, Type* t, ASTNode* place, ASTNode* v) 
 }
 
 static void rewrite(Ctx* c, Frame* f, ASTNode** slot);
+static void rewrite_choice(Ctx* c, Frame* f, ASTNode* n);
 
 /* A pattern binds names and holds no value to own: a struct pattern's
  * `field: name` is no store. */
@@ -1574,7 +1580,17 @@ static int unwrap_of_fresh(ASTNode* e) {
     if (!e || e->type != AST_TUPLE_UNWRAP || e->child_count < 1 || !type_is_slice(e->node_type))
         return 0;
     ASTNode* c = e->children[0];
+    if (c && c->type == AST_SEND_ASK) return 1;
     return c && c->type == AST_FUNCTION_CALL && c->value && strncmp(c->value, "__slice_", 8) != 0;
+}
+
+/* Is `e` an `or` or a `??` giving a slice? Both ways give one of the
+ * expression's own (rewrite_choice), so a place takes it without a copy, and
+ * read in place it is the statement's to release. It was copied into the
+ * place that took it, and what the call had handed over leaked. */
+static int slice_choice(const ASTNode* e) {
+    return e && (e->type == AST_OR_ELSE || e->type == AST_NULL_COALESCE) && e->child_count > 1 &&
+           type_is_slice(e->node_type);
 }
 
 /* The arms' values of the `match` values being rewritten (rewrite_match_value):
@@ -1589,6 +1605,15 @@ static int is_arm_value(const ASTNode* e) {
     return 0;
 }
 
+static void push_arm_value(ASTNode* v) {
+    if (g_arm_values_n == g_arm_values_cap) {
+        g_arm_values_cap = g_arm_values_cap ? g_arm_values_cap * 2 : 16;
+        g_arm_values = (ASTNode**)realloc(g_arm_values,
+                                          (size_t)g_arm_values_cap * sizeof(ASTNode*));
+    }
+    g_arm_values[g_arm_values_n++] = v;
+}
+
 static void push_arm_values(ASTNode* m) {
     for (int i = 1; i < m->child_count; i++) {
         ASTNode* nested = NULL;
@@ -1598,12 +1623,7 @@ static void push_arm_values(ASTNode* m) {
             continue;
         }
         if (!slot || !*slot) continue;
-        if (g_arm_values_n == g_arm_values_cap) {
-            g_arm_values_cap = g_arm_values_cap ? g_arm_values_cap * 2 : 16;
-            g_arm_values = (ASTNode**)realloc(g_arm_values,
-                                              (size_t)g_arm_values_cap * sizeof(ASTNode*));
-        }
-        g_arm_values[g_arm_values_n++] = *slot;
+        push_arm_value(*slot);
     }
 }
 
@@ -1642,6 +1662,12 @@ static void move_rewritten(ASTNode** slot) {
             return;
         case AST_FUNCTION_CALL: case AST_SEND_ASK: case AST_NULL_LITERAL: case AST_ARRAY_LITERAL:
         case AST_SLICE_FROM_ARRAY: case AST_PTR_AS_ARRAY_CAST:
+            return;
+        case AST_OR_ELSE: case AST_NULL_COALESCE:
+            if (!slice_choice(e)) wrap(slot, "__slice_copy");
+            return;
+        case AST_TUPLE_UNWRAP:
+            if (!unwrap_of_fresh(e)) wrap(slot, "__slice_copy");
             return;
         default:
             wrap(slot, "__slice_copy");
@@ -1718,6 +1744,10 @@ static void rewrite_value(Ctx* c, Frame* f, ASTNode** slot, Use use) {
              * no counted buffer. */
             rewrite(c, f, slot);
             return;
+        case AST_OR_ELSE: case AST_NULL_COALESCE:
+            rewrite(c, f, slot);
+            if (use == C_MOVE && !slice_choice(e)) wrap(slot, "__slice_copy");
+            return;
         case AST_TUPLE_UNWRAP:
             /* `f()!`: the reference the call handed over, as `f()` is. */
             rewrite(c, f, slot);
@@ -1787,7 +1817,8 @@ static int slice_temp_arg(Ctx* c, ASTNode* call, int i) {
     int branches = a && type_is_slice(a->node_type) &&
                    (a->type == AST_IF_EXPRESSION ||
                     (a->type == AST_MATCH_STATEMENT && match_gives_fresh(a)) ||
-                    view_of_fresh(a) || unwrap_of_fresh(a));
+                    view_of_fresh(a) || unwrap_of_fresh(a) || slice_choice(a) ||
+                    a->type == AST_SEND_ASK);
     if (!a || (!branches && (a->type != AST_FUNCTION_CALL || !type_is_slice(a->node_type) ||
                              !a->value || strncmp(a->value, "__slice_", 8) == 0)))
         return 0;
@@ -1846,6 +1877,8 @@ static int holds_reference(Ctx* c, Frame* f, ASTNode* e) {
             return !param_struct_field(f, e);
         case AST_SLICE_EXPR:
             return view_of_fresh(e);
+        case AST_OR_ELSE: case AST_NULL_COALESCE:
+            return slice_choice(e);
         case AST_FUNCTION_CALL:
             return e->value && strcmp(e->value, "__slice_lend") != 0;
         default:
@@ -2061,12 +2094,49 @@ static void mark_in_place(ASTNode* e) {
      * value is the match's (rewrite_match_value). */
     if (e && is_arm_value(e)) return;
     while (e && e->type == AST_SLICE_EXPR && e->child_count > 0) e = e->children[0];
-    if (!e || e->type != AST_FUNCTION_CALL || !type_is_slice(e->node_type) || !e->value ||
-        strncmp(e->value, "__slice_", 8) == 0 ||
+    /* So is an ask's, an `or`'s, a `??`'s, and one unwrapped from a call's result (an
+     * optional's payload is its optional's, a temporary codegen drops). */
+    int gives = slice_choice(e) || (e && e->type == AST_SEND_ASK && type_is_slice(e->node_type)) ||
+                (unwrap_of_fresh(e) && e->children[0]->node_type &&
+                 e->children[0]->node_type->kind == TYPE_TUPLE);
+    if (!e || (!gives && (e->type != AST_FUNCTION_CALL || !type_is_slice(e->node_type) ||
+                          !e->value || strncmp(e->value, "__slice_", 8) == 0)) ||
         annotation_has_marker(e->annotation, "slice_temp") ||
         annotation_has_marker(e->annotation, "slice_stmt_temp"))
         return;
     e->annotation = annotation_add_marker(e->annotation, "slice_stmt_temp");
+}
+
+/* `f() or d`, `f() or { ... d }` and `o ?? d` give a slice of the
+ * expression's own whichever way they go: what the call or the optional it
+ * made handed over is moved out (codegen), what a place's tuple or optional
+ * holds is given a reference there (`slice_choice`), and `d` is moved in or
+ * copied as any place takes it. */
+static void rewrite_choice(Ctx* c, Frame* f, ASTNode* n) {
+    n->annotation = annotation_add_marker(n->annotation, "slice_choice");
+    rewrite(c, f, &n->children[0]);
+    ASTNode* d = n->children[1];
+    if (!d || d->type != AST_BLOCK) {
+        rewrite_value(c, f, &n->children[1], C_MOVE);
+        return;
+    }
+    ASTNode* last = d->child_count > 0 ? d->children[d->child_count - 1] : NULL;
+    if (!last || last->type != AST_EXPRESSION_STATEMENT || last->child_count == 0 ||
+        !last->children[0] || !type_is_slice(last->children[0]->node_type)) {
+        rewrite(c, f, &n->children[1]);
+        return;
+    }
+    /* The block's value is the expression's, not a statement's to release. */
+    int mark = g_arm_values_n;
+    push_arm_value(last->children[0]);
+    rewrite(c, f, &n->children[1]);
+    g_arm_values_n = mark;
+    if (mark == 0) {
+        free(g_arm_values);
+        g_arm_values = NULL;
+        g_arm_values_cap = 0;
+    }
+    move_rewritten(&last->children[0]);
 }
 
 /* At the start of `body`, the binding `l` takes a reference of its own
@@ -2163,6 +2233,10 @@ static void rewrite(Ctx* c, Frame* f, ASTNode** slot) {
                     slot2 = &(*slot2)->children[(*slot2)->child_count - 1];
                 rewrite_value(c, f, slot2, C_MOVE);
             }
+            return;
+        case AST_OR_ELSE: case AST_NULL_COALESCE:
+            if (!slice_choice(n)) break;
+            rewrite_choice(c, f, n);
             return;
         case AST_BINARY_EXPRESSION:
             if (n->value && strcmp(n->value, "=") == 0 && n->child_count == 2) {

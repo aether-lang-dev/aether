@@ -816,7 +816,8 @@ static void arg_drain_select(CodeGenerator* gen, ASTNode* expr, int first_arg,
          * it as the local it would have been bound to would be. */
         if ((arg->type == AST_FUNCTION_CALL || arg->type == AST_IF_EXPRESSION ||
              arg->type == AST_MATCH_STATEMENT || arg->type == AST_SLICE_EXPR ||
-             arg->type == AST_TUPLE_UNWRAP) &&
+             arg->type == AST_TUPLE_UNWRAP || arg->type == AST_SEND_ASK ||
+             arg->type == AST_OR_ELSE || arg->type == AST_NULL_COALESCE) &&
             type_is_slice(arg->node_type) &&
             annotation_has_marker(arg->annotation, "slice_temp")) {
             if (mode != ARG_SEL_OPERATOR && borrowed && !arg_drain_lookup(arg)) {
@@ -838,13 +839,17 @@ static void arg_drain_select(CodeGenerator* gen, ASTNode* expr, int first_arg,
         /* A call (it may hand over a closure too), or a fresh string
          * temporary of any kind is_fresh_heap_string_temp names, the one
          * list (#3165: an ask's reply, passed straight on, leaked). */
-        if (arg->type != AST_FUNCTION_CALL && !literal_arg &&
+        int fresh_closure = arg->node_type && arg->node_type->kind == TYPE_FUNCTION &&
+                            !arg->node_type->is_fnptr && arg->type != AST_CLOSURE &&
+                            closure_value_is_fresh(gen, arg);
+        if (arg->type != AST_FUNCTION_CALL && !literal_arg && !fresh_closure &&
             !is_fresh_heap_string_temp(gen, arg)) continue;
         if (arg_drain_lookup(arg)) continue;
-        /* #2507: a closure a call hands over (call_returns_owned_closure),
-         * passed on as an argument anywhere in an expression: dead after
-         * the call when the parameter keeps nothing. */
-        if (literal_arg || call_returns_owned_closure(gen, arg)) {
+        /* #2507: a closure a call hands over, or an ask, an `or`, a `!` or
+         * a `??` over one (closure_value_is_fresh), passed on as an argument
+         * anywhere in an expression: dead after the call when the parameter
+         * keeps nothing. */
+        if (literal_arg || fresh_closure) {
             if (mode != ARG_SEL_OPERATOR && borrowed &&
                 owned_closure_arg_drainable(gen, expr, func_name, ai)) {
                 w->closure[w->count] = 1;
@@ -2299,13 +2304,13 @@ static ASTNode* g_slice_stmt_inner;
  * temporary's, one returning an array), which orders its own. */
 static int order_splices(CodeGenerator* gen, ASTNode* op) {
     if (!op || order_bound(op) || op->type == AST_SEND_FIRE_FORGET) return 0;
-    if (op->type != AST_FUNCTION_CALL) return 1;
-    if (gen->generating_lvalue) return 0;
     if (op != g_slice_stmt_inner && annotation_has_marker(op->annotation, "slice_stmt_temp") &&
         hoist_ready(gen))
         return 0;
-    if (is_sized_array_param(op->node_type) && !gen->array_call_raw && hoist_ready(gen))
+    if (array_value_in_struct(op) && is_sized_array_param(op->node_type) && !gen->array_call_raw &&
+        hoist_ready(gen))
         return 0;
+    if (op->type == AST_FUNCTION_CALL && gen->generating_lvalue) return 0;
     return 1;
 }
 
@@ -6264,14 +6269,16 @@ void emit_message_publishes(CodeGenerator* gen, ASTNode* message, const char* lv
  * type, a message field's as the message declares it (`field_c_type`), an
  * expression reply's from its type `t`. Each side had a switch over scalar
  * kinds that gave every other kind `int`: a struct, a tuple or an optional
- * reply did not compile, and an f32 lost its fraction on the way. An array
- * is no value C hands over by copy, and where no reply was found nothing
- * says what comes back: both keep `int`, as before. */
+ * reply did not compile, and an f32 lost its fraction on the way. A fixed
+ * array travels in its result struct (c_result_type), as a function returns
+ * it, and a slice as the AetherSlice it is: both were read as an `int`, which
+ * C refused. Where no reply was found nothing says what comes back: `int`,
+ * as before. */
 const char* reply_slot_c_type(int kind, Type* t, const char* field_c_type) {
+    if (t && t->kind == TYPE_ARRAY) return c_result_type(t);
     if (kind == TYPE_ARRAY || kind == TYPE_UNKNOWN || kind == TYPE_VOID) return "int";
     if (field_c_type) return field_c_type;
-    if (!t || t->kind == TYPE_ARRAY || t->kind == TYPE_UNKNOWN || t->kind == TYPE_VOID)
-        return "int";
+    if (!t || t->kind == TYPE_UNKNOWN || t->kind == TYPE_VOID) return "int";
     return get_c_type(t);
 }
 
@@ -9859,6 +9866,21 @@ const char* print_fmt_arg_cast(PrintFmt f) {
  * call itself inside it. */
 static ASTNode* g_slice_stmt_inner = NULL;
 
+/* `dst = <the value slot `slot` of a (value, err) tuple>`, of type `t`: moved
+ * out, or (`retain`) a reference of its own taken where a place holds the
+ * tuple. An array goes into its result struct, which `dst` is. One
+ * expression. */
+static void emit_result_slot_out(CodeGenerator* gen, Type* t, const char* dst, const char* slot,
+                                 int retain) {
+    int arr = type_is_sized_array(t);
+    if (arr)
+        fprintf(gen->output, "(void)memcpy((void*)&%s, (const void*)%s, sizeof(%s))", dst, slot, dst);
+    else
+        fprintf(gen->output, "%s = %s", dst, slot);
+    if (retain)
+        fprintf(gen->output, ", %s", own_retain_expr(gen, t, arr ? cg_internf("%s.a", dst) : dst));
+}
+
 /* A call's fresh slice read in place (slice_own.c's `slice_stmt_temp`): the
  * reference it hands over is held in a temporary declared ahead of the
  * statement, which gives back the one before when the statement runs again
@@ -10526,7 +10548,9 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
      * was held when it ran, and is read here as the temporary it went into
      * (order_lookup, below); a second statement temporary would hold the
      * same reference again, and both were released. */
-    if (expr->type == AST_FUNCTION_CALL && expr != g_slice_stmt_inner &&
+    if ((expr->type == AST_FUNCTION_CALL || expr->type == AST_SEND_ASK || expr->type == AST_OR_ELSE ||
+         expr->type == AST_NULL_COALESCE || expr->type == AST_TUPLE_UNWRAP) &&
+        expr != g_slice_stmt_inner && expr != g_ctl_emitting &&
         annotation_has_marker(expr->annotation, "slice_stmt_temp") && hoist_ready(gen) &&
         !order_bound(expr)) {
         emit_slice_stmt_temp(gen, expr);
@@ -10539,8 +10563,8 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
      * thrown away), is held in a temporary of its result struct until its
      * statement is done; its block releases the elements on every exit, and
      * a statement run again releases the ones before. */
-    if (expr->type == AST_FUNCTION_CALL && is_sized_array_param(expr->node_type) &&
-        !gen->array_call_raw && hoist_ready(gen)) {
+    if (array_value_in_struct(expr) && is_sized_array_param(expr->node_type) &&
+        !gen->array_call_raw && expr != g_ctl_emitting && hoist_ready(gen)) {
         static int act_seq = 0;
         Type* at = expr->node_type;
         int owns = own_type_owns(gen, at);
@@ -10574,7 +10598,11 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
     {
         const char* done = ctl_lookup(expr);
         if (done) {
-            fprintf(gen->output, "%s", done);
+            /* An `or` or a propagating `!` whose struct the statement holds
+             * in a temporary of its own moves into that. */
+            const char* temp = stmt_struct_temp_of(expr);
+            if (temp) fprintf(gen->output, "(%s = %s)", temp, done);
+            else fprintf(gen->output, "%s", done);
             return;
         }
     }
@@ -10643,7 +10671,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
         return;
     }
 
-    if (g_stmt_temp_count > 0 && g_stmt_temp_wrapping != expr) {
+    if (g_stmt_temp_count > 0 && g_stmt_temp_wrapping != expr && expr != g_ctl_emitting) {
         for (int i = 0; i < g_stmt_temp_count; i++) {
             if (g_stmt_temp_nodes[i] != expr) continue;
             const ASTNode* saved = g_stmt_temp_wrapping;
@@ -10812,7 +10840,8 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 break;
             }
             const char* tuple_c = get_c_type(tup);
-            const char* val_c = get_c_type(tup->tuple_types[0]);
+            /* An array is held in its result struct (c_result_type). */
+            const char* val_c = c_result_type(tup->tuple_types[0]);
             int err_idx = tup->tuple_count - 1;
             static int oe_counter = 0;
             int id = oe_counter++;
@@ -10828,16 +10857,20 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
              * `v, e = f()` destructure site uses for `e`, keeping the two
              * forms consistent. */
             int err_slot_heap = or_fallible_error_slot_is_heap(gen, fallible);
-            /* Uniform-heap boxing of the RESULT: when the success value
-             * slot is a heap string, the success path yields a reference of
-             * the caller's own, so the handler's value is taken through
-             * `aether_uniform_heap_str(_, 0)` and BOTH paths hand over one;
-             * then the AST_OR_ELSE case in is_heap_string_expr classifies
-             * the whole expression heap and the caller owns it. Only for a
-             * string result whose value slot is statically heap. */
-            int box_val = (tup->tuple_types[0] &&
-                           tup->tuple_types[0]->kind == TYPE_STRING &&
-                           or_fallible_value_slot_is_heap(gen, fallible));
+            /* The value is the caller's own on both paths (R3), whatever its
+             * type (own_part_owns): the success value moved out of the tuple
+             * the call or ask handed over, or a reference taken where the
+             * operand is a place (`t or d`); the failed value given back; the
+             * handler's value taken as a place takes one (a fresh one moved
+             * in, a held one retained). value_handed_over says so to what
+             * receives it. Only strings had this rule, and the handler's was
+             * counted as fresh when a local held it: `a = f() or d` freed
+             * `d`'s string twice, and every struct, sum, optional, closure,
+             * slice and array through an `or` leaked. */
+            Type* vt = tup->tuple_types[0];
+            int fresh = tuple_operand_handed_over(fallible) &&
+                        (vt->kind != TYPE_STRING || or_fallible_value_slot_is_heap(gen, fallible));
+            int owns = own_part_owns(gen, vt);
             if (handler->type != AST_BLOCK) {
                 /* #2765: a handler that is an expression makes the whole
                  * `or` one: a sequence of temporaries, either path a
@@ -10850,17 +10883,16 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 seq_let_named(gen, &s, tuple_c, oe);
                 generate_expression(gen, fallible);
                 seq_next(gen, &s);
-                int hv_heap = is_heap_string_expr(gen, handler);
                 seq_decl(gen, &s, val_c, oer);
+                const char* slot = cg_internf("%s._0", oe);
                 fprintf(gen->output, "(%s._%d && aether_string_data((const void*)%s._%d)[0]) ? (%s = ",
                         oe, err_idx, oe, err_idx, oer);
-                if (box_val) fprintf(gen->output, "aether_uniform_heap_str((const char*)(");
-                generate_expression(gen, handler);
-                if (box_val) fprintf(gen->output, "), %d)", hv_heap ? 1 : 0);
-                if (box_val) fprintf(gen->output, ", aether_heap_str_free((void*)%s._0)", oe);
+                emit_result_value_take(gen, handler, vt);
+                if (owns && fresh) fprintf(gen->output, ", %s", own_drop_expr(gen, vt, slot));
                 if (err_slot_heap)
                     fprintf(gen->output, ", aether_heap_str_free((void*)%s._%d)", oe, err_idx);
-                fprintf(gen->output, ", (void)0) : (%s = %s._0", oer, oe);
+                fprintf(gen->output, ", (void)0) : (");
+                emit_result_slot_out(gen, vt, oer, slot, owns && !fresh);
                 if (err_slot_heap)
                     fprintf(gen->output, ", aether_heap_str_free((void*)%s._%d)", oe, err_idx);
                 fprintf(gen->output, ", (void)0)");
@@ -10920,15 +10952,15 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
              * so `or { return err }` still hands over a live string.
              *   - the error slot `err`, dead once the handler is done, if
              *     statically heap;
-             *   - the failed call's VALUE slot `_oe._0`, when it is a
-             *     uniformly-heap string (box_val): the handler produces a
-             *     fresh `_oer` value, so `_oe._0` (the failed call's own
-             *     value, itself uniform-heap-wrapped, e.g. json's `("", err)`
-             *     empty sentinel) is discarded and aliases nothing. Without
-             *     box_val the value slot's ownership is unknown, so it is
-             *     left alone. */
+             *   - the failed call's VALUE slot `_oe._0`, when the call or
+             *     ask handed it over (`fresh`): the handler gives a value of
+             *     its own, so the failed one is discarded and aliases
+             *     nothing. A string whose ownership is unknown is left
+             *     alone. */
             enter_scope(gen);
-            if (box_val) push_scoped_temp_free(gen, cg_internf("_ae_g_oe%d._0", id));
+            if (owns && fresh)
+                push_own_drop_carrier(gen, cg_internf("_ae_g_oe%d._0", id), vt, expr->line,
+                                      expr->column);
             if (err_slot_heap) push_scoped_temp_free(gen, cg_internf("_ae_g_oe%d._%d", id, err_idx));
             int last = handler->child_count - 1;
             for (int j = 0; j < last; j++) {
@@ -10939,16 +10971,9 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 handler->children[last]->child_count > 0 &&
                 stmt_can_complete(gen->program, handler->children[last])) {
                 ASTNode* hv = handler->children[last]->children[0];
-                /* is_heap flag = whether hv is ALREADY heap: a heap
-                 * value passes through uniform_heap_str untouched
-                 * (must NOT re-copy: that would leak the original);
-                 * a literal is malloc-copied. */
-                int hv_heap = is_heap_string_expr(gen, hv);
                 print_indent(gen);
                 fprintf(gen->output, "_ae_oer%d = ", id);
-                if (box_val) fprintf(gen->output, "aether_uniform_heap_str((const char*)(");
-                generate_expression(gen, hv);
-                if (box_val) fprintf(gen->output, "), %d)", hv_heap ? 1 : 0);
+                emit_result_value_take(gen, hv, vt);
                 fprintf(gen->output, ";\n");
             } else if (last >= 0 && handler->children[last]) {
                 generate_statement(gen, handler->children[last]);
@@ -10958,13 +10983,12 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
             /* Success path: yield the value slot as the result (must NOT be
              * freed — it is what the expression evaluates to); free only the
              * discarded success-sentinel error slot, again only when heap. */
-            if (err_slot_heap) {
-                fprintf(gen->output,
-                        "} else { _ae_oer%d = _ae_g_oe%d._0; aether_heap_str_free((void*)_ae_g_oe%d._%d); }",
-                        id, id, id, err_idx);
-            } else {
-                fprintf(gen->output, "} else { _ae_oer%d = _ae_g_oe%d._0; }", id, id);
-            }
+            fprintf(gen->output, "} else { ");
+            emit_result_slot_out(gen, vt, cg_internf("_ae_oer%d", id),
+                                 cg_internf("_ae_g_oe%d._0", id), owns && !fresh);
+            if (err_slot_heap)
+                fprintf(gen->output, "; aether_heap_str_free((void*)_ae_g_oe%d._%d)", id, err_idx);
+            fprintf(gen->output, "; }");
             if (as_stmts) {
                 fprintf(gen->output, "\n");
                 ctl_bind(expr, cg_internf("_ae_oer%d", id));
@@ -11034,6 +11058,12 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
              * error and `x!` panicked on success. On success a heap slot is
              * the caller's `""` to free, as the `or` frees it. */
             int unw_err_heap = or_fallible_error_slot_is_heap(gen, operand);
+            /* An array is given in its result struct, as a call's is
+             * (array_value_in_struct), a place's with references of its own. */
+            const char* arr_c = type_is_sized_array(tup->tuple_types[0])
+                                ? c_result_type(tup->tuple_types[0]) : NULL;
+            int unw_fresh = tuple_operand_handed_over(operand);
+            int unw_retain = !unw_fresh && own_part_owns(gen, tup->tuple_types[0]);
 
             if (!(gen->current_func_return_type && gen->current_func_return_type->is_result)) {
                 /* #2765: unwrap or panic, a sequence of temporaries. The
@@ -11056,7 +11086,17 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 else
                     fprintf(gen->output, "(void)0");
                 seq_next(gen, &s);
-                fprintf(gen->output, "_ae_unw%d._0", uid);
+                if (arr_c) {
+                    const char* w = seq_let(gen, &s, arr_c, "_ae_uwa");
+                    fprintf(gen->output, "(%s){0}", arr_c);
+                    seq_next(gen, &s);
+                    emit_result_slot_out(gen, tup->tuple_types[0], w,
+                                         cg_internf("_ae_unw%d._0", uid), unw_retain);
+                    seq_next(gen, &s);
+                    fprintf(gen->output, "%s", w);
+                } else {
+                    fprintf(gen->output, "_ae_unw%d._0", uid);
+                }
                 seq_close(gen, &s);
                 break;
             }
@@ -11117,8 +11157,8 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
              * when its error position is heap (function_def_returns_heap_at
              * counts this propagation), it is wrapped as every other return
              * there is, a literal the operand returned copied. The operand's
-             * value slot, discarded here, is freed when it is a heap string,
-             * as the `or` frees it. */
+             * value slot, discarded here, is given back when the operand
+             * handed it over, as the `or` gives it back. */
             {
                 Type* crt = gen->current_func_return_type;
                 int cerr = crt->tuple_count - 1;
@@ -11129,9 +11169,11 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                     (gen->current_function->type == AST_FUNCTION_DEFINITION ||
                      gen->current_function->type == AST_BUILDER_FUNCTION) &&
                     function_def_returns_heap_at(gen, gen->current_function, cerr);
-                if (tup->tuple_types[0] && tup->tuple_types[0]->kind == TYPE_STRING &&
-                    or_fallible_value_slot_is_heap(gen, operand)) {
-                    fprintf(gen->output, "\naether_heap_str_free((void*)_ae_unw%d._0);", uid);
+                if (unw_fresh && own_part_owns(gen, tup->tuple_types[0]) &&
+                    (tup->tuple_types[0]->kind != TYPE_STRING ||
+                     or_fallible_value_slot_is_heap(gen, operand))) {
+                    fprintf(gen->output, "\n%s;",
+                            own_drop_expr(gen, tup->tuple_types[0], cg_internf("_ae_unw%d._0", uid)));
                 }
                 /* Leading newline for the same reason: a defer body can end
                  * mid-line, and the next thing must not be glued onto it. */
@@ -11147,11 +11189,20 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 if (unw_err_heap)
                     fprintf(gen->output, "aether_heap_str_free((void*)_ae_unw%d._%d); ", uid, err_idx);
             }
+            const char* unw_value = cg_internf("_ae_unw%d._0", uid);
+            if (arr_c) {
+                const char* w = cg_internf("_ae_uwp%d", uid);
+                if (as_stmts) hoist_declare(gen, arr_c, w);
+                else fprintf(gen->output, "%s %s; ", arr_c, w);
+                emit_result_slot_out(gen, tup->tuple_types[0], w, unw_value, unw_retain);
+                fprintf(gen->output, "; ");
+                unw_value = w;
+            }
             if (as_stmts) {
                 fprintf(gen->output, "\n");
-                ctl_bind(expr, cg_internf("_ae_unw%d._0", uid));
+                ctl_bind(expr, unw_value);
             } else {
-                fprintf(gen->output, "_ae_unw%d._0; })", uid);
+                fprintf(gen->output, "%s; })", unw_value);
             }
             break;
         }
@@ -11183,7 +11234,13 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
             seq_let_named(gen, &s, get_c_type(ot), cg_internf("_ae_nc%d", id));
             generate_expression(gen, operand);
             seq_next(gen, &s);
-            fprintf(gen->output, "_ae_nc%d.has ? _ae_nc%d.val : (", id, id);
+            /* A slice `??` gives one of its own (slice_own.c's
+             * rewrite_choice): a place's payload with a reference taken. */
+            if (annotation_has_marker(expr->annotation, "slice_choice") &&
+                !struct_value_handed_over(operand))
+                fprintf(gen->output, "_ae_nc%d.has ? aether_slice_copy(_ae_nc%d.val) : (", id, id);
+            else
+                fprintf(gen->output, "_ae_nc%d.has ? _ae_nc%d.val : (", id, id);
             if (is_owned_string_unwrap(gen, expr)) {
                 /* #2750: over an owned `string?` call the value is the
                  * call's string, a fresh one, so the default is made one of
@@ -15467,9 +15524,12 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                         int reply_kind = from_field ? reply_field_type
                                        : (reply_scalar_kind != TYPE_UNKNOWN) ? reply_scalar_kind
                                                                              : TYPE_INT;
+                        Type* reply_type = from_field
+                            ? message_field_type(gen->program, reply_msg_name, reply_field)
+                            : reply_value_type;
                         const char* c_type = reply_slot_c_type(
-                            reply_kind, from_field ? NULL : reply_value_type,
-                            from_field ? reply_field_c_type : NULL);
+                            reply_kind, reply_type, from_field ? reply_field_c_type : NULL);
+                        int reply_array = type_is_sized_array(reply_type);
                         const char* c_zero = cg_internf("(%s){0}", c_type);
 
                         int timeout_ms = ask_timeout_ms(expr);
@@ -15531,16 +15591,26 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                                 ask_status);
 
                         if (reply_msg_name && reply_field) {
-                            fprintf(gen->output, "%s _ae_ask_val = _ae_ask_r ? ((%s*)_ae_ask_r)->%s : %s; ",
-                                    c_type, reply_msg_name, reply_field, c_zero);
+                            if (reply_array)
+                                fprintf(gen->output,
+                                        "%s _ae_ask_val = {0}; if (_ae_ask_r) memcpy((void*)&_ae_ask_val, "
+                                        "(const void*)((%s*)_ae_ask_r)->%s, sizeof(_ae_ask_val)); ",
+                                        c_type, reply_msg_name, reply_field);
+                            else
+                                fprintf(gen->output, "%s _ae_ask_val = _ae_ask_r ? ((%s*)_ae_ask_r)->%s : %s; ",
+                                        c_type, reply_msg_name, reply_field, c_zero);
                             /* #2528: the reply's strings were copied and its
                              * closures taken for the asker: the field read
                              * out is the asker's now (cleared so the release
                              * skips it), every other owned field goes with
                              * the buffer. */
                             if (strcmp(reply_release, "NULL") != 0) {
-                                fprintf(gen->output, "if (_ae_ask_r) { ((%s*)_ae_ask_r)->%s = %s; _aether_msg_release_%s((%s*)_ae_ask_r); } ",
-                                        reply_msg_name, reply_field, c_zero, reply_msg_name, reply_msg_name);
+                                if (reply_array)
+                                    fprintf(gen->output, "if (_ae_ask_r) { memset((void*)((%s*)_ae_ask_r)->%s, 0, sizeof(_ae_ask_val)); _aether_msg_release_%s((%s*)_ae_ask_r); } ",
+                                            reply_msg_name, reply_field, reply_msg_name, reply_msg_name);
+                                else
+                                    fprintf(gen->output, "if (_ae_ask_r) { ((%s*)_ae_ask_r)->%s = %s; _aether_msg_release_%s((%s*)_ae_ask_r); } ",
+                                            reply_msg_name, reply_field, c_zero, reply_msg_name, reply_msg_name);
                             }
                             fprintf(gen->output, "free(_ae_ask_r); _ae_ask_val; })");
                         } else if (reply_scalar_kind != TYPE_UNKNOWN) {

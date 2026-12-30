@@ -765,6 +765,11 @@ const char* own_fn(CodeGenerator* gen, Type* t, const char* op);
 const char* own_cell_release_fn(const char* c_type);
 const char* own_place_lvalue(Type* t, const char* name);
 const char* own_unwind_fn(CodeGenerator* gen, Type* t);
+const char* own_retain_expr(CodeGenerator* gen, Type* t, const char* lv);
+const char* own_drop_expr(CodeGenerator* gen, Type* t, const char* lv);
+int tuple_operand_handed_over(ASTNode* e);
+int array_value_in_struct(ASTNode* e);
+void emit_result_value_take(CodeGenerator* gen, ASTNode* e, Type* t);
 /* #3568: the element ops a counted buffer of slice type `t` carries (or "NULL"). */
 const char* own_slice_ops(CodeGenerator* gen, Type* t);
 void own_reset(void);
