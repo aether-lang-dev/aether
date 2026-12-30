@@ -3281,6 +3281,8 @@ static void tc_yields_settle(ASTNode* program, SymbolTable* global);
 static int tc_return_settle(ASTNode* ret, SymbolTable* table);
 /* #2743: every arm of a `match` whose value is used gives one. */
 static int check_match_value_arms(ASTNode* m, SymbolTable* table);
+static void warn_arms_without_value(ASTNode* m, const char* name);
+static ASTNode* rebound_global_var(ASTNode* stmt, SymbolTable* table);
 /* #2993: a `match` that is an operand of an expression. */
 static int typecheck_match_operand(ASTNode* m, SymbolTable* table);
 
@@ -18253,6 +18255,13 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                     typecheck_statement(init, table);
                     tc_pop_value_match();
                     check_match_value_arms(init, table);   /* #2743 */
+                    /* #4306: the first binding of a name has no value of its
+                     * own for an arm without one to leave. */
+                    int first = stmt->value && strcmp(stmt->value, "_") != 0 &&
+                                !rebound_global_var(stmt, table);
+                    for (SymbolTable* t = table; t && t->parent && first; t = t->parent)
+                        if (lookup_symbol_local(t, stmt->value)) first = 0;
+                    if (first) warn_arms_without_value(init, stmt->value);
                 } else {
                     typecheck_expression(init, table);
                 }
@@ -20499,9 +20508,10 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                 if (settled >= 0) return settled;
                 /* #2743: a `match` returned for its value takes it from
                  * every arm. */
-                if (stmt->children[0]->type == AST_MATCH_STATEMENT &&
-                    check_match_value_arms(stmt->children[0], table) > 0)
-                    return 0;
+                if (stmt->children[0]->type == AST_MATCH_STATEMENT) {
+                    if (check_match_value_arms(stmt->children[0], table) > 0) return 0;
+                    warn_arms_without_value(stmt->children[0], NULL);   /* #4306 */
+                }
             }
             /* #1286: `return arr` from a `-> T[]` function returns a slice. */
             if (stmt->child_count == 1 && g_tc_return_type)
@@ -20925,7 +20935,15 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
             if (handler && handler->type == AST_BLOCK) {
                 SymbolTable* h = create_symbol_table(table);
                 add_symbol(h, "err", create_type(TYPE_STRING), 0, 0, 0);
+                /* The block's last expression is its value, as a match arm's
+                 * is: a function's name there is the function (#4306). */
+                ASTNode* yield_before = g_arm_yield;
+                ASTNode* ends = handler->child_count > 0
+                                    ? handler->children[handler->child_count - 1] : NULL;
+                if (ends && ends->type == AST_EXPRESSION_STATEMENT && ends->child_count > 0)
+                    g_arm_yield = ends->children[0];
                 typecheck_statement(handler, h);
+                g_arm_yield = yield_before;
                 /* The whole `or` expression yields a value, so a block handler
                  * must either produce one or never fall through. Its LAST
                  * statement must therefore be a value expression (assignable to
@@ -22302,13 +22320,17 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                 /* infer_type only: the object may be a module NAMESPACE
                  * (`fs.read`), which is not a value and must not be
                  * type-checked as one — doing so reported every qualified
-                 * call as an undefined variable. */
+                 * call as an undefined variable. A `match` is a value, and
+                 * is checked first: one whose first arm ends in a name of
+                 * the arm's own block has no type until then. */
+                int checked = expr->children[0]->type == AST_MATCH_STATEMENT;
+                if (checked) typecheck_expression(expr->children[0], table);
                 Type* lt = infer_type(expr->children[0], table);
                 if (lt && lt->kind == TYPE_ARRAY && strcmp(expr->value, "len") == 0) {
                     /* #1286 `s.len`; a `for x in xs` loop's own length is a
                      * long (#3843, the parser's `len64`). */
                     free_type(lt);
-                    typecheck_expression(expr->children[0], table);
+                    if (!checked) typecheck_expression(expr->children[0], table);
                     set_node_type(expr, create_type(annotation_has_marker(expr->annotation, "len64")
                                                         ? TYPE_INT64 : TYPE_INT));
                     return 1;
@@ -24962,6 +24984,40 @@ static int check_match_operand_gives(ASTNode* m, SymbolTable* table) {
         }
     }
     return refused;
+}
+
+/* #4306 [W1013]: `x = match k { ... }`, the first binding of `x`, or
+ * `return match k { ... }` (`name` NULL), with an arm that ends in a statement
+ * and goes on: `x` then holds its type's zero value, where an earlier `x`
+ * would have kept its own, and the function returns its. Often a value the arm
+ * was meant to give (an `if` statement's branches give none). */
+static void warn_arms_without_value(ASTNode* m, const char* name) {
+    for (int i = 1; i < m->child_count; i++) {
+        ASTNode* arm = m->children[i];
+        if (!arm || arm->type != AST_MATCH_ARM || arm->child_count < 2) continue;
+        ASTNode* given = tc_arm_value(arm->children[1]);
+        if (given && given->type == AST_MATCH_STATEMENT) {
+            warn_arms_without_value(given, name);
+            continue;
+        }
+        if (given || tc_arm_leaves(arm->children[1])) continue;
+        /* At the arm's last statement; an empty block records no position. */
+        ASTNode* at = arm->children[1];
+        if (at->type == AST_BLOCK && at->child_count > 0) at = at->children[at->child_count - 1];
+        if (!at->line) at = arm->children[0] && arm->children[0]->line ? arm->children[0] : m;
+        AetherError w = {
+            .filename = m->source_file, .source_code = NULL, .line = at->line, .column = at->column,
+            .message = name
+                ? aether_internf("this arm of the `match` gives '%s' no value: '%s' is first bound "
+                                 "here, and starts at its type's zero value", name, name)
+                : "this arm of the returned `match` gives no value, so the function returns its "
+                  "result type's zero value",
+            .suggestion = "end the arm with a value, or leave with `return`, `break` or `continue`",
+            .context = NULL, .code = AETHER_WARN_ARM_NO_VALUE_CODE
+        };
+        aether_warning_report(&w);
+        warning_count++;
+    }
 }
 
 static int typecheck_match_operand(ASTNode* m, SymbolTable* table) {

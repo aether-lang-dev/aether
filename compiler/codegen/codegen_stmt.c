@@ -7823,6 +7823,9 @@ int array_value_in_struct(ASTNode* e) {
 /* `e` as the value of type `t` an `or` gives, the caller's own: taken as a
  * place takes it, an array in its result struct. */
 void emit_result_value_take(CodeGenerator* gen, ASTNode* e, Type* t) {
+    if (emit_int_ptr_bridged(gen, e, t->kind)) return;   /* as a `return` gives it (#4306) */
+    if (t->kind == TYPE_PTR && e->node_type && e->node_type->kind == TYPE_STRING)
+        fprintf(gen->output, "(void*)");   /* C's `const char*` */
     if (type_is_sized_array(t)) emit_array_result_value(gen, e, t);
     else if (t->kind == TYPE_STRING) emit_string_take(gen, e, NULL);
     else emit_value_take(gen, e, t);
@@ -8544,7 +8547,9 @@ static void emit_match_result_value_now(CodeGenerator* gen, ASTNode* result) {
          * it holds (R2), and drops what it held (R3). A fixed-size array
          * is filled, as C assigns no arrays. */
         Type* ot = gen->match_result_own;
-        if (ot->kind == TYPE_ARRAY && own_type_owns(gen, ot)) {
+        if (type_is_slice(ot)) {
+            emit_slice_temp_store(gen, gen->match_result_var, result);   /* #4305 */
+        } else if (ot->kind == TYPE_ARRAY && own_type_owns(gen, ot)) {
             emit_owning_array_store(gen, gen->match_result_var, ot, result);
         } else if (ot->kind == TYPE_ARRAY) {
             emit_array_fill(gen, gen->match_result_var, result, ot);
@@ -10103,13 +10108,16 @@ static int names(const ASTNode* n, const char* name) {
  * write through it), an assignment of another form, a growth in place
  * (`push`, `append`), and a store inside a `try` the drop is outside,
  * which would journal the place at the frame the `try` opens, where a
- * panic it catches would give back what the place still holds after it. */
-static void place_writes(PlaceWrites* w, const ASTNode* n, int foreign_try) {
+ * panic it catches would give back what the place still holds after it.
+ * Nor is a store in the body of another `defer` (#4306): a panic runs that
+ * body from its own function, after the entries written before it are read,
+ * so the place has to be journaled already. */
+static void place_writes(PlaceWrites* w, const ASTNode* n, int unseen) {
     if (!n || !w->seen || n == w->drop) return;
     switch (n->type) {
         case AST_VARIABLE_DECLARATION:
             if (names(n, w->name) && n != w->anchor &&
-                (foreign_try || n->child_count < 1 || !is_store_into(n->children[0], w->name))) {
+                (unseen || n->child_count < 1 || !is_store_into(n->children[0], w->name))) {
                 w->seen = 0;
                 return;
             }
@@ -10153,7 +10161,8 @@ static void place_writes(PlaceWrites* w, const ASTNode* n, int foreign_try) {
             }
             break;
         case AST_TRY_STATEMENT:
-            if (!foreign_try && !subtree_holds(n, w->drop)) foreign_try = 1;
+        case AST_DEFER_STATEMENT:
+            if (!unseen && !subtree_holds(n, w->drop)) unseen = 1;
             break;
         default:
             break;
@@ -10162,7 +10171,7 @@ static void place_writes(PlaceWrites* w, const ASTNode* n, int foreign_try) {
         w->seen = 0;
         return;
     }
-    for (int i = 0; i < n->child_count; i++) place_writes(w, n->children[i], foreign_try);
+    for (int i = 0; i < n->child_count; i++) place_writes(w, n->children[i], unseen);
 }
 
 /* #3787: may the slice local `name`, which the `defer` `drop` gives back,
@@ -12584,10 +12593,14 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                             fprintf(gen->output, "%s = {0};\n",
                                     c_member_decl(mt, stmt->value));
                         } else {
-                            fprintf(gen->output, (msname || opt_result || composite) ? "%s %s = {0};\n"
-                                                 : str_result ? "%s %s = NULL;\n" : "%s %s;\n",
+                            /* #4306: every other type starts at its zero
+                             * value too: an arm may give none, and a match
+                             * may run no arm. */
+                            fprintf(gen->output, "%s %s%s;\n",
                                     volatile_decl_type(try_volatile_qual_for(gen, stmt->value), c_type),
-                                    stmt->value);   /* #2690 */
+                                    stmt->value,   /* #2690 */
+                                    (msname || opt_result || composite) ? " = {0}"
+                                        : str_result ? " = NULL" : local_zero_init(mt, c_type));
                         }
                         if (msname) {
                             push_struct_destroy_defer(gen, stmt->value, mt,
@@ -15173,8 +15186,9 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     fprintf(gen->output, "%s = {0};\n", c_member_decl(rtt, tmp));
                 else if (own_ret)
                     fprintf(gen->output, "%s %s = {0};\n", ct, tmp);
-                else
-                    fprintf(gen->output, str_ret ? "%s %s = NULL;\n" : "%s %s;\n", ct, tmp);
+                else   /* the zero value, for an arm that gives none (#4306) */
+                    fprintf(gen->output, "%s %s%s;\n", ct, tmp,
+                            str_ret ? " = NULL" : local_zero_init(rtt, ct));
                 if (str_ret) mark_heap_string_var(gen, tmp);
                 if ((arr_ret || own_ret) && own_type_owns(gen, rtt)) {
                     mark_var_declared_typed(gen, tmp, rtt);

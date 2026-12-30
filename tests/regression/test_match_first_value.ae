@@ -1,0 +1,71 @@
+// Regression (#4306): a name first bound by a `match` starts at its type's
+// zero value, and so does what `return match ...` gives.
+//
+// An arm that ends in a statement gives no value, and a `match` with no `_`
+// arm may run none. An earlier name keeps what it holds. One first bound
+// there was declared in C without a value, so it read whatever the stack had:
+// a number, or a slice of any length at any address. The arms without a value
+// are warned about (W1013, tests/integration/match_arm_no_value).
+
+extern exit(code: int)
+
+struct Spot { x: int y: float }
+
+enum Hue { Red, Blue }
+
+fn check(ok: bool, what: string) {
+    if !ok {
+        println("FAIL #4306: ${what}")
+        exit(1)
+    }
+}
+
+// Leaves the stack full of something else.
+stir(n: int) -> int {
+    int[64] used
+    for i in 0..64 { used[i] = n + i }
+    var t = 0
+    for u in used { t = t + u }
+    return t
+}
+
+given(n: int) -> int { return match n { 1 -> 5 } }
+listed(n: int) -> int[] { return match n { 1 -> make([]int, 2) } }
+placed(n: int) -> Spot { return match n { 1 -> Spot { x: 1, y: 2.0 } } }
+named(n: int) -> string { return match n { 1 -> "one" } }
+
+unset(n: int) {
+    let i = match n { 1 -> 5 }
+    let l = match n { 1 -> 5 as long }
+    let f = match n { 1 -> 1.5 }
+    let b = match n { 1 -> true }
+    let h = match n { 1 -> Hue.Blue }
+    let s = match n { 1 -> "one" }
+    let p = match n { 1 -> Spot { x: 1, y: 2.0 } }
+    let xs: int[] = match n { 1 -> [1, 2] }
+    let c = match n { 1 -> || { return 3 } }
+    check(i == 0 && l == 0 && f == 0.0 && !b, "numbers")
+    check(h == Hue.Red && s == "", "an enum and a string")
+    check(p.x == 0 && p.y == 0.0 && xs.len == 0 && c == null, "a struct, a slice, a closure")
+}
+
+main() {
+    stir(77)
+    unset(4)
+    stir(77)
+    check(given(4) == 0 && given(1) == 5, "a returned number")
+    check(listed(4).len == 0 && listed(1).len == 2, "a returned slice")
+    check(placed(4).x == 0 && placed(1).x == 1, "a returned struct")
+    check(named(4) == "" && named(1) == "one", "a returned string")
+
+    var kept = 7
+    kept = match stir(1) { 1 -> 5 }
+    check(kept == 7, "a name bound before keeps its value")
+
+    // Each pass binds a new one.
+    for x in 0..3 {
+        let w: int = match x { 0 -> 7 1 -> 8 }
+        check(w == match x { 0 -> 7 1 -> 8 _ -> 0 }, "pass ${x} of a loop")
+    }
+    println("PASS a name first bound by a match starts at its zero value")
+}

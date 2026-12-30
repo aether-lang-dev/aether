@@ -629,6 +629,16 @@ static void emit_slice_temp_set_close(CodeGenerator* gen, const char* t) {
             t, t, t, t);
 }
 
+/* The statement `t = v` for a slice temporary, `v` handing over the reference
+ * `t` then holds: what it held is given back first. */
+void emit_slice_temp_store(CodeGenerator* gen, const char* t, ASTNode* v) {
+    fprintf(gen->output, "(void)(");
+    emit_slice_temp_set_open(gen, t);
+    generate_expression(gen, v);
+    emit_slice_temp_set_close(gen, t);
+    fprintf(gen->output, ");\n");
+}
+
 /* #3568: a read of the module-level slice `var` `name`, as a string var's
  * is (emit_module_string_read): any thread may store into the var while the
  * value read is in use, and a store releases the buffer it replaces, so the
@@ -7996,8 +8006,13 @@ static void emit_match_operand(CodeGenerator* gen, ASTNode* m) {
     const char* dims = arr ? cg_internf("[%d]", vt->array_size) : "";
     int as_stmts = g_ctl_emitting == m;
     int owns = as_stmts && vt && own_type_owns(gen, vt);
+    /* #4305: a slice's temporary holds the reference its arms give it. */
+    int holds = as_stmts && type_is_slice(vt) && annotation_has_marker(m->annotation, "match_holds");
     const char* tmp = cg_internf("_ae_g_mv%d", g_match_operand_seq++);
-    if (as_stmts) {
+    if (holds) {
+        hoist_append_text(gen, cg_internf("AetherSlice %s = {0}; int %s_j = 0; ", tmp, tmp));
+        push_scoped_slice_free(gen, tmp);
+    } else if (as_stmts) {
         /* Zeroed: an owning store drops what the temporary held, nothing
          * the first time. Its release is armed before the arms run, so an
          * arm that leaves (`return`, `break`) releases what an earlier pass
@@ -8029,7 +8044,7 @@ static void emit_match_operand(CodeGenerator* gen, ASTNode* m) {
     gen->match_result_struct = NULL;
     gen->match_result_replace = 0;
     gen->match_result_cell = NULL;
-    gen->match_result_own = owns || arr ? vt : NULL;
+    gen->match_result_own = owns || arr || holds ? vt : NULL;
     gen->match_result_opt = !owns && vt && vt->kind == TYPE_OPTIONAL ? vt : NULL;
     generate_statement(gen, m);
     gen->match_result_var = saved_var;
@@ -8207,6 +8222,10 @@ static int ctl_operands(CodeGenerator* gen, ASTNode* e, ASTNode** ops, int cap) 
             ops[0] = e->children[0];
             ops[1] = e->children[1];
             return 2;
+        case AST_SLICE_EXPR:   /* `xs[lo..hi]`, either bound left out (#4305) */
+            for (int i = 0; i < e->child_count && i < 3 && n < cap; i++)
+                if (e->children[i]) ops[n++] = e->children[i];
+            return n > 0 ? n : -1;
         case AST_ARRAY_LITERAL: case AST_STRING_INTERP:
             for (int i = 0; i < e->child_count; i++) {
                 ASTNode* c = e->children[i];

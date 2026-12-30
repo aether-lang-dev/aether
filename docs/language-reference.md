@@ -741,7 +741,7 @@ After `as` the parser also accepts a primitive **value cast**: `n as int` and ot
 
 | From → To | How |
 |---|---|
-| `int` → `ptr` (e.g. passing an int to a `ptr`-typed extern param) | Implicit. The compiler emits `(void*)(intptr_t)` automatically at the call site. |
+| `int` → `ptr` (e.g. passing an int to a `ptr`-typed extern param) | Implicit. The compiler emits `(void*)(intptr_t)` automatically at the call site, and for a `return` and the value an `or` gives. |
 | `string` → C `const char*` (passing a `string` to a C extern, or through a `fn(...)` pointer) | Implicit. The auto-unwrap injects `aether_string_data(arg)` at call sites for `string`-typed extern parameters, and for `string` parameters of a typed function pointer (a cast local, a `fn(...)` parameter, a struct field). |
 | `int` → `string` | `string.from_int(n)` (and `string.from_long(n)`, `string.from_float(f)`). |
 | C `const char*` → Aether `string` | Assignment to a `string`-typed variable, or a `return` from a function declared `-> string`. The place takes the value as it takes any string: C's characters are copied into a counted string the place owns, and a counted string behind the pointer is retained. An extern declared `-> string @heap` hands over a string the caller adopts without a copy. |
@@ -6230,6 +6230,36 @@ actor Counter {
 Declare the name as the actor's, `state step = 5`. Put a statement in a
 handler, or where the actor is spawned.
 
+### An Arm That Gives No Value [W1013]
+
+A `match` bound to a name may run an arm that ends in a statement, or, without
+a `_` arm, no arm at all. A name bound before keeps what it holds. A name first
+bound there starts at its type's zero value (`0`, `false`, `""`, the empty
+slice), and `return match ...` gives the result type's. An arm that leaves a
+new name, or the function's result, without a value is warned about:
+
+```aether,run
+main() {
+    for x in 1..3 {
+        let w: int = match x {
+            2 -> { if x == 2 { 1 } else { 5 } }
+            // warning[W1013]: this arm of the `match` gives 'w' no value: 'w' is
+            // first bound here, and starts at its type's zero value
+            _ -> 3
+        }
+        println("${w}")
+    }
+}
+```
+```output
+3
+0
+```
+
+An `if` statement gives no value, whatever its branches hold. As the arm itself
+it is an expression and does: `2 -> if x == 2 { 1 } else { 5 }`. Or end the arm
+with a value, or leave with `return`, `break` or `continue`.
+
 ## Match Expressions
 
 `match` can be used as a statement or as an expression:
@@ -6400,7 +6430,8 @@ When the value of a `match` is used (bound, returned, or the value of an arm
 of such a `match`), every arm that ends in a value gives the `match` its value.
 An arm that ends in a call of a function that returns nothing has none, and is
 an error at the call. An arm that ends in a statement, such as a `return`,
-gives no value and is accepted:
+gives no value and is accepted; when it goes on, see
+[W1013](#an-arm-that-gives-no-value-w1013):
 
 ```aether,fails
 note(x: int) { println("note ${x}") }
@@ -6430,7 +6461,8 @@ the order the expression is written. A `match` used this way has no variable
 or `return` to fall back on, so it must give a value on every path that
 reaches the expression: it runs an arm for every value (a `_` arm, or arms
 that cover the subject's type), and each arm ends in a value or leaves with
-`return`, `break`, `continue` or `panic` (E0200 otherwise).
+`return`, `break`, `continue` or `panic` (E0200 otherwise). What the arm gives
+lasts until the statement is done, a slice of the arm's own included.
 
 ```aether,run
 label(k: int) -> string {

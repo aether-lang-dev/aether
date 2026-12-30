@@ -49,6 +49,7 @@ typedef enum {
     AETHER_WARN_REPLY_TYPE = 1010,       // replies to one request of types an ask does not read alike (#4295)
     AETHER_WARN_SENT_FRAME_SLICE = 1011, // a send gives a slice of storage that may end first (#4294)
     AETHER_WARN_IDLE_ACTOR_CODE = 1012,  // a statement in an actor's body, which nothing runs
+    AETHER_WARN_ARM_NO_VALUE_CODE = 1013,  // an arm that gives the name its `match` first binds none
 } AetherErrorCode;
 
 // Error reporting with source context
