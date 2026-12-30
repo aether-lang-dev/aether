@@ -51,6 +51,8 @@ typedef struct Symbol {
     // #3070: a hoisted local one of whose bindings writes its number type
     // (`uint64 x = 7`): that is its type, and a binding of a value it does
     // not hold, in another branch or loop body, is refused.
+    // HOIST_BY_SLOT: its type is what a tuple's name gives it (#4267), and a
+    // number that one does not hold joins with it.
     int hoist_written;
     // #2683: a hoisted local named after a function, not yet bound in source
     // order. A local's scope starts after its initializer, so until the

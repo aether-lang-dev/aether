@@ -66,6 +66,12 @@ Type* hoist_numeric_join(ASTNode* root, const char* name);
  * NULL. It is the local's type (hoist_join_type). */
 Type* hoist_written_type(ASTNode* root, const char* name);
 
+/* #4267: the type the marked tuple names of `name` under `root` give it, a
+ * fresh Type: their one type, or their join. NULL when there are none, when
+ * none's type is known, or when a plain binding is a number it does not hold
+ * (`x = 1.5` beside an int slot), where the numbers join instead. */
+Type* hoist_slot_type(ASTNode* root, const char* name);
+
 /* #3064: hoist_numeric_join for every name bound under `root`, for a walk
  * that types its bindings in the order they are written (the early
  * inference pass) and asks for a name's join as it goes: one walk of

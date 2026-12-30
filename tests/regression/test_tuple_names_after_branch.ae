@@ -24,6 +24,22 @@ slice(n: int) -> (int[], int) {
     return a[0..2], n
 }
 
+type Unit = distinct int
+enum Color { red, green }
+
+ptr_box(n: int) -> (*Box, int) {
+    b = heap.new(Box)
+    b.name = "p"
+    b.n = n
+    return b, n
+}
+maybe(n: int) -> (int?, int) { if n > 0 { return n, 1 }; return none, 0 }
+maybe_text(n: int) -> (string?, int) { return string.concat("m", string.from_int(n)), n }
+units() -> (Unit, int) { return 9 as Unit, 1 }
+colors() -> (Color, int) { return Color.green, 1 }
+small() -> (uint8, int) { return 200 as uint8, 1 }
+unit_value(u: Unit) -> int { return u as int }
+
 var level = 3
 
 check(name: string, got: string, want: string) {
@@ -156,7 +172,87 @@ global_kept(c: bool) -> int {
     return level
 }
 
+// A plain binding in the other branch that has no type of its own, or a
+// literal, takes the tuple's: these compiled before a tuple's names counted.
+or_null(c: bool) -> int {
+    if c { b = null } else { b, _e = ptr_box(5) }
+    if b == null { return 0 }
+    n = b.n
+    heap.free(b)
+    return n
+}
+
+or_none(c: bool) -> int {
+    if c { o = none } else { o, _e = maybe(3) }
+    return o ?? 9
+}
+
+none_after(c: bool) -> int {
+    if c { o, _e = maybe(3) } else { o = none }
+    return o ?? 9
+}
+
+or_literal(c: bool) -> int {
+    if c { u = 5 } else { u, _e = units() }
+    return unit_value(u)
+}
+
+or_member(c: bool) -> int {
+    if c { k = red } else { k, _e = colors() }
+    if k == Color.red { return 1 }
+    return 2
+}
+
+or_byte(c: bool) -> int {
+    if c { v = 7 } else { v, _e = small() }
+    v = v + (100 as uint8)
+    return v
+}
+
+// A `T` beside a `T?` is the `T?`, whichever is first.
+optional(c: bool) -> int {
+    if c { o, _e = maybe(0) } else { o, _f = whole() }
+    return o ?? 8
+}
+
+optional_text(c: bool) -> string {
+    if c { o, _e = text(16) } else { o, _e = maybe_text(17) }
+    return o ?? "no"
+}
+
+// A bare member of an enum is the member, not a tuple's name in a branch.
+member(c: bool) -> int {
+    if c { red, _e = whole(); println("${red}") } else { red, _e = whole(); println("${red}") }
+    k = Color.green
+    k = red
+    if k == Color.red { return 1 }
+    return 0
+}
+
+// Bound plainly: a function value or a slice and `null` or an array literal.
+plain_fun(c: bool) -> int {
+    if c { f = | x: int | { return x + 30 } } else { f = null }
+    if c { return f(1) }
+    return 0
+}
+
+plain_slice(c: bool) -> string {
+    if c { v = make([]int, 3) } else { v = [4, 5] }
+    return "${v[1]} ${v.len}"
+}
+
 main() {
+    check("or_null", "${or_null(true)} ${or_null(false)}", "0 5")
+    check("or_none", "${or_none(true)} ${or_none(false)}", "9 3")
+    check("none_after", "${none_after(true)} ${none_after(false)}", "3 9")
+    check("or_literal", "${or_literal(true)} ${or_literal(false)}", "5 9")
+    check("or_member", "${or_member(true)} ${or_member(false)}", "1 2")
+    check("or_byte", "${or_byte(true)} ${or_byte(false)}", "107 44")
+    check("optional", "${optional(true)} ${optional(false)}", "8 7")
+    check("optional_text", "${optional_text(true)} ${optional_text(false)}", "t16 m17")
+    check("member", "${member(true)}", "1")
+    check("plain_fun", "${plain_fun(true)} ${plain_fun(false)}", "31 0")
+    check("plain_slice", "${plain_slice(true)} ${plain_slice(false)}", "0 3 5 2")
     check("both", "${both(true)} ${both(false)}", "1.5 1.5")
     check("mixed", "${mixed(true)} ${mixed(false)}", "1.5 2.5")
     check("wider", "${wider(true)} ${wider(false)}", "3.5 0.75")

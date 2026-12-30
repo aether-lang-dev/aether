@@ -348,11 +348,13 @@ static int aether_c_snprintf_float(char* buf, size_t n, const char* fmt, ...) {
 // ---------------------------------------------------------------------------
 // Digits (#3844)
 // ---------------------------------------------------------------------------
-// "%.<P>g" of a double without snprintf, for P up to 17. The text is that of
-// the correctly rounded value, or none is given and snprintf writes it.
+// "%.<P>g" of a double without snprintf, for P up to 17, and "%.<F>f" for F up
+// to 17 while the digits are no more than 17. The text is that of the
+// correctly rounded value, or none is given and snprintf writes it.
 //
-// A finite double is m * 2^e, exactly. Its P digits are the integer nearest to
-// x * 10^k, with k chosen so that this has P digits. 10^k is taken from two
+// A finite double is m * 2^e, exactly. Its digits are the integer nearest to
+// x * 10^k: for %g with k chosen so that this has P digits, for %f with k the
+// digits after the point. 10^k is taken from two
 // small tables, 10^(27j) to 128 bits and 5^r exactly, and their product cut to
 // 128 bits again. Every cut rounds down, so the product with the 64 bits of m
 // is at most FLOAT_SLACK of its last units too small. The nearest integer is
@@ -422,43 +424,65 @@ static aether_u128 float_pow10(int k) {
     return (hi >> 127) ? hi : (hi << 1) | ((uint64_t)lo >> 63);
 }
 
-// `value` as "%.<P>g" writes it, into `out` (at least 32 bytes); its length,
-// or 0 when libc is to write it: a zero, a subnormal, an infinity, a NaN, and
-// a value too close to halfway between two texts.
-static int float_text(char* out, double value, int P) {
-    static const uint64_t ten[18] = {
-        1ULL, 10ULL, 100ULL, 1000ULL, 10000ULL, 100000ULL, 1000000ULL, 10000000ULL,
-        100000000ULL, 1000000000ULL, 10000000000ULL, 100000000000ULL, 1000000000000ULL,
-        10000000000000ULL, 100000000000000ULL, 1000000000000000ULL, 10000000000000000ULL,
-        100000000000000000ULL
-    };
-    uint64_t bits;
-    memcpy(&bits, &value, sizeof bits);
+static const uint64_t g_pow_ten[18] = {
+    1ULL, 10ULL, 100ULL, 1000ULL, 10000ULL, 100000ULL, 1000000ULL, 10000000ULL,
+    100000000ULL, 1000000000ULL, 10000000000ULL, 100000000000ULL, 1000000000000ULL,
+    10000000000000ULL, 100000000000000ULL, 1000000000000000ULL, 10000000000000000ULL,
+    100000000000000000ULL
+};
+
+// The integer nearest to m * 2^(e2 - 63) * 10^k into *d. 1 when it is known,
+// 0 when it is too close to call, -1 when it is `limit` or more before it is
+// rounded. m has its top bit set, and limit is at most 10^17.
+static int float_scaled(uint64_t m, int e2, int k, uint64_t limit, uint64_t* d) {
+    int lg = (k * 217706) >> 16;                // 2^lg <= 10^k < 2^(lg+1)
+    int sh = 126 - e2 - lg;
+    // h below is from 2^126 to 2^128, and the value h / 2^sh.
+    if (sh < 66) return -1;                     // 2^60 or more
+    if (sh > 128) { *d = 0; return 1; }         // under a half
+    if (sh > 126) return 0;                     // about a half: libc's
+    aether_u128 g = float_pow10(k);
+    aether_u128 lo = (aether_u128)m * (uint64_t)g;
+    aether_u128 h = (aether_u128)m * (uint64_t)(g >> 64) + (uint64_t)(lo >> 64);
+    *d = (uint64_t)(h >> sh);
+    if (*d >= limit) return -1;
+    aether_u128 half = (aether_u128)1 << (sh - 1);
+    aether_u128 part = h & ((half << 1) - 1);
+    if (part <= half && half - part <= FLOAT_SLACK) return 0;
+    if (part > half) ++*d;
+    return 1;
+}
+
+// `value`'s 53 bits at the top of 64, and e2 with 2^e2 <= |value| < 2^(e2+1).
+// 0 for a zero, a subnormal, an infinity and a NaN: libc writes the last three.
+static uint64_t float_parts(uint64_t bits, int* e2) {
     int be = (int)((bits >> 52) & 0x7FF);
     if (be == 0 || be == 0x7FF) return 0;
-    uint64_t m = (bits << 11) | (1ULL << 63);   // the 53 bits, at the top of 64
-    int e2 = be - 1023;                         // 2^e2 <= |value| < 2^(e2+1)
+    *e2 = be - 1023;
+    return (bits << 11) | (1ULL << 63);
+}
+
+// `value` as "%.<P>g" writes it, into `out` (at least 48 bytes); its length,
+// or 0 when libc is to write it.
+static int float_text_g(char* out, double value, int P) {
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof bits);
+    int e2;
+    uint64_t m = float_parts(bits, &e2);
+    if (value == 0.0) {
+        memcpy(out, "-0", 3);
+        if (!(bits >> 63)) memcpy(out, "0", 2);
+        return 1 + (int)(bits >> 63);
+    }
+    if (!m) return 0;
 
     // The decimal exponent is this or one more: exact for every double.
     int e10 = (e2 * 315653) >> 20;
     uint64_t d;
-    for (;; e10++) {
-        int k = P - 1 - e10;
-        int lg = (k * 217706) >> 16;            // 2^lg <= 10^k < 2^(lg+1)
-        aether_u128 g = float_pow10(k);
-        aether_u128 lo = (aether_u128)m * (uint64_t)g;
-        aether_u128 h = (aether_u128)m * (uint64_t)(g >> 64) + (uint64_t)(lo >> 64);
-        // |value| * 10^k is h * 2^(e2 + lg - 126), under 10^(P+1) < 2^60.
-        int sh = 126 - e2 - lg;
-        d = (uint64_t)(h >> sh);
-        if (d >= ten[P]) continue;
-        aether_u128 half = (aether_u128)1 << (sh - 1);
-        aether_u128 part = h & ((half << 1) - 1);
-        if (part <= half && half - part <= FLOAT_SLACK) return 0;
-        if (part > half) d++;
-        break;
-    }
-    if (d == ten[P]) { d = ten[P - 1]; e10++; }
+    int known = float_scaled(m, e2, P - 1 - e10, g_pow_ten[P], &d);
+    if (known < 0) known = float_scaled(m, e2, P - 1 - ++e10, g_pow_ten[P], &d);
+    if (known <= 0) return 0;
+    if (d == g_pow_ten[P]) { d = g_pow_ten[P - 1]; e10++; }
 
     // The digits, their trailing zeros dropped as %g drops them.
     char dig[20];
@@ -489,26 +513,51 @@ static int float_text(char* out, double value, int P) {
     return (int)(o - out);
 }
 
-// The P of a plain "%g" or "%.<P>g" with P from 1 to 17, else 0.
-static int float_plain_g(const char* fmt) {
+// The same for "%.<F>f", with F from 0 to 17.
+static int float_text_f(char* out, double value, int F) {
+    uint64_t bits, d;
+    memcpy(&bits, &value, sizeof bits);
+    int e2;
+    uint64_t m = float_parts(bits, &e2);
+    if (value == 0.0) d = 0;
+    else if (!m || float_scaled(m, e2, F, g_pow_ten[17], &d) <= 0) return 0;
+
+    char dig[24];
+    int n = 0;
+    while (d || n <= F) { dig[n++] = (char)('0' + (int)(d % 10)); d /= 10; }
+    char* o = out;
+    if (bits >> 63) *o++ = '-';
+    while (n > F) *o++ = dig[--n];
+    if (F) { *o++ = '.'; while (n) *o++ = dig[--n]; }
+    *o = '\0';
+    return (int)(o - out);
+}
+
+// `value` as `fmt` writes it, when `fmt` is a plain "%g", "%f", or one of them
+// with a precision of 1 to 17 (0 too for %f); else 0.
+static int float_text(char* out, const char* fmt, double value) {
     if (fmt[0] != '%') return 0;
-    if (fmt[1] == 'g') return fmt[2] ? 0 : 6;
-    if (fmt[1] != '.' || fmt[2] < '1' || fmt[2] > '9') return 0;
-    int P = fmt[2] - '0';
-    const char* p = fmt + 3;
-    if (*p >= '0' && *p <= '9') P = P * 10 + (*p++ - '0');
-    return p[0] == 'g' && !p[1] && P <= 17 ? P : 0;
+    const char* p = fmt + 1;
+    int P = 6;
+    if (*p == '.') {
+        p++;
+        if (*p < '0' || *p > '9') return 0;
+        P = *p++ - '0';
+        if (*p >= '0' && *p <= '9') P = P * 10 + (*p++ - '0');
+    }
+    if (!*p || p[1] || P > 17) return 0;
+    if (*p == 'f') return float_text_f(out, value, P);
+    return *p == 'g' && P > 0 ? float_text_g(out, value, P) : 0;
 }
 
 #endif  // __SIZEOF_INT128__
 
 int aether_c_snprintf_double(char* buf, size_t n, const char* fmt, double value) {
 #ifdef __SIZEOF_INT128__
-    int P = buf && n && fmt ? float_plain_g(fmt) : 0;
-    if (P) {
-        char text[32];
-        int len = float_text(text, value, P);
-        if (len) {
+    if (buf && n && fmt) {
+        char text[48];
+        int len = float_text(text, fmt, value);
+        if (len > 0) {
             size_t copy = (size_t)len < n ? (size_t)len : n - 1;
             memcpy(buf, text, copy);
             buf[copy] = '\0';

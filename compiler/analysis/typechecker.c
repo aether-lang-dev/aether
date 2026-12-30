@@ -16336,6 +16336,33 @@ static int bound_in_local_scope(SymbolTable* table, const char* name) {
     return 0;
 }
 
+#define HOIST_BY_SLOT 2
+
+/* Is `t`, the type of the hoisted local `name`, one a binding writes (#3070:
+ * 1) or one a tuple's name gives it (#4267: HOIST_BY_SLOT)? 0 for a join. */
+static int hoist_type_given(const char* name, Type* t) {
+    Type* w = t ? hoist_written_type(g_tc_fn_body, name) : NULL;
+    int given = w && types_equal(w, t);
+    if (!w && t && (w = hoist_slot_type(g_tc_fn_body, name)) != NULL && types_equal(w, t))
+        given = HOIST_BY_SLOT;
+    free_type(w);
+    return given;
+}
+
+/* Is `t` a function value, a struct in C (`fnptr` is a pointer)? */
+static int is_closure_type(const Type* t) {
+    return t && t->kind == TYPE_FUNCTION && !t->is_fnptr;
+}
+
+/* Are both plain numbers, which a hoisted local's bindings join? */
+static int plain_numbers(Type* a, Type* b) {
+    if (!a || !b || a->distinct_name || b->distinct_name) return 0;
+    Type* j = numeric_join_type(a, b);
+    int numbers = j != NULL;
+    free_type(j);
+    return numbers;
+}
+
 /* #2186: declare `name` in `table` where codegen declares it -- the rules
  * are hoist.h's, shared with codegen, so a read the C allows is a read the
  * checker allows, and no other. Typed as codegen types the hoisted
@@ -16359,10 +16386,7 @@ static void declare_hoisted_local(SymbolTable* table, const char* name, Type* t)
     Symbol* s = lookup_symbol_local(table, name);
     if (s) {
         s->branch_hoisted = 1;
-        /* #3070: its written type is its type (the join gave it). */
-        Type* w = hoist_written_type(g_tc_fn_body, name);
-        s->hoist_written = w && s->type && types_equal(w, s->type);
-        if (w) free_type(w);
+        s->hoist_written = hoist_type_given(name, s->type);
         /* #2683: declared ahead of its first binding, it must not hide a
          * function of its name before that binding (its own initializer
          * included): `if c { label = label() } else { ... }`. */
@@ -16403,6 +16427,13 @@ static int sibling_binding_other_type(Type* here, Type* hoisted, ASTNode* init) 
         return apart;
     }
     if (!here || !hoisted || here->kind != hoisted->kind) return 0;
+    /* A slice reads its buffer as its own element type (slice_coerce.c): an
+     * `int[]` and a `float[]` are one C type, and the one read as the other. */
+    if (type_is_slice(here) && type_is_slice(hoisted))
+        return here->element_type && hoisted->element_type &&
+               here->element_type->kind != TYPE_UNKNOWN &&
+               hoisted->element_type->kind != TYPE_UNKNOWN &&
+               !types_equal(here->element_type, hoisted->element_type);
     if (here->kind == TYPE_STRUCT || here->kind == TYPE_SUM)
         return here->struct_name && hoisted->struct_name &&
                strcmp(here->struct_name, hoisted->struct_name) != 0;
@@ -17118,28 +17149,40 @@ static int destructure_slot_rebind(ASTNode* var, SymbolTable* table, ASTNode* rh
          * reads after the statement, as for a plain binding in a branch; what
          * no type holds, codegen's sibling check refuses. */
         Type* joined = NULL;
-        if (bound->hoist_written || got->kind == TYPE_UNKNOWN || got->kind == TYPE_VOID) return 1;
+        if (bound->hoist_written == 1 || got->kind == TYPE_UNKNOWN || got->kind == TYPE_VOID)
+            return 1;
         if (have->kind == TYPE_UNKNOWN) {
             joined = hoist_join_type(g_tc_fn_body, var->value, got);
             if (!joined) joined = clone_type(got);
-        } else {
-            Type* num = numeric_join_type(have, got);
-            if (num) {
-                joined = branch_join_type(have, NULL, got, NULL);
-                free_type(num);
-            }
+        } else if (plain_numbers(have, got) ||
+                   (got->kind == TYPE_OPTIONAL && got->element_type &&
+                    types_equal(got->element_type, have))) {
+            joined = branch_join_type(have, NULL, got, NULL);
         }
         if (joined) {
             free_type(bound->type);
-            bound->type = joined;
+            bound->type = have = joined;
         }
-        if (!sibling_binding_other_type(got, bound->type, NULL)) return 1;
+        /* A `T` beside a `T?` goes in wrapped, as into an optional local
+         * declared in the same block. */
+        if (have->kind == TYPE_OPTIONAL && got->kind != TYPE_OPTIONAL && is_assignable(got, have)) {
+            free_type(var->node_type);
+            var->node_type = clone_type(have);
+            return 1;
+        }
+        int c_struct = type_is_slice(have) || is_closure_type(have) || type_is_slice(got) ||
+                       is_closure_type(got);
+        int text_and_view = (have->kind == TYPE_STRING && got->kind == TYPE_PTR && got->element_type) ||
+                            (got->kind == TYPE_STRING && have->kind == TYPE_PTR && have->element_type);
+        if (!sibling_binding_other_type(got, have, NULL) && !text_and_view &&
+            (!c_struct || have->kind == got->kind))
+            return 1;
         type_error(aether_internf("cannot bind '%s' as %s: it is bound as %s in another branch or "
                                   "loop body of this function, and a local first bound inside a "
                                   "branch or loop body is one variable for the whole function. Use "
                                   "a new name for the %s value",
-                                  var->value, type_name(got), type_name(bound->type),
-                                  type_name(got)),
+                                  var->value, type_spelled(got), type_spelled(bound->type),
+                                  type_spelled(got)),
                    var->line, var->column);
         return 0;
     }
@@ -18201,6 +18244,10 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                          * checked; so does the first binding checked here,
                          * joined over the body as declare_hoisted_local
                          * joins (#2611). */
+                        if (bound->hoist_written == HOIST_BY_SLOT &&
+                            plain_numbers(bound->type, init_type) &&
+                            !ast_number_holds(bound->type, init_type, init))
+                            bound->hoist_written = 0;
                         if (bound->hoist_written) {
                             /* #3070: the type written for it is its type, and
                              * is not joined away. */
@@ -18213,10 +18260,7 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                             Type* joined = hoist_join_type(g_tc_fn_body, stmt->value, init_type);
                             free_type(bound->type);
                             bound->type = joined ? joined : clone_type(init_type);
-                            /* #3070: as declare_hoisted_local marks it. */
-                            Type* w = hoist_written_type(g_tc_fn_body, stmt->value);
-                            bound->hoist_written = w && types_equal(w, bound->type);
-                            if (w) free_type(w);
+                            bound->hoist_written = hoist_type_given(stmt->value, bound->type);
                             if (bound->hoist_written &&
                                 report_unheld_binding(stmt, bound->type, init_type, init)) {
                                 free_type(init_type);
@@ -18242,13 +18286,16 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                                 "or loop body of this function, and a local first bound inside "
                                 "a branch or loop body is one variable for the whole function. "
                                 "Use a new name for the %s value",
-                                stmt->value, type_name(init_type), type_name(bound->type),
-                                type_name(init_type));
+                                stmt->value, type_spelled(init_type), type_spelled(bound->type),
+                                type_spelled(init_type));
                             type_error(rmsg, stmt->line, stmt->column);
                             free_type(init_type);
                             return 0;
                         }
-                        bound = NULL;
+                        /* A slice and a function value are C structs, which
+                         * `null` and an array literal go into as they do in
+                         * the block that binds the local: judged as there. */
+                        if (!type_is_slice(bound->type) && !is_closure_type(bound->type)) bound = NULL;
                     }
                     /* A binding in a SIBLING block is not looked at: it is
                      * a C variable of its own unless codegen hoists it
@@ -18326,6 +18373,8 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                        ptr_local_takes_string(bound))) &&
                     (!is_assignable(init_type, bound->type) ||
                      (init_type->kind == TYPE_STRING && bound->type->kind == TYPE_PTR) ||
+                     (init_type->kind == TYPE_PTR && is_closure_type(bound->type) &&
+                      init->type != AST_NULL_LITERAL) ||
                      /* int <-> ptr is assignable for C interop, but a
                       * number local re-bound to `null` (or a pointer to a
                       * number) is the C compiler's -Wint-conversion error. */

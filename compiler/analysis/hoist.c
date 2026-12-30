@@ -406,6 +406,46 @@ Type* hoist_written_type(ASTNode* root, const char* name) {
     return NULL;
 }
 
+/* Two types of a tuple's names as the local's one, or NULL for no such type:
+ * numbers join, functions join by mode, and a `T` beside a `T?` is the `T?`,
+ * as for plain bindings (hoist_join_type). */
+static Type* slot_pair_join(Type* a, Type* b) {
+    if (types_equal(a, b)) return clone_type(a);
+    if (a->distinct_name || b->distinct_name) return NULL;
+    if (a->kind == TYPE_OPTIONAL && a->element_type && types_equal(a->element_type, b))
+        return clone_type(a);
+    if (b->kind == TYPE_OPTIONAL && b->element_type && types_equal(b->element_type, a))
+        return clone_type(b);
+    if (is_number_type(a) && is_number_type(b)) return branch_join_type(a, NULL, b, NULL);
+    return fn_type_mode_join(a, b);
+}
+
+Type* hoist_slot_type(ASTNode* root, const char* name) {
+    const HoistNameJoin* nj = body_binds(root, name);
+    Type* acc = NULL;
+    for (int i = 0; nj && i < nj->count; i++) {
+        const ASTNode* n = nj->binds[i];
+        if (!n->slot_escapes || !n->node_type || n->node_type->kind == TYPE_UNKNOWN ||
+            n->node_type->kind == TYPE_VOID) continue;
+        Type* j = acc ? slot_pair_join(acc, n->node_type) : clone_type(n->node_type);
+        if (!j) continue;   /* no one type: the first stands, the checker refuses the other */
+        free_type(acc);
+        acc = j;
+    }
+    if (!acc || acc->distinct_name || !is_number_type(acc)) return acc;
+    for (int i = 0; i < nj->count; i++) {
+        const ASTNode* n = nj->binds[i];
+        const ASTNode* v = NULL;
+        int written = 0;
+        Type* t = n->slot_escapes ? NULL : join_part(n, &v, &written);
+        if (t && !ast_number_holds(acc, t, v)) {
+            free_type(acc);
+            return NULL;
+        }
+    }
+    return acc;
+}
+
 /* Over the inferred bindings of `name` under `root`: sets `*strings` when
  * one is a string, `*others` when one is neither a string nor `null`. */
 static void null_string_binds(ASTNode* root, const char* name, int* strings, int* others) {
@@ -463,6 +503,17 @@ Type* hoist_join_type(ASTNode* scope_body, const char* name, Type* seed) {
         free_type(written);
         return NULL;
     }
+    /* #4267: a tuple's name has a type whatever the program writes, so where
+     * another branch's plain binding has none of its own (`null`, `none`, an
+     * enum's bare member, a literal beside a distinct type) it is that. */
+    Type* slot = hoist_slot_type(scope_body, name);
+    if (slot && slot->kind != TYPE_FUNCTION) {
+        if (!types_equal(slot, seed)) return slot;
+        free_type(slot);
+        return NULL;
+    }
+    if (slot && seed->kind != TYPE_FUNCTION) return slot;
+    free_type(slot);
     /* #2980 review: a local bound to functions in two branches is called
      * through the stronger mode at each parameter, where either may stand;
      * typed from the first binding alone, a `@keep` in the other was lost. */
@@ -953,8 +1004,8 @@ static void esc_use(EscScope* s, const char* name) {
     if (!e || !e->slots) return;
     for (int i = 0; i < e->count; i++) {
         e->slots[i]->slot_escapes = 1;
-        /* It writes no type, so it joins with the name's other bindings as
-         * any inferred one does: an int slot beside a float one is a float. */
+        /* It writes no type: an int slot beside a float one is a float. What
+         * it gives the name's other bindings, hoist_slot_type says. */
         e->slots[i]->type_inferred = 1;
     }
     free(e->slots);
@@ -1077,6 +1128,10 @@ void hoist_mark_tuple_slots(ASTNode* program) {
             esc_bind(&top, d->value);
             if (dot) esc_bind(&top, dot + 1);
         }
+        /* `k = red` may read an enum's member. */
+        if (d->type == AST_ENUM_DEFINITION)
+            for (int k = 0; k < d->child_count; k++)
+                if (d->children[k]) esc_bind(&top, d->children[k]->value);
         if (d->type == AST_IMPORT_STATEMENT)
             for (int k = 0; k < d->child_count; k++)
                 if (d->children[k]) {

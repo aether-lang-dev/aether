@@ -72,6 +72,44 @@ main() {
 AE
 expect_error "$tmp/tuple.ae" "cannot bind 'v' as string: it is bound as int in another branch or loop body of this function" "a tuple's name of another kind in the other branch was not refused"
 
+# Two slices are one C type and two element types: the one bound first read
+# the other's buffer as its own, 0 for 1.5.
+cat > "$tmp/slices.ae" <<'AE'
+main() {
+    if 1 > 2 { v = make([]int, 2); v[0] = 1 } else { v = make([]float, 2); v[0] = 1.5 }
+    println("${v[0]}")
+}
+AE
+expect_error "$tmp/slices.ae" "cannot bind 'v' as float\[\]: it is bound as int\[\] in another branch" "a slice of another element type in the other branch was not refused"
+
+cat > "$tmp/tuple_slices.ae" <<'AE'
+ints() -> (int[], int) { return make([]int, 2), 1 }
+floats() -> (float[], int) { return make([]float, 2), 1 }
+main() {
+    if 1 > 2 { v, _a = ints() } else { v, _b = floats() }
+    println("${v[0]}")
+}
+AE
+expect_error "$tmp/tuple_slices.ae" "cannot bind 'v' as float\[\]: it is bound as int\[\] in another branch" "a tuple's slice of another element type was not refused"
+
+# A function value and a slice are structs in C, which no pointer goes into.
+cat > "$tmp/fun_ptr.ae" <<'AE'
+struct Box { n: int }
+main() {
+    if 1 > 0 { f = |x: int| { return x } } else { f = heap.new(Box) }
+    println("${f(1)}")
+}
+AE
+expect_error "$tmp/fun_ptr.ae" "cannot re-bind 'f' as \*Box: it was bound as closure" "a pointer beside a function value reached the C compiler"
+
+cat > "$tmp/slice_null.ae" <<'AE'
+main() {
+    if 1 > 0 { v = make([]int, 2) } else { v = null }
+    println("${v.len}")
+}
+AE
+expect_error "$tmp/slice_null.ae" "cannot re-bind 'v' as ptr: it was bound as array" "null beside a slice reached the C compiler"
+
 cat > "$tmp/tuple_apart.ae" <<'AE'
 num() -> (int, string) { return 7, "" }
 text() -> (string, int) { return "t", 1 }

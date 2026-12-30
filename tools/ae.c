@@ -9497,7 +9497,9 @@ static const char* ae_signature_string_struct(const _AeLibInfoMeta* m, int minor
 /* A package library imported by its own name, when none of its modules has
  * that name, is one module of all their functions. Two modules with a
  * function of one name leave that module with two of it, which was refused
- * as clauses of a function the program never wrote. Says which to import. */
+ * as clauses of a function the program never wrote. Says which to import.
+ * Asked where the stub gives each function a body (schema >= 1.10): an older
+ * library's are bare externs, which may be declared twice. */
 static int ae_refuse_package_as_module(const _AeLibInfoMeta* m, const char* so_path) {
     if (!m->function_modules || !m->functions) return 0;
     for (int i = 0; i < m->function_count; i++) {
@@ -9803,7 +9805,8 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
 
     /* #2931: a string an export returns is handed over (schema >= 1.9). */
     int shared_rt = minor >= 5 && m->runtime && strcmp(m->runtime, "shared") == 0;
-    if (!module && minor >= 4 && ae_refuse_package_as_module(m, so_path)) {
+    if (!module && minor >= 10 && m->outcome && m->outcome[0] &&
+        ae_refuse_package_as_module(m, so_path)) {
         free(params); free(args); free(ret);
         ae_lib_close(h);
         return 2;

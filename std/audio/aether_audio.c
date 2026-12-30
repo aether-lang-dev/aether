@@ -1625,12 +1625,13 @@ typedef struct {
     StageRun f;
     SvfState  fs;
     /* The diffusion: its lengths now, where they glide to and the step per
-     * frame, over the glide of `v`; the ring slot written next; and the
+     * frame, over a glide of their own; the ring slot written next; and the
      * frames since a stage last held anything. */
     double m[FX_DIFF], mto[FX_DIFF], dm[FX_DIFF];
     ma_uint32 whole[FX_DIFF];   /* m at rest */
     int diffuse;         /* runs */
     int moving;          /* the lengths glide */
+    ma_uint32 mleft;     /* frames of that left, never more than `left` */
     ma_uint32 dw, still;
 } TapRun;
 
@@ -1859,7 +1860,9 @@ static void diffuse_rest(TapRun* r) {
  * silent, and otherwise over the glide. Off, it starts at length 0, where a
  * stage is its input and its ring that input over 1 + g. A length grows by
  * less than a frame each frame, so the one frame before is all of the ring
- * that is read before it is written. */
+ * that is read before it is written. A program that sets the tap every frame
+ * publishes the same lengths again and again: their glide goes on, where one
+ * started anew each time would never end. */
 static void diffuse_take(SourceFx* fx, TapRun* r, int k, const FxTapSet* ts, ma_uint32 G) {
     int want = 0, silent = r->v[1] == 0.0;
     for (int s = 0; s < FX_DIFF; s++) if (ts->spread[s] != 0.0) want = 1;
@@ -1878,6 +1881,7 @@ static void diffuse_take(SourceFx* fx, TapRun* r, int k, const FxTapSet* ts, ma_
             r->still = 0;
         }
     }
+    if (r->moving && !silent && memcmp(r->mto, ts->spread, sizeof r->mto) == 0) return;
     memcpy(r->mto, ts->spread, sizeof r->mto);
     if (silent) { diffuse_rest(r); return; }
     r->moving = 0;
@@ -1885,6 +1889,7 @@ static void diffuse_take(SourceFx* fx, TapRun* r, int k, const FxTapSet* ts, ma_
         r->dm[s] = (r->mto[s] - r->m[s]) / (double)G;
         if (r->dm[s] != 0.0) r->moving = 1;
     }
+    r->mleft = G;
     if (!r->moving) diffuse_rest(r);
 }
 
@@ -2262,10 +2267,12 @@ static void pan_fx(PanNode* p, SourceFx* fx, const float* src, float* dst, ma_ui
             if (stage_step(&r->f)) memset(&r->fs, 0, sizeof r->fs);
             if (r->left) {
                 for (int j = 0; j < 4; j++) r->v[j] += r->dv[j];
-                if (r->moving) for (int s = 0; s < FX_DIFF; s++) r->m[s] += r->dm[s];
+                if (r->moving) {
+                    for (int s = 0; s < FX_DIFF; s++) r->m[s] += r->dm[s];
+                    if (--r->mleft == 0) diffuse_rest(r);
+                }
                 if (--r->left == 0) {
                     memcpy(r->v, r->to, sizeof r->v);
-                    if (r->moving) diffuse_rest(r);
                     if (r->v[1] == 0.0) {   /* faded out: off */
                         r->on = 0;
                         r->f.on = 0;

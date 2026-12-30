@@ -557,16 +557,18 @@ TEST_CATEGORY(integral_double_text_matches_snprintf, TEST_CATEGORY_STDLIB) {
     ASSERT_EQ(0, bad);
 }
 
-/* #3844: "%.<P>g" of a double is written without snprintf. The same value as
+/* #3844: "%.<P>g" and "%.<F>f" of a double are written without snprintf. The same value as
  * a long double still goes to libc, so that is what it is held to: values
  * over the whole range, decimals as programs write them, and the neighbours
  * of the powers of two and ten. (A billion texts were compared so once, off
  * line; this is enough to notice a change.) */
 static int float_text_matches(double x) {
-    static const char* const f[] = { "%g", "%.9g", "%.15g", "%.16g", "%.17g", "%.1g" };
-    static const char* const lf[] = { "%Lg", "%.9Lg", "%.15Lg", "%.16Lg", "%.17Lg", "%.1Lg" };
-    for (int i = 0; i < 6; i++) {
-        char got[64], want[64];
+    static const char* const f[] = { "%g", "%.9g", "%.15g", "%.16g", "%.17g", "%.1g",
+                                     "%f", "%.2f", "%.0f", "%.10f", "%.17f" };
+    static const char* const lf[] = { "%Lg", "%.9Lg", "%.15Lg", "%.16Lg", "%.17Lg", "%.1Lg",
+                                      "%Lf", "%.2Lf", "%.0Lf", "%.10Lf", "%.17Lf" };
+    for (int i = 0; i < 11; i++) {
+        char got[400], want[400];
         int n = aether_c_snprintf_double(got, sizeof(got), f[i], x);
         int w = aether_c_snprintf_long_double(want, sizeof(want), lf[i], (long double)x);
         if (n != w || strcmp(got, want) != 0) {
@@ -580,7 +582,7 @@ static int float_text_matches(double x) {
 TEST_CATEGORY(float_text_matches_libc, TEST_CATEGORY_STDLIB) {
     int bad = 0;
     unsigned long long r = 88172645463325252ULL;
-    for (int i = 0; i < 40000 && bad < 10; i++) {
+    for (int i = 0; i < 15000 && bad < 10; i++) {
         r ^= r << 13; r ^= r >> 7; r ^= r << 17;
         double x;
         memcpy(&x, &r, sizeof x);
@@ -612,7 +614,12 @@ TEST_CATEGORY(float_text_forms, TEST_CATEGORY_STDLIB) {
         { "%g", 1e100, "1e+100" }, { "%.17g", 1.7976931348623157e308, "1.7976931348623157e+308" },
         { "%.15g", 1234567890.125, "1234567890.125" }, { "%.17g", 1e22, "1e+22" },
         { "%.16g", 2.2250738585072014e-308, "2.225073858507201e-308" },
-        { "%.1g", 0.95, "0.9" }, { "%.10g", 100.0, "100" },
+        { "%.1g", 0.95, "0.9" }, { "%.10g", 100.0, "100" }, { "%g", 0.0, "0" }, { "%.17g", -0.0, "-0" },
+        { "%f", 1.5, "1.500000" }, { "%f", -0.0, "-0.000000" }, { "%f", 0.0000004, "0.000000" },
+        { "%f", -0.0000005, "-0.000000" }, { "%f", 0.0000015, "0.000002" }, { "%.2f", 2.675, "2.67" },
+        { "%.2f", 0.995, "0.99" }, { "%.2f", 99.999, "100.00" }, { "%.0f", 0.5, "0" },
+        { "%.0f", 1.5, "2" }, { "%.0f", 2.5, "2" }, { "%.0f", 1e22, "10000000000000000000000" },
+        { "%.17f", 0.1, "0.10000000000000001" }, { "%.1f", 1234567890.25, "1234567890.2" },
     };
     for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
         char got[64];

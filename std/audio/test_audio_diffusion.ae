@@ -386,6 +386,38 @@ fn test_glide() -> int {
     return fails
 }
 
+// The copy over 50 ms and more after its amount goes to 0.6, the tap set
+// again every 10 ms or only once.
+fn after_amount(again: bool) -> float[] {
+    open_engine()
+    src = load(1, 14400)
+    _ = audio.pan(src, -1.0)
+    _ = audio.tap(src, 0, 2.5, 1.0, 1.0)
+    _ = audio.render(4800)
+    _ = audio.play(src)
+    _ = audio.render(960)
+    _ = audio.tap_diffusion(src, 0, 0.6)
+    out = make([]float, 7200)
+    i = 0
+    while i < 7200 {
+        if again { _ = audio.tap(src, 0, 2.5, 1.0, 1.0) }
+        _ = audio.render(480)
+        k = 0
+        while k < 480 { out[i + k] = audio.rendered_sample(k, 1); k = k + 1 }
+        i = i + 480
+    }
+    audio.unload(src)
+    audio.close()
+    return out
+}
+
+// A game sets its taps every frame: the lengths still arrive in 50 ms.
+fn test_set_every_frame() -> int {
+    once = after_amount(false)
+    alike = same(once, after_amount(true))
+    return ck(alike == once.len, "a tap set again every 10 ms glides as one set once (${alike} of ${once.len})")
+}
+
 main() {
     fails = test_refusals()
     fails = fails + test_zero_is_exact()
@@ -394,6 +426,7 @@ main() {
     fails = fails + test_tail()
     fails = fails + test_twin()
     fails = fails + test_glide()
+    fails = fails + test_set_every_frame()
     if fails > 0 {
         println("${fails} diffusion check(s) failed")
         exit(1)
