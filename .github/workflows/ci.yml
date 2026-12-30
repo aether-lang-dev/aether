@@ -68,7 +68,61 @@ permissions:
 
 jobs:
   # ============================================================
-  # Full CI suite — Linux (GCC), Linux (Clang), macOS (Clang)
+  # Whether the macOS jobs below have anything to test (#3598): on a push to
+  # main, not when a pull request's run passed them on these very files.
+  # .github/scripts/macos_tested.sh says how that is known and why it is
+  # asked. They run when this job fails, too.
+  # ============================================================
+  macos-tested:
+    name: macOS already tested?
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tested: ${{ steps.ask.outputs.tested }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      if: github.event_name == 'push'
+    - name: Look for a pull request's run that passed these files
+      id: ask
+      if: github.event_name == 'push'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        run=$(sh .github/scripts/macos_tested.sh check "$(sh .github/scripts/macos_tested.sh key)")
+        if [ -n "$run" ]; then
+          echo "tested=true" >> "$GITHUB_OUTPUT"
+          echo "The macOS jobs passed on these files in $run" | tee -a "$GITHUB_STEP_SUMMARY"
+        else
+          echo "No pull request's run passed them: the macOS jobs run."
+        fi
+
+  # Said once every macOS job of a pull request's run has passed.
+  macos-passed:
+    name: macOS passed
+    needs: [ci-macos, ci-macos-leaks, ci-contrib-macos]
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Name the files
+      id: files
+      run: |
+        key=$(sh .github/scripts/macos_tested.sh key)
+        echo "key=$key" >> "$GITHUB_OUTPUT"
+        echo "$key" > "$RUNNER_TEMP/macos-passed.txt"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: macos-passed-${{ steps.files.outputs.key }}
+        path: ${{ runner.temp }}/macos-passed.txt
+        overwrite: true
+        retention-days: 30
+
+  # ============================================================
+  # Full CI suite — Linux (GCC), Linux (Clang); ci-macos: macOS (Clang)
   # Runs `make ci` which is the single source of truth:
   #   compiler (-Werror), ae, stdlib, unit tests,
   #   .ae integration tests (includes REPL tests), examples.
@@ -114,72 +168,7 @@ jobs:
             apt: "gcc make bc pkg-config libgtk-4-dev"
             install: pip install --retries 10 --timeout 120 --break-system-packages websockets 2>/dev/null || pip install --retries 10 --timeout 120 websockets
 
-          # Two jobs (#3598): one runner ran all of
-          # `make ci` in 11 to 13 min on a fast runner and 23 to 29.5 min on
-          # a slow one, against the 30 min cap, and a slow runner cancelled
-          # a green suite (main at 12a9463f4, PR #3908). The sweep was 23 of
-          # those 29.5 min (431 s of .ae tests and 960 s of shell tests, 3 at
-          # a time). [1/2] runs `make ci` with half the sweep, so the doc and
-          # suite checks, examples, the install and archive smoke tests and
-          # the ABI matrix stay on macOS; [2/2] builds and runs the other
-          # half. Each is about 15 to 18 min on a slow runner.
-          - name: macOS / Clang (ARM64) [1/2]
-            os: macos-latest
-            cc: clang
-            harden: "0"
-            install: ""
-            shard: "1/2"
-
-          - name: macOS / Clang (ARM64) [2/2]
-            os: macos-latest
-            cc: clang
-            harden: "0"
-            install: ""
-            shard: "2/2"
-            target: ci-sweep
-
-          # Three jobs (#2757, #2772, #3598): the Intel runner's speed varies
-          # about twofold, and the test sweep is most of each job. All run
-          # `make ci-sweep`, a third of the sweep each
-          # (tests/scripts/sweep_shard.sh), and [1/3] the C unit tests too
-          # (CI_SWEEP_UNIT). The rest of `make ci` (the doc and suite checks,
-          # examples, the install and archive smoke tests) does not depend on
-          # the architecture, and ARM64 [1/2] runs it on macOS.
-          # Measured as two jobs over the 40 runs before 2026-12-15: [1/2]
-          # passed in 15 to 24 min, [2/2] in 14 to 26 (five at 25), and a
-          # slow runner took [2/2] of PR #4070 past the 30 min cap with
-          # every test so far passing (run 49639418486: 17 min on the first
-          # attempt, past 30 on the rerun, the same work about 1.8 times
-          # slower). A third of the sweep plus the 2 to 4 min build keeps a
-          # slow runner near 20 min. The ninth macOS job does not add a wave:
-          # GitHub runs five macOS jobs at a time, so eight or nine both run
-          # as five and then the rest, and the shorter Intel jobs end sooner.
-          - name: macOS / Clang (x86_64) [1/3]
-            os: macos-15-intel
-            cc: clang
-            harden: "0"
-            install: ""
-            shard: "1/3"
-            target: ci-sweep
-            unit: "1"
-
-          - name: macOS / Clang (x86_64) [2/3]
-            os: macos-15-intel
-            cc: clang
-            harden: "0"
-            install: ""
-            shard: "2/3"
-            target: ci-sweep
-
-          - name: macOS / Clang (x86_64) [3/3]
-            os: macos-15-intel
-            cc: clang
-            harden: "0"
-            install: ""
-            shard: "3/3"
-            target: ci-sweep
-
-    steps:
+    steps: &ci_steps
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     # The Linux legs' packages, from a cache of their .deb files (#3602):
@@ -231,7 +220,7 @@ jobs:
       continue-on-error: true
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: sweep-timings-${{ strategy.job-index }}
+        name: sweep-timings-${{ github.job }}-${{ strategy.job-index }}
         path: ${{ runner.temp }}/sweep-timings.txt
         if-no-files-found: ignore
         retention-days: 14
@@ -309,6 +298,88 @@ jobs:
         key: audio-obj-${{ matrix.os }}-${{ matrix.cc }}-h${{ matrix.harden }}-${{ hashFiles('std/audio/miniaudio.h', 'std/audio/stb_vorbis.c', 'std/audio/aether_audio.c', 'std/audio/aether_audio.h') }}
 
   # ============================================================
+  # The same suite on macOS, a job of its own so that main can skip it
+  # (macos-tested above): the steps are the ones above.
+  # ============================================================
+  ci-macos:
+    name: ${{ matrix.name }}
+    needs: macos-tested
+    if: ${{ !cancelled() && needs.macos-tested.outputs.tested != 'true' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Two jobs (#3598): one runner ran all of
+          # `make ci` in 11 to 13 min on a fast runner and 23 to 29.5 min on
+          # a slow one, against the 30 min cap, and a slow runner cancelled
+          # a green suite (main at 12a9463f4, PR #3908). The sweep was 23 of
+          # those 29.5 min (431 s of .ae tests and 960 s of shell tests, 3 at
+          # a time). [1/2] runs `make ci` with half the sweep, so the doc and
+          # suite checks, examples, the install and archive smoke tests and
+          # the ABI matrix stay on macOS; [2/2] builds and runs the other
+          # half. Each is about 15 to 18 min on a slow runner.
+          - name: macOS / Clang (ARM64) [1/2]
+            os: macos-latest
+            cc: clang
+            harden: "0"
+            install: ""
+            shard: "1/2"
+
+          - name: macOS / Clang (ARM64) [2/2]
+            os: macos-latest
+            cc: clang
+            harden: "0"
+            install: ""
+            shard: "2/2"
+            target: ci-sweep
+
+          # Three jobs (#2757, #2772, #3598): the Intel runner's speed varies
+          # about twofold, and the test sweep is most of each job. All run
+          # `make ci-sweep`, a third of the sweep each
+          # (tests/scripts/sweep_shard.sh), and [1/3] the C unit tests too
+          # (CI_SWEEP_UNIT). The rest of `make ci` (the doc and suite checks,
+          # examples, the install and archive smoke tests) does not depend on
+          # the architecture, and ARM64 [1/2] runs it on macOS.
+          # Measured as two jobs over the 40 runs before 2026-12-15: [1/2]
+          # passed in 15 to 24 min, [2/2] in 14 to 26 (five at 25), and a
+          # slow runner took [2/2] of PR #4070 past the 30 min cap with
+          # every test so far passing (run 49639418486: 17 min on the first
+          # attempt, past 30 on the rerun, the same work about 1.8 times
+          # slower). A third of the sweep plus the 2 to 4 min build keeps a
+          # slow runner near 20 min. The ninth macOS job does not add a wave:
+          # GitHub runs five macOS jobs at a time, so eight or nine both run
+          # as five and then the rest, and the shorter Intel jobs end sooner.
+          - name: macOS / Clang (x86_64) [1/3]
+            os: macos-15-intel
+            cc: clang
+            harden: "0"
+            install: ""
+            shard: "1/3"
+            target: ci-sweep
+            unit: "1"
+
+          - name: macOS / Clang (x86_64) [2/3]
+            os: macos-15-intel
+            cc: clang
+            harden: "0"
+            install: ""
+            shard: "2/3"
+            target: ci-sweep
+
+          - name: macOS / Clang (x86_64) [3/3]
+            os: macos-15-intel
+            cc: clang
+            harden: "0"
+            install: ""
+            shard: "3/3"
+            target: ci-sweep
+
+    steps: *ci_steps
+
+  # ============================================================
   # The .ae corpus at -O0 (what `ae run` compiles at) against -O2 (what the
   # sweep in `make ci` compiles at), diffing stdout and exit code (#2488).
   # One platform is enough to catch a program that behaves differently at
@@ -365,6 +436,8 @@ jobs:
   # ============================================================
   ci-macos-leaks:
     name: macOS leaks gate (ARM64) [${{ matrix.shard }}]
+    needs: macos-tested
+    if: ${{ !cancelled() && needs.macos-tested.outputs.tested != 'true' }}
     runs-on: macos-latest
     # Two jobs, half the suite each (#2772, tests/scripts/sweep_shard.sh):
     # macos-latest hands out 3-core and 5-core runners alike, and on a
@@ -1154,6 +1227,8 @@ jobs:
   # ============================================================
   ci-contrib-macos:
     name: macOS / GPU, 64-bit, ASan and UBSan
+    needs: macos-tested
+    if: ${{ !cancelled() && needs.macos-tested.outputs.tested != 'true' }}
     runs-on: macos-latest
 
     # `shell: bash` is what GitHub runs with -o pipefail; the default does
