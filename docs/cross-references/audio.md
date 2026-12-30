@@ -178,7 +178,8 @@ Three rules, stated as the module contract:
    rule built: the program's `fill` closure runs on a worker the runtime
    owns (on `render`'s thread for a headless engine) and writes in place
    into a stream's ring, one writer and lock-free on the mixer's side; the mixer's read
-   wakes the worker with one semaphore post when the ring is half empty,
+   wakes the worker with one semaphore post when the ring is half empty (a short
+   one sooner),
    which takes no lock (`sem_post`, `dispatch_semaphore_signal`,
    `ReleaseSemaphore`).
 

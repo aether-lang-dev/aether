@@ -430,7 +430,7 @@ main() {
 - **`T[][]` is a slice of slices**, and `T[][][]` one deeper: each further `[]` wraps the type once more, in any position a type is written (a parameter, a return type, a field, a typed local, a function type). `make([]int[], n)` builds one; `g[i] = row` stores a row, `g[i][j]` reads an element and `g[i].len` is a row's length. The outer slice owns its rows: a store into `g[i]` releases the row it replaces, and releasing the outer slice (its owner's scope exit, or `free(g)`) releases every row first; `free(g[i])` releases a row early and leaves it empty. A row read out (`r = g[i]`) is a view of it. Only the empty `[]` repeats; there is no `T[][3]`.
 - **`T?[]` is a slice of optionals, `*T[]` a slice of struct pointers**, in any position a type is written (a parameter, a return type, a field, a typed local). The `?` and the `*` belong to the element: `int?[]` holds `int?` values, and `int[]?` is an optional slice. A literal takes each element as its slot does: `let xs: int?[] = [1, none, 3]` wraps `1` and `3`, and `let ps: *P[] = [&a, &b]` holds the two addresses; an element that its slot cannot hold (a `P` where a `*P` goes, a `string` in an `int?[]`) is refused at the element. An element store wraps the same way (`xs[1] = 5`, `xs[0] = none`), `xs[i] == none` tests one, and `for x in xs` and `match x { none -> … some(v) -> … }` read them. A `string?[]` holds its strings as a `string[]` does: a store takes the new string and releases the one it replaces. A `*T[]` holds addresses only, so the structs must outlive the slice; `ps[i].x = v` stores through one.
 - A slice does not own the storage it views. It is valid for exactly as long as that storage: an array in an enclosing scope, a `make` buffer until its owner releases it, a C buffer until C reclaims it. The elements are the storage's: a string read out of a `string[]` slice (`t = s[i]`, a return, a field) takes a reference of its own, and a store into an element (`s[i] = v`) takes the new string and releases the one it replaces, as a store into the array itself does. Memory C owns, viewed as `p as string[]`, owns nothing: a store there gives C the characters and takes no reference, and so does a store through a sub-slice of that view or a local bound only to such views (`v = (p as string[])[0..n]`, `v[i] = s`) ([memory-management.md](memory-management.md#ptr-slots)).
-- **A slice of a function's own storage stays in the function** (E0900). An array literal in a slice slot, and a function's own fixed-size array, live in its frame, which ends when the function returns. A slice of either may be used while the function runs and passed down to the functions it calls, but it may not leave the function: returned (alone, in a struct or tuple, or in a closure that captured it), stored in a module-level `var`, or stored in a field of something that may outlive the function: a struct behind a pointer, or a global (a struct value of the function's own may take it, and is then itself such a slice). A push is such a store (`rows.push([1, 2])` onto a module-level `var` or through a pointer), and so is a call to a function that keeps its slice parameter: one whose body stores what it is given where that outlives the call, or hands it to a function that does (`keep([1, 2, 3])` with `keep(xs: long[]) { kept.push(xs) }`), judged by what the callee does, not by `@keep`. An array pushed onto a slice of slices is a slice of it, as in any slice slot, so rows pushed onto a local and used while the function runs are fine. Inside the function a literal lasts as long as the slice it is given to: one bound, stored or pushed in an inner block or a loop is a buffer of its own that the place holds, so `rows.push([i, i * 10])` in a loop pushes a new row every time (#4294). An actor's state and a reply take a copy instead of being refused ([State Variables](#state-variables)), and an array sent in a message is [W1011](#an-array-of-the-senders-own-in-a-message-w1011). Each of those is refused at the value that leaves, `'lit' returns a slice of its own storage (an array literal)`. Keep such a slice in storage that lives as long as it: a `make([]T, n)` buffer, a slice the caller passed in, or a `const NAMES[] = ["a", "b"]` array of constants, which is static storage whether it is declared in the function or at module level (`return ["a", "b"]` is refused; `const NAMES[] = ["a", "b"]` then `return NAMES` is not). A slice parameter (`xs: int[]`) views the caller's storage and may be returned; a fixed-size array parameter (`a: int[3]`) is the function's own copy of the caller's array, so a slice of it is a slice of the function's storage. What a name holds where it leaves is what counts, path by path: a local or a field of a local struct re-bound to a `make` buffer before the `return` holds no slice of the frame any more, but one that still holds it on any path to the `return` (an `if` that re-binds it in one branch only, a loop that may `break` before the re-bind) is refused. A call of a closure the function binds (`reset()` after `reset = || { v = make([]int, 4) }`) counts what the closure re-binds for sure: a name of the function it binds on every way through its body before any `return` (both branches of an `if`, every arm of a `match` that covers its value, not a loop's body) holds what the closure gave it after the call. The name is the function's own when the function binds it ahead of the closure, in a block around it, and the closure does not declare one of its own first; a closure bound more than once, or called before it is bound, re-binds nothing that counts. A `try` around such a call starts its handler from what held a slice before any statement of its body ran, or after any. The other way is counted, conservatively: a closure that may store a slice of the function's storage into one of its names (`setview = || { v = arr }`) gives that name a slice from where the closure is written on, whether and whenever it is called, and a store a closure makes through a pointer or into a module-level `var` is judged as the same store written in the function. What the closure stores is judged as the function's own stores are: a fixed-size array of the function or an array literal, a name that holds such a slice at some point of the function, a local of the closure bound to one, or a parameter of the closure it is called with one for (any parameter that can hold a slice, when the closure is passed on or stored). A slice parameter of the function, a `make` buffer, a module-level `var` or `[]` stored by a closure leaves the name as it was. A call's result is taken to be no view of the caller, so a function that hands back the slice it was given is not seen through, in a closure (`v = same(arr)`) or not.
+- **A slice of a function's own storage stays in the function** (E0900). An array literal in a slice slot, and a function's own fixed-size array, live in its frame, which ends when the function returns. A slice of either may be used while the function runs and passed down to the functions it calls, but it may not leave the function: returned (alone, in a struct or tuple, or in a closure that captured it), stored in a module-level `var`, or stored in a field of something that may outlive the function: a struct behind a pointer, or a global (a struct value of the function's own may take it, and is then itself such a slice). A push is such a store (`rows.push([1, 2])` onto a module-level `var` or through a pointer), and so is a call to a function that keeps its slice parameter: one whose body stores what it is given where that outlives the call, or hands it to a function that does (`keep([1, 2, 3])` with `keep(xs: long[]) { kept.push(xs) }`), judged by what the callee does, not by `@keep`. An array pushed onto a slice of slices is a slice of it, as in any slice slot, so rows pushed onto a local and used while the function runs are fine. Inside the function a literal lasts as long as the slice it is given to: one bound, stored or pushed in an inner block or a loop is a buffer of its own that the place holds, so `rows.push([i, i * 10])` in a loop pushes a new row every time (#4294). So does a name bound to one: after `let row: int[] = [i, 0]`, `rows.push(row)` in that loop, a write `row[1] = 5` is seen in `rows` too. A fixed array is a value: a slice of one that is stored outside the array's block, or given by a `match` arm or an `or` block the array is declared in, is a copy of its elements, taken there, and a later write to the array is not seen in it; while the array lives a slice of it is a view, whatever block it is stored from (#4300). An actor's state and a reply take a copy instead of being refused ([State Variables](#state-variables)), and an array sent in a message is [W1011](#an-array-of-the-senders-own-in-a-message-w1011). Each of those is refused at the value that leaves, `'lit' returns a slice of its own storage (an array literal)`. Keep such a slice in storage that lives as long as it: a `make([]T, n)` buffer, a slice the caller passed in, or a `const NAMES[] = ["a", "b"]` array of constants, which is static storage whether it is declared in the function or at module level (`return ["a", "b"]` is refused; `const NAMES[] = ["a", "b"]` then `return NAMES` is not). A slice parameter (`xs: int[]`) views the caller's storage and may be returned; a fixed-size array parameter (`a: int[3]`) is the function's own copy of the caller's array, so a slice of it is a slice of the function's storage. What a name holds where it leaves is what counts, path by path: a local or a field of a local struct re-bound to a `make` buffer before the `return` holds no slice of the frame any more, but one that still holds it on any path to the `return` (an `if` that re-binds it in one branch only, a loop that may `break` before the re-bind) is refused. A call of a closure the function binds (`reset()` after `reset = || { v = make([]int, 4) }`) counts what the closure re-binds for sure: a name of the function it binds on every way through its body before any `return` (both branches of an `if`, every arm of a `match` that covers its value, not a loop's body) holds what the closure gave it after the call. The name is the function's own when the function binds it ahead of the closure, in a block around it, and the closure does not declare one of its own first; a closure bound more than once, or called before it is bound, re-binds nothing that counts. A `try` around such a call starts its handler from what held a slice before any statement of its body ran, or after any. The other way is counted, conservatively: a closure that may store a slice of the function's storage into one of its names (`setview = || { v = arr }`) gives that name a slice from where the closure is written on, whether and whenever it is called, and a store a closure makes through a pointer or into a module-level `var` is judged as the same store written in the function. What the closure stores is judged as the function's own stores are: a fixed-size array of the function or an array literal, a name that holds such a slice at some point of the function, a local of the closure bound to one, or a parameter of the closure it is called with one for (any parameter that can hold a slice, when the closure is passed on or stored). A slice parameter of the function, a `make` buffer, a module-level `var` or `[]` stored by a closure leaves the name as it was. A call's result is taken to be no view of the caller, so a function that hands back the slice it was given is not seen through, in a closure (`v = same(arr)`) or not.
 
 **Growing a slice: `xs.push(v)` and `append(xs, v)`.** `xs.push(v)` makes the slice `xs` holds one element longer, with `v` at its end, in place: it is a statement, on a place that holds a slice (a local, a field, an element, a module-level `var`). `append(xs, v)` is the expression form: it gives the slice one element longer and consumes `xs`, so it is used as `xs = append(xs, v)`. Either grows the buffer in place: its capacity doubles when it is full, so `n` pushes cost O(n) in all, and between growths a push writes in place. The result is an ordinary `T[]` (`xs[i]`, `.len`, a `T[]` parameter, a sub-slice), released by the local that owns it ([Slice ownership](#slice-ownership)).
 
@@ -1557,7 +1557,10 @@ if x > 0 {
 ```
 
 The condition needs no parentheses; `if (x > 0)` is accepted too, the
-parentheses read as grouping.
+parentheses read as grouping. In the condition of an `if`, a `while` or a
+`for`, a `{` after a name starts the body, so a struct literal there goes
+inside brackets of any kind: `if (Pt { x: 1 }).x == y {`,
+`for p in [Pt { x: 1 }, Pt { x: 2 }] {`, or a call's arguments.
 
 ### If-Expressions
 
@@ -2432,8 +2435,13 @@ r = safe_divide(x, y) or {
 }
 ```
 
-A block that neither yields a value of the right type nor leaves is a compile
-error (`` `or { }` handler must end with a value … or leave ``), previously
+The value either form gives fits as one that is `return`ed as `T` does: a list,
+`[]` or `null` is a slice (`parse(s) or []`), a plain value goes into an
+optional, `null` is an empty string, slice or closure, and a number converts.
+Any other type is a compile error at the value.
+
+A block that neither yields a value nor leaves is a compile error too
+(`` `or { }` handler must end with a value … or leave ``), previously
 that shape compiled and read an **uninitialized** result on the error path.
 Whether a statement leaves is decided by one rule everywhere it matters: the
 `or` handler, a value `match` arm, a function's missing return and W1002's
@@ -2459,7 +2467,9 @@ string, a struct, a slice, a closure, a fixed-size array. When the error slot
 is non-empty, the value beside it is released and `or`'s default is taken as a
 binding takes it, so `d` in `x = f() or d` is still `d`'s afterwards (a slice
 moves out of `d`, as it does in `x = d`). An optional's `??` follows the same
-rule.
+rule. A slice of the function's own array given by either is still that
+array's, so it does not leave the function (E0900): `return f() or arr` is
+refused where `return arr` is.
 
 ### Panics: `panic`, `try` and `catch`
 
@@ -3722,6 +3732,10 @@ main() {
 ```output
 count 5, x 3
 ```
+
+An actor's body declares: its states, its `receive` blocks, and `hide` or
+`seal`. Nothing runs there, so any other statement is
+[W1012](#a-statement-in-an-actors-body-w1012).
 
 An arm binds the message's fields **by name**: `Increment(amount)` binds the
 field `amount`, `Move(dx: step, dy)` binds the field `dx` as `step` and `dy`
@@ -6194,6 +6208,27 @@ Send a literal, or a `make([]T, n)` buffer, which the message keeps alive. An
 ask waits for its answer, so its arrays are not reported; nor are those of
 `main`, which ends after the messages are handled, unless the loop they are
 declared in may come round again first.
+
+### A Statement in an Actor's Body [W1012]
+
+An actor's body has no code of its own to run. A statement written there is
+dropped, and a name it binds is not the actor's: a handler does not see it.
+
+```aether,fragment
+actor Counter {
+    step = 5
+    // warning[W1012]: 'step' in the body of actor 'Counter' is never set, and
+    // no handler sees it
+    println("ready")
+    // warning[W1012]: this statement in the body of actor 'Counter' never runs
+    receive {
+        Tick -> { println("tick") }
+    }
+}
+```
+
+Declare the name as the actor's, `state step = 5`. Put a statement in a
+handler, or where the actor is spawned.
 
 ## Match Expressions
 

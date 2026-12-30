@@ -99,7 +99,8 @@ int64_t aether_audio_capture_taken_at(void* c, int64_t ns) { (void)c; (void)ns; 
 int64_t aether_audio_capture_overruns(void* c) { (void)c; return 0; }
 int aether_audio_open_headless(int sr, int ch) { (void)sr; (void)ch; return 0; }
 int aether_audio_is_headless(void) { return 0; }
-void* aether_audio_generator_open(int sr, int ch, AetherAudioFill fill, void* state) {
+void* aether_audio_generator_open(int sr, int ch, AetherAudioFill fill, void* state, int ring) {
+    (void)ring;
     (void)sr; (void)ch; (void)state;
     if (fill.env) aether_closure_env_free(fill.env);
     return NULL;
@@ -2992,7 +2993,8 @@ int64_t aether_audio_capture_taken_at(void* cap, int64_t ns) {
  * the mixer's thread. `fill` runs on a worker the runtime owns, and its
  * frames cross on the stream's ring, written in place (`fill` writes the
  * ring's free space, nothing is copied). The mixer's read
- * wakes the worker, without waiting, when the ring falls below half: a
+ * wakes the worker, without waiting, when the ring falls below half (sooner
+ * in a short one, gen_ring): a
  * flag the read sets once, then one post of a semaphore, which takes no
  * lock (sem_post, dispatch_semaphore_signal, ReleaseSemaphore). An empty
  * ring plays silence and counts underruns, as a stream's does, so the
@@ -3022,9 +3024,14 @@ typedef struct AudioGen {
     struct AudioGen* next;    /* the live generators: under g_gen_lock */
 } AudioGen;
 
-/* The ring: a tenth of a second, and never under 4096 frames, so a render
- * chunk (half of it) stays well over the 512 frames a sound reads ahead. */
+/* The ring, when no length is asked for: a tenth of a second, and never
+ * under 4096 frames, so a render chunk (half of it) stays well over the 512
+ * frames a sound reads ahead. */
 #define GEN_MIN_FRAMES 4096u
+
+/* The frames a sound pulls from its source at a time (miniaudio's
+ * processingCacheCap, for a node graph with no processing size of its own). */
+#define SOUND_BLOCK_FRAMES 512u
 
 static aether_once_t   g_gen_once = AETHER_ONCE_INIT;
 static pthread_mutex_t g_gen_lock;
@@ -3139,15 +3146,32 @@ static void gen_fill_pass(int worker) {
     gen_unlock();
 }
 
-/* The smallest half-ring of the headless generators: the most render mixes
- * between two fills. 0 when there are none. */
+/* The most render mixes between two fills of the headless generators, 0 when
+ * there are none: half the shortest ring, and no more than its fastest reader
+ * makes of the whole blocks the ring holds. A sound pulls SOUND_BLOCK_FRAMES
+ * at a time, `pitch` times its rate over the engine's for a frame of the mix:
+ * half a ring of 1500 at pitch 1.5 is three blocks, and it holds two. */
 static ma_uint32 gen_render_chunk(void) {
     ma_uint32 chunk = 0;
+    double engine_rate = (double)ma_engine_get_sample_rate(&g_engine);
     gen_lock();
     for (AudioGen* g = g_gens; g; g = g->next) {
         if (g->by_worker || g->dead) continue;
         ma_uint32 half = g->q->capacity / 2;
         if (chunk == 0 || half < chunk) chunk = half;
+        double fastest = 0.0;
+        pthread_mutex_lock(&g->q->lock);
+        for (StreamSource* r = g->q->readers; r; r = r->next) {
+            const AudioSound* s = (const AudioSound*)((const char*)r - offsetof(AudioSound, stream));
+            if (!s->have_sound) continue;
+            double pitch = (double)ma_sound_get_pitch(&s->sound);
+            if (pitch > fastest) fastest = pitch;
+        }
+        pthread_mutex_unlock(&g->q->lock);
+        double held = (double)(g->q->capacity / SOUND_BLOCK_FRAMES * SOUND_BLOCK_FRAMES) - 2.0;
+        double pull = engine_rate > 0.0 ? fastest * (double)g->q->rate / engine_rate : 0.0;
+        if (pull > 0.0 && held / pull < (double)chunk)
+            chunk = held > pull ? (ma_uint32)(held / pull) : 1;
     }
     gen_unlock();
     return chunk;
@@ -3269,12 +3293,48 @@ static void gen_free(AudioGen* g) {
     aether_caps_free(g, sizeof(AudioGen));
 }
 
+/* The most frames of a source at `sample_rate` one pass of the mix pulls: a
+ * period of the device, in whole blocks. A headless engine has no period,
+ * and mixes in parts of half a ring. The engine's lock held. */
+static ma_uint32 gen_pass_frames(int sample_rate) {
+    ma_uint64 pull = 1;
+    ma_device* dev = g_headless ? NULL : ma_engine_get_device(&g_engine);
+    if (dev && dev->playback.internalSampleRate)
+        pull = ((ma_uint64)dev->playback.internalPeriodSizeInFrames * (ma_uint32)sample_rate +
+                dev->playback.internalSampleRate - 1) / dev->playback.internalSampleRate;
+    ma_uint64 blocks = pull / SOUND_BLOCK_FRAMES + (pull % SOUND_BLOCK_FRAMES != 0);
+    if (blocks == 0) blocks = 1;
+    if (blocks > 0x7FFFFFFFu / 2 / SOUND_BLOCK_FRAMES) blocks = 0x7FFFFFFFu / 2 / SOUND_BLOCK_FRAMES;
+    return (ma_uint32)blocks * SOUND_BLOCK_FRAMES;
+}
+
+/* The ring's length for the `asked` one (0: the default), and in `*low` the
+ * frames left at which the mixer asks for more. A pass that finds `low` left
+ * asks for none, the next asks, and the one after must still find a pass's
+ * frames: so `low` is two passes, or half the ring when that is more, and a
+ * ring shorter than two passes is made that long. */
+static ma_uint32 gen_ring(int sample_rate, int asked, ma_uint32 pass, ma_uint32* low) {
+    ma_uint64 cap = (ma_uint64)sample_rate / 10;
+    if (cap < GEN_MIN_FRAMES) cap = GEN_MIN_FRAMES;
+    if (asked > 0) cap = (ma_uint32)asked;
+    if (cap < 2 * (ma_uint64)pass) cap = 2 * (ma_uint64)pass;
+    if (cap > 0x7FFFFFFFu) cap = 0x7FFFFFFFu;
+    *low = (ma_uint32)(cap / 2);
+    if (*low < 2 * pass) *low = 2 * pass;
+    return (ma_uint32)cap;
+}
+
 static void* audio_generator_open_impl(int sample_rate, int channels, AudioFill fill,
-                                       void* state) {
+                                       void* state, int ring_frames) {
     if (!fill.fn) { g_audio_err = "audio: a generator needs a fill"; return NULL; }
+    if (ring_frames < 0) {
+        g_audio_err = "audio: a generator's ring is a number of frames, or 0 for the default";
+        return NULL;
+    }
     if (!pcm_frame_bytes(sample_rate, channels, (int)ma_format_f32)) return NULL;
     engine_lock();
     int headless = g_headless;
+    ma_uint32 pass = gen_pass_frames(sample_rate);
     engine_unlock();
 #if !AETHER_HAS_THREADS
     if (!headless) {
@@ -3282,9 +3342,8 @@ static void* audio_generator_open_impl(int sample_rate, int channels, AudioFill 
         return NULL;
     }
 #endif
-    ma_uint64 cap64 = (ma_uint64)sample_rate / 10;
-    ma_uint32 cap = cap64 < GEN_MIN_FRAMES ? GEN_MIN_FRAMES
-                  : cap64 > 0x7FFFFFFFu ? 0x7FFFFFFFu : (ma_uint32)cap64;
+    ma_uint32 low;
+    ma_uint32 cap = gen_ring(sample_rate, ring_frames, pass, &low);
 
     AudioGen* g = (AudioGen*)aether_caps_malloc(sizeof(AudioGen));
     if (!g) { g_audio_err = "audio: out of memory"; return NULL; }
@@ -3295,7 +3354,7 @@ static void* audio_generator_open_impl(int sample_rate, int channels, AudioFill 
     g->fill = fill;
     g->state = state;
     g->q = s->stream.q;
-    g->low = g->q->capacity / 2;
+    g->low = low;
     g->by_worker = !headless;
     atomic_init(&g->asked, 0);
 
@@ -3329,12 +3388,12 @@ static void* audio_generator_open_impl(int sample_rate, int channels, AudioFill 
 /* Hand-written rather than AUDIO_MAKES: the closure's reference is the
  * generator's once it is made, and given back here on every refusal. */
 void* aether_audio_generator_open(int sample_rate, int channels, AudioFill fill,
-                                  void* state) {
+                                  void* state, int ring_frames) {
     if (!engine_enter()) {
         if (fill.env) aether_closure_env_free(fill.env);
         return NULL;
     }
-    void* r = audio_generator_open_impl(sample_rate, channels, fill, state);
+    void* r = audio_generator_open_impl(sample_rate, channels, fill, state, ring_frames);
     if (r) {
         engine_lock();
         live_sound_link_locked((AudioSound*)r);

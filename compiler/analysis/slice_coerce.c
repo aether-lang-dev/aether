@@ -123,10 +123,11 @@ static int coerce_arms(ASTNode* e, const Type* target, int target_is_c_view) {
         }
     }
     if (changed) {
-        /* The value is now what its arms are: a slice, or in a raw-pointer
-         * slot a pointer. */
+        /* The value is now what its arms are: a slice, or an optional one,
+         * or in a raw-pointer slot a pointer. */
         if (e->node_type) free_type(e->node_type);
-        e->node_type = (type_is_slice(target) && !target_is_c_view)
+        e->node_type = ((type_is_slice(target) || target->kind == TYPE_OPTIONAL) &&
+                        !target_is_c_view)
             ? clone_type((Type*)target) : create_type(TYPE_PTR);
     }
     return changed;
@@ -202,8 +203,13 @@ int slice_coerce_slot(ASTNode** slot, const Type* target, int target_is_c_view) 
      * the slice in it does: viewed first, then wrapped. `none` and `null`
      * are the optional's. */
     if (target->kind == TYPE_OPTIONAL && type_is_slice(target->element_type)) {
-        if (e->type == AST_ARRAY_LITERAL || type_is_sized_array(e->node_type))
+        if (e->type == AST_ARRAY_LITERAL || type_is_sized_array(e->node_type) ||
+            type_is_slice(e->node_type))
             return slice_coerce_slot(slot, target->element_type, 0);
+        /* `if c { [1, 2] } else { none }`: arm by arm, each as it would go in
+         * on its own. */
+        if (e->type == AST_IF_EXPRESSION || e->type == AST_MATCH_STATEMENT)
+            return coerce_arms(e, target, 0);
         return 0;
     }
     if (e->type == AST_TUPLE_LITERAL && target->kind == TYPE_TUPLE && target->tuple_types &&

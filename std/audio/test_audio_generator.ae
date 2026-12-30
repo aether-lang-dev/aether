@@ -161,6 +161,40 @@ fn test_headless() -> int {
     bad_gen, berr = audio.generator_open(0, 1, | s: ptr, o: ptr, n: int | { sine_fill(s, o, n) }, st)
     fails = fails + ck(bad_gen == null && berr != "", "a rate of 0 is refused (${berr})")
 
+    // A ring of a length asked for (#4301): the same frames, sooner made. One
+    // shorter than two passes of the mix is made that long. A phase of their
+    // own: render goes on filling the first one's ring.
+    _ = audio.stop(gen)
+    own = malloc(16)
+    for asked in [2048, 1024, 100] {
+        want = if asked < 1024 { 1024 } else { asked }
+        _ = mem.set_long(own, 0, 0)
+        _ = mem.set_long(own, 8, 0)
+        short, serr = audio.generator_open(RATE, 1, | s: ptr, o: ptr, n: int | { sine_fill(s, o, n) }, own, asked)
+        fails = fails + ck(serr == "", "generator_open with a ring of ${asked} (${serr})")
+        fails = fails + ck(audio.stream_capacity(short) == want, "a ring of ${asked} is ${want} frames (got ${audio.stream_capacity(short)})")
+        _ = audio.play(short)
+        _ = audio.render(5000)
+        bad = 0
+        for k in 0..5000 {
+            if !near(audio.rendered_sample(k, 0), mem.get_float64(ref, k * 8), 0.000001) { bad = bad + 1 }
+        }
+        fails = fails + ck(bad == 0, "a ring of ${asked} gives the clip's frames (${bad} differ)")
+        fails = fails + ck(audio.stream_underruns(short) == 0, "a ring of ${asked} never runs dry (got ${audio.stream_underruns(short)})")
+        audio.unload(short)
+    }
+    // Pitched up, a frame of the mix takes more than one of the ring's: render
+    // mixes no more between two fills than the ring's whole blocks make.
+    fast, _ = audio.generator_open(RATE, 1, | s: ptr, o: ptr, n: int | { sine_fill(s, o, n) }, own, 1500)
+    _ = audio.pitch(fast, 1.5)
+    _ = audio.play(fast)
+    _ = audio.render(20000)
+    fails = fails + ck(audio.stream_underruns(fast) == 0, "a ring of 1500 at pitch 1.5 never runs dry (got ${audio.stream_underruns(fast)})")
+    audio.unload(fast)
+    free(own)
+    neg_gen, nerr = audio.generator_open(RATE, 1, | s: ptr, o: ptr, n: int | { sine_fill(s, o, n) }, st, -1)
+    fails = fails + ck(neg_gen == null && nerr != "", "a ring of -1 is refused (${nerr})")
+
     // After close, fill is never called again.
     audio.close()
     calls = mem.get_long(st, 8)

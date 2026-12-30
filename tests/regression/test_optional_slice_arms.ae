@@ -1,0 +1,53 @@
+// Regression (#4300): an array literal in one arm and `none` in the other, for
+// an optional slice. `let o: int[]? = if c { [1, 2] } else { none }` gave C
+// the bare list `{1, 2}` for the slice, which does not compile. Each arm now
+// goes in as it would on its own.
+
+extern exit(code: int)
+
+struct Pick { best: int[]? }
+
+check(cond: bool, msg: string) {
+    if !cond {
+        println("FAIL #4300: ${msg}")
+        exit(1)
+    }
+}
+
+size(o: int[]?) -> int {
+    if o == none { return -1 }
+    return o!.len
+}
+
+by_if(yes: bool) {
+    let u: int[] = [8, 9, 10]
+    let o: int[]? = if yes { [1, 2] } else { none }
+    check(size(o) == (if yes { 2 } else { -1 }), "a declaration")
+    var p = Pick { best: if yes { none } else { [3] } }
+    check(size(p.best) == (if yes { -1 } else { 1 }), "a struct field")
+    p.best = if yes { [4, 5] } else { none }
+    check(size(p.best) == (if yes { 2 } else { -1 }), "a store")
+    if yes { check(p.best![1] == 5, "an element") }
+    p.best = if yes { u } else { [6] }
+    check(size(p.best) == (if yes { 3 } else { 1 }), "a slice beside a literal")
+    p.best = if yes { if u.len == 3 { [7] } else { none } } else { none }
+    check(size(p.best) == (if yes { 1 } else { -1 }), "an `if` in an arm")
+    check(size(if yes { [1] } else { none }) == (if yes { 1 } else { -1 }), "an argument")
+}
+
+by_match(k: int) -> int {
+    let u: int[] = [8, 9, 10]
+    let o: int[]? = match k {
+        0 -> { [1, 2] }
+        1 -> { u }
+        _ -> { none }
+    }
+    return size(o)
+}
+
+main() {
+    by_if(true)
+    by_if(false)
+    check(by_match(0) == 2 && by_match(1) == 3 && by_match(2) == -1, "a match")
+    println("PASS #4300 arms")
+}

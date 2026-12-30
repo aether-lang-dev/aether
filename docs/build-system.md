@@ -270,8 +270,12 @@ in every unit, so they are inlined as before. What changes is that the C
 compiler no longer inlines a larger function into a caller in another unit:
 measure a program whose speed matters both ways.
 
-- Each unit is a C compiler process of its own, with its own memory. Choose a
-  smaller number on a machine with little of it.
+- Each unit is a C compiler process of its own, with its own memory, and less
+  of it than the whole program takes. `--jobs=<n>` says how many C compilers
+  run at once (one a processor if not given): `--units=4 --jobs=1` compiles
+  one unit after the other, which is the build for a machine with little
+  memory (#4302). Measured on a program of 44 MB of C, GCC 16 at `-O1`: 2.0 GB
+  and 133 s as one unit; as four, 0.7 to 1.2 GB and about 29 s for a unit.
 - A small program builds no faster: reading the file is most of its compile.
 - The library exports the same names, and the program behaves the same.
 - If the C has a form the compiler cannot divide, it says so in a note and

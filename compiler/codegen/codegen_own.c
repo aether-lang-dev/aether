@@ -284,40 +284,42 @@ static const char* own_keep_fn(CodeGenerator* gen, Type* t) {
 }
 
 /* The C a slice value of type `t` is written after to be kept, and in
- * `*close` what follows it. */
-const char* own_kept_slice(CodeGenerator* gen, Type* t, const char** close) {
+ * `*close` what follows it. `in`: the arrays whose views are copied, as C
+ * (keep_spans), "NULL" for all the frame's. */
+const char* own_kept_slice(CodeGenerator* gen, Type* t, const char* in, const char** close) {
     if (own_keep_is_leaf(gen, t)) {
-        *close = cg_internf(", sizeof(%s), %s)", get_c_type(t->element_type),
-                            own_slice_ops(gen, t));
+        *close = cg_internf(", sizeof(%s), %s, %s)", get_c_type(t->element_type),
+                            own_slice_ops(gen, t), in);
         return "aether_slice_keep(";
     }
-    *close = ")";
+    *close = cg_internf(", %s)", in);
     return cg_internf("%s(", own_keep_fn(gen, t));
 }
 
-/* The slices in the value of type `t` at lvalue `lv` that carry one of
- * `marks`, copied, as one C expression; NULL when it holds no slice. */
-const char* own_keep_call(CodeGenerator* gen, Type* t, const char* lv) {
+/* The slices in the value of type `t` at lvalue `lv` that look into the
+ * arrays `in` names, copied, as one C expression; NULL when it holds no
+ * slice. */
+const char* own_keep_call(CodeGenerator* gen, Type* t, const char* lv, const char* in) {
     if (!own_holds_slice(gen, t)) return NULL;
     if (type_is_slice(t)) {
         const char* close;
-        const char* open = own_kept_slice(gen, t, &close);
+        const char* open = own_kept_slice(gen, t, in, &close);
         return cg_internf("%s = %s%s%s", lv, open, lv, close);
     }
-    return cg_internf("%s(%s%s)", own_keep_fn(gen, t), t->kind == TYPE_ARRAY ? "" : "&", lv);
+    return cg_internf("%s(%s%s, %s)", own_keep_fn(gen, t), t->kind == TYPE_ARRAY ? "" : "&", lv, in);
 }
 
 static void own_emit_keep_part(CodeGenerator* gen, Type* t, const char* lv) {
-    const char* call = own_keep_call(gen, t, lv);
+    const char* call = own_keep_call(gen, t, lv, "in");
     if (call) fprintf(gen->output, "    %s;\n", call);
 }
 
 static void own_emit_keep_head(CodeGenerator* gen, OwnType* kt, const char* end) {
     if (type_is_slice(kt->type))
-        fprintf(gen->output, "static AETHER_MAYBE_UNUSED AetherSlice _ae_keep_%s(AetherSlice s)%s\n",
+        fprintf(gen->output, "static AETHER_MAYBE_UNUSED AetherSlice _ae_keep_%s(AetherSlice s, AetherSpans* in)%s\n",
                 kt->mangled, end);
     else
-        fprintf(gen->output, "static AETHER_MAYBE_UNUSED void _ae_keep_%s(%s p)%s\n",
+        fprintf(gen->output, "static AETHER_MAYBE_UNUSED void _ae_keep_%s(%s p, AetherSpans* in)%s\n",
                 kt->mangled, own_ptr_type(kt->type), end);
 }
 
@@ -371,12 +373,14 @@ static void emit_keep_fns(CodeGenerator* gen) {
             }
             const char* ect = get_c_type(t->element_type);
             fprintf(o, "    uint64_t _i = 0, _n = 0;\n");
-            fprintf(o, "    s = aether_slice_keep(s, sizeof(%s), %s);\n", ect,
+            fprintf(o, "    s = aether_slice_keep(s, sizeof(%s), %s, in);\n", ect,
                     own_slice_ops(gen, t));
             fprintf(o, "    %s* e = (%s*)aether_slice_keep_rows(s, &_i, &_n);\n", ect, ect);
+            fprintf(o, "    uint64_t _f = _i; int _l = in ? in->left : 0;\n");
             fprintf(o, "  if (e) for (; _i < _n; _i++) {\n");
             own_emit_keep_part(gen, t->element_type, "e[_i]");
-            fprintf(o, "  }\n    return s;\n");
+            fprintf(o, "  }\n    if (e && in && in->left != _l) aether_slice_keep_again(s, _f);\n"
+                       "    return s;\n");
             break;
         }
         fprintf(o, "}\n");
@@ -409,6 +413,18 @@ static int g_keep_in_actor = 0;
 
 static void own_collect_keeps(CodeGenerator* gen, ASTNode* node) {
     ASTNode* first = node->child_count > 0 ? node->children[0] : NULL;
+    /* #4300: a place given a view of an array of a block inside its own. */
+    if (annotation_has_marker(node->annotation, "arm_keep")) own_register_keep(gen, node->node_type);
+    if (annotation_has_marker(node->annotation, "frame_keep")) {
+        own_register_keep(gen, node->node_type);
+        if (node->type == AST_FUNCTION_CALL && first && type_is_slice(first->node_type)) {
+            own_register_keep(gen, first->node_type);
+            own_register_keep(gen, first->node_type->element_type);
+        }
+        if (node->type == AST_TUPLE_DESTRUCTURE)
+            for (int i = 0; i + 1 < node->child_count; i++)
+                if (node->children[i]) own_register_keep(gen, node->children[i]->node_type);
+    }
     switch (node->type) {
     case AST_STATE_DECLARATION:
     case AST_MESSAGE_FIELD:
