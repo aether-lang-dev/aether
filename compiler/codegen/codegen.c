@@ -696,8 +696,6 @@ CodeGenerator* create_code_generator(FILE* output) {
     strmap_init(&gen->extern_registry_index);
     // MSVC compat: counter for ask-operator temp variables
     gen->ask_temp_counter = 0;
-    // Counter for message-send array hoist variables
-    gen->msg_arr_counter = 0;
     // #line-directive dedup state
     gen->last_line_file = NULL;
     gen->last_line_num = 0;
@@ -11090,19 +11088,11 @@ static void emit_message_definition(CodeGenerator* gen, ASTNode* child) {
                 field_def->name = strdup(field->value);
                 field_def->type_kind = field->node_type ? field->node_type->kind : TYPE_UNKNOWN;
                 field_def->c_type = NULL;
-                field_def->element_c_type = NULL;
                 field_def->owned = tc_type_is_owned(field->node_type);   /* #3142 */
                 if (field->node_type) {
                     const char* resolved = get_c_type(field->node_type);
                     if (resolved) {
                         field_def->c_type = strdup(resolved);
-                    }
-                    if (field->node_type->kind == TYPE_ARRAY &&
-                        field->node_type->element_type) {
-                        const char* elem = get_c_type(field->node_type->element_type);
-                        if (elem) {
-                            field_def->element_c_type = strdup(elem);
-                        }
                     }
                 }
                 field_def->next = NULL;

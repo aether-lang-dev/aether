@@ -104,6 +104,14 @@ actor Keeper {
     }
 }
 
+// Each message holds a list of its own: one static served every send of
+// `[1, 2, 3]`, and what the receiver wrote showed in the next message.
+message Bump { data: int[] }
+actor Bumper {
+    state last = 0
+    receive { Bump(data) -> { data[0] = data[0] + 10; last = data[0] } }
+}
+
 // The array is gone when this returns; the literal in the message is not.
 fill(k: actor_ref[Keeper], n: int) { k ! Fill { data: [n, n + 1, n + 2] } }
 
@@ -138,5 +146,10 @@ main() {
     check(h.d[1] == 9, "a replied struct")
     check(r[0][1] == 9 && r[1][2] == 3, "replied rows")
     check(s[0] == "q1" && s[1] == "q2", "replied strings")
+
+    b = spawn(Bumper())
+    for i in 0..3 { b ! Bump { data: [1, 2, 3] } }
+    wait_for_idle()
+    check(b.last == 11, "a list the receiver wrote to: ${b.last}")
     println("PASS #4294")
 }

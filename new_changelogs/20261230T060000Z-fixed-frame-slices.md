@@ -7,6 +7,10 @@
   and a list of elements works as a state's first value (it was refused). An
   array sent by name with `!` stays a shared view, with a new warning (W1011)
   where the sender's frame can end before the actor reads it. (#4294)
+- **Each message holds a list of its own.** Every send of `Put { data: [1, 2,
+  3] }` shared one static array, so what a receiver wrote to it showed in the
+  next message, and `[i, 2]` there did not compile. A send of a list of
+  constants now allocates.
 - **An array literal lasts as long as the slice it is given to.**
   `rows.push([i])` in a loop gave every row the last one's elements, and a
   slice bound to a literal in an inner block could read storage reused since.

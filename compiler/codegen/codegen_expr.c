@@ -6112,100 +6112,6 @@ MessageFieldDef* find_msg_field(MessageDef* msg_def, const char* name) {
     return NULL;
 }
 
-// Emit a message field initializer RHS.
-//
-// Array-literal RHS assigned to an array-typed field needs special
-// handling: a compound literal `(T[]){...}` has block-scoped lifetime,
-// which dies when the enclosing send-expression block exits. Messages
-// are queued for later processing, so the receiver would dereference
-// freed memory. Instead, we hoist the array to a `static` local
-// variable allocated before the struct init — static storage has
-// program lifetime and the send can safely copy the pointer.
-//
-// The hoist is driven by `emit_message_array_hoists`, which pre-walks
-// the field inits and writes one `static const T _aether_arr_N[] = {...};`
-// declaration per array field at the start of the send-expression block.
-// `emit_message_field_init` then emits the corresponding `_aether_arr_N`
-// name instead of the compound literal.
-//
-// For any non-array or non-literal cases, this behaves exactly like
-// `generate_expression`.
-//
-// The msg_arr_id_for_field map is stored on the gen state as a sparse
-// per-send table (reset via `reset_msg_arr_map`).
-
-/* Every array field of the message (#3574): 16 slots left a field past
- * them unrecorded, and its init a compound literal the receiver read
- * after the send's block had ended. */
-static int* msg_arr_ids = NULL;
-static const char** msg_arr_field_names = NULL;
-static int msg_arr_count = 0;
-static int msg_arr_cap = 0;
-
-static void reset_msg_arr_map(void) {
-    msg_arr_count = 0;
-}
-
-static int lookup_msg_arr_id(const char* field_name) {
-    for (int i = 0; i < msg_arr_count; i++) {
-        if (msg_arr_field_names[i] && strcmp(msg_arr_field_names[i], field_name) == 0) {
-            return msg_arr_ids[i];
-        }
-    }
-    return -1;
-}
-
-// Pre-walk: for each AST_FIELD_INIT in the message constructor whose RHS
-// is an AST_ARRAY_LITERAL and whose target field is a composite-type
-// message field (has element_c_type), emit a static local declaration
-// and record the hoisted variable ID. Call this after opening the
-// send-expression block, before emitting the `Msg _msg = {...}` line.
-static Type* msg_array_field(CodeGenerator* gen, const char* msg, const char* name);
-
-static int msg_field_is_slice(const MessageFieldDef* fdef) {
-    return fdef->c_type && strcmp(fdef->c_type, "AetherSlice") == 0;
-}
-
-void emit_message_array_hoists(CodeGenerator* gen, ASTNode* message, MessageDef* msg_def) {
-    reset_msg_arr_map();
-    if (!message || !msg_def) return;
-
-    for (int i = 0; i < message->child_count; i++) {
-        ASTNode* field_init = message->children[i];
-        if (!field_init || field_init->type != AST_FIELD_INIT || field_init->child_count == 0) {
-            continue;
-        }
-        ASTNode* rhs = field_init->children[0];
-        if (!rhs || rhs->type != AST_ARRAY_LITERAL) continue;
-
-        MessageFieldDef* fdef = find_msg_field(msg_def, field_init->value);
-        /* #4294: a `T[]` field takes a copy of the literal's elements
-         * (emit_message_keeps). */
-        if (!fdef || !fdef->element_c_type || msg_field_is_slice(fdef) ||
-            msg_array_field(gen, message->value, field_init->value)) continue;
-
-        // Hoist to a static local. Static storage class gives program
-        // lifetime, so the receiver can safely read through the pointer.
-        int id = gen->msg_arr_counter++;
-        fprintf(gen->output, "static %s _aether_arr_%d[] = {", fdef->element_c_type, id);
-        for (int j = 0; j < rhs->child_count; j++) {
-            if (j > 0) fprintf(gen->output, ", ");
-            generate_expression(gen, rhs->children[j]);
-        }
-        fprintf(gen->output, "}; ");
-
-        if (msg_arr_count == msg_arr_cap) {
-            msg_arr_cap = msg_arr_cap ? msg_arr_cap * 2 : 16;
-            msg_arr_ids = (int*)aether_xrealloc(msg_arr_ids, sizeof(int) * (size_t)msg_arr_cap);
-            msg_arr_field_names = (const char**)aether_xrealloc(
-                (void*)msg_arr_field_names, sizeof(char*) * (size_t)msg_arr_cap);
-        }
-        msg_arr_ids[msg_arr_count] = id;
-        msg_arr_field_names[msg_arr_count] = field_init->value;
-        msg_arr_count++;
-    }
-}
-
 /* The deep copy a string crossing an actor boundary gets (#466), into the
  * slot `lv` (`_msg.text`, `_ae_reply_val`). `init` is the expression the slot
  * was filled from: when it is an owned temporary (a call or interpolation
@@ -6636,22 +6542,9 @@ static void emit_slice_place(CodeGenerator* gen, ASTNode* a);
 static const ASTNode* g_literal_store = NULL;
 static ASTNode* g_literal_place = NULL;
 
+/* The value of a message's field. An array literal in a slice field is the
+ * checker's view of it, a buffer the message holds (emit_counted_literal). */
 void emit_message_field_init(CodeGenerator* gen, MessageFieldDef* fdef, ASTNode* rhs) {
-    // If this field was hoisted by emit_message_array_hoists, emit the
-    // hoisted variable name instead of inlining the compound literal.
-    // (Requires the pre-walk to have populated the map for this field.)
-    if (rhs && rhs->type == AST_ARRAY_LITERAL && fdef && fdef->element_c_type) {
-        int id = lookup_msg_arr_id(fdef->name);
-        if (id >= 0) {
-            fprintf(gen->output, "_aether_arr_%d", id);
-            return;
-        }
-        // Fall-through: no hoist set up (e.g. reply statement). Use a
-        // compound literal — still wrong for cross-thread sends, but
-        // fine for synchronous ask/reply where the sender stays alive.
-        // (A slice field's literal is the checker's AST_SLICE_FROM_ARRAY.)
-        fprintf(gen->output, "(%s[])", fdef->element_c_type);
-    }
     /* Cons-cell context: when the target field is `*StringSeq` and the
      * RHS is an array literal, stamp the literal's node_type so the
      * AST_ARRAY_LITERAL codegen case takes the cons-chain branch
@@ -15552,7 +15445,6 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                             fprintf(gen->output, "void* _ae_to = ");
                             emit_send_target_value(gen, target);
                             fprintf(gen->output, "; ");
-                            emit_message_array_hoists(gen, message, msg_def);
                             fprintf(gen->output, "%s _ae_msg = { ._message_id = %d",
                                     message->value, msg_def->message_id);
                             emit_message_field_inits(gen, message, msg_def, 0);

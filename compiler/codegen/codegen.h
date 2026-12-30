@@ -391,13 +391,6 @@ typedef struct {
      * NULL for an ask whose failure reads as the zero value. */
     const char* ask_status_var;
 
-    // Counter for message-send array hoist variables (_aether_arr_N). Every
-    // `msg ! Foo { field: [a, b, c] }` with a composite array field
-    // allocates a `static const T _aether_arr_N[] = {...}` at the send
-    // site so the array's storage outlives the send-expression block and
-    // the receiving actor can safely read through the pointer.
-    int msg_arr_counter;
-
     // Match-as-expression: when non-NULL, match arms assign to this variable
     const char* match_result_var;
     // #2461: the result variable is an owning string local: each value arm

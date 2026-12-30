@@ -355,7 +355,6 @@ void emit_message_field_inits(CodeGenerator* gen, ASTNode* message, MessageDef* 
 void emit_message_publishes(CodeGenerator* gen, ASTNode* message, const char* lv, TempSeq* s, int reply);
 int message_needs_publish(CodeGenerator* gen, ASTNode* message);
 void emit_message_array_fills(CodeGenerator* gen, ASTNode* message, const char* lv, TempSeq* s);
-void emit_message_array_hoists(CodeGenerator* gen, ASTNode* message, MessageDef* msg_def);
 
 /* Statement generation (codegen_stmt.c) */
 void generate_statement(CodeGenerator* gen, ASTNode* stmt);
