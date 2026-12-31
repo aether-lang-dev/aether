@@ -5890,9 +5890,10 @@ A record view, `r = xs[at..at + 4]`, has length 4, so `r[0]` through
 unless a guard or loop proves `xs[at + 3]` and `at >= 0`, as
 `if at < 0 || at > xs.len - 4 { return }` does: then the record is made
 with no test.
-The start must be a local, a parameter or a field of a struct value, read
-the same both times: a field through a pointer, or a module global, could
-change while the view is made.
+The start must be read the same both times: a local, a parameter, a field
+of a struct value, or arithmetic over them and constants (`v[i * 8..i * 8 +
+8]` has length 8 too). A field through a pointer, a module global or a call
+could change while the view is made.
 
 A slice field counts as well: in `at(b: Buf, i: int)`, a guard or loop on
 `b.data.len` proves `b.data[i]`, as long as `b` is a struct value (not

@@ -10824,6 +10824,7 @@ static int range_param(ASTNode* fn, const char* name) {
  * binding it would read the iteration before's value: that read is not
  * dominated and is refused. */
 static ASTNode* range_decl(ASTNode* n, const char* name);
+static int range_same_pure(CodeGenerator* gen, ASTNode* a, ASTNode* b);
 static int range_dominated(ASTNode* n, ASTNode* decl, ASTNode* use);
 
 static int range_local_fixed(CodeGenerator* gen, ASTNode* fn, ASTNode* root) {
@@ -10933,7 +10934,7 @@ static ASTNode* range_view_length(CodeGenerator* gen, const char* name, ASTNode*
                 return v;
             }
             if (lo == 0) hi = to;
-        } else if (range_op(to, "+") && range_value_path(gen, from) && range_same(from, to->children[0]) &&
+        } else if (range_op(to, "+") && range_same_pure(gen, from, to->children[0]) &&
                    range_literal(gen, to->children[1], &top)) {
             *extent = top;
             return v;
