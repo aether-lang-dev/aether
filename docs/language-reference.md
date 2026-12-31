@@ -5771,7 +5771,9 @@ outside the counts.
 For a loop such as `for i in 0..xs.len { total = total + xs[i] }`,
 Aether can omit the index check. It also recognizes a saved local length
 and a `while i < limit` loop with a nonnegative integer initializer just
-before it and `i = i + 1` as its final statement. On a fixed array it
+before it and `i = i + 1` as its final statement, even when an `if c { i =
+i + 1; continue }` earlier in the body takes the same step early (only
+`continue` may follow that step). On a fixed array it
 can prove constant offsets such as `words[i - 16]` when the loop starts
 at 16 and stops within the array.
 

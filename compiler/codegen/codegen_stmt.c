@@ -11168,6 +11168,26 @@ static int range_stride(IndexRange* r, int step) {
     return 1;
 }
 
+/* `if c { ...; i = i + step; continue }` with no else, directly in a
+ * `while` body whose last statement is `i = i + step`: the loop's own step
+ * taken early on the way to the next test of the condition. Nothing before
+ * it in the block, nor `c`, changes i or the slice, and only `continue`
+ * follows it, so every statement after the `if` in the body sees i as the
+ * condition left it, and i grows by the stride whose overflow range_stride
+ * has proven. An unlabeled `continue` here goes to this loop. */
+static int range_continue_step(CodeGenerator* gen, ASTNode* s, const IndexRange* r, int step) {
+    if (!step || !s || s->type != AST_IF_STATEMENT || s->child_count != 2 ||
+        !range_stable(gen, s->children[0], r)) return 0;
+    ASTNode* then = s->children[1];
+    if (!then || then->type != AST_BLOCK || then->child_count < 2) return 0;
+    ASTNode* last = then->children[then->child_count - 1];
+    if (!last || last->type != AST_CONTINUE_STATEMENT || last->value ||
+        range_step(gen, then->children[then->child_count - 2], r->index) != step) return 0;
+    for (int i = 0; i + 2 < then->child_count; i++)
+        if (!range_stable_in(then->children[i], r)) return 0;
+    return 1;
+}
+
 /* Keep the facts nothing in `body` disturbs, each linked under the one
  * before and the first under the facts already in force. The count kept. */
 static int range_link(CodeGenerator* gen, ASTNode* body, IndexRange* rs, int n) {
@@ -11228,8 +11248,10 @@ static int block_range(CodeGenerator* gen, ASTNode* stmt, ASTNode* body, IndexRa
         return range_stride(r, range_step(gen, stmt->children[2], r->index)) && range_stable(gen, body, r);
     if (body->type != AST_BLOCK || !body->child_count ||
         !range_stride(r, range_step(gen, body->children[body->child_count - 1], r->index))) return 0;
+    int step = range_step(gen, body->children[body->child_count - 1], r->index);
     for (int i = 0; i + 1 < body->child_count; i++)
-        if (!range_stable(gen, body->children[i], r)) return 0;
+        if (!range_stable(gen, body->children[i], r) &&
+            !range_continue_step(gen, body->children[i], r, step)) return 0;
     return 1;
 }
 
