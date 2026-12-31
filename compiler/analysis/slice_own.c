@@ -1280,6 +1280,16 @@ static void classify(Frame* f) {
          * parameter's reference (codegen's emit_promoted_cell_declaration
          * seeded with it), and the cell's last holder gives it back. */
         else if (strmap_has(&f->promoted, l->name)) l->kind = K_CELL;
+        /* A parameter the frame binds again takes a reference of its own
+         * where the body starts (`hold`), as a local does: the stores that
+         * bind it again give back what it held, and its exits give back the
+         * last. Borrowed as it came, the buffer a binding gave it was held
+         * by nothing, and leaked. One that `free`, `append` or `push` is
+         * applied to stays a parameter, which those refuse (E0901). */
+        else if (l->param && !l->keep && !l->target && frame_binds(f->body, l->name)) {
+            l->kind = K_VIEW;
+            l->hold = 1;
+        }
         else if (l->param) l->kind = l->keep ? K_KEEP : K_PARAM;
         else if (l->destructured) l->kind = K_VIEW;
         /* A binding of a match arm's pattern takes a reference of its own
