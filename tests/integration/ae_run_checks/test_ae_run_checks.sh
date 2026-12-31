@@ -33,19 +33,33 @@ for opt in "" --quick; do
     expected raw || fail "it printed ($opt)" raw
 done
 
-# The same source with one check, then none: each its own binary.
+# The same source run plain, then with each check, then plain again: each
+# of the first three adds a binary to the cache, and the last adds none. (Not told apart
+# by reading through null in a plain run: UBSan reports it.)
 cat > one.ae <<'A'
 struct Node { v: int }
+down(n: int) -> int { if n == 0 { return 0 } return down(n - 1) + 1 }
 main() {
-    p = null as *Node
-    try { println("${p.v}") } catch why { println(why) }
+    p = heap.new(Node)
+    p.v = down(3)
+    println("${p.v}")
+    heap.free(p)
 }
 A
-"$AE" run one.ae --null-check > raw 2>&1 || fail "ae run --null-check died" raw
-if (ulimit -c 0; "$AE" run one.ae) > raw 2>&1; then
-    grep -q null_pointer raw && fail "a plain ae run was given the checked binary" raw
-fi
-"$AE" run one.ae --null-check > raw 2>&1 || fail "ae run --null-check was given the plain binary" raw
+binaries() { find "$AETHER_CACHE_DIR" -type f -size +8k | wc -l | tr -d ' '; }
+held=$(binaries)
+for opt in "" --null-check --stack-check again; do
+    flag=$opt; [ "$opt" = again ] && flag=
+    "$AE" run one.ae $flag > raw 2>&1 || fail "ae run one.ae $flag" raw
+    [ "$(tr -d '\r' < raw)" = 3 ] || fail "ae run one.ae $flag printed" raw
+    now=$(binaries)
+    if [ "$opt" = again ]; then
+        [ "$now" = "$held" ] || fail "a second plain ae run did not take the first's binary"
+    else
+        [ "$now" -gt "$held" ] || fail "ae run one.ae $flag took the binary of a run with other checks"
+    fi
+    held=$now
+done
 
 "$AETHERC" probe.ae plain.c > log 2>&1 || fail "aetherc" log
 grep -q 'AETHER_STACK_CHECK' plain.c && fail "a check without --stack-check"
