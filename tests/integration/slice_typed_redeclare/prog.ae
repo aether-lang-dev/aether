@@ -1,0 +1,36 @@
+// `int[] v = x` where a slice `v` is in scope is a store into that `v`, in an
+// inner block too, as `int n = 4` is for a number; one that takes a borrowed
+// parameter over in the function's own block makes a local of it, which
+// `push` may grow. test_slice_typed_redeclare.sh checks the output and the heap.
+
+fresh(n: int) -> int[] { v = make([]int, n) for (i = 0; i < n; i++) { v[i] = i } return v }
+top(v: int[]) -> int { int[] v = fresh(2) return v.len }
+again(v: int[]) -> int { int[] v = fresh(2) v = fresh(3) return v.len }
+own(v: int[]) -> int { int[] v = v[1..] return v[0] + v.len }
+branch(v: int[], c: bool) -> int {
+    if c { int[] v = fresh(4) println("in ${v.len}") }
+    return v.len
+}
+give(v: int[]) -> int[] { int[] v = fresh(6) return v }
+early(v: int[], c: bool) -> int { if c { return v.len } int[] v = fresh(2) return v.len }
+loops(v: int[]) -> int { t = 0 for (k = 0; k < 3; k++) { int[] v = fresh(k + 1) t = t + v.len } return t + v.len }
+grow(v: int[]) -> int { int[] v = fresh(1) v.push(5) return v.len }
+main() {
+    a = fresh(5)
+    g = give(fresh(3))
+    println("${top(a)} ${top(fresh(9))} ${again(a)} ${own(a)} ${branch(a, true)} ${branch(fresh(7), false)} ${g.len}")
+    println("${local_in(true)} ${local_in(false)} ${local_same()} ${own_view()} ${arms(a, true)} ${arms(fresh(9), false)} ${siblings(2)} ${clos(a)} ${clos(fresh(4))}")
+    println("${twice_bound(a)} ${then_inner(a, true)} ${then_inner(fresh(4), false)} ${loop_then(a)} ${kept(fresh(7))} ${view_of(a)} ${view_of(fresh(3))}")
+    println("${early(a, true)} ${early(a, false)} ${loops(a)} ${loops(fresh(8))} ${grow(a)} ${a[4]} ${a.len}")
+}
+local_in(c: bool) -> int { int[] v = fresh(1) if c { int[] v = fresh(4) } return v.len }
+local_same() -> int { int[] v = fresh(1) int[] v = fresh(3) return v.len }
+own_view() -> int { int[] v = fresh(6) if v.len > 2 { int[] v = v[2..] } return v[0] + v.len }
+arms(v: int[], c: bool) -> int { if c { int[] v = fresh(2) } else { int[] v = fresh(3) } return v.len }
+siblings(c: int) -> int { t = 0 if c > 0 { int[] w = fresh(2) t = t + w.len } if c > 1 { int[] w = fresh(3) t = t + w.len } return t }
+clos(v: int[]) -> int { f = || { return v.len } int[] v = fresh(2) return call(f) * 10 + v.len }
+twice_bound(v: int[]) -> int { v = fresh(2) int[] v = fresh(3) return v.len }
+then_inner(v: int[], c: bool) -> int { int[] v = fresh(2) if c { int[] v = fresh(5) } return v.len }
+loop_then(v: int[]) -> int { for (i = 0; i < 2; i++) { v = v[1..] } int[] v = fresh(2) return v.len }
+kept(v: @keep int[]) -> int { int[] v = fresh(2) return v.len }
+view_of(v: int[]) -> int { w = v[1..] int[] v = fresh(2) return w[0] * 10 + v.len }
