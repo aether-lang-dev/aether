@@ -14,6 +14,123 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1054.0]
+
+### Added
+
+- **`os.executable_path()`: the running program's own path.** Absolute and
+  with symlinks resolved, as `(path, "")` or `("", error)`, for a program
+  that finds files installed beside it or re-executes itself. Asked of the
+  OS on each call, nothing cached: macOS `_NSGetExecutablePath` then
+  `realpath`, Linux `/proc/self/exe`, FreeBSD and NetBSD the
+  `KERN_PROC_PATHNAME` sysctl with `/proc` as the fallback, Windows
+  `GetModuleFileNameW` and the final path of that file, in UTF-8. OpenBSD
+  keeps no such path, so there it is `argv[0]` resolved (as a path, or on
+  `PATH`): best effort, wrong after a `chdir`. wasm targets give an error.
+
+- **`ae build --null-check`: null pointers as panics (#4272).** A field or an
+  element read or written through a null raw pointer panics with
+  `null_pointer:`, the field's name and its source position, where it would
+  end the program with a segmentation fault. Off by default.
+
+- **`std.deadline`: a time limit a program puts on its own code (#4282).**
+  `deadline.within_ms(2000, || { ... })` ends the code at its next loop head
+  once the time is up, runs its `defer`s and panics with "the deadline
+  passed", which the `try` around it catches and one inside it cannot.
+  `within_cpu_ms` counts processor time instead. Only a program that imports
+  the module gets the checks at its loop heads.
+
+### Changed
+
+- **`std.bytes.cursor` is written in Aether and has a strict mode for
+  untrusted input.** The cursor's 182 lines of C are gone; every element
+  read now goes through a bounds-checked slice index as well as the
+  cursor's own checks. `cursor.strict(c)` records the first failed read or
+  check with its offset (`cursor.error`), makes every later operation do
+  nothing, and refuses a seek outside the input instead of clamping it;
+  `cursor.failed(c)` is the verdict. New beside the reads: `declared` (a
+  count read from the input must fit in what remains, tested without
+  computing the product), `within`, `skip`, `expect_u8`, `read_u8_range`,
+  `expect_end`, `reject`, the varints `read_uleb` / `read_sleb` (shortest
+  encoding only) and `read_uleb_lenient` / `read_sleb_lenient` (padded
+  encodings too, as WebAssembly, DWARF and protobuf allow), and
+  `cursor.build(data, walk, drop)`, which reads in one walk that also builds
+  and hands the value back only when nothing failed. `std.bytes.cursor.links`
+  checks that offsets inside the input name element starts, with memory in
+  proportion to the number of marks and links. Lenient reads behave as
+  before, with one change: `cursor.new(b)` now reads the buffer's memory as
+  it was when the cursor was made, so the buffer must not grow, shrink or be
+  freed while the cursor reads it. Experimental.
+
+- **`std.zip` reads archives through a strict `std.bytes.cursor`.** `open`
+  walks the end record and the central directory once, with
+  `cursor.build`, and hands the archive back only when nothing failed.
+  Two refusals are new: an entry count the rest of the archive cannot hold
+  (65534 entries in a 300-byte file, or a ZIP64 total of 2^62) is refused
+  before the loop it would bound, and a last entry whose extra field or
+  comment runs past the end of the archive is refused instead of read
+  short. `entry_read` checks the local header and the data's span through
+  the cursor. The reader's tests gain every truncation and every
+  single-byte corruption of the reference archive, count bombs, and lying
+  directory and local-header offsets.
+
+### Removed
+
+- **`std.verify` is gone; its checks are `std.bytes.cursor`'s strict mode.**
+  The experimental module (508 lines of C) was a second reader walking the
+  same bytes as the cursor. Its reads, `declared`, `within`, `expect_u8`,
+  `read_u8_range`, `expect_end`, `reject` and the varints are now cursor
+  functions under strict mode (`cursor.strict(c)`, `cursor.failed(c)`,
+  `cursor.error(c)`); `mark`, `link` and `link_or_null` moved to
+  `std.bytes.cursor.links`, with `links.resolve` in place of `done()`, and
+  marks held as a list instead of one bit per input byte. `open(data, len)`
+  becomes `cursor.from_slice((data as byte[])[0..len])`, a failed read
+  returns -1 as every cursor read does, not 0, and `at_end` is `eof`.
+  `examples/03-std/12-verify.ae` is removed with it.
+
+### Fixed
+
+- **A signed integer compared with an unsigned one compares their values.**
+  The comparison went to C as written, and C's usual arithmetic conversions
+  turn the signed operand into the unsigned type first: a `uint64` 3 was not
+  greater than a `long` -5, an `int` -1 was not less than a `uint32`
+  4000000000, and a `uint64` holding 2^64-1 equalled an `int` -1, with no
+  diagnostic. Code that holds a count read from its input in a `uint64` and
+  compares it with a signed remainder got the wrong answer exactly when the
+  remainder was negative. An `int` beside a `uint32`, and an `int` or `long`
+  beside a `uint64`, now compare by value (each operand evaluated once); a
+  `long` beside a `uint32` was right already. A constant on either side
+  at or above zero still takes the other side's type, as in C, so a bit
+  pattern written as a wide hex literal (`get_le64(b, 0) !=
+  0xFFFFFFFFFFFFFFFF`) still compares bits. A negative constant beside a
+  `uint32` or `uint64` (`u > -1`, `w == -1`) is now a compile error: C read
+  it as a bit pattern while a variable holding -1 compares by value, so one
+  expression had two answers, and either is a bug in the program.
+
+- **A closure has the function type it is called through.** A closure was
+  defined as taking its environment as `_closure_env_N*` and called, through
+  a closure value (`call(f, ...)`), as a function taking `void*`. C leaves a
+  call through a pointer of another function type undefined, and clang's
+  `-fsanitize=function`, part of `-fsanitize=undefined` for C since clang 17
+  and so of the fuzz builds, stopped on the first one. A closure now takes
+  `void*` and names its environment typed in its first line.
+
+- **An array literal kept in its block compiles where `memcpy` is a macro.**
+  The storage an array literal is copied into (#4294) was filled with
+  `memcpy(t, (int[2]){7, 8}, sizeof(t))`; FreeBSD's C library defines
+  `memcpy` as a function-like macro, and the comma between the elements
+  split its arguments, so every program with such a literal failed to
+  compile there ("too many arguments provided to function-like macro
+  invocation"). The compound literal now has brackets of its own.
+
+- **A module's C is compiled position independent for a PIE executable.**
+  `ae build` links an executable with `-fPIE -pie`, and compiled the
+  program's own C with `-fPIE`, but a module's `@source` files (compiled
+  apart with that module's flags) without it. Ubuntu's gcc makes PIE code
+  by default, so nothing showed there; on FreeBSD the link refused the
+  module's objects ("relocation R_X86_64_32 cannot be used against local
+  symbol; recompile with -fPIC").
+
 ## [0.1053.0]
 
 ### Added
