@@ -11676,6 +11676,17 @@ static int index_proven_at(CodeGenerator* gen, ASTNode* base, ASTNode* index, AS
             for (const IndexRange* r = ranges; r; r = r->parent)
                 if (r->bound && range_same(r->bound, len) && range_reaches(gen, ranges, r, index)) return 1;
         }
+        /* A fact on another view of the same length: in `v = ...[0..n]`,
+         * `w = ...[0..n]`, a loop on `i < v.len` bounds w[i] too. Both are
+         * views bound once and only indexed, sliced or measured, and `n`
+         * has one value wherever it is read (range_view_length). */
+        for (const IndexRange* r = len ? ranges : NULL; r; r = r->parent) {
+            if (!r->slice || r->minlen || !strcmp(r->slice, base->value)) continue;
+            int other;
+            ASTNode* olen = range_view_length(gen, r->slice, access, &other);
+            if (!olen || (extent >= 0 ? other != extent : other >= 0 || !range_same(olen, len))) continue;
+            if (slice_index_proven(gen, ranges, r, index)) return 1;
+        }
     }
     if (!ranges) return 0;
     for (const IndexRange* r = ranges; r; r = r->parent) {

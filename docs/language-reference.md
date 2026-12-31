@@ -5964,7 +5964,9 @@ main() { println(sum_pairs([1, 2, 3, 4, 5, 6, 7])) }
 ```
 
 The compiler checks for overflow in intermediate index calculations and
-in the final loop increment. A second slice needs its own bound. Rebinding
+in the final loop increment. A second slice needs its own bound, unless
+both are views made with the same count: with `v = (p as T[])[0..n]` and
+`w = (q as T[])[0..n]`, a loop on `i < v.len` proves `w[i]` too. Rebinding
 the slice, exposing the index's address or changing the saved length can
 prevent the proof. An address taken anywhere in the function of the index,
 the slice, a bound or a struct a bound is read from keeps the checks that
