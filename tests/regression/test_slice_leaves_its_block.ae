@@ -383,5 +383,8 @@ main() {
     arrays_of_structs()
     k = spawn(Keeper())
     k ! Keep { n: 5 }
+    // The actor prints on its own thread: wait for it, so the two lines come
+    // out in one order at every optimisation level.
+    wait_for_idle()
     println("PASS #4300")
 }
