@@ -17,5 +17,6 @@ main() {
     show(held() quote | d: float | { if mark.is_sky(d) { return 1.0 } return 0.0 })
     show(held() quote | x: float | { return mark.twice(x) + depth.far_depth() })
     show(held() quote | n: int | { return n * 3 })
+    show(held() quote | n: int | { return mark.share(n) + n as float })
     println(mark.plain(4))
 }

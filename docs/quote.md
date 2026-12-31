@@ -108,6 +108,7 @@ Each node has a `kind`, the `type` the type checker gave it, a `name`, an
 | `MAKE` | a `FIELD_VALUE` per field | a struct literal, `Varyings { pos: p, uv: t }`; `type` is the struct |
 | `FIELD_VALUE` | value | one field of a `MAKE`: `name` is the field (`pos`), the child its value |
 | `HELPER_CALL` (version 2) | arguments | a call of a `@quotable` function; `name` is the function as the tree carries it (`quote.helper_named`) |
+| `CAST` (version 3) | value | `n as float`: the node's type is the one cast to, the child's the one cast from |
 
 **Every node carries the type the type checker gave it.** A back end that
 writes GLSL needs to know `t` is a `float` and `uv.x` an `f32`; it never
@@ -130,7 +131,7 @@ takes the `uint32` (`bits & 0xAAAAAAAA` is a `uint32`, and so is the
 literal), there and outside a quote, since the value cannot change; a back
 end writes it as GLSL's `0xAAAAAAAAu`. Arithmetic and shifts keep their rules
 (`x + 0xFFFFFFFF` is a `long`), because `uint32` arithmetic wraps. These
-names are not kinds, so they did not move `quote.VERSION` (still 2): a
+names are not kinds, so they did not move `quote.VERSION`: a
 `uint32`, `uint16` or `uint8` node used to be typed `UNKNOWN`, which no back
 end could write, and a back end that does not know `uint32` refuses it as it
 refused `UNKNOWN`.
@@ -140,6 +141,12 @@ refused `UNKNOWN`.
 exist and type-check, which is what makes a quote checkable at all: a
 shader library declares `sin`, `vec4`, `texture`, `dot` as ordinary Aether
 functions, and the same functions are its CPU evaluator.
+
+**A cast between numbers is a node.** `n as float` is a `CAST` typed `float`
+over a child typed `int`, and so is one to or from a distinct type over a
+number or a lane (`v as f32x4`). It means what `as` means outside a quote: a
+`float` cast to an `int` drops its fraction. A back end writes GLSL's
+`float(n)`. A cast to or from a pointer, a string or a struct is E0800.
 
 **A constant reads as its value.** A program-level `const` with a literal
 value is a `LIT` of that value (`HALF` is `LIT 0.5`). A program-level `var`
@@ -349,7 +356,8 @@ error[E0800]: 'defer' can't be quoted
 | E0800 | actor sends, `spawn`, `receive`, `reply` | ditto |
 | E0800 | `match` (and `switch`) | not in v1; it would need the pattern kinds in the tree |
 | E0800 | string interpolation | v1 keeps `LIT` strings only |
-| E0800 | `heap.new`, an array literal, a cast, a tuple | v1 has no node for them |
+| E0800 | `heap.new`, an array literal, a tuple | v1 has no node for them |
+| E0800 | a cast to or from a pointer, a string or a struct | it says how to read memory, which a tree has none of; casts between numbers are `CAST` |
 | E0800 | a closure value; a `const` whose value is not a literal | v1 reads locals, parameters, captures (outer locals and globals) and literal constants |
 | E0801 | a parameter without a type | a quote does not guess one |
 | E0802 | a quote given to a function whose last parameter is not a `quote.Tree`; a closure, `callback` or immediate block given to one that is | the two sides have to agree on what is passed |
@@ -368,9 +376,12 @@ The tests that hold each of these to its message and line are
 
 The subset grows by adding kinds. That is the only way the tree changes:
 **kinds are added, never removed or renumbered**, and `quote.VERSION` goes
-up by one each time (it is 2: version 2 added `HELPER_CALL` and a tree's helpers). A tree records the version it was built with
+up by one each time (it is 3: version 2 added `HELPER_CALL` and a tree's helpers, version 3 `CAST`). A tree records the version it was built with
 (`quote.version(t)`). A back end that meets a kind it does not know reports
 it with the node's line.
+
+The version is not in a quote's hash; the kinds of its nodes are. So a new
+version changes no hash, and what a back end stored under one stays good.
 
 A helper's name is data in the tree, not a kind, and does not move the
 version. Helpers in a module of more than one segment were once named by
@@ -378,7 +389,7 @@ their C name, which changes with what the program imports; they are now
 named by the module's full path ([Helpers](#helpers-quotable-functions)).
 That renamed them (`sky_oct_decode` became `ae3d_shaders_sky_oct_decode`)
 and changed the hash of each quote reaching one, once, with no new kind and
-`quote.VERSION` still 2: a back end that writes the name out as an
+`quote.VERSION` as it was: a back end that writes the name out as an
 identifier and finds a `HELPER_CALL`'s helper with `quote.helper_named` is
 unchanged, and a cache keyed on the hash misses once and is rebuilt.
 
@@ -478,7 +489,7 @@ vec4` is a type error, so the tree's types are GLSL's.
   program imports, and keys each entry on the tree's hash, so an edited quote
   whose generator was not run again is refused by name
   ([ae3d's compute.md](https://github.com/aether-lang-dev/ae3d/blob/main/docs/compute.md)).
-- **More kinds**: `match`, interpolation (as a `CALL` of concat), casts,
+- **More kinds**: `match`, interpolation (as a `CALL` of concat),
   arrays, as back ends need them, each a version bump.
 - **A local declared inside an `if` arm and read after it**, which Aether
   allows (the local is hoisted), reads in the tree as a `LOCAL` outside the
