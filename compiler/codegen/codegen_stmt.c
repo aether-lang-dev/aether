@@ -11243,6 +11243,9 @@ static int block_range(CodeGenerator* gen, ASTNode* stmt, ASTNode* body, IndexRa
         if (!range_literal(gen, limit->children[1], &r->width) || !r->width ||
             !range_length(gen, limit->children[0], r)) return 0;
         if (!range_on_slice(r)) r->upper /= r->width;
+    } else if (range_op(limit, "-") && !range_literal(gen, limit, &r->upper)) {
+        /* `i < xs.len - C` or `i < n - C`: room for i + 0..C (range_limit). */
+        if (!range_limit(gen, limit, r) || r->upper < 0) return 0;
     } else if (!range_literal(gen, limit, &r->upper) && !range_length(gen, limit, r)) return 0;
     if (is_for)
         return range_stride(r, range_step(gen, stmt->children[2], r->index)) && range_stable(gen, body, r);
@@ -11432,6 +11435,11 @@ static int index_interval(CodeGenerator* gen, const IndexRange* ranges, ASTNode*
  * that is itself an int. */
 static int range_reaches(CodeGenerator* gen, const IndexRange* ranges, const IndexRange* r, ASTNode* e) {
     if (range_name(e, r->index)) return 1;
+    /* `i - k` with 0 <= k <= the fact's lower end: at least 0, and below
+     * i, so below the limit too. Neither side wraps. */
+    IndexInterval back;
+    if (range_op(e, "-") && range_name(e->children[0], r->index) &&
+        index_interval(gen, ranges, e->children[1], &back) && back.hi <= r->lower) return 1;
     if (!r->reach || !range_op(e, "+")) return 0;
     int pos = range_name(e->children[0], r->index) ? 0 : range_name(e->children[1], r->index) ? 1 : -1;
     IndexInterval k;
