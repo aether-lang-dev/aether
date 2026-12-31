@@ -35,6 +35,7 @@ exports(
     kill, wait_pid_timeout, run_supervised,
     os_run_full_raw, run_full,
     os_chdir_raw, os_getcwd_raw, chdir, getcwd,
+    os_executable_path_raw, executable_path,
     os_environ_raw, environ,
     os_signal_watch_raw, os_signal_received_raw, os_signal_unwatch_raw,
     signal_watch, signal_received, signal_unwatch,
@@ -855,6 +856,26 @@ argv0() -> {
         return ""
     }
     return string_concat(raw, "")
+}
+
+// The running executable's path, absolute and with symlinks resolved, as
+// (path, "") or ("", error). Asked of the OS on each call: macOS
+// _NSGetExecutablePath, Linux /proc/self/exe, FreeBSD and NetBSD the
+// KERN_PROC_PATHNAME sysctl (then /proc), Windows GetModuleFileNameW and the
+// final path of that file. OpenBSD keeps no such path, so there it is
+// argv[0] resolved: as a path when it holds a '/', relative to the current
+// directory (wrong once the program has changed directory or argv[0] was
+// set by whoever started it), or found on PATH. A target with no processes
+// or filesystem (wasm) gives an error, and so does OpenBSD once args_seal()
+// has run. The path is checked under fs_read,
+// as getcwd's is.
+//
+//     exe, err = os.executable_path()
+//     share = "${fs.path_dirname(fs.path_dirname(exe))}/share/myapp"
+extern os_executable_path_raw(argv0: string) -> (string @heap, string)
+
+executable_path() -> (string, string) {
+    return os_executable_path_raw(argv0())
 }
 
 // Current UTC time as an ISO-8601 timestamp: "YYYY-MM-DDThh:mm:ssZ"
