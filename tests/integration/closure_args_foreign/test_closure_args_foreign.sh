@@ -54,7 +54,7 @@ AE
 }
 
 freed() {
-    grep -q '_ae_ad_[0-9]* = (char\*)(mk(a)), .*_aether_callee_fn(f\.fn, "empty_closure_call: .*"))(f\.env, _ae_ad_[0-9]*), aether_unwind_forget_tok(_ae_ad_[0-9]*_j, (const void\*)\&_ae_ad_[0-9]*), aether_heap_str_free' "$tmp/$1.c"
+    grep -q '_ae_ad_[0-9]* = (char\*)(mk(a)), .*_aether_callee_fn(f\.fn, "empty_closure_call: .*"))(f\.env, _ae_ad_[0-9]*))*, aether_unwind_forget_tok(_ae_ad_[0-9]*_j, (const void\*)\&_ae_ad_[0-9]*), aether_heap_str_free' "$tmp/$1.c"
 }
 
 gen control "" ""

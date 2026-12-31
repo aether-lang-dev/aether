@@ -8773,7 +8773,8 @@ static int erased_call_args(ASTNode* call, ASTNode** out, int cap) {
 
 /* One target the erased call may reach: its C function `sym`, parameter
  * types `ps` and C result `rc`. When the call's arguments reach it only
- * coerced, writes `((f.fn == sym) ? <its call> : ` and returns 1. A call
+ * coerced, or the call discards a result of another C type than `ret`,
+ * writes `((f.fn == sym) ? <its call> : ` and returns 1. A call
  * whose value is not used (`is_void`) takes any result, each branch cast
  * to void; one whose value is used, only the C type it reads. */
 static int erased_dispatch_branch_in(CodeGenerator* gen, ASTNode* call, ASTNode* f,
@@ -8790,7 +8791,11 @@ static int erased_dispatch_branch_in(CodeGenerator* gen, ASTNode* call, ASTNode*
         if (fit < 0) return 0;
         if (fit > 0) coerced = 1;
     }
-    if (!coerced) return 0;
+    /* A call whose value nobody reads is emitted through an `int` result
+     * (the erased default); a target with another C result, a closure with
+     * no result above all, gets its own branch so it is called through its
+     * own function type (clang's -fsanitize=function stops on the other). */
+    if (!coerced && !(is_void && strcmp(rc, ret) != 0)) return 0;
     fprintf(gen->output, "((");   /* the second closes the test; the first, after the plain call */
     generate_expression(gen, f);
     fprintf(gen->output, ".fn == (void(*)(void))%s) ? %s((%s(*)(void*", sym,
