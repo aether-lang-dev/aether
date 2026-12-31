@@ -21,6 +21,8 @@
 #include "../../runtime/actors/aether_send_message.h"
 #include "../../runtime/scheduler/multicore_scheduler.h"
 #include "../../runtime/actors/aether_panic.h"
+#include "../../runtime/actors/aether_frames.h"
+#include "../../runtime/aether_resource_caps.h"
 #include "../../runtime/utils/aether_thread.h"
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -550,4 +552,35 @@ TEST_CATEGORY(step_context_end_past_a_panicking_hook, TEST_CATEGORY_RUNTIME) {
     free(p);
     free(q);
     free(w);
+}
+
+/* A step is not the code around the send either: a deadline that code is
+ * under (std.deadline) is put aside for the step, whose own are counted
+ * from there, and is passed again once the step is over. */
+TEST_CATEGORY(step_context_deadline_put_aside, TEST_CATEGORY_RUNTIME) {
+    AetherFrames* F = aether_frames_here();
+    ASSERT_EQ(0, aether_limit_begin(0, 0));
+    aether_try_push();
+    int before = aether_limit_due(F, 1);
+
+    AetherExecAside aside;
+    int hid = 0;
+    aether_step_push(&aside, &hid);
+    int inside = aether_limit_due(F, 1);
+    int began = aether_limit_begin(0, 0);
+    int own = aether_limit_due(F, 1);
+    aether_try_pop();
+    if (hid & AETHER_STEP_HID_EXECS) aether_step_give_back_execs(&aside);
+
+    int after = aether_limit_due(F, 1);
+    aether_try_pop();
+    aether_limit_end();
+    ASSERT_EQ(1, before);
+    ASSERT_EQ(AETHER_STEP_HID_EXECS, hid & AETHER_STEP_HID_EXECS);
+    ASSERT_EQ(0, inside);
+    ASSERT_EQ(0, began);
+    ASSERT_EQ(2, own);
+    ASSERT_EQ(1, after);
+    ASSERT_EQ(0, aether_limit_due(F, 1));
+    ASSERT_EQ(0, F->limit_count);
 }

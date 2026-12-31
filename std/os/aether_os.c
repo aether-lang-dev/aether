@@ -6356,3 +6356,193 @@ void os_signal_unwatch_raw(void* watch) {
 
 
 #endif // AETHER_HAS_FILESYSTEM
+
+/* ---- os.executable_path ------------------------------------------------
+ *
+ * The absolute, symlink-resolved path of the running executable, as
+ * (path, "") or ("", error). Each platform's own answer: macOS
+ * _NSGetExecutablePath, Linux /proc/self/exe, FreeBSD and NetBSD the
+ * KERN_PROC_PATHNAME sysctl (with /proc as the fallback), Windows
+ * GetModuleFileNameW and the final path of the file it names. OpenBSD has
+ * no kernel answer: `argv0` (the caller's os.argv0()) is resolved instead,
+ * as a path when it holds a '/' (relative to the current directory, which
+ * is the starting one unless the program changed it) or searched on PATH,
+ * so the answer there is best effort. Nothing is cached: each call asks. The
+ * path is checked under fs_read, as os.getcwd's is. */
+#if !AETHER_HAS_FILESYSTEM || !AETHER_HAS_PROCESS
+typedef struct { const char* _0; const char* _1; } _tuple_string_string_exe;
+_tuple_string_string_exe os_executable_path_raw(const char* argv0) {
+    (void)argv0;
+    _tuple_string_string_exe out = { (const char*)string_empty(),
+                                     "os.executable_path: not available on this target" };
+    return out;
+}
+#else
+#include <stdlib.h>
+#include <string.h>
+#include <limits.h>
+#include <errno.h>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
+#if defined(__FreeBSD__) || defined(__DragonFly__) || defined(__NetBSD__)
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#endif
+
+typedef struct { const char* _0; const char* _1; } _tuple_string_string_exe;
+
+static _tuple_string_string_exe exe_fail(const char* err) {
+    _tuple_string_string_exe out = { (const char*)string_empty(), err };
+    return out;
+}
+
+/* `path` (malloc'd, taken) as the answer, after the sandbox check. */
+static _tuple_string_string_exe exe_answer(char* path) {
+    if (!path || !path[0]) { free(path); return exe_fail("os.executable_path: not found"); }
+    if (!aether_sandbox_check("fs_read", path)) {
+        free(path);
+        return exe_fail("os.executable_path: refused by the sandbox");
+    }
+    _tuple_string_string_exe out = { (const char*)string_new(path), "" };
+    free(path);
+    return out;
+}
+
+#if !defined(_WIN32)
+/* realpath of `p` (malloc'd), or NULL. */
+static char* exe_realpath(const char* p) {
+    return p ? realpath(p, NULL) : NULL;
+}
+
+/* readlink of `link` into a malloc'd, terminated buffer, growing until it
+ * fits; NULL when it cannot be read. */
+#if defined(__linux__) || defined(__FreeBSD__) || defined(__DragonFly__) || defined(__NetBSD__)
+static char* exe_readlink(const char* link) {
+    size_t cap = 256;
+    for (;;) {
+        char* buf = (char*)malloc(cap);
+        if (!buf) return NULL;
+        ssize_t n = readlink(link, buf, cap);
+        if (n < 0) { free(buf); return NULL; }
+        if ((size_t)n < cap) { buf[n] = '\0'; return buf; }
+        free(buf);
+        if (cap > (size_t)1 << 20) return NULL;
+        cap *= 2;
+    }
+}
+#endif
+#endif
+
+#if defined(__FreeBSD__) || defined(__DragonFly__) || defined(__NetBSD__)
+static char* exe_sysctl(void) {
+#if defined(__NetBSD__)
+    int mib[4] = { CTL_KERN, KERN_PROC_ARGS, -1, KERN_PROC_PATHNAME };
+#else
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1 };
+#endif
+    size_t len = 0;
+    if (sysctl(mib, 4, NULL, &len, NULL, 0) != 0 || len == 0) return NULL;
+    char* buf = (char*)malloc(len + 1);
+    if (!buf) return NULL;
+    if (sysctl(mib, 4, buf, &len, NULL, 0) != 0) { free(buf); return NULL; }
+    buf[len] = '\0';
+    return buf;
+}
+#endif
+
+_tuple_string_string_exe os_executable_path_raw(const char* argv0) {
+#if defined(_WIN32)
+    (void)argv0;
+    DWORD cap = 260;
+    wchar_t* w = NULL;
+    for (;;) {
+        w = (wchar_t*)malloc(cap * sizeof(wchar_t));
+        if (!w) return exe_fail("os.executable_path: out of memory");
+        DWORD n = GetModuleFileNameW(NULL, w, cap);
+        if (n == 0) { free(w); return exe_fail("os.executable_path: GetModuleFileNameW failed"); }
+        if (n < cap) break;
+        free(w);
+        if (cap > 32768) return exe_fail("os.executable_path: the path is too long");
+        cap *= 2;
+    }
+    /* The file it names, through any link: its final path. */
+    HANDLE h = CreateFileW(w, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        DWORD fn = GetFinalPathNameByHandleW(h, NULL, 0, FILE_NAME_NORMALIZED);
+        wchar_t* f = fn ? (wchar_t*)malloc((fn + 1) * sizeof(wchar_t)) : NULL;
+        if (f && GetFinalPathNameByHandleW(h, f, fn + 1, FILE_NAME_NORMALIZED) > 0) {
+            const wchar_t* s = f;
+            /* \\?\C:\x is C:\x; \\?\UNC\host\share is \\host\share. */
+            if (wcsncmp(s, L"\\\\?\\UNC\\", 8) == 0) { f[6] = L'\\'; s = f + 6; }
+            else if (wcsncmp(s, L"\\\\?\\", 4) == 0) s += 4;
+            size_t sl = wcslen(s);
+            wchar_t* r = (wchar_t*)malloc((sl + 1) * sizeof(wchar_t));
+            if (r) { memcpy(r, s, (sl + 1) * sizeof(wchar_t)); free(w); w = r; }
+        }
+        free(f);
+        CloseHandle(h);
+    }
+    int u = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+    char* out = u > 0 ? (char*)malloc((size_t)u) : NULL;
+    if (!out || WideCharToMultiByte(CP_UTF8, 0, w, -1, out, u, NULL, NULL) <= 0) {
+        free(w);
+        free(out);
+        return exe_fail("os.executable_path: the path is not representable in UTF-8");
+    }
+    free(w);
+    return exe_answer(out);
+#elif defined(__APPLE__)
+    (void)argv0;
+    uint32_t size = 0;
+    _NSGetExecutablePath(NULL, &size);   /* -1, with the size it needs */
+    char* raw = (char*)malloc(size ? size : 1);
+    if (!raw) return exe_fail("os.executable_path: out of memory");
+    if (_NSGetExecutablePath(raw, &size) != 0) {
+        free(raw);
+        return exe_fail("os.executable_path: _NSGetExecutablePath failed");
+    }
+    char* real = exe_realpath(raw);
+    free(raw);
+    return real ? exe_answer(real) : exe_fail("os.executable_path: realpath failed");
+#elif defined(__linux__)
+    (void)argv0;
+    char* p = exe_readlink("/proc/self/exe");
+    return p ? exe_answer(p) : exe_fail("os.executable_path: /proc/self/exe cannot be read");
+#elif defined(__FreeBSD__) || defined(__DragonFly__) || defined(__NetBSD__)
+    (void)argv0;
+    char* p = exe_sysctl();
+#if defined(__NetBSD__)
+    if (!p) p = exe_readlink("/proc/curproc/exe");
+#else
+    if (!p) p = exe_readlink("/proc/curproc/file");
+#endif
+    if (!p) return exe_fail("os.executable_path: KERN_PROC_PATHNAME and /proc both failed");
+    char* real = exe_realpath(p);
+    if (real) { free(p); p = real; }
+    return exe_answer(p);
+#elif defined(__OpenBSD__)
+    if (!argv0 || !argv0[0]) return exe_fail("os.executable_path: no argv[0] to resolve");
+    if (strchr(argv0, '/')) {
+        char* real = exe_realpath(argv0);
+        return real ? exe_answer(real) : exe_fail("os.executable_path: argv[0] does not resolve");
+    }
+    /* A bare name: the first executable of that name on PATH, as the shell
+     * that started the program would have found it. */
+    char* found = os_which(argv0);
+    if (!found) return exe_fail("os.executable_path: argv[0] is not on PATH");
+    char* real = exe_realpath(aether_string_data(found));
+    string_release(found);
+    return real ? exe_answer(real) : exe_fail("os.executable_path: argv[0] does not resolve");
+#else
+    (void)argv0;
+    return exe_fail("os.executable_path: not available on this platform");
+#endif
+}
+#endif

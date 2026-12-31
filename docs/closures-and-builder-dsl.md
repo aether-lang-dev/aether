@@ -1171,7 +1171,9 @@ Smalltalk, Rust, and Zig, see
 
 Closures compile to C as:
 - A `_AeClosure` struct: `{ void (*fn)(void); void* env; }`
-- Hoisted static functions: `_closure_fn_N(_closure_env_N* _ae_env, params...)`
+- Hoisted static functions: `_closure_fn_N(void* _ae_env_p, params...)`, whose
+  first line names the environment typed (`_closure_env_N* _ae_env`), so the
+  function has the type a closure value is called through
 - Heap-allocated environment structs for captured variables
 - NULL environment for zero-capture closures
 

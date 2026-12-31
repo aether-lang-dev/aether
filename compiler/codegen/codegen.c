@@ -709,7 +709,9 @@ CodeGenerator* create_code_generator(FILE* output) {
     gen->match_result_replace = 0;
     gen->match_result_cell = NULL;
     gen->preempt_loops = 0;
+    gen->own_deadlines = 0;
     gen->stack_check = 0;
+    gen->null_check = 0;
     gen->series_collapse_off = 0;
     gen->in_string_closure = 0;
     gen->current_func_return_type = NULL;
@@ -11282,6 +11284,13 @@ static void emit_message_definition(CodeGenerator* gen, ASTNode* child) {
  * Clang, cl.exe, emcc and the ESP32 toolchain. A constant divisor other than
  * 0 and -1, or a float constant, never reaches them. */
 static void emit_int_edge_helpers(CodeGenerator* gen) {
+    /* A signed integer against an unsigned one, by value (emit_mixed_sign_
+     * compare, codegen_expr.c): -1, 0 or 1 as s is below, at or above u. */
+    fprintf(gen->output,
+        "static inline AETHER_MAYBE_UNUSED int _ae_cmp_su(int64_t s, uint64_t u) {\n"
+        "    if (s < 0) return -1;\n"
+        "    return (uint64_t)s < u ? -1 : (uint64_t)s > u ? 1 : 0;\n"
+        "}\n");
     fprintf(gen->output,
         "#if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__)\n"
         "static inline AETHER_MAYBE_UNUSED int _ae_shift_add_i32(int x, int y, unsigned k) {\n"
@@ -11869,6 +11878,7 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
      * this file declares, so a `static inline` they carry is what the calls
      * to it resolve to. */
     emit_c_include_directives(gen, program);
+    gen->own_deadlines = strmap_has(&program_index(program)->externs, "aether_limit_begin");
     /* Issue #343 codegen tripwire: when --emit=lib is set, the loop
      * codegen emits a check at every loop head that calls
      * aether_caps_deadline_tripped() / __aether_abort_call(). The
@@ -11894,6 +11904,9 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
          * cancel ends it (runtime/aether_exec.h); outside one the loop
          * breaks as before. */
         print_line(gen, "extern int  aether_exec_poll(void);");
+    } else if (gen->own_deadlines) {
+        print_line(gen, "extern _Atomic int aether_caps_armed;");
+        print_line(gen, "extern void aether_limit_poll(void);");
     }
     print_line(gen, "#ifdef _WIN32");
     /* The program TU does not include <windows.h> (#2673): mingw-w64's
@@ -11945,6 +11958,25 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
         print_line(gen, "#else");
         print_line(gen, "#define AETHER_STACK_CHECK(fn) ((void)0)");
         print_line(gen, "#endif");
+    }
+    /* --null-check. Out of line and cold, so a check is a test and a branch
+     * never taken, and one the C compiler has proved is gone. */
+    if (gen->null_check) {
+        print_line(gen, "#if defined(__GNUC__) || defined(__clang__)");
+        print_line(gen, "#  define AETHER_NULL_COLD __attribute__((noreturn, cold, noinline, unused))");
+        print_line(gen, "#else");
+        print_line(gen, "#  define AETHER_NULL_COLD");
+        print_line(gen, "#endif");
+        print_line(gen, "static AETHER_NULL_COLD void _aether_null_reached(const char* why) { aether_panic(why); }");
+        print_line(gen, "static inline AETHER_MAYBE_UNUSED void* _aether_nn(const void* p, const char* why) {");
+        print_line(gen, "    if (unlikely(!p)) _aether_null_reached(why);");
+        print_line(gen, "    return (void*)(uintptr_t)p;");
+        print_line(gen, "}");
+        print_line(gen, "static inline AETHER_MAYBE_UNUSED AetherSlice _aether_nn_view(AetherSlice s, const char* why) {");
+        print_line(gen, "    if (unlikely(!s.ptr) && s.len == AETHER_SLICE_UNBOUNDED) _aether_null_reached(why);");
+        print_line(gen, "    return s;");
+        print_line(gen, "}");
+        print_line(gen, "#define AETHER_NN(p, why) ((void)_aether_nn((const void*)(p), why), (p))");
     }
     // Cooperative preemption: reduction counter for loop yield points
     if (gen->preempt_loops) {

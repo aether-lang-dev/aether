@@ -3055,7 +3055,8 @@ static int emit_nested_field_heap_assign(CodeGenerator* gen, ASTNode* lhs,
     print_indent(gen);
     fprintf(gen->output, "{ %s%s* %s = %s(", sname, vol ? " volatile" : "", tgt,
             by_value ? "&" : "");
-    generate_expression(gen, obj);
+    if (by_value) generate_expression(gen, obj);
+    else emit_ptr_checked(gen, obj, lhs->value, lhs);
     fprintf(gen->output, ");");
     if (release_old) {
         fprintf(gen->output, " const char* _ae_tmp_old = %s->%s;", tgt, lhs->value);
@@ -3676,13 +3677,14 @@ static int emit_struct_field_heap_assign(CodeGenerator* gen, ASTNode* lhs, ASTNo
                        ? cg_internf("%s->%s", gen->state_self_alias ? gen->state_self_alias : "self",
                                     obj->value)
                        : obj->value;
+    if (named && obj_type->kind == TYPE_PTR) objs = c_ptr_checked(gen, objs, lhs->value, lhs);
     print_indent(gen);
     /* R3: the field takes the value and releases the one it held; through a
      * pointer, other threads may read it, so it is published (#2919). */
     fprintf(gen->output, "{ ");
     if (!named) {
         fprintf(gen->output, "%s* _ae_op = (%s*)(", struct_name, struct_name);
-        generate_expression(gen, obj);
+        emit_ptr_checked(gen, obj, lhs->value, lhs);
         fprintf(gen->output, "); ");
     }
     fprintf(gen->output, "const char* _ae_tmp_old = %s%s%s; %s%s%s = ",
@@ -6598,6 +6600,8 @@ static void td_emit_dispatch(CodeGenerator* gen, int level, const char* fallback
     }
     if (gen->emit_lib) {
         print_line(gen, "if (AETHER_RT_DATA_PRESENT(aether_caps_armed) && atomic_load_explicit(&aether_caps_armed, memory_order_relaxed) && aether_exec_poll()) { __aether_abort_call(); goto _ae_td_exit_%d; }", id);
+    } else if (gen->own_deadlines) {
+        emit_limit_poll(gen);
     }
     g_td_in_head++;
     for (int i = 0; i < si; i++) {
@@ -9145,8 +9149,10 @@ static int emit_optional_chain_assign(CodeGenerator* gen, ASTNode* lhs, ASTNode*
     int id = oca_counter++;
     fprintf(gen->output, "{ %s* _ae_oca%d = &(", get_c_type(ot), id);
     generate_expression(gen, recv);
-    fprintf(gen->output, "); if (_ae_oca%d->has) _ae_oca%d->val%s%s = ",
-            id, id, acc, lhs->value);
+    const char* held = cg_internf("_ae_oca%d->val", id);
+    if (acc[0] == '-') held = c_ptr_checked(gen, held, lhs->value, lhs);
+    fprintf(gen->output, "); if (_ae_oca%d->has) %s%s%s = ",
+            id, held, acc, lhs->value);
     generate_expression(gen, rhs);
     fprintf(gen->output, "; }\n");
     return 1;
@@ -10976,7 +10982,7 @@ static int serial_literal(CodeGenerator* gen, ASTNode* n, int* value) {
 /* A fresh int index and one local update x = (x * a + i) % d.
  * Leave polling, shared storage and all other bodies on the ordinary path. */
 static int emit_serial_loop(CodeGenerator* gen, ASTNode* loop) {
-    if (gen->emit_lib || gen->preempt_loops || loop->child_count != 4) return 0;
+    if (gen->emit_lib || gen->own_deadlines || gen->preempt_loops || loop->child_count != 4) return 0;
     ASTNode* init = loop->children[0];
     ASTNode* cond = loop->children[1];
     ASTNode* step = loop->children[2];
@@ -13643,7 +13649,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     long off = 0; const char* width = NULL;
                     if (aether_c_struct_resolve(sname, cpath, &off, &width) && width) {
                         fprintf(gen->output, "aether_mem_set_%s((void*)(", width);
-                        generate_expression(gen, root);
+                        emit_ptr_checked(gen, root, cpath, lhs);
                         fprintf(gen->output, "), %ld, ", off);
                         generate_expression(gen, rhs);
                         fprintf(gen->output, ");\n");
@@ -14158,6 +14164,8 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
             // the print entirely).
             if (gen->emit_lib) {
                 print_line(gen, "if (AETHER_RT_DATA_PRESENT(aether_caps_armed) && atomic_load_explicit(&aether_caps_armed, memory_order_relaxed) && aether_exec_poll()) { __aether_abort_call(); break; }");
+            } else if (gen->own_deadlines) {
+                emit_limit_poll(gen);
             }
             /* Issue #501: snapshot try_frame_depth at loop entry.
              * #893: record the loop's label / containing scope / C-label id. */
@@ -14282,6 +14290,8 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
             // Issue #343 codegen tripwire — see AST_FOR_LOOP comment.
             if (gen->emit_lib) {
                 print_line(gen, "if (AETHER_RT_DATA_PRESENT(aether_caps_armed) && atomic_load_explicit(&aether_caps_armed, memory_order_relaxed) && aether_exec_poll()) { __aether_abort_call(); break; }");
+            } else if (gen->own_deadlines) {
+                emit_limit_poll(gen);
             }
             /* Issue #501: snapshot try_frame_depth at loop entry so
              * `break` / `continue` inside the body drains only
@@ -16625,11 +16635,12 @@ int field_read_can_hand_off(ASTNode* e) {
  * body writes). A path rooted at a call held in a statement temporary is
  * evaluated into the temporary first and then addressed through it:
  * `(temp = call()).inner` has no address. */
-static const char* emit_field_owner(CodeGenerator* gen, ASTNode* obj, TempSeq* s) {
+static const char* emit_field_owner(CodeGenerator* gen, ASTNode* e, TempSeq* s) {
+    ASTNode* obj = e->children[0];
     const char* fo;
     if (obj->node_type->kind == TYPE_PTR) {
         fo = seq_let(gen, s, get_c_type(obj->node_type), "_ae_fo");
-        generate_expression(gen, obj);
+        emit_ptr_checked(gen, obj, e->value, e);
         seq_next(gen, s);
         return fo;
     }
@@ -16669,13 +16680,14 @@ static const char* emit_field_owner(CodeGenerator* gen, ASTNode* obj, TempSeq* s
  * the address into a temporary declared there (hoist_declare), whose name
  * is returned. */
 static int g_field_owner_ahead = 0;
-static const char* emit_field_owner_stmt(CodeGenerator* gen, ASTNode* obj) {
+static const char* emit_field_owner_stmt(CodeGenerator* gen, ASTNode* e) {
+    ASTNode* obj = e->children[0];
     const char* fo = cg_internf("_ae_foa%d", g_field_owner_ahead++);
     if (obj->node_type->kind == TYPE_PTR) {
         hoist_declare(gen, get_c_type(obj->node_type), fo);
         print_indent(gen);
         fprintf(gen->output, "%s = (", fo);
-        generate_expression(gen, obj);
+        emit_ptr_checked(gen, obj, e->value, e);
         fprintf(gen->output, ");\n");
         return fo;
     }
@@ -16726,7 +16738,7 @@ const char* emit_string_field_handover_ahead(CodeGenerator* gen, ASTNode* e, int
                                              TempSeq* s, const char* value) {
     const char* own = cg_internf("%s_own", value);
     if (s) {
-        const char* fo = emit_field_owner(gen, e->children[0], s);
+        const char* fo = emit_field_owner(gen, e, s);
         if (kind == STRING_FIELD_TAKEN) {
             /* Declared with the statement, so the block's exit releases it;
              * a statement run again (a loop condition) releases the one
@@ -16751,7 +16763,7 @@ const char* emit_string_field_handover_ahead(CodeGenerator* gen, ASTNode* e, int
         seq_next(gen, s);
         return own;
     }
-    const char* fo = emit_field_owner_stmt(gen, e->children[0]);
+    const char* fo = emit_field_owner_stmt(gen, e);
     if (kind == STRING_FIELD_TAKEN) {
         hoist_declare_null(gen, "const char*", value);
         hoist_append_text(gen, cg_internf("int %s = 0; ", own));
@@ -16811,7 +16823,7 @@ void drop_defer(CodeGenerator* gen, ASTNode* carrier) {
 void emit_string_field_handoff(CodeGenerator* gen, ASTNode* e) {
     TempSeq s;
     seq_open_ordered(gen, &s, 1);
-    const char* fo = emit_field_owner(gen, e->children[0], &s);
+    const char* fo = emit_field_owner(gen, e, &s);
     const char* fv = seq_let(gen, &s, "const char*", "_ae_fv");
     fprintf(gen->output, "%s->%s", fo, e->value);
     seq_next(gen, &s);
@@ -16875,7 +16887,7 @@ void emit_string_element_free(CodeGenerator* gen, ASTNode* e) {
 void emit_string_field_free(CodeGenerator* gen, ASTNode* e) {
     TempSeq s;
     seq_open_ordered(gen, &s, 1);
-    const char* fo = emit_field_owner(gen, e->children[0], &s);
+    const char* fo = emit_field_owner(gen, e, &s);
     const char* fv = seq_let(gen, &s, "const char*", "_ae_fv");
     fprintf(gen->output, "%s->%s", fo, e->value);
     seq_next(gen, &s);

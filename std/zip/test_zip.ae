@@ -324,6 +324,212 @@ fn check_options_shared_with_tar(base: string) {
     string.free(out)
 }
 
+// ---- hostile and truncated archives ----------------------------------------
+//
+// The reader goes through a strict std.bytes.cursor: these are the ways a
+// file from elsewhere can lie about its own layout, each of which must be
+// refused with an error rather than read out of bounds, looped on or sized
+// into an allocation.
+
+// The reference archive in a patchable buffer.
+fn reference(extra: int) -> (ptr, int) {
+    data, len = from_hex(ZIP_HEX)
+    b = patchable(data, len, extra)
+    string.free(data)
+    return b, len
+}
+
+// open() of `b` is refused, and the error names `want`.
+fn check_refused(name: string, b: ptr, want: string) {
+    ar, err = zip.open(bytes.view(b))
+    if ar != null {
+        zip.close(ar)
+    }
+    check_int("${name}: refused", string.equals(err, "") == 0, 1)
+    check_int("${name}: error names [${want}] (got [${err}])", string.contains(err, want), 1)
+}
+
+// Every prefix of the archive is refused: each cuts the end record (or the
+// directory it points at), and none reads past its own end.
+fn check_every_truncation() {
+    data, len = from_hex(ZIP_HEX)
+    refused = 0
+    n = 0
+    while n < len {
+        ar, err = zip.open(string.bytes(data)[0..n])
+        if ar != null {
+            zip.close(ar)
+        }
+        if string.equals(err, "") == 0 {
+            refused = refused + 1
+        }
+        n = n + 1
+    }
+    check_int("every one of ${len} truncations refused", refused, len)
+    string.free(data)
+}
+
+// The end record says the directory holds more entries than the bytes after
+// its start could: refused by the count check before the loop it bounds.
+fn check_count_bomb() {
+    b, len = reference(0)
+    bytes.set_le16(b, len - 22 + 8, 0xFFFE) // entries on this disk
+    bytes.set_le16(b, len - 22 + 10, 0xFFFE) // total entries
+    check_refused("entry count bomb", b, "declared length 65534 x 46")
+    bytes.free(b)
+}
+
+// The same through ZIP64: a total of 2^62 entries in the ZIP64 end record.
+fn check_zip64_count_bomb() {
+    var five: long = 5
+    var zero: long = 0
+    b = zip64_archive(five, five, zero)
+    // Grow it by a ZIP64 end record (56 bytes) and locator (20) placed
+    // before a moved end record that asks for them with 0xFFFF counts.
+    old = 141
+    nb = bytes.new(old + 76)
+    bytes.set(nb, old + 75, 0)
+    bytes.copy_from_bytes(nb, 0, b, 0, 119) // local header, data, directory
+    z = 119
+    bytes.set_le32(nb, z, 0x06064b50)
+    bytes.set_le64(nb, z + 4, 44)
+    bytes.set_le16(nb, z + 12, 45)
+    bytes.set_le16(nb, z + 14, 45)
+    bytes.set_le32(nb, z + 16, 0)
+    bytes.set_le32(nb, z + 20, 0)
+    bytes.set_le64(nb, z + 24, 4611686018427387904)
+    bytes.set_le64(nb, z + 32, 4611686018427387904) // total entries: 2^62
+    bytes.set_le64(nb, z + 40, 79)
+    bytes.set_le64(nb, z + 48, 40)
+    l = z + 56
+    bytes.set_le32(nb, l, 0x07064b50)
+    bytes.set_le32(nb, l + 4, 0)
+    bytes.set_le64(nb, l + 8, z)
+    bytes.set_le32(nb, l + 16, 1)
+    e = l + 20
+    bytes.set_le32(nb, e, 0x06054b50)
+    bytes.set_le32(nb, e + 4, 0)
+    bytes.set_le16(nb, e + 8, 0xFFFF)
+    bytes.set_le16(nb, e + 10, 0xFFFF)
+    bytes.set_le32(nb, e + 12, 79)
+    bytes.set_le32(nb, e + 16, 40)
+    bytes.set_le16(nb, e + 20, 0)
+    check_refused("zip64 entry count bomb", nb, "declared length 4611686018427387904 x 46")
+    // With an honest total of 1 the same archive reads.
+    bytes.set_le64(nb, z + 24, 1)
+    bytes.set_le64(nb, z + 32, 1)
+    ar, err = zip.open(bytes.view(nb))
+    check("zip64 end record, honest count: open err", err, "")
+    if ar != null {
+        body, _bl, rerr = zip.entry_read(ar, 0)
+        check("zip64 end record, honest count: read err", rerr, "")
+        check("zip64 end record, honest count: content", body, "hello")
+        zip.close(ar)
+    }
+    bytes.free(nb)
+    bytes.free(b)
+}
+
+// Offsets and lengths in the directory that run off the archive.
+fn check_lying_directory() {
+    b, len = reference(0)
+    bytes.set_le32(b, len - 22 + 16, len + 100) // directory offset past the end
+    check_refused("directory offset past the end", b, "central directory offset out of range")
+    bytes.free(b)
+
+    b2, len2 = reference(0)
+    cd = bytes.get_le32(b2, len2 - 22 + 16)
+    bytes.set_le32(b2, cd, 0x02014b51) // the first header's signature
+    check_refused("bad directory signature", b2, "bad central directory header signature")
+    bytes.free(b2)
+
+    // The last header's name length reaches past the end of the archive.
+    b3, len3 = reference(0)
+    cd3 = bytes.get_le32(b3, len3 - 22 + 16)
+    second = cd3 + 46 + 5 + 24 // first header: 46 + name 5 + extra 24
+    bytes.set_le16(b3, second + 28, 60000)
+    check_refused("name past the end", b3, "entry name truncated")
+    bytes.free(b3)
+
+    // The last header's extra field reaches past the end of the archive.
+    b4, len4 = reference(0)
+    cd4 = bytes.get_le32(b4, len4 - 22 + 16)
+    second4 = cd4 + 46 + 5 + 24
+    bytes.set_le16(b4, second4 + 30, 60000)
+    check_refused("extra field past the end", b4, "read view")
+    bytes.free(b4)
+
+    // A comment that does the same.
+    b5, len5 = reference(0)
+    cd5 = bytes.get_le32(b5, len5 - 22 + 16)
+    second5 = cd5 + 46 + 5 + 24
+    bytes.set_le16(b5, second5 + 32, 60000)
+    check_refused("comment past the end", b5, "skip")
+    bytes.free(b5)
+}
+
+// A local header offset that lands inside the other entry's data, and one
+// past the end: the archive opens, the entry does not read.
+fn check_lying_local_header() {
+    b, len = reference(0)
+    cd = bytes.get_le32(b, len - 22 + 16)
+    bytes.set_le32(b, cd + 42, 3) // the first entry's local header at 3
+    ar, err = zip.open(bytes.view(b))
+    check("local header inside data: open err", err, "")
+    if ar != null {
+        _body, bl, rerr = zip.entry_read(ar, 0)
+        check("local header inside data: read refused", rerr, "zip: bad local file header")
+        check_int("local header inside data: nothing read", bl, 0)
+        zip.close(ar)
+    }
+    bytes.set_le32(b, cd + 42, len - 10) // 30 bytes do not fit there
+    ar2, err2 = zip.open(bytes.view(b))
+    check("local header near the end: open err", err2, "")
+    if ar2 != null {
+        _b2, _l2, rerr2 = zip.entry_read(ar2, 0)
+        check("local header near the end: read refused", rerr2, "zip: bad local file header")
+        zip.close(ar2)
+    }
+    bytes.free(b)
+}
+
+// Each byte of the archive set to 0xFF in turn: open either refuses or
+// gives entries that read with their stated size or refuse; nothing
+// crashes or reads outside the buffer (the cursor's slices are checked).
+fn check_every_corruption() {
+    data, len = from_hex(ZIP_HEX)
+    opened = 0
+    consistent = 0
+    k = 0
+    while k < len {
+        b = patchable(data, len, 0)
+        bytes.set(b, k, 0xFF)
+        ar, err = zip.open(bytes.view(b))
+        ok = 1
+        if ar != null {
+            opened = opened + 1
+            if string.equals(err, "") == 0 { ok = 0 }
+            n = zip.count(ar)
+            i = 0
+            while i < n {
+                _body, bl, rerr = zip.entry_read(ar, i)
+                if string.equals(rerr, "") == 1 && (bl as long) != zip.entry_size(ar, i) { ok = 0 }
+                if string.equals(rerr, "") == 0 && bl != 0 { ok = 0 }
+                i = i + 1
+            }
+            zip.close(ar)
+        } else if string.equals(err, "") == 1 {
+            ok = 0
+        }
+        consistent = consistent + ok
+        bytes.free(b)
+        k = k + 1
+    }
+    check_int("every one of ${len} single-byte corruptions handled consistently", consistent, len)
+    check_int("some corruptions still open (names, times)", opened > 0, 1)
+    string.free(data)
+}
+
 // A 2-entry .zip (stored "a.txt" = "hi\n"; deflate "b.txt" = "xyz " * 40),
 // produced by system `zip` and embedded verbatim.
 const ZIP_HEX = "504b03040a0000000000ccac2d5d7a7a6fed030000000300000005001c00612e7478745554090003bf09a76abf09a76a75780b000104e803000004e803000068690a504b0304140000000800ccac2d5df533001c09000000a000000005001c00622e7478745554090003bf09a76abf09a76a75780b000104e803000004e8030000aba8ac52a818c41800504b01021e030a0000000000ccac2d5d7a7a6fed0300000003000000050018000000000001000000a48100000000612e7478745554050003bf09a76a75780b000104e803000004e8030000504b01021e03140000000800ccac2d5df533001c09000000a0000000050018000000000001000000a48142000000622e7478745554050003bf09a76a75780b000104e803000004e8030000504b05060000000002000200960000008a0000000000"
@@ -520,6 +726,14 @@ main() {
     check_zip64_fields()
     check_symlinked_parent(base)
     check_options_shared_with_tar(base)
+
+    println("--- hostile archives ---")
+    check_every_truncation()
+    check_count_bomb()
+    check_zip64_count_bomb()
+    check_lying_directory()
+    check_lying_local_header()
+    check_every_corruption()
 
     string.free(src)
     string.free(xdest)

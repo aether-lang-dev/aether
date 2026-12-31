@@ -1,0 +1,142 @@
+// std.deadline: what a deadline ends, who catches it, and what it leaves.
+
+import std.deadline
+import std.json
+import std.os
+import std.strbuilder
+import std.string
+
+message Go { n: int }
+
+actor Limited {
+    receive {
+        Go(n) -> {
+            why = stopped(|| { spin() })
+            println("actor: ${why}")
+        }
+    }
+}
+
+spin() -> int {
+    int i = 0
+    while i >= 0 { i = (i * 7 + 1) % 1000003 }
+    return i
+}
+
+deep(n: int) -> int {
+    s = "${n}-held"
+    if n == 0 { spin() }
+    return deep(n - 1) + string.length(s)
+}
+
+nest(n: int) {
+    if n > 0 { deadline.within_ms(60000, || { nest(n - 1) }) }
+}
+
+stopped(work: fn) -> string {
+    try { deadline.within_ms(20, work) } catch why { return why }
+    return "not stopped"
+}
+
+numbers(n: int) -> string {
+    b = strbuilder.new(64)
+    strbuilder.append(b, "[")
+    int i = 0
+    while i < n {
+        strbuilder.append(b, "1,")
+        i = i + 1
+    }
+    strbuilder.append(b, "1]")
+    return strbuilder.finish(b)
+}
+
+bad(what: string) {
+    println("FAIL ${what}")
+    exit(1)
+}
+
+expect(name: string, got: string, want: string) {
+    if got != want {
+        println("FAIL ${name}: ${got}")
+        exit(1)
+    }
+}
+
+main() {
+    expect("a loop", stopped(|| { spin() }), deadline.PASSED)
+    expect("inside calls", stopped(|| { deep(40) }), deadline.PASSED)
+
+    // The limited code's own `try` does not catch it.
+    expect("swallow", stopped(|| {
+                while true {
+                    try { spin() } catch why { bad("swallowed: ${why}") }
+                }
+            }), deadline.PASSED)
+
+    // Its defers run.
+    expect("defers", stopped(|| {
+                held = string.concat("he", "ld")
+                defer println("defer: ${held}")
+                spin()
+            }), deadline.PASSED)
+
+    // The inner one alone, then the outer one past the inner's `try`.
+    expect("inner", stopped(|| {
+                try { deadline.within_ms(1, || { spin() }) } catch why { panic("inner ${why}") }
+            }), "inner the deadline passed")
+    expect("outer", stopped(|| {
+                try { deadline.within_ms(60000, || { spin() }) } catch why { bad("inner: ${why}") }
+                bad("went on")
+            }), deadline.PASSED)
+    // The outer one is back in force after an inner one.
+    expect("outer again", stopped(|| {
+                deadline.within_ms(60000, || { println("inner ends") })
+                spin()
+            }), deadline.PASSED)
+
+    expect("own panic", stopped(|| { panic("its own") }), "its own")
+    expect("in time", stopped(|| { println("in time") }), "not stopped")
+
+    // Past its limit at once, but with no safe point to end at.
+    deadline.within_ms(0, || { println("no loop") })
+
+    // Processor time: sleeping past the limit does not count, a loop does.
+    // (Windows adds a thread's time in steps of 16 ms.)
+    try {
+        deadline.within_cpu_ms(100, || {
+                sleep(200)
+                int k = 1
+                int turns = 0
+                while turns < 1000 {
+                    k = (k * 7 + 1) % 1000003
+                    turns = turns + 1
+                }
+                println("slept ${k > 0}")
+            })
+    } catch why {
+        bad("cpu: ${why}")
+    }
+    string cpu = ""
+    try { deadline.within_cpu_ms(20, || { spin() }) } catch why { cpu = why }
+    expect("cpu", cpu, deadline.PASSED)
+
+    string nested = ""
+    try { nest(9) } catch why { nested = why }
+    expect("nested", nested, "deadlines nested deeper than 8")
+
+    // json.parse, a loop in C, stops early with its error.
+    text = numbers(300000)
+    deadline.within_ms(0, || {
+            _, err = json.parse(text)
+            if string.starts_with(err, "stopped: ") != 1 { bad("json: '${err}'") }
+        })
+
+    a = spawn(Limited())
+    a ! Go { n: 1 }
+    wait_for_idle()
+    // Nothing is left in force: this takes longer than any limit above.
+    t = os.now_monotonic_ms()
+    int turns = 0
+    while os.now_monotonic_ms() - t < 60 { turns = turns + 1 }
+    println("done")
+}

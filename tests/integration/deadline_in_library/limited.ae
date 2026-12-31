@@ -1,0 +1,18 @@
+// A script that puts a deadline on its own code, called by a host that has
+// one on the call.
+import std.deadline
+export own(ms: long) -> int {
+    int r = 0
+    try { deadline.within_ms(ms, || { while true {} }) } catch why { r = 1 }
+    return r
+}
+export swallow() -> int {
+    try { deadline.within_ms(60000, || { while true {} }) } catch why { return 7 }
+    return 8
+}
+export later() -> int { int i = 0
+    while i < 100 { i = i + 1 }
+    return i }
+export slow() -> int { int i = 0
+    while true { i = (i + 3) % 1001 }
+    return i }

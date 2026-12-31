@@ -1,203 +1,720 @@
 // Copyright (c) 2026 Aether Developers.
 //
-// std.bytes.cursor — a forward read-position over an existing
-// std.bytes buffer.
+// std.bytes.cursor — a forward read position over bytes, with a strict
+// mode for bytes the program does not trust.
 //
-// Binary parsers (cryptography wire formats, codec headers) want to walk a
-// buffer left-to-right pulling fixed-width big-endian fields and
-// length-prefixed slices, bounds-checking each read against a tracked
-// position. A cursor packages that.
+// Binary parsers (cryptography wire formats, codec headers, archives) walk
+// a buffer left to right, pulling fixed-width fields, varints and
+// length-prefixed spans, and check each read against what remains. A
+// cursor packages that.
 //
-// BORROW SEMANTICS: the cursor BORROWS the AetherBytes it reads from —
-// it does not own it and must NOT outlive it. `free` reclaims only the
-// cursor struct, never the underlying buffer; free the buffer
-// separately (and after the cursor). Reads return -1 / null at EOF and
-// leave the cursor unchanged so callers can detect "insufficient bytes"
-// without losing their place.
+// BORROW SEMANTICS: a cursor BORROWS the memory of the std.bytes buffer or
+// the slice it reads, and must not outlive it. `free` reclaims only the
+// cursor, never what it reads; free that separately, after the cursor. A
+// buffer must not grow, shrink or be freed while a cursor reads it (a
+// grown buffer may have moved).
+//
+// Two modes, one reader:
+//
+//   - Lenient (the default): a read that cannot be done returns -1 (null
+//     or an empty view for the span reads) and leaves the cursor where it
+//     was, so a caller that looks ahead can test for "not enough bytes"
+//     and carry on. Nothing is recorded.
+//   - Strict (`strict(c)`, or `build`): for input the program does not
+//     trust. The first failure is recorded with its offset (`error`), and
+//     from then on every read and check does nothing and returns its
+//     failure value, with the cursor frozen where the failure happened.
+//     A seek outside the buffer is a failure instead of being clamped.
+//     `failed(c)` is the verdict for the walk so far.
+//
+// The reads return the same values in both modes. A failure value can also
+// be a legal value (-1 is the 32-bit read of FF FF FF FF), so with
+// untrusted input ask `failed(c)`, and do not judge a read by its value.
+//
+// The checks a format reader needs beyond the reads: `declared` (a count
+// read from the input must fit in what remains, tested without computing
+// the product), `within` (an absolute range lies inside the buffer),
+// `expect_u8` / `read_u8_range` (tags), `expect_end` (nothing missing,
+// nothing left over), and `reject` (any other rule the format has).
+// Varints: `read_uleb` / `read_sleb` take only the shortest encoding;
+// `read_uleb_lenient` / `read_sleb_lenient` also take the padded encodings
+// that WebAssembly, DWARF and protobuf writers may produce. Offsets that
+// point back into the input are checked by std.bytes.cursor.links.
+//
+// `build(data, walk, drop)` is the one-walk shape for untrusted input: the
+// walk reads and builds at once, and the value is handed back only when
+// nothing failed; otherwise `drop` releases what was built. The order is
+// enforced only as far as the value goes: a walk that acts on what it has
+// read before it returns (writes a file, sends a message) does so whatever
+// the verdict.
+//
+// It checks structure, not integrity: edited payload bytes are still well
+// formed. Use a checksum or a signature for that.
+//
+// Written in Aether: every element read goes through a bounds-checked
+// slice index as well as the cursor's own checks, so a mistake in this
+// module panics rather than reading outside the buffer.
 
 import std.bytes
 
 exports(
-    new, read_u8, read_be_u16, read_be_u32, read_be_u64,
-    read_le_u16, read_le_u32, read_le_u64, read_slice,
-    remaining, peek, eof, pos, seek, free,
-    from_slice, read_view
+    new, from_slice, free, strict,
+    read_u8, read_be_u16, read_be_u32, read_be_u64,
+    read_le_u16, read_le_u32, read_le_u64,
+    read_uleb, read_sleb, read_uleb_lenient, read_sleb_lenient,
+    read_slice, read_view,
+    remaining, peek, eof, pos, seek, skip,
+    failed, error, reject, declared, within,
+    expect_u8, read_u8_range, expect_end,
+    build
 )
 
-// ---- Raw externs ----
+// The cursor behind the `ptr` the functions take.
+struct Cursor {
+    data: ptr // the borrowed memory
+    len: int // its length
+    pos: int // the read offset, in [0, len]
+    strict: bool
+    failed: bool // strict mode only: a failure was recorded
+    err: string // the first failure, or ""
+}
 
-// Create a cursor positioned at offset 0 over the AetherBytes `b`.
-// Returns null if `b` is null or allocation fails. Borrows `b`.
-extern bytes_cursor_new(b: ptr) -> ptr
+fn make_cursor(data: byte[]) -> ptr {
+    c = heap.new(Cursor)
+    c.data = data as ptr
+    c.len = data.len
+    c.pos = 0
+    c.strict = false
+    c.failed = false
+    c.err = ""
+    return c as ptr
+}
 
-// Read one byte (0..255), advancing by 1. -1 at EOF (cursor unchanged).
-extern bytes_cursor_read_u8(c: ptr) -> int
+// The bytes the cursor reads, as a bounded view: every index below is
+// checked against the length again.
+fn bytes_of(c: *Cursor) -> byte[] {
+    return (c.data as byte[])[0..c.len]
+}
 
-// Read a big-endian 16/32-bit value, advancing by 2/4. -1 if too few
-// bytes remain (cursor unchanged). The 32-bit read returns the value's
-// bit pattern as an int (top bit becomes the sign bit) — use
-// std.bits.lsr32 etc. for the unsigned interpretation.
-extern bytes_cursor_read_be_u16(c: ptr) -> int
-extern bytes_cursor_read_be_u32(c: ptr) -> int
+// Record a failure: strict mode only, the first one only.
+fn fail(c: *Cursor, msg: string) {
+    if !c.strict || c.failed {
+        return
+    }
+    c.failed = true
+    c.err = msg
+}
 
-// Read a big-endian 64-bit value, advancing by 8. -1 if fewer than 8
-// bytes remain (cursor unchanged).
-extern bytes_cursor_read_be_u64(c: ptr) -> long
+// `n` bytes can be read at the offset. Otherwise false, with the failure
+// recorded in strict mode. Also false once a failure stuck.
+fn need(c: *Cursor, n: int, what: string) -> bool {
+    if c.failed {
+        return false
+    }
+    if n >= 0 && n <= c.len - c.pos {
+        return true
+    }
+    if c.strict {
+        if n < 0 {
+            fail(c, "${what} at offset ${c.pos}: negative length ${n}")
+        } else {
+            fail(c, "${what} at offset ${c.pos}: ${n} bytes wanted, ${c.len - c.pos} remain")
+        }
+    }
+    return false
+}
 
-// Little-endian counterparts: read a 16/32/64-bit value least-significant
-// byte first, advancing by 2/4/8. Same contract as the big-endian readers
-// (-1, cursor unchanged, when too few bytes remain). For little-endian
-// on-disk formats.
-extern bytes_cursor_read_le_u16(c: ptr) -> int
-extern bytes_cursor_read_le_u32(c: ptr) -> int
-extern bytes_cursor_read_le_u64(c: ptr) -> long
+// ---- making and freeing ----
 
-// Read the next `n` bytes into a fresh AetherBytes, advancing by `n`.
-// Returns null if fewer than `n` bytes remain (cursor unchanged), `n`
-// is negative, or allocation fails. The caller owns the returned buffer.
-extern bytes_cursor_read_slice(c: ptr, n: int) -> ptr
-
-// Bytes left to read: len - pos. 0 if `c` is null.
-extern bytes_cursor_remaining(c: ptr) -> int
-
-// Next byte (0..255) without advancing. -1 at EOF.
-extern bytes_cursor_peek(c: ptr) -> int
-
-// 1 if at or past the end, else 0. (1 if `c` is null.)
-extern bytes_cursor_eof(c: ptr) -> int
-
-// Current read offset. -1 if `c` is null.
-extern bytes_cursor_pos(c: ptr) -> int
-
-// Move the read offset to `pos`, clamped to [0, len]. No-op if null.
-extern bytes_cursor_seek(c: ptr, pos: int)
-
-// Free the cursor struct only — NOT the borrowed AetherBytes.
-// Idempotent on null.
-extern bytes_cursor_free(c: @frees ptr)
-// A cursor over `len` bytes of raw memory (a slice's backing). Borrows it.
-extern bytes_cursor_new_from_ptr(data: ptr, len: int) -> ptr
-// The address of the next `n` bytes, advancing past them, without copying.
-// Null (cursor unchanged) when fewer than `n` remain.
-extern bytes_cursor_read_view(c: ptr, n: int) -> ptr
-
-// ---- Go-style / friendly wrappers ----
-
-// Create a cursor over `b`, positioned at offset 0. Returns (ptr, "")
-// on success, (null, error) on null buffer or allocation failure.
+// A cursor over the std.bytes buffer `b`, at offset 0: its bytes as they
+// are now (from_slice(bytes.view(b))). Returns (cursor, "") or (null,
+// error) for a null buffer. Borrows the buffer's memory: do not grow,
+// shrink or free the buffer while the cursor reads it.
 new(b: ptr) -> {
     if b == null {
         return null, "null bytes"
     }
-    c = bytes_cursor_new(b)
-    if c == null {
-        return null, "allocation failed"
+    if bytes.length(b) < 0 {
+        return null, "the buffer has no length"
     }
-    return c, ""
+    return make_cursor(bytes.view(b)), ""
 }
 
-// ---- slices (#2301) ----
-
-// A cursor over a `byte[]` slice: any bounded byte view (a bytes buffer's
-// view(), a sub-slice, a fixed array), not only a whole bytes buffer. Borrows
-// the slice's memory, which must outlive the cursor. Returns (ptr, "") or
-// (null, error) for a slice with no bound or allocation failure.
+// A cursor over a `byte[]` slice: any bounded byte view (a buffer's view(),
+// a sub-slice, a string's bytes). Borrows the slice's memory, which must
+// outlive the cursor. Returns (cursor, "") or (null, error) for a slice
+// with no bound.
 from_slice(s: byte[]) -> {
     if s.len < 0 {
         return null, "the slice has no bound (.len -1); give it one, as (p as byte[])[0..n]"
     }
-    c = bytes_cursor_new_from_ptr(s, s.len)
-    if c == null {
-        return null, "allocation failed"
+    return make_cursor(s), ""
+}
+
+// Free the cursor only, not what it reads. Idempotent on null.
+free(cp: @frees ptr) {
+    if cp == null {
+        return
     }
-    return c, ""
+    heap.free(cp as *Cursor)
 }
 
-// The next `n` bytes as a borrowed `byte[]`, advancing past them, without
-// copying (read_slice copies into a fresh buffer the caller frees). The view
-// is valid as long as the memory the cursor reads: its slice, or its bytes
-// buffer until that grows or is freed. Returns (view, "") or, when fewer than
-// `n` bytes remain, (empty, "short read") with the cursor unchanged.
-read_view(c: ptr, n: int) -> {
-    p = bytes_cursor_read_view(c, n)
-    got = n
-    err = ""
-    if p == null {
-        got = 0
-        err = "short read"
+// Put the cursor in strict mode, for input the program does not trust (see
+// the top of this file). There is no way back. Returns the cursor.
+strict(cp: @into ptr) -> ptr {
+    if cp != null {
+        c = cp as *Cursor
+        c.strict = true
     }
-    return (p as byte[])[0..got], err
+    return cp
 }
 
-// Read one byte (0..255), advancing by 1. -1 at EOF.
-read_u8(c: ptr) -> int {
-    return bytes_cursor_read_u8(c)
+// ---- the verdict ----
+
+// true when a failure has been recorded (strict mode), and for a null
+// cursor. A lenient cursor records nothing and is never failed.
+failed(cp: ptr) -> bool {
+    if cp == null {
+        return true
+    }
+    c = cp as *Cursor
+    return c.failed
 }
 
-// Read a big-endian 16-bit value, advancing by 2. -1 if too few bytes.
-read_be_u16(c: ptr) -> int {
-    return bytes_cursor_read_be_u16(c)
+// The first failure, naming the offset, or "" when there is none.
+error(cp: ptr) -> string {
+    if cp == null {
+        return "null cursor"
+    }
+    c = cp as *Cursor
+    return c.err
 }
 
-// Read a big-endian 32-bit value (as an int bit pattern), advancing by
-// 4. -1 if too few bytes.
-read_be_u32(c: ptr) -> int {
-    return bytes_cursor_read_be_u32(c)
+// Record a failure the format defines and no check here names: an invalid
+// UTF-8 name, a magic number compared by hand, a link to nowhere. `msg` is
+// recorded as it is (put the offset in it if it helps; `pos` is where the
+// walk stands). Strict mode only; the first failure wins. Returns true when
+// this one was recorded.
+reject(cp: ptr, msg: string) -> bool {
+    if cp == null {
+        return false
+    }
+    c = cp as *Cursor
+    if !c.strict || c.failed {
+        return false
+    }
+    fail(c, msg)
+    return true
 }
 
-// Read a big-endian 64-bit value, advancing by 8. -1 if too few bytes.
-read_be_u64(c: ptr) -> long {
-    return bytes_cursor_read_be_u64(c)
+// ---- position ----
+
+// Bytes left to read. 0 for a null cursor.
+remaining(cp: ptr) -> int {
+    if cp == null {
+        return 0
+    }
+    c = cp as *Cursor
+    return c.len - c.pos
 }
 
-// Read a little-endian 16-bit value, advancing by 2. -1 if too few bytes.
-read_le_u16(c: ptr) -> int {
-    return bytes_cursor_read_le_u16(c)
+// 1 at the end (or for a null cursor), else 0.
+eof(cp: ptr) -> int {
+    if cp == null {
+        return 1
+    }
+    c = cp as *Cursor
+    if c.pos >= c.len {
+        return 1
+    }
+    return 0
 }
 
-// Read a little-endian 32-bit value (as an int bit pattern), advancing by
-// 4. -1 if too few bytes.
-read_le_u32(c: ptr) -> int {
-    return bytes_cursor_read_le_u32(c)
+// The read offset. -1 for a null cursor.
+pos(cp: ptr) -> int {
+    if cp == null {
+        return -1
+    }
+    c = cp as *Cursor
+    return c.pos
 }
 
-// Read a little-endian 64-bit value, advancing by 8. -1 if too few bytes.
-read_le_u64(c: ptr) -> long {
-    return bytes_cursor_read_le_u64(c)
+// The next byte (0..255) without advancing. -1 at the end or after a
+// strict failure. Never records a failure.
+peek(cp: ptr) -> int {
+    if cp == null {
+        return -1
+    }
+    c = cp as *Cursor
+    if c.failed || c.pos >= c.len {
+        return -1
+    }
+    v = bytes_of(c)
+    return v[c.pos] as int
 }
 
-// Read the next `n` bytes into a fresh AetherBytes (caller owns it),
-// advancing by `n`. Returns null if too few bytes / negative n / OOM.
-read_slice(c: ptr, n: int) -> ptr {
-    return bytes_cursor_read_slice(c, n)
+// Move the read offset to `to`. Lenient: clamped to [0, length]. Strict: an
+// offset outside that is a failure and the cursor stays where it was.
+seek(cp: ptr, to: int) {
+    if cp == null {
+        return
+    }
+    c = cp as *Cursor
+    if c.failed {
+        return
+    }
+    if to < 0 || to > c.len {
+        if c.strict {
+            fail(c, "seek to ${to} at offset ${c.pos}: outside the ${c.len}-byte input")
+            return
+        }
+        if to < 0 {
+            to = 0
+        } else {
+            to = c.len
+        }
+    }
+    c.pos = to
 }
 
-// Bytes left to read. 0 if `c` is null.
-remaining(c: ptr) -> int {
-    return bytes_cursor_remaining(c)
+// Advance by `n` bytes. false, with the cursor unchanged, when `n` is
+// negative or more than remain (recorded in strict mode).
+skip(cp: ptr, n: int) -> bool {
+    if cp == null {
+        return false
+    }
+    c = cp as *Cursor
+    if !need(c, n, "skip") {
+        return false
+    }
+    c.pos = c.pos + n
+    return true
 }
 
-// Next byte without advancing. -1 at EOF.
-peek(c: ptr) -> int {
-    return bytes_cursor_peek(c)
+// ---- fixed-width reads ----
+//
+// Each returns the value, or -1 with the cursor unchanged when too few
+// bytes remain (recorded in strict mode). A 32-bit read returns the
+// value's bit pattern in an int (the top bit is the sign bit) and a 64-bit
+// read its bit pattern in a long; widen with `(v as long) & 0xFFFFFFFF`,
+// or hold it in a `uint64`, for the unsigned value.
+
+// One byte (0..255).
+read_u8(cp: ptr) -> int {
+    if cp == null {
+        return -1
+    }
+    c = cp as *Cursor
+    if !need(c, 1, "read u8") {
+        return -1
+    }
+    v = bytes_of(c)
+    b = v[c.pos] as int
+    c.pos = c.pos + 1
+    return b
 }
 
-// 1 if at or past the end, else 0.
-eof(c: ptr) -> int {
-    return bytes_cursor_eof(c)
+// A big-endian 16-bit value.
+read_be_u16(cp: ptr) -> int {
+    if cp == null {
+        return -1
+    }
+    c = cp as *Cursor
+    if !need(c, 2, "read u16") {
+        return -1
+    }
+    v = bytes_of(c)
+    p = c.pos
+    x = ((v[p] as int) << 8) | (v[p + 1] as int)
+    c.pos = p + 2
+    return x
 }
 
-// Current read offset. -1 if `c` is null.
-pos(c: ptr) -> int {
-    return bytes_cursor_pos(c)
+// A little-endian 16-bit value.
+read_le_u16(cp: ptr) -> int {
+    if cp == null {
+        return -1
+    }
+    c = cp as *Cursor
+    if !need(c, 2, "read u16") {
+        return -1
+    }
+    v = bytes_of(c)
+    p = c.pos
+    x = (v[p] as int) | ((v[p + 1] as int) << 8)
+    c.pos = p + 2
+    return x
 }
 
-// Move the read offset to `pos`, clamped to [0, len].
-seek(c: ptr, pos: int) {
-    bytes_cursor_seek(c, pos)
+// A big-endian 32-bit value, as its bit pattern.
+read_be_u32(cp: ptr) -> int {
+    if cp == null {
+        return -1
+    }
+    c = cp as *Cursor
+    if !need(c, 4, "read u32") {
+        return -1
+    }
+    v = bytes_of(c)
+    p = c.pos
+    uint32 x = 0
+    for i in 0..4 {
+        x = (x << 8) | (v[p + i] as uint32)
+    }
+    c.pos = p + 4
+    return x as int
 }
 
-// Free the cursor struct only (NOT the borrowed AetherBytes).
-free(c: @frees ptr) {
-    bytes_cursor_free(c)
+// A little-endian 32-bit value, as its bit pattern.
+read_le_u32(cp: ptr) -> int {
+    if cp == null {
+        return -1
+    }
+    c = cp as *Cursor
+    if !need(c, 4, "read u32") {
+        return -1
+    }
+    v = bytes_of(c)
+    p = c.pos
+    uint32 x = 0
+    for i in 0..4 {
+        x = x | ((v[p + i] as uint32) << (8 * i))
+    }
+    c.pos = p + 4
+    return x as int
+}
+
+// A big-endian 64-bit value, as its bit pattern.
+read_be_u64(cp: ptr) -> long {
+    if cp == null {
+        return -1
+    }
+    c = cp as *Cursor
+    if !need(c, 8, "read u64") {
+        return -1
+    }
+    v = bytes_of(c)
+    p = c.pos
+    uint64 x = 0
+    for i in 0..8 {
+        x = (x << 8) | (v[p + i] as uint64)
+    }
+    c.pos = p + 8
+    return x as long
+}
+
+// A little-endian 64-bit value, as its bit pattern.
+read_le_u64(cp: ptr) -> long {
+    if cp == null {
+        return -1
+    }
+    c = cp as *Cursor
+    if !need(c, 8, "read u64") {
+        return -1
+    }
+    v = bytes_of(c)
+    p = c.pos
+    uint64 x = 0
+    for i in 0..8 {
+        x = x | ((v[p + i] as uint64) << (8 * i))
+    }
+    c.pos = p + 8
+    return x as long
+}
+
+// ---- varints (LEB128) ----
+
+// One LEB128 varint: at most 10 bytes and 64 bits; `canonical` refuses an
+// encoding longer than the value needs. -1 with the cursor unchanged on a
+// failure (recorded in strict mode).
+fn leb(c: *Cursor, signed: bool, canonical: bool) -> long {
+    if c.failed {
+        return -1
+    }
+    kind = if signed { "sleb128" } else { "uleb128" }
+    start = c.pos
+    v = bytes_of(c)
+    uint64 acc = 0
+    shift = 0
+    k = 0
+    last = 0
+    while true {
+        if c.pos >= c.len {
+            c.pos = start
+            fail(c, "${kind} at offset ${start}: unterminated")
+            return -1
+        }
+        b = v[c.pos] as int
+        c.pos = c.pos + 1
+        k = k + 1
+        last = b
+        payload = b & 0x7f
+        if shift == 63 {
+            // The tenth byte holds bit 63 and nothing above it: 0 or 1 for
+            // an unsigned value; for a signed one bit 63 and its sign
+            // extension through the byte, 0x00 or 0x7f.
+            bad = if signed { payload != 0 && payload != 0x7f } else { (payload & 0x7e) != 0 }
+            if bad {
+                c.pos = start
+                fail(c, "${kind} at offset ${start}: exceeds 64 bits")
+                return -1
+            }
+            acc = acc | (((payload & 1) as uint64) << 63)
+        } else {
+            acc = acc | ((payload as uint64) << shift)
+        }
+        if (b & 0x80) == 0 {
+            break
+        }
+        if k >= 10 {
+            c.pos = start
+            fail(c, "${kind} at offset ${start}: more than 10 bytes")
+            return -1
+        }
+        shift = shift + 7
+    }
+    if signed && k * 7 < 64 && (last & 0x40) != 0 {
+        uint64 ones = 0xFFFFFFFFFFFFFFFF
+        acc = acc | (ones << (k * 7))
+    }
+    if canonical && k >= 2 {
+        // The shortest encoding: the value must not fit in k - 1 bytes.
+        m = 7 * (k - 1)
+        short = false
+        if signed {
+            long val = acc as long
+            long span = (1 as long) << (m - 1)
+            short = val >= 0 - span && val <= span - 1
+        } else {
+            uint64 one = 1
+            short = acc < (one << m)
+        }
+        if short {
+            c.pos = start
+            fail(c, "${kind} at offset ${start}: non-shortest encoding")
+            return -1
+        }
+    }
+    return acc as long
+}
+
+// An unsigned LEB128 varint, shortest encoding only. Returns the value's
+// bit pattern (2^63 and up come back negative; hold it in a `uint64` for
+// the unsigned value).
+read_uleb(cp: ptr) -> long {
+    if cp == null {
+        return -1
+    }
+    return leb(cp as *Cursor, false, true)
+}
+
+// A signed LEB128 varint, shortest encoding only.
+read_sleb(cp: ptr) -> long {
+    if cp == null {
+        return -1
+    }
+    return leb(cp as *Cursor, true, true)
+}
+
+// read_uleb, also taking a padded encoding (value bytes followed by 0x80
+// bytes and a final 0x00, up to 10 bytes in all), as WebAssembly, DWARF and
+// protobuf allow.
+read_uleb_lenient(cp: ptr) -> long {
+    if cp == null {
+        return -1
+    }
+    return leb(cp as *Cursor, false, false)
+}
+
+// read_sleb, also taking a padded encoding, up to 10 bytes.
+read_sleb_lenient(cp: ptr) -> long {
+    if cp == null {
+        return -1
+    }
+    return leb(cp as *Cursor, true, false)
+}
+
+// ---- spans ----
+
+// The next `n` bytes copied into a fresh std.bytes buffer the caller owns.
+// null, with the cursor unchanged, when `n` is negative or more than
+// remain.
+read_slice(cp: ptr, n: int) -> ptr {
+    if cp == null {
+        return null
+    }
+    c = cp as *Cursor
+    if !need(c, n, "read slice") {
+        return null
+    }
+    v = bytes_of(c)
+    out = bytes.from_slice(v[c.pos..c.pos + n])
+    if out == null {
+        return null
+    }
+    c.pos = c.pos + n
+    return out
+}
+
+// The next `n` bytes as a borrowed `byte[]`, advancing past them without
+// copying. The view is valid as long as the memory the cursor reads.
+// Returns (view, "") or, when `n` is negative or more than remain, (empty,
+// "short read") with the cursor unchanged.
+read_view(cp: ptr, n: int) -> {
+    if cp == null {
+        return (null as byte[])[0..0], "null cursor"
+    }
+    c = cp as *Cursor
+    if !need(c, n, "read view") {
+        return (null as byte[])[0..0], "short read"
+    }
+    v = bytes_of(c)
+    at = c.pos
+    c.pos = at + n
+    return v[at..at + n], ""
+}
+
+// ---- checks ----
+
+// A count read from the input fits: `n` elements of `unit` bytes each must
+// fit in what remains (unit 1 for a byte count). Tested as
+// `unit <= remaining / n`, so a hostile count can neither overflow the
+// product nor size an allocation. Returns `n`, or -1 (recorded in strict
+// mode) for a negative argument or a count that does not fit. Gate every
+// count with this before it bounds a loop or sizes a buffer, and stop when
+// it fails. The cursor does not move.
+declared(cp: ptr, n: long, unit: long) -> long {
+    if cp == null {
+        return -1
+    }
+    c = cp as *Cursor
+    if c.failed {
+        return -1
+    }
+    if n < 0 || unit < 0 {
+        fail(c, "declared length ${n} x ${unit} at offset ${c.pos}: negative")
+        return -1
+    }
+    rem = (c.len - c.pos) as long
+    if n > 0 && unit > rem / n {
+        fail(c, "declared length ${n} x ${unit} at offset ${c.pos}: ${rem} bytes remain")
+        return -1
+    }
+    return n
+}
+
+// The range [off, off + n) lies inside the input: for absolute offsets a
+// format's own fields name. Each bound is compared with the length, the sum
+// never computed. The cursor does not move. false (recorded in strict
+// mode) otherwise.
+within(cp: ptr, off: long, n: long) -> bool {
+    if cp == null {
+        return false
+    }
+    c = cp as *Cursor
+    if c.failed {
+        return false
+    }
+    total = c.len as long
+    if off < 0 || n < 0 || n > total || off > total - n {
+        fail(c, "range ${off}+${n} at offset ${c.pos}: outside the ${total}-byte input")
+        return false
+    }
+    return true
+}
+
+// Read one byte and require it to be `want` (0..255): a tag or magic byte.
+// false, with the cursor at the byte, otherwise.
+expect_u8(cp: ptr, want: int) -> bool {
+    if cp == null {
+        return false
+    }
+    c = cp as *Cursor
+    if !need(c, 1, "read u8") {
+        return false
+    }
+    v = bytes_of(c)
+    b = v[c.pos] as int
+    if b != want {
+        fail(c, "expected byte ${want} at offset ${c.pos}: found ${b}")
+        return false
+    }
+    c.pos = c.pos + 1
+    return true
+}
+
+// Read one byte and require lo <= b <= hi. Returns the byte, or -1 with the
+// cursor at the byte.
+read_u8_range(cp: ptr, lo: int, hi: int) -> int {
+    if cp == null {
+        return -1
+    }
+    c = cp as *Cursor
+    if !need(c, 1, "read u8") {
+        return -1
+    }
+    v = bytes_of(c)
+    b = v[c.pos] as int
+    if b < lo || b > hi {
+        fail(c, "byte ${b} at offset ${c.pos}: outside ${lo}..${hi}")
+        return -1
+    }
+    c.pos = c.pos + 1
+    return b
+}
+
+// The walk ends exactly at the end of the input: nothing missing, nothing
+// left over. false (recorded in strict mode) otherwise.
+expect_end(cp: ptr) -> bool {
+    if cp == null {
+        return false
+    }
+    c = cp as *Cursor
+    if c.failed {
+        return false
+    }
+    if c.pos != c.len {
+        fail(c, "expected the end at offset ${c.pos}: ${c.len - c.pos} bytes left of ${c.len}")
+        return false
+    }
+    return true
+}
+
+// ---- one walk ----
+
+// Read untrusted `data` in one walk that also builds. `walk` is called with
+// a strict cursor over `data` and returns what it built (a ptr, or null);
+// it reads with the cursor, and may stop early when `failed(c)`. When the
+// walk is over and nothing failed, returns (value, ""). Otherwise `drop` is
+// called with the value, when it is not null, to release it, and the
+// result is (null, error). A walk that returns null without a failure is
+// an error too. The cursor is freed before this returns; the walk must not
+// keep it.
+//
+//   ar, err = cursor.build(data, |c: ptr| { return read_archive(c, opts) }, close_archive)
+//
+// `walk` is a closure or a function taking the cursor and returning a ptr.
+// `drop` is a function (`close_archive(v: ptr)`), not a closure: it is
+// called through its own C type.
+build(data: byte[], walk: fn, drop: fn(ptr)) -> (ptr, string) {
+    cp, err = from_slice(data)
+    if err != "" {
+        return null, err
+    }
+    strict(cp)
+    let value: ptr = call(walk, cp)
+    c = cp as *Cursor
+    if c.failed {
+        e = c.err
+        if value != null {
+            call(drop, value)
+        }
+        free(cp)
+        return null, e
+    }
+    free(cp)
+    if value == null {
+        return null, "cursor.build: the walk returned no value"
+    }
+    return value, ""
 }

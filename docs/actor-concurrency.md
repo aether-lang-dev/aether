@@ -383,6 +383,15 @@ null pointer handed to a C function can fault while that function holds a
 lock. And the C compiler may drop a read it can see is of null, so such a read
 can do anything.
 
+Build with `ae build --null-check` for a check that does not depend on a
+signal: each field or element reached through a raw pointer (`p.v` with
+`p: *P`, an index into `p as int[]`), read or written, tests the pointer
+first, and null panics ("null_pointer: field 'v' reached through a null
+pointer at app.ae:12:5"). It needs no environment variable, works on every
+target, and the C compiler cannot drop the access first. Only null is tested: a pointer
+to freed memory passes, and so does one computed from null. A null handed to
+C, or to `std.mem`, is not tested either.
+
 Running out of stack is never recovered from the signal, which comes at the
 deepest point, often in the middle of `malloc`. Build with
 `ae build --stack-check` instead: each function that calls another compares

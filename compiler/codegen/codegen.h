@@ -440,10 +440,17 @@ typedef struct {
 
     // Cooperative preemption: insert sched_yield() at loop back-edges
     int preempt_loops;
+    /* The program imports std.deadline: its loop heads are safe points
+     * where a deadline it put on its own code can end that code. Under
+     * --emit=lib they are already, for the host's. */
+    int own_deadlines;
 
     // `--stack-check`: a function that calls anything panics at its entry
     // when its thread's stack is nearly used up.
     int stack_check;
+    /* --null-check: a field or an element reached through a raw pointer
+     * tests the pointer first, and panics on null (AETHER_NN). */
+    int null_check;
 
     // Nonzero while the series collapse emits the loop it could not replace
     // (its overflow fallback), so that loop is emitted as written (#2271).

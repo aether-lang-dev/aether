@@ -1,0 +1,12 @@
+// Prints os.executable_path(): run by test_os_executable_path_symlink.sh
+// through a symlink to a copy of itself.
+import std.os
+
+main() {
+    exe, err = os.executable_path()
+    if err != "" {
+        println("ERROR ${err}")
+        return
+    }
+    println(exe)
+}

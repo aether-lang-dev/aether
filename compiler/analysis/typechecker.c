@@ -23380,6 +23380,48 @@ int typecheck_binary_expression(ASTNode* expr, SymbolTable* table) {
         return 0;
     }
 
+    /* A negative constant compared with a uint32 or uint64 (`u > -1`,
+     * `n == -1`): C reads the constant as the unsigned type's bit pattern,
+     * and the comparison of two values (emit_mixed_sign_compare) would make
+     * it always true or always false. Either reading is a bug in the
+     * program, so it is refused. A constant at or above zero, a wide hex
+     * literal among them, keeps C's meaning: it names a bit pattern. */
+    if (expr->value && left_type && right_type &&
+        (!strcmp(expr->value, "<") || !strcmp(expr->value, "<=") ||
+         !strcmp(expr->value, ">") || !strcmp(expr->value, ">=") ||
+         !strcmp(expr->value, "==") || !strcmp(expr->value, "!="))) {
+        ASTNode* konst = NULL;
+        const Type* ut = NULL;
+        if ((right_type->kind == TYPE_UINT32 || right_type->kind == TYPE_UINT64) &&
+            (left_type->kind == TYPE_INT || left_type->kind == TYPE_INT64)) {
+            konst = left; ut = right_type;
+        } else if ((left_type->kind == TYPE_UINT32 || left_type->kind == TYPE_UINT64) &&
+                   (right_type->kind == TYPE_INT || right_type->kind == TYPE_INT64)) {
+            konst = right; ut = left_type;
+        }
+        int64_t kv = 0;
+        if (konst && contract_eval_int64(konst, g_typecheck_program, &kv) && kv < 0) {
+            char msg[256];
+            /* What C's reading gives, the side the constant is on deciding. */
+            int s_left = konst == left;
+            const char* op = expr->value;
+            int always = !strcmp(op, "!=") ? 1 : !strcmp(op, "==") ? 0
+                       : s_left ? (op[0] == '<') : (op[0] == '>');
+            snprintf(msg, sizeof msg,
+                     "%lld compared with a %s is always %s: no %s value is negative",
+                     (long long)kv, ut->kind == TYPE_UINT64 ? "uint64" : "uint32",
+                     always ? "true" : "false",
+                     ut->kind == TYPE_UINT64 ? "uint64" : "uint32");
+            type_error_hint(msg,
+                            "compare with the bit pattern you mean (`0xFFFFFFFFFFFFFFFF` for "
+                            "all ones), or test a signed value before it is converted",
+                            expr->line, expr->column);
+            free_type(left_type);
+            free_type(right_type);
+            return 0;
+        }
+    }
+
     /* #3045: a number less a pointer is no value: C refuses `n - p`
      * ("invalid operands to binary -"), which it reached. */
     if (operator == TOKEN_MINUS && left_type && right_type && right_type->kind == TYPE_PTR &&

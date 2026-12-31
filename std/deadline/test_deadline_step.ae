@@ -1,0 +1,47 @@
+// std.deadline: an actor sent to from inside limited code keeps its own
+// time, though its step runs on the sender's thread, as it does in a program
+// with this one actor.
+
+import std.deadline
+import std.os
+import std.string
+
+message Work { n: int }
+message Count { n: int }
+message Counted { n: int }
+
+actor Free {
+    state finished = 0
+    receive {
+        Count(n) -> { reply Counted { n: finished } }
+        Work(n) -> {
+            int i = 0
+            t = os.now_monotonic_ms()
+            while os.now_monotonic_ms() - t < 60 { i = i + 1 }
+            finished = finished + 1
+        }
+    }
+}
+
+spin() -> int {
+    int i = 0
+    while i >= 0 { i = (i * 7 + 1) % 1000003 }
+    return i
+}
+
+main() {
+    f = spawn(Free())
+    string why = ""
+    try {
+        deadline.within_ms(20, || {
+                f ! Work { n: 1 }
+                spin()
+            })
+    } catch e {
+        why = e
+    }
+    wait_for_idle()
+    n = f ? Count { n: 0 }
+    println("sender: ${why}; steps finished: ${n}")
+    if string.equals(why, deadline.PASSED) == 0 || n != 1 { exit(1) }
+}

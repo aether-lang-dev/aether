@@ -115,6 +115,28 @@ over any bounded `byte[]` (a sub-slice of a view, a fixed array), and
 `cursor.read_view(c, n)` returns the next `n` bytes as a borrowed sub-slice
 without copying, where `read_slice` copies them into a new buffer.
 
+### Strict mode, for bytes the program does not trust (experimental)
+
+`cursor.strict(c)` turns a cursor into a checked reader: the first failed
+read or check is recorded with its offset (`cursor.error(c)`), every later
+read and check does nothing, and `cursor.failed(c)` is the verdict so far.
+The checks beside the reads are `declared(c, n, unit)` (a count read from the
+input must fit in what remains, tested without computing `n * unit`),
+`within(c, off, n)`, `expect_u8`, `read_u8_range`, `expect_end` and
+`reject(c, msg)`. Varints: `read_uleb` / `read_sleb` take only the shortest
+encoding, `read_uleb_lenient` / `read_sleb_lenient` also take padded ones
+(WebAssembly, DWARF, protobuf). `std.bytes.cursor.links` checks that offsets
+inside the input name element starts, with memory in proportion to the
+number of marks and links.
+
+`cursor.build(data, walk, drop)` reads in one walk that also builds: `walk`
+gets a strict cursor and returns what it built, and the value comes back only
+when nothing failed; otherwise `drop` releases it. `std.zip` reads its
+archives this way. This checks structure, not integrity (a checksum or a
+signature does that), and a walk that acts on what it read before it returns
+does so whatever the verdict. The tests in `std/bytes/cursor/test_cursor.ae`
+show a made-up format being read and the ways a bad file is refused.
+
 ## Secrets (#3376)
 
 A buffer that held a secret (key material, a nonce, the text of a private

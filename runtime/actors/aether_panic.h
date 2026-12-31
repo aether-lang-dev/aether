@@ -249,6 +249,12 @@ void aether_panic_install_signal_handlers(void);
 // check is one comparison, and calls this only when that fails.
 int aether_stack_exhausted(uintptr_t* inv_floor);
 
+/* A safe point of a program that puts deadlines on its own code
+ * (std.deadline): its loop heads call this once aether_caps_armed is set.
+ * When one passed, the code it limits ends here, as a panic every `try`
+ * inside that code passes on and the one around it catches. */
+void aether_limit_poll(void);
+
 // Stack-trace capture for the codegen panic path (issue #347). Codegen
 // emits this immediately before `aether_panic(...)` so the trace is
 // taken with the caller's frames still on the stack — calling

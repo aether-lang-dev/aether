@@ -177,6 +177,8 @@ true 0.05
 
 The other widths follow C's usual arithmetic conversions: `uint8`/`uint16` promote to `int`, `uint32 op int → uint32` (`unsigned int` wins over `int`, so `u + 1` with `u = 4000000000` is `4000000001`, not a negative `int`), and any 64-bit operand makes the result 64-bit. A shift (`<<`, `>>`) has the type of its promoted left operand; the count's type does not take part (`-8 >> n` is `-1` whatever `n`'s width). `print("%d", b)` is the right conversion for a `byte`/`uint8`/`uint16` argument; a `uint32` takes `%u`, and the compiler corrects a mismatched specifier with a warning.
 
+**A comparison of a signed and an unsigned integer compares their values.** `<`, `<=`, `>`, `>=`, `==` and `!=` between an `int` and a `uint32`, or an `int` or `long` and a `uint64`, give the answer for the two numbers, not C's (which converts the signed one to the unsigned type, so that `-1 < u` would be false): with `uint64 n = 3` and `long r = -5`, `n > r` is true, and a `uint64` holding 2^64-1 is not equal to an `int` -1. Each operand is evaluated once. A constant at or above zero on either side takes the other side's type, as in C, which is how a bit pattern too wide for a signed literal is written: `get_le64(b, 0) != 0xFFFFFFFFFFFFFFFF` compares the 64 bits. A negative constant beside a `uint32` or `uint64` (`u > -1`, `w == -1`, a `const` bound to one) is a compile error, *-1 compared with a uint64 is always true: no uint64 value is negative*: by value its answer never changes, and C's reading of it (the constant as the unsigned type's bit pattern) is not what the number says. Write the bit pattern you mean (`0xFFFFFFFFFFFFFFFF`).
+
 #### `f32x4`, `f64x2`, `i32x4`, `f32x8`, `f64x4` SIMD lanes
 
 Four single-precision values in one register, two double-precision ones,
@@ -2569,6 +2571,7 @@ downstream triage match on it, so it does not change with the prose after it.
 | `forced_unwrap_none` | `x!` on an optional holding `none` |
 | `empty_closure_call` | a call through the empty closure (a closure slot or a `fn?` holding `null`) |
 | `null_function_call` | a call through a typed function pointer (`fn(int) -> int`, a `cfn` type) holding `null` |
+| `null_pointer` | under `--null-check`, a field or an element reached through a null pointer |
 | `division_by_zero` | an integer `/` or `%` (or `/=`, `%=`) by zero ([Integer edge cases](#integer-edge-cases-division-shifts-and-float-conversion)) |
 
 A failure that forwards an existing error value (`expr!` on a fallible) prints

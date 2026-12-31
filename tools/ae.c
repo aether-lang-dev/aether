@@ -361,11 +361,13 @@ static bool g_binimport_actors = false;
 static bool g_bce_lines = false;
 static bool g_contract_lines = false;   /* --contract-lines (#4192) */
 static bool g_stack_check = false;      /* --stack-check */
-/* The report flags aetherc is run with, and --stack-check. */
+static bool g_null_check = false;       /* --null-check (#4272) */
+/* The report flags aetherc is run with, and the checks asked for. */
 static const char* report_flags(void) {
-    static char flags[64];
-    snprintf(flags, sizeof(flags), "%s%s%s", g_bce_lines ? " --bce-lines" : "",
-             g_contract_lines ? " --contract-lines" : "", g_stack_check ? " --stack-check" : "");
+    static char flags[96];
+    snprintf(flags, sizeof(flags), "%s%s%s%s", g_bce_lines ? " --bce-lines" : "",
+             g_contract_lines ? " --contract-lines" : "", g_stack_check ? " --stack-check" : "",
+             g_null_check ? " --null-check" : "");
     return flags;
 }
 static bool g_emit_csrc = false;  // #996 --emit=csrc: emit .c + catalog .h, no gcc
@@ -7334,8 +7336,8 @@ char* extras_without_module_sources(const char* extra, const char* srcs) {
 
 /* The source list for the link when module sources compile apart: the
  * --extra files that are not module sources, then the module sources'
- * objects. `pic` is "-fPIC " for a shared library. Heap; NULL after saying
- * why. */
+ * objects. `pic` is "-fPIC " for a shared library, "-fPIE " for a
+ * position-independent executable. Heap; NULL after saying why. */
 static char* scoped_source_list(const char* cc, const char* compile_flags, const char* pic,
                                 const char* c_file, const char* extra_files,
                                 const char* module_srcs, const char* include_dirs) {
@@ -8492,7 +8494,12 @@ void build_gcc_cmd(char* cmd, size_t size,
                                            size_link, compile_flags)
                         : NULL;
     if (compile_flags && scoped_sources) {
-        const char* pic = (g_emit_lib && !g_emit_exe) ? "-fPIC " : "";
+        /* As position independent as what they are linked into, as the
+         * program's own units are below: a compiler that does not make PIE
+         * by default (FreeBSD's, unlike Ubuntu's gcc) gave a module's C
+         * absolute relocations the -pie link then refused. */
+        const char* pic = (g_emit_lib && !g_emit_exe) ? "-fPIC "
+                        : harden_pie[0] ? "-fPIE " : "";
         scoped_extra = scoped_source_list(cc, compile_flags, pic, c_file, extra_files,
                                           scoped_srcs, src_include_dirs);
         if (!scoped_extra) { free(compile_flags); free(opt); set_failing_cmd(cmd, size); return; }
@@ -11264,6 +11271,7 @@ static void build_usage(FILE* out) {
     fprintf(out, "  --quick            Compile with -O0 -g for faster iteration (default: -O2)\n");
     fprintf(out, "  --profile          Compile with -O2 -g -fno-omit-frame-pointer (for perf/gdb)\n");
     fprintf(out, "  --stack-check      Panic, which try catches, when the stack is nearly used up\n");
+    fprintf(out, "  --null-check       Panic, which try catches, at a field reached through a null pointer\n");
     fprintf(out, "  --size             Compile with -Oz -g0 and strip at link, for a shipped\n");
     fprintf(out, "                     artifact (biggest win on --target, where zig emits DWARF\n");
     fprintf(out, "                     by default: a wasm --emit=lib drops ~38x)\n");
@@ -13907,6 +13915,8 @@ static int cmd_build(int argc, char** argv) {
             quick = true;
         } else if (strcmp(argv[i], "--stack-check") == 0) {
             g_stack_check = true;
+        } else if (strcmp(argv[i], "--null-check") == 0) {
+            g_null_check = true;
         } else if (strcmp(argv[i], "--profile") == 0) {
             /* -O2 -g -fno-omit-frame-pointer: the code that ships, with
              * enough left in the binary for `perf record -g` to attribute
@@ -14790,6 +14800,7 @@ static int cmd_build(int argc, char** argv) {
         if (g_profile)  strncat(build_mode, "+profile",  sizeof(build_mode) - strlen(build_mode) - 1);
         if (g_size)     strncat(build_mode, "+size",     sizeof(build_mode) - strlen(build_mode) - 1);
         if (g_stack_check) strncat(build_mode, "+stack", sizeof(build_mode) - strlen(build_mode) - 1);
+        if (g_null_check) strncat(build_mode, "+null", sizeof(build_mode) - strlen(build_mode) - 1);
         char* libs_salt = ae_binimport_salt();
         char* build_mode_full = libs_salt ? ae_strdup_printf("%s%s", build_mode, libs_salt) : NULL;
         free(libs_salt);
