@@ -1860,9 +1860,91 @@ int aether_exec_stop_reason(void) {
     return 0;
 }
 
+/* This thread's processor time, or the wall clock where there is none to
+ * read: a deadline on it then passes sooner, never later. */
+static int64_t thread_cpu_ns(void) {
+#if defined(_WIN32)
+    FILETIME made, ended, kernel, user;
+    if (GetThreadTimes(GetCurrentThread(), &made, &ended, &kernel, &user)) {
+        uint64_t k = ((uint64_t)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime;
+        uint64_t u = ((uint64_t)user.dwHighDateTime << 32) | user.dwLowDateTime;
+        return (int64_t)((k + u) * 100);
+    }
+#elif defined(CLOCK_THREAD_CPUTIME_ID) && !defined(__wasm__)
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0)
+        return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+#endif
+    return now_ns();
+}
+
+int aether_limit_begin(int64_t ms, int cpu) {
+    AetherFrames* F = aether_frames_here();
+    if (F->limit_count >= AETHER_LIMITS_MAX) return 1;
+    AetherLimit* l = &F->limits[F->limit_count++];
+    if (ms < 0) ms = 0;
+    l->check_at_ns = ns_after_ms(ms);
+    l->cpu_end_ns = 0;
+    if (cpu) {
+        int64_t used = thread_cpu_ns(), more = ms_to_ns(ms);
+        l->cpu_end_ns = more > INT64_MAX - used ? INT64_MAX : used + more;
+        if (l->cpu_end_ns == 0) l->cpu_end_ns = 1;
+    }
+    l->frame_depth = F->depth + 1;
+    l->exec_depth = F->exec_depth;
+    F->limit_stride = 1;
+    F->limit_left = 0;
+    F->limit_read_ns = now_ns();
+    caps_arm();
+    return 0;
+}
+
+void aether_limit_end(void) {
+    AetherFrames* F = aether_frames_here();
+    while (F->limit_count > F->limit_floor && F->limits[F->limit_count - 1].frame_depth > F->depth)
+        F->limit_count--;
+}
+
+/* Reading the clock is most of what a safe point costs, so the stride
+ * doubles while they come within 20 us of each other in all, and goes back
+ * to every one once a stride took a millisecond. The outermost passed limit
+ * wins. A thread's processor time grows no faster than the wall clock, so
+ * that clock, a system call, is read only once enough of the other passed. */
+int aether_limit_due(AetherFrames* F, int now_too) {
+    if (F->limit_count <= F->limit_floor || F->interrupting) return 0;
+    if (F->limit_left > 0 && !now_too) {
+        F->limit_left--;
+        return 0;
+    }
+    int64_t now = now_ns();
+    int64_t took = now - F->limit_read_ns;
+    if (took > 1000000) F->limit_stride = 1;
+    else if (took < 20000 && F->limit_stride < AETHER_LIMIT_STRIDE_MAX) F->limit_stride *= 2;
+    F->limit_read_ns = now;
+    F->limit_left = F->limit_stride - 1;
+    for (int i = F->limit_floor; i < F->limit_count; i++) {
+        AetherLimit* l = &F->limits[i];
+        if (l->exec_depth != F->exec_depth || now < l->check_at_ns) continue;
+        if (l->cpu_end_ns) {
+            int64_t used = thread_cpu_ns();
+            if (used < l->cpu_end_ns) {
+                int64_t more = l->cpu_end_ns - used;
+                l->check_at_ns = more > INT64_MAX - now ? INT64_MAX : now + more;
+                continue;
+            }
+        }
+        return i + 1;
+    }
+    return 0;
+}
+
 int aether_exec_should_stop(void) {
     if (!atomic_load_explicit(&aether_caps_armed, memory_order_relaxed)) return 0;
     AetherFrames* F = aether_frames_here();
+    if (aether_limit_due(F, 1)) {
+        F->limit_left = 0;   /* the next safe point sees it */
+        return 1;
+    }
     if (F->exec_depth <= F->exec_floor) return 0;
     /* Already stopping (an allocation failed, or an earlier check): stop. */
     if (F->exec[F->exec_depth - 1].stop) return 1;

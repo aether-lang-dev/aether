@@ -181,6 +181,9 @@ void (*_Atomic aether_step_execs_hook)(AetherExecAside* s, int hide);
 static void step_put_aside_execs(AetherFrames* F, AetherExecAside* s) {
     s->exec_floor = F->exec_floor;
     s->interrupting = F->interrupting;
+    s->limit_floor = F->limit_floor;
+    s->limit_count = F->limit_count;
+    F->limit_floor = F->limit_count;
     F->exec_floor = F->exec_depth;
     F->interrupting = 0;
     void (*hook)(AetherExecAside*, int) = atomic_load_explicit(&aether_step_execs_hook,
@@ -193,7 +196,8 @@ AetherJmpFrame* aether_step_push(AetherExecAside* s, int* hid) {
     AetherFrames* F = &t_frames;
     /* An execution above the floor, or an interruption on its way (its
      * unwind runs defers, which can send): the step puts them aside. */
-    if (unlikely(F->exec_depth != F->exec_floor || F->interrupting)) {
+    if (unlikely(F->exec_depth != F->exec_floor || F->interrupting ||
+                 F->limit_count != F->limit_floor)) {
         step_put_aside_execs(F, s);
         *hid |= AETHER_STEP_HID_EXECS;
     }
@@ -209,6 +213,9 @@ void aether_step_give_back_execs(const AetherExecAside* s) {
     }
     F->exec_floor = s->exec_floor;
     F->interrupting = s->interrupting;
+    F->limit_floor = s->limit_floor;
+    F->limit_count = s->limit_count;
+    F->limit_left = 0;
 }
 
 void aether_try_pop(void) {
@@ -238,10 +245,27 @@ int aether_try_depth(void) {
 
 /* A `try` caught an interruption of a library call (#2956, aether_exec.c):
  * it passes it on after its own cleanup (aether_exec_reraise). Here, where
- * every program links it, and not in aether_exec.c. */
+ * every program links it, and not in aether_exec.c.
+ *
+ * A program's own deadline (std.deadline) is passed on the same way by every
+ * `try` inside the code it limits, and ends at the one around that code: an
+ * ordinary panic there, which it handles. An interruption that goes on past
+ * the `try` of a deadline ends that deadline too. */
 int aether_exec_interrupting(void) {
     AetherFrames* F = &t_frames;
-    return F->interrupting != 0;
+    int why = F->interrupting;
+    if (!why) return 0;
+    if (why >= AETHER_LIMIT_STOP) {
+        int i = why - AETHER_LIMIT_STOP;
+        if (F->limits[i].frame_depth == F->depth) {
+            F->interrupting = 0;
+            F->limit_count = i;
+            return 0;
+        }
+    }
+    while (F->limit_count > F->limit_floor && F->limits[F->limit_count - 1].frame_depth >= F->depth)
+        F->limit_count--;
+    return 1;
 }
 
 /* aether_exec.h (#3404). The execution it targets is the innermost one
@@ -251,6 +275,11 @@ void aether_exec_defer_interruption(void) {
     AetherFrames* F = &t_frames;
     int why = F->interrupting;
     F->interrupting = 0;
+    /* A program's own deadline stays passed: its next safe point sees it. */
+    if (why >= AETHER_LIMIT_STOP) {
+        F->limit_left = 0;
+        return;
+    }
     if (!why || F->exec_depth <= F->exec_floor) return;
     AetherExecRecord* x = &F->exec[F->exec_depth - 1];
     if (!x->stop) x->stop = why;

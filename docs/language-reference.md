@@ -2571,6 +2571,7 @@ downstream triage match on it, so it does not change with the prose after it.
 | `forced_unwrap_none` | `x!` on an optional holding `none` |
 | `empty_closure_call` | a call through the empty closure (a closure slot or a `fn?` holding `null`) |
 | `null_function_call` | a call through a typed function pointer (`fn(int) -> int`, a `cfn` type) holding `null` |
+| `null_pointer` | under `--null-check`, a field or an element reached through a null pointer |
 | `division_by_zero` | an integer `/` or `%` (or `/=`, `%=`) by zero ([Integer edge cases](#integer-edge-cases-division-shifts-and-float-conversion)) |
 
 A failure that forwards an existing error value (`expr!` on a fallible) prints

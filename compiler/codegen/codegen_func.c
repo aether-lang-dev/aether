@@ -164,6 +164,12 @@ static int ends_in_own_call(const ASTNode* n, const char* name, int last) {
     return 0;
 }
 
+/* The safe point of a program that puts deadlines on its own code
+ * (std.deadline): one relaxed load until the first is set. */
+void emit_limit_poll(CodeGenerator* gen) {
+    print_line(gen, "if (atomic_load_explicit(&aether_caps_armed, memory_order_relaxed)) aether_limit_poll();");
+}
+
 static int calls_anything(const ASTNode* n) {
     if (!n) return 0;
     if (n->type == AST_FUNCTION_CALL) return 1;
@@ -184,12 +190,14 @@ static void emit_entry_checks(CodeGenerator* gen, ASTNode* func, ASTNode* body) 
         char shown[256];
         print_line(gen, "AETHER_STACK_CHECK(\"%s\");", ast_source_name(func, shown, sizeof(shown)));
     }
-    if ((gen->preempt_loops || gen->emit_lib) && ends_in_own_call(body, func->value, 1)) {
+    if ((gen->preempt_loops || gen->emit_lib || gen->own_deadlines) && ends_in_own_call(body, func->value, 1)) {
         if (gen->preempt_loops) {
             print_line(gen, "if (--_aether_reductions <= 0) { _aether_reductions = 10000; sched_yield(); }");
         }
         if (gen->emit_lib) {
             print_line(gen, "if (AETHER_RT_DATA_PRESENT(aether_caps_armed) && atomic_load_explicit(&aether_caps_armed, memory_order_relaxed)) (void)aether_exec_poll();");
+        } else if (gen->own_deadlines) {
+            emit_limit_poll(gen);
         }
     }
 }

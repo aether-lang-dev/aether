@@ -734,6 +734,9 @@ thread names the running call (or, outside one, its next), and
 with `AETHER_CANCELLED`. A call nested inside the cancelled one ends first;
 the cancelled one at its own next safe point, once the host code between
 them has returned. A cancel of a call that already ended does nothing.
+A script can put a limit on its own code with
+[`std.deadline`](../std/deadline/README.md), which it does catch; the host's
+deadline still ends the call past it.
 Outside any export (a library's actor, say) a loop head breaks at a passed
 deadline, as it did before. An actor stepped on the call's thread inside
 it (a send's inline step, a cooperative ask's poll) is outside it too: the
