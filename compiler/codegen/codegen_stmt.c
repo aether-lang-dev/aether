@@ -10576,11 +10576,24 @@ static int range_stable(ASTNode* n, const IndexRange* r) {
     return 1;
 }
 
+/* 1 when `n` writes the name `name` through a node that does not carry
+ * it: `n++`, `n--` (a unary node over the name) or an assignment that names
+ * its target in children[0]. */
+static int range_writes_name(ASTNode* n, const char* name) {
+    if (!n->child_count || !range_name(n->children[0], name)) return 0;
+    if (n->type == AST_UNARY_EXPRESSION)
+        return n->value && (!strcmp(n->value, "++") || !strcmp(n->value, "--"));
+    return n->type == AST_ASSIGNMENT || n->type == AST_COMPOUND_ASSIGNMENT || range_op(n, "=");
+}
+
 /* The nodes in `n` other than a use that carry `name`: a parameter, a
- * declaration or assignment, a loop or closure variable (as range_binds). */
+ * declaration or assignment, a loop or closure variable (as range_binds),
+ * and `name++`, `name--` and assignments that name it as their target: each
+ * gives it another value. A parameter `n` with `n++` in the body is bound
+ * twice, so neither a view made with `n` nor a loop to `n` holds it fixed. */
 static int range_bind_count(ASTNode* n, const char* name) {
     if (!n) return 0;
-    int count = range_carries(n, name);
+    int count = range_carries(n, name) || range_writes_name(n, name);
     for (int i = 0; i < n->child_count; i++) count += range_bind_count(n->children[i], name);
     return count;
 }
