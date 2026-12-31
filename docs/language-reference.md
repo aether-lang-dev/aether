@@ -5777,7 +5777,9 @@ i + 1; continue }` earlier in the body takes the same step early (only
 can prove constant offsets such as `words[i - 16]` when the loop starts
 at 16 and stops within the array; on a slice, a loop from 1 proves
 `v[i - 1]`, and a loop to `v.len - 1` (or `n - 1` for a view of length
-`n`) proves `v[i + 1]`.
+`n`) proves `v[i + 1]`. Counting down works too: `for (i = v.len - 1; i >=
+0; i--)` proves `v[i]`, as does a literal start into a fixed array or
+`n - 1` for a view made with `n`.
 
 A limit or an index can be a `const`, an enum member or arithmetic over
 them and literals: `while i < NMAX` over a `uint32[NMAX]` field is proven,

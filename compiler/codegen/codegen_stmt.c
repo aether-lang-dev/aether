@@ -11168,6 +11168,48 @@ static int range_stride(IndexRange* r, int step) {
     return 1;
 }
 
+/* `for (i = X; i >= K; i--)`, counting down: i is at most X and at least
+ * K wherever the body runs, as nothing in the body changes it. X is a
+ * literal L (i < L + 1), or `E - C` with C >= 1 for a length or fixed
+ * bound E (i <= E - C, so i < E - (C - 1): room for i + 0..C-1, as
+ * range_limit reads it). K >= 0 and the step lowers i by a positive
+ * constant, so neither the start nor a step wraps: the start is at least
+ * -C, and a step is taken from i >= K. */
+static int range_down_loop(CodeGenerator* gen, ASTNode* stmt, ASTNode* body, IndexRange* r) {
+    ASTNode* init = stmt->children[0];
+    ASTNode* cond = stmt->children[1];
+    ASTNode* step = stmt->children[2];
+    if (!range_index(gen, cond->children[0], r) ||
+        !range_literal(gen, cond->children[1], &r->lower)) return 0;
+    r->parent = gen->index_range;
+    r->width = 1;
+    if (!init || init->type != AST_VARIABLE_DECLARATION || !init->value ||
+        strcmp(init->value, r->index) || init->child_count != 1 || !step || !step->value) return 0;
+    int down = 0;
+    if (step->type == AST_UNARY_EXPRESSION && step->child_count == 1)
+        down = !strcmp(step->value, "--") && range_name(step->children[0], r->index);
+    else if (step->type == AST_COMPOUND_ASSIGNMENT && step->child_count == 2 &&
+             !strcmp(step->value, r->index) && step->children[0] && step->children[0]->value &&
+             !strcmp(step->children[0]->value, "-="))
+        down = range_literal(gen, step->children[1], &down) ? down : 0;
+    else if (step->type == AST_VARIABLE_DECLARATION && step->child_count == 1 &&
+             !strcmp(step->value, r->index) && range_op(step->children[0], "-") &&
+             range_name(step->children[0]->children[0], r->index))
+        down = range_literal(gen, step->children[0]->children[1], &down) ? down : 0;
+    if (down <= 0) return 0;
+    ASTNode* x = init->children[0];
+    int top, c;
+    if (range_literal(gen, x, &top)) {
+        if (top == INT32_MAX) return 0;
+        r->upper = top + 1;
+    } else if (range_op(x, "-") && range_literal(gen, x->children[1], &c) && c >= 1 &&
+               range_limit(gen, x, r)) {
+        if (range_on_slice(r) || r->bound) r->reach--;
+        else if (r->upper++ < 0) return 0;
+    } else return 0;
+    return range_stable(gen, body, r);
+}
+
 /* `if c { ...; i = i + step; continue }` with no else, directly in a
  * `while` body whose last statement is `i = i + step`: the loop's own step
  * taken early on the way to the next test of the condition. Nothing before
@@ -11204,6 +11246,8 @@ static int range_link(CodeGenerator* gen, ASTNode* body, IndexRange* rs, int n) 
 
 /* The facts a loop or a guard establishes for its body, in rs[0..count),
  * linked so rs[count - 1] is the innermost. A loop gives at most one. */
+static int range_down_loop(CodeGenerator* gen, ASTNode* stmt, ASTNode* body, IndexRange* r);
+
 static int block_range(CodeGenerator* gen, ASTNode* stmt, ASTNode* body, IndexRange* rs, int max) {
     ASTNode* fn = gen->current_function;
     if (!fn || gen->current_actor || !fn->child_count ||
@@ -11215,6 +11259,12 @@ static int block_range(CodeGenerator* gen, ASTNode* stmt, ASTNode* body, IndexRa
     ASTNode* cond = stmt->children[is_for ? 1 : 0];
     IndexRange* r = rs;
     int guards = 0;
+    if (is_for && range_op(cond, ">=")) {
+        int pos = 0;
+        while (pos < block->child_count && block->children[pos] != stmt) pos++;
+        if (pos == block->child_count || (!gen->index_range && range_aliased(fn))) return 0;
+        return range_down_loop(gen, stmt, body, r);
+    }
     if (is_for || is_while) {
         if (!range_op(cond, "<") || !range_index(gen, cond->children[0], r)) return 0;
     } else if (!(guards = range_guard(gen, cond, 0, rs, max))) return 0;
