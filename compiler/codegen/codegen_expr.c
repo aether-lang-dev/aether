@@ -5731,6 +5731,14 @@ void emit_closure_definitions(CodeGenerator* gen) {
         fprintf(gen->output, "    _closure_env_%d* _ae_env = (_closure_env_%d*)_ae_env_p;\n"
                              "    (void)_ae_env;\n",
                 gen->closures[ci].id, gen->closures[ci].id);
+        /* --stack-check, as at a function's entry (emit_entry_checks): a
+         * closure calls itself through a variable or a list that holds it.
+         * It has no name, so its place is given. */
+        if (gen->stack_check && calls_anything(body)) {
+            fprintf(gen->output, "    AETHER_STACK_CHECK(\"the closure at \" ");
+            emit_slice_diag_file(gen, closure);
+            fprintf(gen->output, " \":%d\");\n", closure->line);
+        }
         gen->in_string_closure = strcmp(ret_type, "const char*") == 0;
         /* #2501: a multi-value return builds the closure's tuple. */
         Type* closure_ret_tuple = closure_tuple_return_type(closure);

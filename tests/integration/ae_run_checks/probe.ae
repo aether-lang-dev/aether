@@ -1,0 +1,16 @@
+struct Node { v: int }
+
+// A closure that calls itself, through a field and through a list.
+struct Win { on: fn }
+
+deeper(n: int) -> int { return 1 + deeper(n + 1) }
+
+main() {
+    w = heap.new(Win)
+    w.on = | k: int | { return call(w.on, k + 1) + 1 }
+    try { println("${call(w.on, 0)}") } catch why { println(why) }
+    try { println("${deeper(0)}") } catch why { println(why) }
+    p = null as *Node
+    try { println("${p.v}") } catch why { println(why) }
+    println("went on")
+}

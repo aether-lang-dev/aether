@@ -11230,11 +11230,13 @@ static char** build_run_argv(const char* exe, int argc, char** argv, int prog_ar
 }
 
 static char* ae_binimport_salt(void);
-/* `ae run`'s cache salt: "run", plus the binary libraries it links. A string
+/* `ae run`'s cache salt: "run", the checks asked for (they change the
+ * emitted code), plus the binary libraries it links. A string
  * the caller frees; NULL when out of memory. */
 static char* run_mode_salt(void) {
     char* libs = ae_binimport_salt();
-    char* salt = libs ? ae_strdup_printf("run%s", libs) : NULL;
+    char* salt = libs ? ae_strdup_printf("run%s%s%s", g_stack_check ? "+stack" : "",
+                                         g_null_check ? "+null" : "", libs) : NULL;
     free(libs);
     return salt;
 }
@@ -11389,6 +11391,9 @@ static int print_command_help(const char* cmd) {
                AETHER_LIB_PATH_SEP_CHAR);
         printf("  --override <dep>=<path>  Use a local checkout for a dependency\n");
         printf("  --shared-runtime         Link against the shared runtime\n");
+        printf("  --stack-check            Panic, which try catches, when the stack is nearly used up\n");
+        printf("  --null-check             Panic, which try catches, at a field reached through a null\n");
+        printf("                           pointer\n");
         printf("  -D NAME                  Declare a build symbol for `when defined(NAME)`\n");
     } else if (strcmp(cmd, "check") == 0) {
         printf("Usage: ae check [file.ae] [-D NAME] [--bce-lines] [--contract-lines]\n");
@@ -11480,6 +11485,10 @@ static int cmd_run(int argc, char** argv) {
         } else if (strcmp(argv[i], "--shared-runtime") == 0) {
             /* #2297: link against the shared runtime. */
             g_shared_runtime = true;
+        } else if (strcmp(argv[i], "--stack-check") == 0) {
+            g_stack_check = true;
+        } else if (strcmp(argv[i], "--null-check") == 0) {
+            g_null_check = true;
         } else if (strcmp(argv[i], "--override") == 0 && i + 1 < argc) {
             /* #1901 part 2: --override <dep>=<path>, Bazel's
              * --override_repository shape. Leaves no trace in the manifest,

@@ -311,14 +311,14 @@ needs `-O0`, which is a correctness requirement rather than a preference.
 
 ### `--stack-check` for recursion without end
 
-`ae build --stack-check` makes running out of stack a panic, which `try`
+`ae build --stack-check`, and `ae run --stack-check`, makes running out of stack a panic, which `try`
 catches, where it would end the program with a segmentation fault. It costs a
 comparison at the entry of each function that calls another; see
 [actor-concurrency.md](actor-concurrency.md#limits-nesting-faults-and-the-stack).
 
 ### `--null-check` for null pointers
 
-`ae build --null-check` makes a field or an element reached through a null
+`ae build --null-check`, and `ae run --null-check`, makes a field or an element reached through a null
 pointer a panic, which `try` catches, naming the field and the source
 position. See
 [actor-concurrency.md](actor-concurrency.md#limits-nesting-faults-and-the-stack)

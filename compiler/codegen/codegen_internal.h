@@ -130,6 +130,7 @@ void unindent(CodeGenerator* gen);
 void print_indent(CodeGenerator* gen);
 void print_line(CodeGenerator* gen, const char* format, ...);
 void emit_limit_poll(CodeGenerator* gen);   /* codegen_func.c */
+int calls_anything(const ASTNode* n);        /* codegen_func.c */
 /* --null-check (codegen_expr.c). A read of pointer expression `p`, checked
  * where the flag is on, for field `field` (NULL: an element) at `at`; and
  * the same for one spelled `c`, a name or a path of them. */
