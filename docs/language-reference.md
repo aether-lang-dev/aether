@@ -5899,7 +5899,12 @@ A slice field counts as well: in `at(b: Buf, i: int)`, a guard or loop on
 `b.data.len` proves `b.data[i]`, as long as `b` is a struct value (not
 `*Buf`), the function writes no field of `b` (writing an element,
 `b.data[i] = v`, is fine) and uses `b.data` only for indexing and `.len`.
-Passing `b.data` to a call keeps the check.
+Passing `b.data` to a call keeps the check. Through a pointer, `b: *Buf`,
+a guard proves `b.data[i]` only when nothing from the guard's condition to
+the index can run code or store anything (reads, arithmetic, new locals and
+a `return` of such a value are fine): `if i < 0 || i >= b.data.len {
+return 0 }` then `return b.data[i]`. A call or a store in between could
+change the field through another path to the struct, and keeps the check.
 
 The two sides of a bound may come from different tests, as long as nothing
 changes the index between them: two `requires` clauses, two rejecting `if`s

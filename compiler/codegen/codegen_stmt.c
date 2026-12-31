@@ -10748,6 +10748,11 @@ static int range_slice_path(CodeGenerator* gen, ASTNode* e) {
         ASTNode* c = n->children[0];
         Type* t = c->node_type && c->node_type->kind != TYPE_UNKNOWN ? c->node_type
                 : c == root ? range_type(fn, c) : NULL;
+        /* Through a pointer only while nothing between the guard and the
+         * index can run code or store (gen->range_pointer_paths): another
+         * path to the same struct could change the field otherwise. */
+        if (t && t->kind == TYPE_PTR && gen->range_pointer_paths && t->element_type &&
+            t->element_type->kind == TYPE_STRUCT) continue;
         if (!t || t->kind != TYPE_STRUCT) return 0;
     }
     return range_path_uses(fn, e);
@@ -11347,6 +11352,35 @@ static void generate_guarded_body(CodeGenerator* gen, ASTNode* stmt, ASTNode* bo
     gen->index_range = saved;
 }
 
+/* 1 when running `n` can run no code of the program's and store nothing
+ * but a local: reads of names, fields and elements, arithmetic and
+ * comparisons, casts, a new or rebound local that is not a module global,
+ * and `return` of such a value. No call, no store through a field, an
+ * element or a pointer. */
+static int range_inert(CodeGenerator* gen, ASTNode* n) {
+    if (!n) return 1;
+    switch (n->type) {
+        case AST_IDENTIFIER: case AST_LITERAL: case AST_MEMBER_ACCESS: case AST_ARRAY_ACCESS:
+        case AST_RETURN_STATEMENT: case AST_VALUE_CAST: case AST_EXPRESSION_STATEMENT:
+            break;
+        case AST_BINARY_EXPRESSION:
+            if (!n->value || !strcmp(n->value, "=")) return 0;
+            break;
+        case AST_UNARY_EXPRESSION:
+            if (!n->value || (strcmp(n->value, "-") && strcmp(n->value, "!") && strcmp(n->value, "~")))
+                return 0;
+            break;
+        case AST_VARIABLE_DECLARATION:
+            if (!n->value || is_module_global_var(gen, n->value)) return 0;
+            break;
+        default:
+            return 0;
+    }
+    for (int i = 0; i < n->child_count; i++)
+        if (!range_inert(gen, n->children[i])) return 0;
+    return 1;
+}
+
 /* A direct return may use an immediately preceding rejecting guard. No
  * fact is propagated past an intervening statement or into the guard
  * itself. (A function's `requires` holds for its whole body: see
@@ -11362,7 +11396,11 @@ static int return_range(CodeGenerator* gen, ASTNode* stmt, IndexRange* rs, int m
     ASTNode* then = guard->children[1];
     if (!then || then->type != AST_BLOCK || then->child_count != 1 ||
         then->children[0]->type != AST_RETURN_STATEMENT || range_aliased(fn)) return 0;
-    return range_link(gen, stmt, rs, range_guard(gen, guard->children[0], 1, rs, max));
+    int saved = gen->range_pointer_paths;
+    gen->range_pointer_paths = range_inert(gen, guard->children[0]) && range_inert(gen, stmt);
+    int n = range_guard(gen, guard->children[0], 1, rs, max);
+    gen->range_pointer_paths = saved;
+    return range_link(gen, stmt, rs, n);
 }
 
 /* `if c { return ... }` with no else. */
@@ -11387,7 +11425,13 @@ static int rejecting_guard_range(CodeGenerator* gen, ASTNode* body, int at, Inde
     int nterms = 0;
     for (int g = at; g >= first; g--)
         range_terms(body->children[g]->children[0], "||", terms, &nterms, RANGE_TERMS_MAX);
+    int saved = gen->range_pointer_paths;
+    int inert = 1;
+    for (int g = first; g <= at && inert; g++) inert = range_inert(gen, body->children[g]->children[0]);
+    for (int j = at + 1; j < body->child_count && inert; j++) inert = range_inert(gen, body->children[j]);
+    gen->range_pointer_paths = inert;
     int n = range_guard_terms(gen, terms, nterms, 1, rs, max < RANGE_GUARD_MAX ? max : RANGE_GUARD_MAX);
+    gen->range_pointer_paths = saved;
     int kept = 0;
     for (int k = 0; k < n; k++) {
         IndexRange r = rs[k];
