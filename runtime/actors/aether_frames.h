@@ -48,6 +48,21 @@ typedef struct AetherCancelCell {
 
 #define AETHER_OUTCOME_TEXT_MAX 1024
 
+/* A deadline a program puts on code of its own (std.deadline). It is the
+ * `try` around that code that ends with it: the frame at `frame_depth`. */
+#define AETHER_LIMITS_MAX 8
+typedef struct {
+    int64_t check_at_ns;   /* monotonic: passed, or time to read the other clock */
+    int64_t cpu_end_ns;    /* this thread's processor time, 0 for a wall clock one */
+    int     frame_depth;
+    int     exec_depth;    /* the execution it was set in: others' code is not its */
+} AetherLimit;
+/* What `interrupting` holds while limit i stops its code: past the outcomes. */
+#define AETHER_LIMIT_STOP 256
+/* A clock is read once in this many safe points at most, where they come
+ * fast, so a passed limit is seen at most this many safe points late. */
+#define AETHER_LIMIT_STRIDE_MAX 64
+
 struct AetherUnwindEntry;   /* aether_unwind.c's */
 struct AetherCallerState;   /* aether_host.c's */
 struct AetherCtxLocal;      /* aether_unwind.c's */
@@ -102,6 +117,14 @@ typedef struct AetherFrames {
      * monotonic-clock ns, 0 for none, and the sticky trip flag. */
     int64_t          deadline_at_ns;
     int              deadline_tripped;
+    /* The program's own deadlines in force, innermost last; those below the
+     * floor are the code's an actor step runs inside. */
+    AetherLimit      limits[AETHER_LIMITS_MAX];
+    int              limit_count;
+    int              limit_floor;
+    int              limit_stride;    /* safe points from one clock read to the next */
+    int              limit_left;      /*   and until that one */
+    int64_t          limit_read_ns;   /* the last read */
     /* aether_test_fail_alloc_after's count on this thread. */
     int              alloc_fail_after;
     /* The ACTIVE accounts this thread is timing, innermost last. */
@@ -196,6 +219,8 @@ AetherFrames* aether_frames_here(void);
 typedef struct {
     int     exec_floor;
     int     interrupting;
+    int     limit_floor;
+    int     limit_count;
     int     execs_part;     /* aether_exec.c took its part (the hook was set) */
     int64_t deadline_at_ns;
     int     deadline_tripped;

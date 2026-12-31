@@ -7,7 +7,7 @@ cannot leave the index behind. The sections after it cover the most-used
 modules in depth; for the others the index links to the module source, whose
 header comment is the authoritative description.
 
-## Module index (96 modules)
+## Module index (97 modules)
 
 | Module | Purpose | Exports | Detail |
 |---|---|---:|---|
@@ -29,6 +29,7 @@ header comment is the authoritative description.
 | `std.config` | Process-global immutable string to string store. | 6 | [guide](../std/config/README.md) · [source](../std/config/module.ae) |
 | `std.cryptography` | Cryptographic hashes, HMAC, and the Base64 codec. | 29 | [full section](#cryptography-stdcryptography) |
 | `std.csv` | CSV with quoted fields, read a record at a time and written. | 10 | [guide](../std/csv/README.md) · [source](../std/csv/module.ae) |
+| `std.deadline` | A time limit a program puts on code of its own, by the clock or by processor time. | 3 | [guide](../std/deadline/README.md) · [source](../std/deadline/module.ae) |
 | `std.decimal` | Arbitrary-precision decimal fixed-point arithmetic with explicit rounding modes, for money math. | 43 | [guide](../std/decimal/README.md) · [source](../std/decimal/module.ae) |
 | `std.deque` | Fixed-capacity double-ended queue over `long` values. | 16 | [guide](../std/deque/README.md) · [source](../std/deque/module.ae) |
 | `std.dir` | Directory operations, re-exported from `std.fs`. | 11 | [guide](../std/dir/README.md) · [source](../std/dir/module.ae) |

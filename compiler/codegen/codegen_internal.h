@@ -129,6 +129,12 @@ void indent(CodeGenerator* gen);
 void unindent(CodeGenerator* gen);
 void print_indent(CodeGenerator* gen);
 void print_line(CodeGenerator* gen, const char* format, ...);
+void emit_limit_poll(CodeGenerator* gen);   /* codegen_func.c */
+/* --null-check (codegen_expr.c). A read of pointer expression `p`, checked
+ * where the flag is on, for field `field` (NULL: an element) at `at`; and
+ * the same for one spelled `c`, a name or a path of them. */
+void emit_ptr_checked(CodeGenerator* gen, ASTNode* p, const char* field, const ASTNode* at);
+const char* c_ptr_checked(CodeGenerator* gen, const char* c, const char* field, const ASTNode* at);
 void codegen_maybe_emit_line(CodeGenerator* gen, const ASTNode* node);
 /* A generated C line advances the source location even when several
  * operations belong to one Aether line. Re-anchor after such expansions. */

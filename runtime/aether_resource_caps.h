@@ -107,6 +107,17 @@ int aether_caps_deadline_flag(void);
 #define AETHER_STOP_OUT_OF_MEMORY 5   /* the outcome AETHER_OUT_OF_MEMORY */
 int aether_exec_stop_reason(void);
 
+/* A program's deadlines on its own code (std.deadline). begin: `ms` from
+ * now, of this thread's processor time if `cpu`, for the code run inside the
+ * next `try` of this thread; 0, or 1 when AETHER_LIMITS_MAX are in force.
+ * end: that try is over. due: the limit that passed, plus 1, or 0; `now`
+ * reads the clock whatever the stride. aether_limit_poll (aether_panic.h) is
+ * what a loop head calls. */
+struct AetherFrames;
+int aether_limit_begin(int64_t ms, int cpu);
+void aether_limit_end(void);
+int aether_limit_due(struct AetherFrames* F, int now);
+
 /* An allocation its caller survives failed (it returns NULL, or an error),
  * for the reason `why` (AETHER_STOP_MEMORY_CAP or AETHER_STOP_OUT_OF_MEMORY).
  * Inside an execution the execution ends with that outcome at its next safe

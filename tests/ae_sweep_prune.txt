@@ -480,3 +480,5 @@ tests/integration/glob_import_ambiguous/
 tests/integration/null_fault_in_try/
 tests/integration/stack_check/
 tests/integration/self_call_safe_point/
+tests/integration/null_check/
+tests/integration/deadline_in_library/

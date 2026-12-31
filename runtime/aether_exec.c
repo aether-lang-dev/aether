@@ -350,11 +350,14 @@ int aether_exec_poll(void) {
         int why = F->exec[F->exec_depth - 1].stop;
         if (!why) why = aether_exec_stop_reason();
         if (why) interrupt(F, why);
+        aether_limit_poll();
         return 0;
     }
     /* Outside any execution a loop still breaks at a passed deadline, as
      * it did before (a library's actor, say). */
-    return aether_caps_deadline_tripped();
+    if (aether_caps_deadline_tripped()) return 1;
+    aether_limit_poll();
+    return 0;
 }
 
 /* What a `try` calls when it catches one, aether_exec_interrupting() and

@@ -8,6 +8,7 @@
  * still resolves. */
 #include "../../std/string/aether_string.h"
 #include "../aether_exec.h"
+#include "../aether_resource_caps.h"
 #include "aether_frames.h"
 
 #include <signal.h>
@@ -784,8 +785,16 @@ const char* aether_exec_reason(int outcome) {
     case AETHER_MEMORY_CAP:    return "the call went past the memory cap";
     case AETHER_OUT_OF_MEMORY: return "the call ran out of memory";
     case AETHER_INCOMPATIBLE:  return "the library was made for another runtime";
-    default:                   return "panic";
+    default:                   return outcome >= AETHER_LIMIT_STOP ? "the deadline passed" : "panic";
     }
+}
+
+void aether_limit_poll(void) {
+    AetherFrames* F = aether_frames_here();
+    int due = aether_limit_due(F, 0);
+    if (!due) return;
+    F->interrupting = AETHER_LIMIT_STOP + due - 1;
+    aether_panic(aether_exec_reason(F->interrupting));
 }
 
 /* An allocation the code cannot go on without failed (#2956). Inside an

@@ -1,0 +1,54 @@
+// std.deadline — a time limit a program puts on code of its own.
+//
+//   try {
+//       deadline.within_ms(2000, || { window_code() })
+//   } catch why {
+//       println("stopped: ${why}")
+//   }
+//
+// Past the limit the code ends at its next safe point: the head of a loop,
+// or the entry of a function that ends by calling itself. Its defers run, what
+// it holds is released, and within_ms panics with PASSED. A `try` inside the
+// limited code runs no handler for it, so the code cannot catch its own
+// limit and go on; the one around within_ms catches it as any panic.
+//
+// A program that imports this module has a check at the head of every loop,
+// std's included; no other program does. See README.md for the cost and for
+// what a limit does not stop.
+
+exports(within_ms, within_cpu_ms, PASSED)
+
+// What the panic says.
+const PASSED = "the deadline passed"
+
+extern aether_limit_begin(ms: long, cpu: int) -> int
+extern aether_limit_end()
+
+// Runs `work`, for at most `ms` milliseconds of time as a clock counts it:
+// waiting counts. 0 or less ends it at its first safe point. A panic of
+// `work`'s own goes on to the caller.
+within_ms(ms: long, work: fn) {
+    run_limited(ms, 0, work)
+}
+
+// The same, counting the processor time this thread uses, so waiting for a
+// disk, a lock or another process does not count. Code that waits for ever
+// is never stopped by it. Counts as within_ms on wasm, where the
+// system does not tell a thread's own time.
+within_cpu_ms(ms: long, work: fn) {
+    run_limited(ms, 1, work)
+}
+
+run_limited(ms: long, cpu: int, work: fn) {
+    if aether_limit_begin(ms, cpu) != 0 {
+        panic("deadlines nested deeper than 8")
+    }
+    // The runtime ties the limit to this `try`.
+    try {
+        call(work)
+    } catch why {
+        aether_limit_end()
+        panic(why)
+    }
+    aether_limit_end()
+}

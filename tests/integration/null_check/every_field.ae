@@ -1,0 +1,296 @@
+// Every kind of field, read and written through a null *P, and an element
+// through a null pointer seen as an array: each is a panic under
+// --null-check, and most a segmentation fault without it.
+import std.string
+
+enum Kind { A, B }
+struct In { n: int, name: string }
+struct P {
+    v: int
+    f: float
+    l: long
+    b: bool
+    s: string
+    q: *P
+    xs: int[]
+    arr: int[4]
+    strs: string[3]
+    ins: In[2]
+    inn: In
+    o: int?
+    k: Kind
+    fnp: fn(int) -> int
+    raw: ptr
+}
+mk() -> string { return string.concat("a", "b") }
+is_null(why: string, name: string) {
+    if string.starts_with(why, "null_pointer: ") != 1 { println("WRONG ${name}: ${why}") }
+}
+takes(s: string) -> int { return string.length(s) }
+nul() -> *P { return null as *P }
+c0(p: *P, n: int) {
+    x = p.v
+    println("${x}")
+}
+c1(p: *P, n: int) {
+    x = p.f
+    println("${x}")
+}
+c2(p: *P, n: int) {
+    x = p.l
+    println("${x}")
+}
+c3(p: *P, n: int) {
+    x = p.b
+    println("${x}")
+}
+c4(p: *P, n: int) {
+    x = p.s
+    println("${x}")
+}
+c5(p: *P, n: int) {
+    println(p.s)
+}
+c6(p: *P, n: int) {
+    println("${takes(p.s)}")
+}
+c7(p: *P, n: int) {
+    x = p.q
+    println("${x.v}")
+}
+c8(p: *P, n: int) {
+    println("${p.q.v}")
+}
+c9(p: *P, n: int) {
+    println("${p.xs.len}")
+}
+c10(p: *P, n: int) {
+    println("${p.xs[0]}")
+}
+c11(p: *P, n: int) {
+    println("${p.arr[1]}")
+}
+c12(p: *P, n: int) {
+    println(p.strs[1])
+}
+c13(p: *P, n: int) {
+    println("${p.ins[1].n}")
+}
+c14(p: *P, n: int) {
+    println(p.ins[1].name)
+}
+c15(p: *P, n: int) {
+    println("${p.inn.n}")
+}
+c16(p: *P, n: int) {
+    println(p.inn.name)
+}
+c17(p: *P, n: int) {
+    x = p.inn
+    println("${x.n}")
+}
+c18(p: *P, n: int) {
+    x = p.o
+    println("${x ?? 3}")
+}
+c19(p: *P, n: int) {
+    x = p.k
+    println("${x == Kind.A}")
+}
+c20(p: *P, n: int) {
+    println("${p.fnp(2)}")
+}
+c21(p: *P, n: int) {
+    p.v = 1
+}
+c22(p: *P, n: int) {
+    p.v += 1
+}
+c23(p: *P, n: int) {
+    p.v++
+}
+c24(p: *P, n: int) {
+    p.f = 1.5
+}
+c25(p: *P, n: int) {
+    p.b = true
+}
+c26(p: *P, n: int) {
+    p.s = "lit"
+}
+c27(p: *P, n: int) {
+    p.s = mk()
+}
+c28(p: *P, n: int) {
+    p.s = p.s
+}
+c29(p: *P, n: int) {
+    p.q = p
+}
+c30(p: *P, n: int) {
+    p.xs = make([]int, 3)
+}
+c31(p: *P, n: int) {
+    p.xs[0] = 1
+}
+c32(p: *P, n: int) {
+    p.arr[1] = 3
+}
+c33(p: *P, n: int) {
+    p.arr[n & 3] += 3
+}
+c34(p: *P, n: int) {
+    p.strs[1] = mk()
+}
+c35(p: *P, n: int) {
+    p.ins[1].n = 3
+}
+c36(p: *P, n: int) {
+    p.ins[1].name = mk()
+}
+c37(p: *P, n: int) {
+    p.inn.n = 1
+}
+c38(p: *P, n: int) {
+    p.inn.name = mk()
+}
+c39(p: *P, n: int) {
+    p.inn = In { n: 1, name: mk() }
+}
+c40(p: *P, n: int) {
+    p.o = 3
+}
+c41(p: *P, n: int) {
+    p.o = none
+}
+c42(p: *P, n: int) {
+    p.k = Kind.B
+}
+c43(p: *P, n: int) {
+    nul().v = 3
+}
+c44(p: *P, n: int) {
+    nul().s = mk()
+}
+c45(p: *P, n: int) {
+    println(nul().s)
+}
+c46(p: *P, n: int) {
+    println("${(null as *P).v}")
+}
+c47(p: *P, n: int) {
+    string.free(p.s)
+}
+c48(p: *P, n: int) {
+    if p.v == 3 { println("y") }
+}
+c49(p: *P, n: int) {
+    while p.v < 3 { println("y") }
+}
+c50(p: *P, n: int) {
+    match p.v { 1 -> { println("y") } _ -> { println("z") } }
+}
+c51(p: *P, n: int) {
+    z = | a: int | { println("${p.v + a}") }
+    call(z, 1)
+}
+c52(p: *P, n: int) {
+    ip = (null as ptr) as int[]
+    println("${ip[0]}")
+}
+c53(p: *P, n: int) {
+    ip = (null as ptr) as int[]
+    ip[2] = 4
+}
+c54(p: *P, n: int) {
+    for x in p.xs { println("${x}") }
+}
+c55(p: *P, n: int) {
+    let o: *P? = p
+    println("${o?.v ?? 9}")
+}
+check(name: string, f: fn(*P, int)) -> int {
+    try {
+        f(null as *P, 0)
+        println("NOT CAUGHT ${name}")
+    } catch why {
+        if string.starts_with(why, "null_pointer: ") == 1 { return 1 }
+        println("WRONG ${name}: ${why}")
+    }
+    return 0
+}
+// Pointers that are not null are what they were.
+fine() -> int {
+    p = heap.new(P)
+    p.v = 2
+    p.s = mk()
+    p.s = "${p.s}!"
+    p.arr[1] = 3
+    p.inn.n = 4
+    p.q = p
+    r = p.q.v + p.arr[1] + p.inn.n + string.length(p.s)
+    p.q = null as *P
+    heap.free(p)
+    return r
+}
+main() {
+    int n = 0
+    n = n + check("0", c0)
+    n = n + check("1", c1)
+    n = n + check("2", c2)
+    n = n + check("3", c3)
+    n = n + check("4", c4)
+    n = n + check("5", c5)
+    n = n + check("6", c6)
+    n = n + check("7", c7)
+    n = n + check("8", c8)
+    n = n + check("9", c9)
+    n = n + check("10", c10)
+    n = n + check("11", c11)
+    n = n + check("12", c12)
+    n = n + check("13", c13)
+    n = n + check("14", c14)
+    n = n + check("15", c15)
+    n = n + check("16", c16)
+    n = n + check("17", c17)
+    n = n + check("18", c18)
+    n = n + check("19", c19)
+    n = n + check("20", c20)
+    n = n + check("21", c21)
+    n = n + check("22", c22)
+    n = n + check("23", c23)
+    n = n + check("24", c24)
+    n = n + check("25", c25)
+    n = n + check("26", c26)
+    n = n + check("27", c27)
+    n = n + check("28", c28)
+    n = n + check("29", c29)
+    n = n + check("30", c30)
+    n = n + check("31", c31)
+    n = n + check("32", c32)
+    n = n + check("33", c33)
+    n = n + check("34", c34)
+    n = n + check("35", c35)
+    n = n + check("36", c36)
+    n = n + check("37", c37)
+    n = n + check("38", c38)
+    n = n + check("39", c39)
+    n = n + check("40", c40)
+    n = n + check("41", c41)
+    n = n + check("42", c42)
+    n = n + check("43", c43)
+    n = n + check("44", c44)
+    n = n + check("45", c45)
+    n = n + check("46", c46)
+    n = n + check("47", c47)
+    n = n + check("48", c48)
+    n = n + check("49", c49)
+    n = n + check("50", c50)
+    n = n + check("51", c51)
+    n = n + check("52", c52)
+    n = n + check("53", c53)
+    n = n + check("54", c54)
+    n = n + check("55", c55)
+    println("fine ${fine()}")
+    println("panicked ${n} of 56")
+}

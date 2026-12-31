@@ -2596,6 +2596,54 @@ static void emit_fnptr_take_close(CodeGenerator* gen, int took) {
 
 static void emit_slice_diag_file(CodeGenerator* gen, const ASTNode* n);
 
+/* --null-check. The panic's text, a C string literal, kept for the emission. */
+static const char* null_check_text(const char* field, const ASTNode* at) {
+    const char* path = at && at->source_file ? codegen_output_path(at->source_file) : "?";
+    size_t n = strlen(path), o = 0;
+    char* esc = malloc(n * 4 + 1);
+    if (!esc) return "\"null_pointer\"";
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)path[i];
+        if (c == '\\' || c == '"') { esc[o++] = '\\'; esc[o++] = (char)c; }
+        else if (c < 0x20 || c == 0x7f) o += (size_t)snprintf(esc + o, 5, "\\%03o", c);
+        else esc[o++] = (char)c;
+    }
+    esc[o] = '\0';
+    const char* what = field ? cg_internf("field '%s'", field) : "an element";
+    const char* text = cg_internf("\"null_pointer: %s reached through a null pointer at %s:%d:%d\"", what, esc,
+                                  at ? at->line : 0, at ? at->column : 0);
+    free(esc);
+    return text;
+}
+
+const char* c_ptr_checked(CodeGenerator* gen, const char* c, const char* field, const ASTNode* at) {
+    if (!gen->null_check) return c;
+    return cg_internf("AETHER_NN(%s, %s)", c, null_check_text(field, at));
+}
+
+void emit_ptr_checked(CodeGenerator* gen, ASTNode* p, const char* field, const ASTNode* at) {
+    Type* t = p ? p->node_type : NULL;
+    if (!gen->null_check || !t || t->kind != TYPE_PTR || !t->element_type) {
+        generate_expression(gen, p);
+        return;
+    }
+    fprintf(gen->output, "((%s)_aether_nn((const void*)(", get_c_type(t));
+    generate_expression(gen, p);
+    fprintf(gen->output, "), %s))", null_check_text(field, at));
+}
+
+/* The same for a slice about to be indexed: only a view with no bound, made
+ * of a raw pointer (`p as int[]`), can hold null and pass the index check. */
+static void emit_view_checked(CodeGenerator* gen, ASTNode* base, int proven, const ASTNode* at) {
+    if (!gen->null_check || proven) {
+        generate_expression(gen, base);
+        return;
+    }
+    fprintf(gen->output, "_aether_nn_view(");
+    generate_expression(gen, base);
+    fprintf(gen->output, ", %s)", null_check_text(NULL, at));
+}
+
 /* #3098: the check before a call through a typed function pointer, which
  * panics at the call when `callee` is null instead of jumping to address 0.
  * `callee` is a name or a field path, so reading it again is free. Opens a
@@ -10034,7 +10082,8 @@ static int emit_slice_own_intrinsic(CodeGenerator* gen, ASTNode* expr) {
     if ((strcmp(f, "__slice_set") == 0 || strcmp(f, "__slice_set_shared") == 0) &&
         expr->child_count == 2) {
         const char* set = strcmp(f, "__slice_set") == 0 ? "aether_slice_set" : "aether_slice_set_shared";
-        if (hoist_ready(gen) && place_has_index(a)) {
+        /* --null-check: the place's check may panic as an index's may. */
+        if (hoist_ready(gen) && (place_has_index(a) || gen->null_check)) {
             /* #3568: C orders a call's arguments as it likes, and a value
              * made before the place's bounds check panicked was held by
              * nothing (a leak of `rows[k] = mk(2)` on a slice too short).
@@ -11417,8 +11466,10 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
             seq_let_named(gen, &s, get_c_type(ot), cg_internf("_ae_g_oc%d", id));
             generate_expression(gen, operand);
             seq_next(gen, &s);
-            fprintf(gen->output, "_ae_g_oc%d.has ? (%s){ .has = 1, .val = _ae_g_oc%d.val%s%s } : (%s){0}",
-                    id, rc, id, acc, expr->value, rc);
+            const char* held = cg_internf("_ae_g_oc%d.val", id);
+            if (acc[0] == '-') held = c_ptr_checked(gen, held, expr->value, expr);
+            fprintf(gen->output, "_ae_g_oc%d.has ? (%s){ .has = 1, .val = %s%s%s } : (%s){0}",
+                    id, rc, held, acc, expr->value, rc);
             seq_close(gen, &s);
             break;
         }
@@ -11853,7 +11904,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                         const char* sname = root->node_type->element_type->struct_name;
                         if (aether_c_struct_resolve(sname, cpath, &off, &width) && width) {
                             fprintf(gen->output, "aether_mem_get_%s((void*)(", width);
-                            generate_expression(gen, root);
+                            emit_ptr_checked(gen, root, cpath, expr);
                             fprintf(gen->output, "), %ld)", off);
                         } else {
                             fprintf(gen->output, "/* @c_struct: unknown field %s.%s */0",
@@ -11929,7 +11980,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                      * Produced by `expr as *StructName`, by `*T` type
                      * annotations on locals/params, and by struct fields
                      * of pointer-to-struct type. */
-                    generate_expression(gen, child);
+                    emit_ptr_checked(gen, child, expr->value, expr);
                     fprintf(gen->output, "->%s", expr->value);
                 } else if (child->type == AST_IDENTIFIER && child->value &&
                            (!child->node_type ||
@@ -11938,7 +11989,13 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                     /* #datastar-10: an `as *Struct` local whose type did not
                      * survive into this context (a struct-literal initialiser
                      * is the case that bit). It is still a pointer. */
-                    generate_expression(gen, child);
+                    if (gen->null_check) {
+                        fprintf(gen->output, "AETHER_NN(");
+                        generate_expression(gen, child);
+                        fprintf(gen->output, ", %s)", null_check_text(expr->value, expr));
+                    } else {
+                        generate_expression(gen, child);
+                    }
                     fprintf(gen->output, "->%s", expr->value);
                 } else {
                     generate_expression(gen, child);
@@ -12594,7 +12651,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                     if (!skip_parens) fprintf(gen->output, "(");
                     if (aether_c_struct_resolve(sname, cpath, &off, &width) && width) {
                         fprintf(gen->output, "aether_mem_set_%s((void*)(", width);
-                        generate_expression(gen, root);
+                        emit_ptr_checked(gen, root, cpath, root);
                         fprintf(gen->output, "), %ld, ", off);
                         generate_expression(gen, expr->children[1]);
                         fprintf(gen->output, ")");
@@ -13042,7 +13099,9 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                     int took = emit_fnptr_take_open(gen, expr);
                     int narrow = gen->discard_call_node != expr && fnptr_returns_bool(field_sig);
                     if (narrow) fprintf(gen->output, "((_Bool)(unsigned char)(");
-                    const char* callee = cg_internf("%s%s%s", recv_c, is_ptr ? "->" : ".", field_c);
+                    const char* callee = cg_internf("%s%s%s",
+                                                    is_ptr ? c_ptr_checked(gen, recv_c, field_c, expr) : recv_c,
+                                                    is_ptr ? "->" : ".", field_c);
                     emit_fnptr_null_check(gen, callee, expr);
                     fprintf(gen->output, "%s)(", callee);
                     generate_fnptr_call_args(gen, field_sig, expr, 0);
@@ -15346,7 +15405,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                                 gen->generating_lvalue ? "_w" : "");
                         int saved = gen->generating_lvalue;
                         gen->generating_lvalue = 0;
-                        generate_expression(gen, base);
+                        emit_view_checked(gen, base, proven, expr);
                         fprintf(gen->output, ", (int64_t)(");
                         generate_read(gen, expr->children[1]);
                         gen->generating_lvalue = saved;
@@ -15365,7 +15424,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                      * so an extern-struct field there still becomes a view. */
                     int saved_lvalue = gen->generating_lvalue;
                     gen->generating_lvalue = 0;
-                    generate_expression(gen, base);
+                    emit_view_checked(gen, base, proven, expr);
                     gen->generating_lvalue = saved_lvalue;
                     fprintf(gen->output, ", (int64_t)(");
                     generate_read(gen, expr->children[1]);
@@ -15421,7 +15480,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                             get_c_type(base->node_type->element_type),
                             base->node_type->array_size);
                 if (!(lit_base && !compound && array_literal_arg_temp(gen, base)))
-                    generate_expression(gen, base);
+                    emit_ptr_checked(gen, base, NULL, expr);
                 if (compound) fprintf(gen->output, ")");
                 if (str_base) fprintf(gen->output, ")");
                 fprintf(gen->output, "[");
