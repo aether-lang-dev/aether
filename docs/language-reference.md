@@ -5864,7 +5864,10 @@ One guard can also cover the offsets after an index. `at >= s.len - 3`
 proves `s[at]` through `s[at + 3]`, and an offset `k` that a guard keeps
 in `0..3`. The limit may be `s.len`, a parameter or a field, as above.
 `j >= s.len / 10` proves `s[j * 10 + k]` for `k` below 10, as a loop
-`for j in 0..s.len / 10` does. Write the constant on the length's side:
+`for j in 0..s.len / 10` does. A local bound once to such an expression
+counts as the expression: `at = j * 10` declared inside that loop proves
+`s[at + 3]`, as long as nothing writes `at` again and its value calls
+nothing. Write the constant on the length's side:
 `at + 3 >= s.len` is not proven, because `int` wraps, and for an `at`
 near the largest `int` the sum is negative and passes the guard. `at > s.len
 - 4` is the same test as `at >= s.len - 3`, and is proven the same way.

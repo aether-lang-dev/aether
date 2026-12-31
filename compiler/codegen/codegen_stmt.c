@@ -10446,6 +10446,11 @@ typedef struct IndexRange {
     int open;        // only i >= lower is known (index_interval refuses it)
     int minlen;      // a fact on a slice, not an index: slice.len >= upper
     ASTNode* slice_path;  // in place of slice: a field `b.data` (range_slice_path)
+    /* Where nothing changes the index: `scope` (from its child scope_from
+     * on, when that is above 0). A local bound there from the index has
+     * the index's value wherever the fact holds (range_subst). */
+    ASTNode* scope;
+    int scope_from;
     const struct IndexRange* parent;
 } IndexRange;
 
@@ -11201,6 +11206,7 @@ static int range_down_loop(CodeGenerator* gen, ASTNode* stmt, ASTNode* body, Ind
         !range_literal(gen, cond->children[1], &r->lower)) return 0;
     r->parent = gen->index_range;
     r->width = 1;
+    r->scope = body;
     if (!init || init->type != AST_VARIABLE_DECLARATION || !init->value ||
         strcmp(init->value, r->index) || init->child_count != 1 || !step || !step->value) return 0;
     int down = 0;
@@ -11256,6 +11262,8 @@ static int range_link(CodeGenerator* gen, ASTNode* body, IndexRange* rs, int n) 
         IndexRange r = rs[k];
         if (!r.width) r.width = 1;
         if (!range_stable(gen, body, &r)) continue;
+        r.scope = body;
+        r.scope_from = 0;
         r.parent = kept ? &rs[kept - 1] : gen->index_range;
         rs[kept++] = r;
     }
@@ -11292,6 +11300,7 @@ static int block_range(CodeGenerator* gen, ASTNode* stmt, ASTNode* body, IndexRa
     if (!is_for && !is_while) return range_link(gen, body, rs, guards);
     r->parent = gen->index_range;
     r->width = 1;
+    r->scope = body;
     ASTNode* init = is_for ? stmt->children[0] : pos ? block->children[pos - 1] : NULL;
     if (!init || init->type != AST_VARIABLE_DECLARATION || !init->value ||
         strcmp(init->value, r->index) || init->child_count != 1 ||
@@ -11386,6 +11395,8 @@ static int rejecting_guard_range(CodeGenerator* gen, ASTNode* body, int at, Inde
         for (int j = first < at ? first : at + 1; j < body->child_count && stable; j++)
             stable = range_stable(gen, body->children[j], &r);
         if (!stable) continue;
+        r.scope = body;
+        r.scope_from = at + 1;
         r.parent = kept ? &rs[kept - 1] : gen->index_range;
         rs[kept++] = r;
     }
@@ -11442,6 +11453,8 @@ void codegen_function_body(CodeGenerator* gen, ASTNode* fn, ASTNode* body) {
 typedef struct { int64_t lo, hi; } IndexInterval;
 
 static int range_min(CodeGenerator* gen, const IndexRange* ranges, ASTNode* e, int64_t* out);
+static int range_same_pure(CodeGenerator* gen, ASTNode* a, ASTNode* b);
+static ASTNode* range_subst(CodeGenerator* gen, const IndexRange* ranges, ASTNode* e);
 
 static int index_interval(CodeGenerator* gen, const IndexRange* ranges, ASTNode* e, IndexInterval* out) {
     if (!e || (e->node_type && !range_integer(e->node_type) &&
@@ -11459,7 +11472,8 @@ static int index_interval(CodeGenerator* gen, const IndexRange* ranges, ASTNode*
             out->hi = r->upper - 1;
             return 1;
         }
-        return 0;
+        ASTNode* v = range_subst(gen, ranges, e);
+        return v && index_interval(gen, ranges, v, out);
     }
     if (e->type != AST_BINARY_EXPRESSION || e->child_count != 2) return 0;
     /* `x & M` with a constant M >= 0 is in 0..M whatever x is (two's
@@ -11498,6 +11512,60 @@ static int index_interval(CodeGenerator* gen, const IndexRange* ranges, ASTNode*
     return out->lo >= 0 && out->hi <= INT32_MAX;
 }
 
+/* 1 when `x` is `n` or under it. */
+static int range_contains(ASTNode* n, ASTNode* x) {
+    if (!n) return 0;
+    if (n == x) return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (range_contains(n->children[i], x)) return 1;
+    return 0;
+}
+
+/* 1 when `x` lies where the fact r holds its index unchanged. */
+static int range_in_scope(const IndexRange* r, ASTNode* x) {
+    if (!r->scope) return 0;
+    if (r->scope_from <= 0) return range_contains(r->scope, x);
+    for (int i = r->scope_from; i < r->scope->child_count; i++)
+        if (range_contains(r->scope->children[i], x)) return 1;
+    return 0;
+}
+
+/* 1 when every name `e` reads has, at `decl`, the value it has wherever
+ * the facts `ranges` hold: a constant, a fixed bound (range_bound_expr),
+ * or the index of a fact in force whose unchanging scope holds `decl`.
+ * `e` is pure (range_same_pure). */
+static int range_subst_names(CodeGenerator* gen, const IndexRange* ranges, ASTNode* e, ASTNode* decl) {
+    if (!e) return 0;
+    if (e->type == AST_LITERAL) return 1;
+    if (e->type == AST_IDENTIFIER) {
+        if (range_const_expr(gen, e) || range_bound_expr(gen, e)) return 1;
+        for (const IndexRange* r = ranges; r; r = r->parent)
+            if (r->index && range_name(e, r->index)) return range_in_scope(r, decl);
+        return 0;
+    }
+    if (e->type != AST_BINARY_EXPRESSION || e->child_count != 2) return 0;
+    return range_subst_names(gen, ranges, e->children[0], decl) &&
+           range_subst_names(gen, ranges, e->children[1], decl);
+}
+
+/* What the local `e` holds, as an expression to reason about in its place:
+ * `at` for `at = i * 8`, read where `i < xs.len / 8` holds. The local is
+ * bound once, its declaration dominates the read (range_local_fixed), its
+ * value is an integer expression with no call or write, and every name
+ * that expression reads has the same value at the declaration as at the
+ * read (range_subst_names). NULL when it is not such a local. */
+static ASTNode* range_subst(CodeGenerator* gen, const IndexRange* ranges, ASTNode* e) {
+    ASTNode* fn = gen->current_function;
+    if (!fn || !e || e->type != AST_IDENTIFIER || !e->value || !range_integer(e->node_type) ||
+        is_module_global_var(gen, e->value) || range_bind_count(fn, e->value) != 1 ||
+        !range_local_fixed(gen, fn, e)) return NULL;
+    ASTNode* decl = range_decl(fn, e->value);
+    ASTNode* v = decl->children[0];
+    if (!v || !range_integer(v->node_type) || !range_same_pure(gen, v, v) ||
+        !range_subst_names(gen, ranges, v, decl)) return NULL;
+    return v;
+}
+
 /* `i`, or `i + k` (either order) with 0 <= k <= r->reach: below the
  * limit of the fact r on i. The sum cannot wrap, being below a limit
  * that is itself an int. */
@@ -11519,11 +11587,27 @@ static int range_reaches(CodeGenerator* gen, const IndexRange* ranges, const Ind
  * by INT_MAX because the user's .len is a checked int. */
 static int slice_index_proven(CodeGenerator* gen, const IndexRange* ranges, const IndexRange* r, ASTNode* e) {
     if (range_reaches(gen, ranges, r, e)) return 1;
-    if (r->width <= 1) return 0;
-    if (range_op(e, "+")) {
+    /* A local holding the index's expression, `at = i * 8`: `at` and
+     * `at + 7` are read as `i * 8` and `i * 8 + 7` (range_subst). */
+    ASTNode* v = range_subst(gen, ranges, e);
+    if (v) return slice_index_proven(gen, ranges, r, v);
+    if (range_op(e, "+") && (v = range_subst(gen, ranges, e->children[0]))) {
         IndexInterval lane;
-        if (!index_interval(gen, ranges, e->children[1], &lane) || lane.hi >= r->width) return 0;
-        e = e->children[0];
+        if (!index_interval(gen, ranges, e->children[1], &lane)) return 0;
+        if (range_reaches(gen, ranges, r, v) && lane.hi <= r->reach) return 1;
+        if (range_op(v, "+") && range_name(v->children[0], r->index)) {
+            IndexInterval k;
+            if (index_interval(gen, ranges, v->children[1], &k) && k.hi + lane.hi <= r->reach) return 1;
+        }
+        if (r->width <= 1 || lane.hi >= r->width || !range_op(v, "*")) return 0;
+        e = v;
+    } else {
+        if (r->width <= 1) return 0;
+        if (range_op(e, "+")) {
+            IndexInterval lane;
+            if (!index_interval(gen, ranges, e->children[1], &lane) || lane.hi >= r->width) return 0;
+            e = e->children[0];
+        }
     }
     if (!range_op(e, "*")) return 0;
     int scale;
@@ -11687,11 +11771,14 @@ int codegen_subslice_proven(CodeGenerator* gen, ASTNode* slice) {
     int64_t least;
     if (lo) {
         int d;
+        /* E >= 0: its least value, or E itself a proven index. */
+        int nonneg = (range_min(gen, ranges, e, &least) && least >= 0) ||
+                     index_proven_at(gen, base, e, slice);
         if (range_same_pure(gen, lo, e)) {
-            if (!range_min(gen, ranges, e, &least) || least < 0) return 0;
+            if (!nonneg) return 0;
         } else if (range_op(lo, "+") && range_literal(gen, lo->children[1], &d) && d <= c &&
                    range_same_pure(gen, lo->children[0], e)) {
-            if (!range_min(gen, ranges, e, &least) || least < 0) return 0;
+            if (!nonneg) return 0;
         } else if (range_literal(gen, lo, &d)) {
             if (!range_min(gen, ranges, e, &least) || least + c < d) return 0;
         } else return 0;
