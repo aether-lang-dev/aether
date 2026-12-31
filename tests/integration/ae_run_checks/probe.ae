@@ -12,5 +12,6 @@ main() {
     try { println("${deeper(0)}") } catch why { println(why) }
     p = null as *Node
     try { println("${p.v}") } catch why { println(why) }
+    heap.free(w)
     println("went on")
 }
