@@ -14,6 +14,130 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1055.0]
+
+### Added
+
+- **A local bound once bounds a view and a loop, as a parameter does.**
+  `n = k + 1; v = (p as T[])[0..n]; for (i = 0; i < n; i++) { ... v[i] }`
+  needs no check on `v[i]` (found in ae3d, the commonest kept check there):
+  the local's one declaration comes before the view and the loop, in a
+  block around them, and nothing captures it, takes its address or writes
+  it again.
+
+- **An address taken in a function no longer costs every bounds proof in
+  it.** `peek(&o.inner)` through a pointer `o`, `&s[0]` of a slice's element
+  and `&c` of an unrelated local each kept every check in the function
+  (found in ae3d). An address now counts only against the local it points
+  into, as a binding of it, for the whole function: the index, the slice,
+  a bound or the struct a bound is read from still keeps its checks when
+  its address is taken, wherever that happens.
+
+- **A `while` loop's bound survives an early step before `continue`.** In
+  `while i < n { if c { i = i + 1; continue } ... v[i] ... i = i + 1 }`
+  the index after the `if` is proven (found in ae3d): the early step is the
+  loop's own stride and only `continue` follows it. A step with no
+  `continue` after it, of another stride, or with an index between it and
+  the `continue`, keeps the check.
+
+- **The element before and the element after are proven.** A loop from 1
+  proves `v[i - 1]`, and a loop to `v.len - 1` (or to `n - 1` for a view
+  made with `n`) proves `v[i + 1]` (found in ae3d). `v[i - 1]` from 0 and
+  `v[i + 2]` keep their checks.
+
+- **A loop counting down is proven.** `for (i = v.len - 1; i >= 0; i--)`
+  proves `v[i]` (found in ae3d), and so does a literal start into a fixed
+  array or `n - 1` for a view made with `n`, with `i--`, `i -= c` or
+  `i = i - c`. A start at `v.len`, an offset past the start, or a body that
+  changes `i` keeps the check.
+
+- **Room for a record proves the record.** After a rejecting
+  `if x < 0 || x > v.len - 8 { return }` (the same test as
+  `x >= v.len - 7`, now read as such, as `x <= v.len - 8` is in an `if`),
+  `v[x]` through `v[x + 7]` need no check, and the record `v[x..x + 8]` is
+  made with no range test: a slice of a slice is proven when its start is
+  at least 0 and its last element is a proven index (found in ae3d).
+  `x + 7 >= v.len`, which can wrap, still keeps its checks.
+
+- **A local holding an index expression proves what the expression
+  proves.** `at = i * 8` under `i < v.len / 8` proves `v[at]`, `v[at + 7]`
+  and the record `v[at..at + 8]`, as `v[i * 8 + 7]` already was (found in
+  ae3d). The local is bound once, its value calls nothing, and it is
+  declared where the loop or guard holds `i` unchanged; declared before the
+  loop, or written again, it keeps the check.
+
+- **A record whose ends are expressions has a known length.**
+  `r = v[i * 8..i * 8 + 8]` has length 8, so `r[0]` through `r[7]` need no
+  check, as they already didn't when the start was a plain name (found in
+  ae3d). Ends that differ, call something or read a module global keep it.
+
+- **Two views with one count share a bound.** With
+  `v = (p as T[])[0..n]` and `w = (q as T[])[0..n]`, a loop on `i < v.len`
+  proves `w[i]` as well as `v[i]` (found in ae3d). A second view made with
+  another count, or a shorter one, keeps its check.
+
+- **A pointer's slice field guarded just before its index is proven.**
+  `if i < 0 || i >= b.view.len { return }` then `return b.view[i]`, for
+  `b: *Box`, needs no check when nothing from the guard's condition to the
+  index runs code or stores (found in ae3d). A call or a store in that
+  stretch, which could change the field through another path to the
+  struct, keeps the check.
+
+- **`ae run` takes `--stack-check` and `--null-check`**, as `ae build` does.
+  It ignored them without a word.
+
+- **A quote takes a cast between numbers.** `n as float` in a quote or a
+  `@quotable` function was refused ("can't be quoted"); it is now a `CAST`
+  node, and `quote.VERSION` is 3. Quotes without one keep their hashes. A
+  back end needs to know the new node.
+
+### Changed
+
+- **A view of a borrowed parameter takes no reference.** A local only ever
+  given views of slice parameters the function borrows, such as
+  `r = v[i..i + 8]` in a loop, borrows as the parameter does: no
+  `aether_slice_copy`, journal entry or release on each turn. On a loop of
+  three-element records (found in ae3d) that went from 1150 to 933 ns per
+  1000 records on Apple M-series, against 979 for indexing `v` in place. A
+  move out of the local (return, field, tuple, closure) still copies.
+
+### Fixed
+
+- **The bounds prover no longer holds a bound fixed that `++` or `--`
+  changes.** In `v = (p as int[])[0..n]; n++; for (i = 0; i < n; i++) {
+  ... v[i] ... }` the parameter `n` counted as bound once, because `n++`
+  is a unary node over the name rather than a node that carries it, so the
+  loop's `v[i]` lost its check and read one element past the view. Such a
+  write now counts as a binding (as `n += 1` and `n = n + 1` already did),
+  and the check is kept.
+
+- **A closure with no result, called as a statement through an untyped
+  `fn`, is called through its own function type.** `call(f, i)` for
+  `f: fn`, its result unread, went through an `int`-returning C function
+  type, while a closure with no result is defined returning `void`: C
+  leaves the call undefined and clang's `-fsanitize=function` stopped on it
+  (std.bytes.cursor's `build` takes its `drop` as a typed `fn(ptr)` because
+  of it). Each closure and function of another C result that the call may
+  reach now gets its own branch, as one whose arguments need converting
+  already did.
+
+- **A slice parameter bound again no longer leaks what it was given.**
+  `v = make([]int, 1)` in a function whose parameter `v` borrowed the
+  caller's slice left the new buffer held by nothing: no store gave it back
+  and no exit released it (seen with a view of `v` taken first). A
+  parameter the function binds again now takes a reference of its own where
+  the body starts, as a local does. `free`, `append` and `push` of a
+  parameter are refused as before (E0901).
+
+- **`--stack-check` covers a closure's body.** One that called itself without
+  end still ended the program with a segmentation fault; it now panics with
+  "stack exhausted in the closure at app.ae:12", which `try` catches.
+
+- **`int[] v = x` where a slice `v` is in scope stores into that `v`.** It is
+  a store for a number, but a slice's was half taken for a new local: what
+  `v` held leaked, and one in an inner block left the outer `v` empty once
+  the block ended.
+
 ## [0.1054.0]
 
 ### Added
