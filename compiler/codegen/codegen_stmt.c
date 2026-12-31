@@ -10741,13 +10741,30 @@ static int range_param(ASTNode* fn, const char* name) {
  * that nothing writes (`b.count`). A parameter holds its value before the
  * first statement; with no address taken and no closure (range_aliased,
  * which the callers check) nothing else reaches it, and a struct value is
- * a copy no call can change. A local is refused: a loop can read it before
- * the statement that binds it runs again. */
+ * a copy no call can change.
+ *
+ * A local bound once is one too where its one declaration dominates the
+ * read `e` (range_local_fixed): every read it dominates sees the value of
+ * the declaration's latest run, and the declaration runs again only when
+ * its block is entered again, which runs anything else the read's facts
+ * rest on again too. A loop that read the name before the statement
+ * binding it would read the iteration before's value: that read is not
+ * dominated and is refused. */
+static ASTNode* range_decl(ASTNode* n, const char* name);
+static int range_dominated(ASTNode* n, ASTNode* decl, ASTNode* use);
+
+static int range_local_fixed(CodeGenerator* gen, ASTNode* fn, ASTNode* root) {
+    if (gen->current_actor || range_param(fn, root->value) || range_aliased(fn)) return 0;
+    ASTNode* decl = range_decl(fn, root->value);
+    return decl && decl->child_count == 1 && range_dominated(fn, decl, root) == 1;
+}
+
 static int range_bound_expr(CodeGenerator* gen, ASTNode* e) {
     ASTNode* fn = gen->current_function;
     ASTNode* root = range_root(e);
     if (!fn || !root || is_module_global_var(gen, root->value) ||
-        !range_param(fn, root->value) || range_bind_count(fn, root->value) != 1) return 0;
+        range_bind_count(fn, root->value) != 1 ||
+        (!range_param(fn, root->value) && !range_local_fixed(gen, fn, root))) return 0;
     Type* t = e == root ? range_type(fn, e) : e->node_type;
     if (!t || t->kind != TYPE_INT) return 0;
     if (e == root) return 1;

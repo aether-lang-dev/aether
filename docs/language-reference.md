@@ -5814,9 +5814,13 @@ length `n`, so a guard or loop that bounds an index by that same `n` proves
 `s[i]`. The bound can be a constant (`c = (p as f32[])[0..16]` proves
 `c[15]`), a parameter the function never binds again, or a field of a
 struct-value parameter that nothing in the function writes (`b.count` for
-`b: Floats`, not `*Floats`, where a call could change it). A local is not
-enough: a loop can read it before the statement that binds it runs again.
-The view must be bound once, before the index and in a block around it, and
+`b: Floats`, not `*Floats`, where a call could change it). A local counts
+too when it is bound once, nothing takes its address or captures it, and
+its declaration comes before both the view and the guard or loop, in a
+block around them (`n = k + 1`, then `v = (p as T[])[0..n]` and `for i in
+0..n`): a loop that read it before the statement binding it ran again would
+see the old value, and that shape is refused. `n++`, `n += 1` or `n = n + 1`
+anywhere in the function is a second binding. The view must be bound once, before the index and in a block around it, and
 used only for indexing and `.len`:
 
 ```aether,run
