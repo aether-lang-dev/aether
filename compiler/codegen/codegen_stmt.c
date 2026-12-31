@@ -10539,25 +10539,63 @@ static int range_drop_defer(ASTNode* n) {
            c->child_count == 1 && c->children[0] && c->children[0]->type == AST_IDENTIFIER;
 }
 
+/* What `&e` can reach of this function's own bindings. A chain of field
+ * reads and indexes is followed down to the name it starts from: a hop
+ * whose base is a pointer, or an index into a slice (its elements, never
+ * its header), leaves the function's locals behind, and the address can
+ * reach none of them (*root NULL, 1 returned). Otherwise *root is the name
+ * whose storage the address points into (1 returned), or 0 when there is no
+ * such name to blame (the address of a call's result, say). */
+static int range_address_root(ASTNode* e, ASTNode** root) {
+    *root = NULL;
+    while (e) {
+        if (e->type == AST_IDENTIFIER && e->value) {
+            *root = e;
+            return 1;
+        }
+        if ((e->type != AST_MEMBER_ACCESS && e->type != AST_ARRAY_ACCESS) || !e->child_count) return 0;
+        ASTNode* base = e->children[0];
+        Type* t = base ? base->node_type : NULL;
+        if (t && (t->kind == TYPE_PTR || (e->type == AST_ARRAY_ACCESS && type_is_slice(t)))) return 1;
+        e = base;
+    }
+    return 0;
+}
+
+/* `&e`: its operand. */
+static ASTNode* range_address_of(ASTNode* n) {
+    return n && n->type == AST_UNARY_EXPRESSION && n->value && !strcmp(n->value, "&") &&
+           n->child_count == 1 ? n->children[0] : NULL;
+}
+
 /* Only a local scalar and a local slice header can be stable across
- * calls. An address or closure anywhere in the function could provide
- * another path to either binding before the block starts. */
+ * calls. A closure anywhere in the function could provide another path to
+ * either binding before the block starts. An address taken of a local (or
+ * of storage inside it) gives a path to that local alone, which counts as
+ * a binding of it (range_writes_name), so the rest of the function keeps
+ * its proofs; an address through a pointer, or of a slice's element,
+ * reaches no local at all (ae3d: `peek(&o.inner)`). An address with no
+ * name to blame still counts against the whole function. */
 static int range_aliased(ASTNode* n) {
     if (!n) return 0;
     if (range_drop_defer(n)) return 0;
     /* A return can emit an outer defer or a postcondition in the
      * current scope, with a different binding of the same name. */
     if (n->type == AST_CLOSURE || n->type == AST_DEFER_STATEMENT ||
-        n->type == AST_ENSURES_CLAUSE ||
-        (n->type == AST_UNARY_EXPRESSION && n->value && !strcmp(n->value, "&"))) return 1;
+        n->type == AST_ENSURES_CLAUSE) return 1;
+    ASTNode* operand = range_address_of(n);
+    ASTNode* root;
+    if (operand && !range_address_root(operand, &root)) return 1;
     for (int i = 0; i < n->child_count; i++)
         if (range_aliased(n->children[i])) return 1;
     return 0;
 }
 
+static int range_bind_count(ASTNode* n, const char* name);
+
 /* Reject rebinding and shadowing. Only indexing and .len may use the
  * slice, excluding push, append, free and calls that take the header. */
-static int range_stable(ASTNode* n, const IndexRange* r) {
+static int range_stable_in(ASTNode* n, const IndexRange* r) {
     if (!n) return 1;
     if (n->type == AST_TRY_STATEMENT ||
         n->type == AST_TUPLE_DESTRUCTURE || n->type == AST_MATCH_STATEMENT) return 0;
@@ -10571,15 +10609,30 @@ static int range_stable(ASTNode* n, const IndexRange* r) {
         if (range_name(n->children[i], r->slice) &&
             !(i == 0 && (n->type == AST_ARRAY_ACCESS ||
               (n->type == AST_MEMBER_ACCESS && n->value && !strcmp(n->value, "len"))))) return 0;
-        if (!range_stable(n->children[i], r)) return 0;
+        if (!range_stable_in(n->children[i], r)) return 0;
     }
     return 1;
+}
+
+/* range_stable_in, and no address taken of the index or the slice anywhere
+ * in the function: a pointer to either, kept by a callee, could change it
+ * inside `n` whatever `n` itself writes. */
+static int range_addressed(ASTNode* n, const char* name);
+
+static int range_stable(CodeGenerator* gen, ASTNode* n, const IndexRange* r) {
+    ASTNode* fn = gen->current_function;
+    if (fn && (range_addressed(fn, r->index) || (r->slice && range_addressed(fn, r->slice)))) return 0;
+    return range_stable_in(n, r);
 }
 
 /* 1 when `n` writes the name `name` through a node that does not carry
  * it: `n++`, `n--` (a unary node over the name) or an assignment that names
  * its target in children[0]. */
 static int range_writes_name(ASTNode* n, const char* name) {
+    ASTNode* operand = range_address_of(n);
+    ASTNode* root;
+    if (operand && range_address_root(operand, &root))
+        return root && root->value && !strcmp(root->value, name);
     if (!n->child_count || !range_name(n->children[0], name)) return 0;
     if (n->type == AST_UNARY_EXPRESSION)
         return n->value && (!strcmp(n->value, "++") || !strcmp(n->value, "--"));
@@ -10596,6 +10649,17 @@ static int range_bind_count(ASTNode* n, const char* name) {
     int count = range_carries(n, name) || range_writes_name(n, name);
     for (int i = 0; i < n->child_count; i++) count += range_bind_count(n->children[i], name);
     return count;
+}
+
+/* 1 when `n` takes an address of `name`'s storage (range_address_root). */
+static int range_addressed(ASTNode* n, const char* name) {
+    if (!n || !name || !*name) return 0;
+    ASTNode* operand = range_address_of(n);
+    ASTNode* root;
+    if (operand && range_address_root(operand, &root) && root && !strcmp(root->value, name)) return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (range_addressed(n->children[i], name)) return 1;
+    return 0;
 }
 
 /* The name a chain of field reads starts from: `b` in `b.x.y`. */
@@ -10711,14 +10775,14 @@ static int saved_length(CodeGenerator* gen, ASTNode* block, int pos, ASTNode* bo
     if (!limit->value || !range_integer(limit->node_type) ||
         !strcmp(limit->value, r->index) || is_module_global_var(gen, limit->value)) return 0;
     IndexRange snapshot = { .index = limit->value };
-    if (!range_stable(body, &snapshot)) return 0;
+    if (!range_stable(gen, body, &snapshot)) return 0;
     for (int i = pos - 1; i >= 0; i--) {
         ASTNode* decl = block->children[i];
         if (!decl || decl->type != AST_VARIABLE_DECLARATION || !decl->value ||
             strcmp(decl->value, limit->value)) continue;
         if (decl->child_count != 1 || !range_length(gen, decl->children[0], &snapshot)) return 0;
         for (int j = i + 1; j < pos; j++)
-            if (!range_stable(block->children[j], &snapshot)) return 0;
+            if (!range_stable(gen, block->children[j], &snapshot)) return 0;
         r->slice = snapshot.slice;
         r->slice_path = snapshot.slice_path;
         r->upper = snapshot.upper;
@@ -11111,7 +11175,7 @@ static int range_link(CodeGenerator* gen, ASTNode* body, IndexRange* rs, int n) 
     for (int k = 0; k < n; k++) {
         IndexRange r = rs[k];
         if (!r.width) r.width = 1;
-        if (!range_stable(body, &r)) continue;
+        if (!range_stable(gen, body, &r)) continue;
         r.parent = kept ? &rs[kept - 1] : gen->index_range;
         rs[kept++] = r;
     }
@@ -11161,11 +11225,11 @@ static int block_range(CodeGenerator* gen, ASTNode* stmt, ASTNode* body, IndexRa
         if (!range_on_slice(r)) r->upper /= r->width;
     } else if (!range_literal(gen, limit, &r->upper) && !range_length(gen, limit, r)) return 0;
     if (is_for)
-        return range_stride(r, range_step(gen, stmt->children[2], r->index)) && range_stable(body, r);
+        return range_stride(r, range_step(gen, stmt->children[2], r->index)) && range_stable(gen, body, r);
     if (body->type != AST_BLOCK || !body->child_count ||
         !range_stride(r, range_step(gen, body->children[body->child_count - 1], r->index))) return 0;
     for (int i = 0; i + 1 < body->child_count; i++)
-        if (!range_stable(body->children[i], r)) return 0;
+        if (!range_stable(gen, body->children[i], r)) return 0;
     return 1;
 }
 
@@ -11227,7 +11291,7 @@ static int rejecting_guard_range(CodeGenerator* gen, ASTNode* body, int at, Inde
         if (!r.width) r.width = 1;
         int stable = 1;
         for (int j = first < at ? first : at + 1; j < body->child_count && stable; j++)
-            stable = range_stable(body->children[j], &r);
+            stable = range_stable(gen, body->children[j], &r);
         if (!stable) continue;
         r.parent = kept ? &rs[kept - 1] : gen->index_range;
         rs[kept++] = r;

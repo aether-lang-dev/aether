@@ -5952,7 +5952,12 @@ main() { println(sum_pairs([1, 2, 3, 4, 5, 6, 7])) }
 The compiler checks for overflow in intermediate index calculations and
 in the final loop increment. A second slice needs its own bound. Rebinding
 the slice, exposing the index's address or changing the saved length can
-prevent the proof. A store still checks the read-only flag even when its
+prevent the proof. An address taken anywhere in the function of the index,
+the slice, a bound or a struct a bound is read from keeps the checks that
+rest on it, since a callee may keep the pointer and write through it later.
+Other addresses cost nothing: `&o.inner` through a pointer `o` and `&s[0]`
+reach no local, and `&c` of an unrelated local reaches only `c`. A closure,
+a `defer` or an `ensures` in the function still keeps every check in it. A store still checks the read-only flag even when its
 index is proven.
 
 ### Requiring a check-free function
