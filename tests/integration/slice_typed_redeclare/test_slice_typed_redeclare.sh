@@ -7,6 +7,7 @@
 # (`branch(a, true)` printed 0).
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+. "$ROOT/tests/lib/same_bytes.sh"
 AE="$ROOT/build/ae"
 NAME=slice_typed_redeclare
 
@@ -24,7 +25,7 @@ in 4
 3 5 2 2 2 12 12
 5 2 9 9 2 4 5
 W
-cmp -s "$TMP/want" "$TMP/got" || fail "it printed" "$TMP/got"
+same_bytes "$TMP/want" "$TMP/got" || fail "it printed" "$TMP/got"
 
 if [ "$(uname -s)" = Darwin ] && command -v leaks >/dev/null 2>&1; then
     if ! leaks --atExit -- "$TMP/prog" > "$TMP/heap" 2>&1 &&

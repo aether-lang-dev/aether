@@ -17,8 +17,8 @@
 # 31, 63 and 156 ms and 31, 94 and 156 ms.
 #
 # Typecheck and codegen (aetherc --time-phases) are timed at 1000 and at
-# 8000, the CPU time, fastest of three runs of each size taken in turn (see
-# lookup_index_scaling for why CPU time and why the fastest): eight times
+# 8000, the CPU time, fastest of three runs of each size taken in turn, nine if
+# those miss (see lookup_index_scaling for why CPU time and why the fastest): eight times
 # the declarations must cost less than 24 times the time in each phase.
 # Linear is eight; the walks made it about 45 for codegen and over 100 for
 # typecheck.
@@ -82,24 +82,43 @@ phase_ms() {
 program 1000
 program 8000
 tc_small=; tc_large=; cg_small=; cg_large=
-for run in 1 2 3; do
-    phase_ms 1000
-    { [ -z "$tc_small" ] || [ "$TC" -lt "$tc_small" ]; } && tc_small=$TC
-    { [ -z "$cg_small" ] || [ "$CG" -lt "$cg_small" ]; } && cg_small=$CG
-    phase_ms 8000
-    { [ -z "$tc_large" ] || [ "$TC" -lt "$tc_large" ]; } && tc_large=$TC
-    { [ -z "$cg_large" ] || [ "$CG" -lt "$cg_large" ]; } && cg_large=$CG
-done
+# three_runs: three runs of each size in turn; each figure is the least so far.
+three_runs() {
+    for run in 1 2 3; do
+        phase_ms 1000
+        { [ -z "$tc_small" ] || [ "$TC" -lt "$tc_small" ]; } && tc_small=$TC
+        { [ -z "$cg_small" ] || [ "$CG" -lt "$cg_small" ]; } && cg_small=$CG
+        phase_ms 8000
+        { [ -z "$tc_large" ] || [ "$TC" -lt "$tc_large" ]; } && tc_large=$TC
+        { [ -z "$cg_large" ] || [ "$CG" -lt "$cg_large" ]; } && cg_large=$CG
+    done
+}
+# over <small> <large>: is a phase over its bound? Below 30 ms a run the
+# clock's grain decides: Windows charges CPU time a clock tick, about
+# 15.6 ms, at a time.
+over() {
+    small=$1; [ "$small" -lt 30 ] && small=30
+    [ "$2" -ge $(( small * 24 )) ]
+}
+three_runs
+runs=three
+# A busy runner can hold all three large runs up while a small one is lucky
+# (31 ms against 765, on a Windows runner, for a compiler whose instruction
+# count grows 8.0 times). Six more runs each settle it: what grows with the
+# square stays over the bound however often it is run.
+if over "$tc_small" "$tc_large" || over "$cg_small" "$cg_large"; then
+    three_runs
+    three_runs
+    runs=nine
+fi
 
-# Below 30 ms a run the clock's grain decides: Windows charges CPU time a
-# clock tick, about 15.6 ms, at a time.
 [ "$tc_small" -lt 30 ] && tc_small=30
 [ "$cg_small" -lt 30 ] && cg_small=30
 fails=0
 for phase in typecheck codegen; do
     if [ "$phase" = typecheck ]; then small=$tc_small; large=$tc_large; else small=$cg_small; large=$cg_large; fi
     if [ "$large" -ge $(( small * 24 )) ]; then
-        echo "  [FAIL] $NAME: $phase took ${small} ms of CPU at 1000 declarations of each kind, ${large} ms at 8000 (the fastest of three runs each): eight times the declarations cost $(( large / small ))x the time (linear is 8x, the bound 24x)"
+        echo "  [FAIL] $NAME: $phase took ${small} ms of CPU at 1000 declarations of each kind, ${large} ms at 8000 (the fastest of $runs runs each): eight times the declarations cost $(( large / small ))x the time (linear is 8x, the bound 24x)"
         fails=1
     fi
 done
