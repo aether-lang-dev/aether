@@ -68,6 +68,7 @@ struct Local {
     int written;        /* a pattern's binding its scope binds again or pushes into */
     int hold;           /* takes a reference of its own where its body starts (classify) */
     int pidx;           /* a parameter: its position, else -1 */
+    int lent;           /* borrows what borrowed parameters hold (classify) */
     Local** srcs;       /* the locals a binding copies it from */
     int nsrcs, srcs_cap;
     int counted;        /* some binding may give it a view of a counted buffer */
@@ -609,6 +610,47 @@ static int store_elsewhere(R* r, const char* name) {
            (r->f->outer && strmap_has(r->f->outer, name));
 }
 
+/* Does `n` bind the local `l` again: a binding, `name op= x`, `name++`, a
+ * destructure into it, an assignment naming it? A binding of another local
+ * of the name is none of `l`'s. */
+static int binds_other(Frame* f, const ASTNode* at, const Local* l) {
+    const Local* b = pm_get(&f->binds, at);
+    if (!b) b = pm_get(&f->uses, at);
+    return b && b != l;
+}
+
+static int frame_binds(Frame* f, ASTNode* n, const Local* l) {
+    if (!n || is_opaque(n)) return 0;
+    if ((n->type == AST_VARIABLE_DECLARATION || n->type == AST_COMPOUND_ASSIGNMENT) &&
+        n->value && strcmp(n->value, l->name) == 0 && !binds_other(f, n, l)) return 1;
+    if ((n->type == AST_ASSIGNMENT || n->type == AST_UNARY_EXPRESSION) && n->child_count > 0 &&
+        n->children[0] && n->children[0]->type == AST_IDENTIFIER && n->children[0]->value &&
+        strcmp(n->children[0]->value, l->name) == 0 && !binds_other(f, n->children[0], l) &&
+        (n->type == AST_ASSIGNMENT || (n->value && (!strcmp(n->value, "++") || !strcmp(n->value, "--") ||
+                                                    !strcmp(n->value, "&")))))
+        return 1;
+    if (n->type == AST_TUPLE_DESTRUCTURE) {
+        for (int i = 0; i + 1 < n->child_count; i++)
+            if (n->children[i] && n->children[i]->value &&
+                strcmp(n->children[i]->value, l->name) == 0 && !binds_other(f, n->children[i], l))
+                return 1;
+    }
+    for (int i = 0; i < n->child_count; i++)
+        if (frame_binds(f, n->children[i], l)) return 1;
+    return 0;
+}
+
+/* Does the typed declaration `n`, a statement of `block`, make the borrowed
+ * parameter `l` the function's own from there on? It does in the function's
+ * outermost block, with no store into `l` before it: what `l` held was the
+ * caller's, and nothing reads it afterwards. */
+static int takes_param_over(Frame* f, Local* l, ASTNode* n, ASTNode* block) {
+    if (!l->param || l->keep || !block || block != f->body) return 0;
+    for (int i = 0; i < block->child_count && block->children[i] != n; i++)
+        if (frame_binds(f, block->children[i], l)) return 0;
+    return 1;
+}
+
 static void bind(R* r, Scope* s, ASTNode* n, ASTNode* block) {
     Frame* f = r->f;
     resolve_children(r, s, n);
@@ -621,7 +663,14 @@ static void bind(R* r, Scope* s, ASTNode* n, ASTNode* block) {
      * binds the global as `g = v` does: it declares no local (codegen
      * stores into the global, which it must not free at scope exit). */
     int typed_global = !n->type_inferred && !l && is_global(r->c, n->value);
-    if (l && !n->type_inferred && !l->hoisted) l = NULL;   /* a new, typed declaration */
+    /* `int[] v = x` where a slice `v` is in scope is a store into that `v`,
+     * as codegen emits it and as it is for a number. As a local of its own,
+     * the store dropped what `v` held, and the inner block's exit released
+     * what the outer block went on to read. One that takes a parameter over
+     * is a local, which `push` may grow. */
+    if (l && !n->type_inferred && !l->hoisted &&
+        (!l->is_slice || !type_is_slice(n->node_type) || takes_param_over(f, l, n, block)))
+        l = NULL;
     if (l) {
         pm_put(&f->binds, n, l);
         if (l->pattern) l->written = 1;
@@ -1231,6 +1280,17 @@ static int borrows_elem(Frame* f, const Local* l) {
     return 1;
 }
 
+/* Does `n` name `name` inside a closure (`in` once under one)? */
+static int names_in_closure(ASTNode* n, const char* name, int in) {
+    if (!n || is_opaque(n)) return 0;
+    if (n->type == AST_CLOSURE) in = 1;
+    if (in && n->value && strcmp(n->value, name) == 0 &&
+        (n->type == AST_IDENTIFIER || n->type == AST_VARIABLE_DECLARATION)) return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (names_in_closure(n->children[i], name, in)) return 1;
+    return 0;
+}
+
 static void classify(Frame* f) {
     for (int i = 0; i < f->nlocals; i++) {
         Local* l = f->locals[i];
@@ -1246,6 +1306,16 @@ static void classify(Frame* f) {
          * parameter's reference (codegen's emit_promoted_cell_declaration
          * seeded with it), and the cell's last holder gives it back. */
         else if (strmap_has(&f->promoted, l->name)) l->kind = K_CELL;
+        /* A parameter the frame binds again takes a reference of its own
+         * where the body starts (`hold`), as a local does: the stores that
+         * bind it again give back what it held, and its exits give back the
+         * last. Borrowed as it came, the buffer a binding gave it was held
+         * by nothing, and leaked. One that `free`, `append` or `push` is
+         * applied to stays a parameter, which those refuse (E0901). */
+        else if (l->param && !l->keep && !l->target && frame_binds(f, f->body, l)) {
+            l->kind = K_VIEW;
+            l->hold = 1;
+        }
         else if (l->param) l->kind = l->keep ? K_KEEP : K_PARAM;
         else if (l->destructured) l->kind = K_VIEW;
         /* A binding of a match arm's pattern takes a reference of its own
@@ -1305,6 +1375,39 @@ static void classify(Frame* f) {
             }
         }
     }
+    /* A local only ever given views of parameters the frame borrows (and
+     * of memory no count covers), directly or through other such locals,
+     * borrows as they do (K_OTHER): the caller holds the buffer for the
+     * whole call (R3), and the local, which no closure names, cannot
+     * outlive it except by a move, which copies (R5: borrowing instead of
+     * retaining what is only read). A parameter the frame binds again,
+     * frees, grows or keeps is no such base. `r = v[x..x + 8]` in a loop
+     * took a reference, journaled it and gave it back on every turn. */
+    for (int i = 0; i < f->nlocals; i++) {
+        Local* l = f->locals[i];
+        if (l->kind == K_VIEW && !l->destructured && !l->hold && !l->counted && l->block &&
+            l->nbases > 0 && !names_in_closure(f->body, l->name, 0))
+            l->lent = 1;
+    }
+    for (int changed = 1; changed;) {
+        changed = 0;
+        for (int i = 0; i < f->nlocals; i++) {
+            Local* l = f->locals[i];
+            if (!l->lent) continue;
+            for (int j = 0; j < l->nbases; j++) {
+                Local* b = l->bases[j];
+                int borrowed = b->lent || b->kind == K_RAW ||
+                               (b->kind == K_PARAM && !b->target && !frame_binds(f, f->body, b));
+                if (!borrowed) {
+                    l->lent = 0;
+                    changed = 1;
+                    break;
+                }
+            }
+        }
+    }
+    for (int i = 0; i < f->nlocals; i++)
+        if (f->locals[i]->lent) f->locals[i]->kind = K_OTHER;
 }
 
 static int keeps_arg(Ctx* c, ASTNode* call, int i);

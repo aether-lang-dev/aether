@@ -483,3 +483,4 @@ tests/integration/stack_check/
 tests/integration/self_call_safe_point/
 tests/integration/null_check/
 tests/integration/deadline_in_library/
+tests/integration/ae_run_checks/

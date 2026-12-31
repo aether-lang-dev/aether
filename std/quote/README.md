@@ -86,6 +86,7 @@ Kinds, version 2 (they are added, never removed or renumbered, and
 | `MAKE` | a `FIELD_VALUE` per field; `type` is the struct |
 | `FIELD_VALUE` | value; `name` is the field it sets |
 | `HELPER_CALL` | arguments; `name` is a `@quotable` function the tree carries (version 2) |
+| `CAST` | value; `x as T` between numbers, `type` is T (version 3) |
 
 ## Freeing
 

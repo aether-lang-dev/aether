@@ -400,9 +400,9 @@ in f") while 128 KB (a quarter, on a small stack) are left. It works at both
 optimisation levels, on Windows too, and on any thread of the operating
 system's; not on wasm, in a cooperative build, or on a stack the program
 made itself. The check costs little in a function that does some work and most
-in one that only calls: `fib(38)` takes about twice as long with it. C code and closures'
-bodies are not checked, so a single C call that needs more than the reserve
-still overflows. The flag also has the C compiler keep every call a call
+in one that only calls: `fib(38)` takes about twice as long with it. A closure's
+body is checked too ("stack exhausted in the closure at app.ae:12"). C code
+is not, so a single C call that needs more than the reserve still overflows. The flag also has the C compiler keep every call a call
 (`-fno-optimize-sibling-calls`). It otherwise makes a loop of some recursions,
 such as `return f(n + 1)`, and one without end would spin for ever and never
 reach the check. A deep recursion that does end, and ran as such a loop, now

@@ -147,8 +147,9 @@ tr -d '\r' < actual > normalized
 same_bytes expected normalized || { cat normalized; exit 1; }
 
 # A loop can read a view before the statement that makes it runs again:
-# there it is the previous pass's view, made with an older bound. Both a
-# parameter-bounded index and a local bound keep their checks, and fire.
+# there it is the previous pass's view, made with an older bound, and the
+# index keeps its check, and fires. A local bound once whose declaration
+# comes before both the view and the guard is fixed, and proves its index.
 cat > stale.ae <<'AE'
 grow(k: int) -> int { return 2 + k }
 stale(p: ptr, i: int) -> int {
@@ -175,7 +176,7 @@ main() {
 AE
 "$compiler" --bce-lines stale.ae stale.c 2> report || { cat report; exit 1; }
 grep -F 'stale.ae:6  kept=1 elided=0' report || { cat report; exit 1; }
-grep -F 'stale.ae:16  kept=1 elided=0' report || { cat report; exit 1; }
+grep -F 'stale.ae:16  kept=0 elided=1' report || { cat report; exit 1; }
 "$ae" run stale.ae > actual
 printf '%s\n' overrun 0 > expected
 tr -d '\r' < actual > normalized

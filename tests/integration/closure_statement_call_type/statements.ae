@@ -1,0 +1,33 @@
+// Closures and functions with no result (or one nobody reads) called as a
+// statement through an untyped `fn`: the call was made through an
+// `int`-returning C function type whatever the target returned.
+// test_closure_statement_call_type.sh builds this with clang's
+// -fsanitize=function.
+
+fn each(n: int, f: fn) {
+    i = 0
+    while i < n {
+        call(f, i)
+        i = i + 1
+    }
+}
+
+fn once(f: fn, x: ptr) {
+    call(f, x)
+}
+
+note(p: ptr) {
+    println("note ${p == null}")
+}
+
+main() {
+    total = 0
+    each(3, | i: int | { total = total + i })
+    scale = 0.0
+    each(2, | i: int | {
+            scale = scale + 0.5
+            return scale
+        })
+    once(note, null)
+    println("total ${total} scale ${scale}")
+}

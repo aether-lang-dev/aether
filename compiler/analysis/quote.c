@@ -433,6 +433,28 @@ static int is_actor_call(const char* name) {
                     strcmp(name, "reply") == 0 || strcmp(name, "receive") == 0);
 }
 
+/* What `as` may turn into what in a tree: numbers, enums and the distinct
+ * types over them and over lanes. Not a pointer, a string or a struct,
+ * whose `as` says how to read memory. */
+static int castable(Type* t) {
+    if (!t) return 0;
+    switch (t->kind) {
+        case TYPE_INT: case TYPE_INT64: case TYPE_UINT64: case TYPE_UINT32: case TYPE_UINT16:
+        case TYPE_UINT8: case TYPE_BYTE: case TYPE_FLOAT: case TYPE_FLOAT32: case TYPE_BOOL:
+        case TYPE_ENUM:
+        case TYPE_F32X4: case TYPE_F64X2: case TYPE_I32X4: case TYPE_I64X2: case TYPE_I16X8:
+        case TYPE_F32X8: case TYPE_I32X8: case TYPE_F64X4: case TYPE_I64X4:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static QNode* reject_cast(Lower* L, ASTNode* e) {
+    return reject(L, e, "a cast to or from anything but a number",
+                  "it has `as` between numbers (`n as float`) and the distinct types over them");
+}
+
 static QNode* lower_expr(Lower* L, ASTNode* e) {
     if (!e) return NULL;
     switch (e->type) {
@@ -485,6 +507,18 @@ static QNode* lower_expr(Lower* L, ASTNode* e) {
             if (!ok) { free_qnode(n); return NULL; }
             return n;
         }
+        case AST_VALUE_CAST: {
+            if (e->child_count < 1) break;
+            ASTNode* v = e->children[0];
+            if (!castable(e->node_type) || (v->node_type && !castable(v->node_type)))
+                return reject_cast(L, e);
+            QNode* n = qnode(QK_CAST, node_type_name(e), NULL, NULL, NULL, e->line);
+            QNode* x = lower_expr(L, v);
+            if (!x) { free_qnode(n); return NULL; }
+            return qadd(n, x);
+        }
+        case AST_PTR_AS_STRUCT_CAST: case AST_PTR_AS_FN_CAST: case AST_PTR_AS_ARRAY_CAST:
+            return reject_cast(L, e);
         case AST_FUNCTION_CALL: {
             const char* written = e->source_name ? e->source_name : e->value;
             if (!written) break;
@@ -821,13 +855,13 @@ static void hash_node(uint64_t* h, QNode* n) {
     for (int i = 0; i < n->nkids; i++) hash_node(h, n->kids[i]);
 }
 
-/* The hash: the format version, the parameters, the captures, the body,
+/* The hash: a fixed seed, the parameters, the captures, the body,
  * then each helper the quote reaches (its name, return type, parameters and
  * body), callees first. Editing a helper changes the hash of every quote
  * that reaches it, so a back end's cache keyed on it goes stale with it. */
 static uint64_t quote_hash(QuoteInfo* q) {
     uint64_t h = 14695981039346656037ULL;
-    fnv_int(&h, QUOTE_FORMAT_VERSION);
+    fnv_int(&h, QUOTE_HASH_SEED);
     for (int i = 0; i < q->nparams; i++) { fnv(&h, q->param_names[i]); fnv(&h, q->param_types[i]); }
     for (int i = 0; i < q->ncaps; i++) { fnv(&h, q->caps[i].name); fnv(&h, q->caps[i].type); }
     hash_node(&h, q->body);
@@ -1141,7 +1175,7 @@ static QNode* rd_node(SRd* r, int depth) {
     long long line = rd_int(r);
     long long nk = rd_int(r);
     /* Each kid takes at least its seven fields' terminators. */
-    if (r->bad || kind < 0 || kind > QK_HELPER_CALL || nk < 0 ||
+    if (r->bad || kind < 0 || kind > QK_LAST || nk < 0 ||
         nk > (long long)(r->end - r->p) / 7) {
         r->bad = 1;
         return NULL;

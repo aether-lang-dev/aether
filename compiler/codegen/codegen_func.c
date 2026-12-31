@@ -170,7 +170,7 @@ void emit_limit_poll(CodeGenerator* gen) {
     print_line(gen, "if (atomic_load_explicit(&aether_caps_armed, memory_order_relaxed)) aether_limit_poll();");
 }
 
-static int calls_anything(const ASTNode* n) {
+int calls_anything(const ASTNode* n) {
     if (!n) return 0;
     if (n->type == AST_FUNCTION_CALL) return 1;
     for (int i = 0; i < n->child_count; i++)

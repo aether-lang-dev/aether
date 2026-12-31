@@ -16,7 +16,7 @@
 
 /* The tree format's version, quote.VERSION. Kinds are added, never removed
  * or renumbered; each addition bumps this by one. */
-#define AETHER_QUOTE_VERSION 2
+#define AETHER_QUOTE_VERSION 3
 
 /* Constructors, called by compiler-emitted builders. The strings are the
  * builder's own static literals and are not copied. */

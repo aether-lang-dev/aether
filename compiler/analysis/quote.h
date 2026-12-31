@@ -26,11 +26,17 @@ enum {
     QK_BREAK, QK_CONTINUE, QK_EXPR, QK_LIT, QK_LOCAL, QK_CAPTURE, QK_UNARY,
     QK_BINARY, QK_CHOOSE, QK_CALL, QK_FIELD, QK_INDEX, QK_MAKE, QK_FIELD_VALUE,
     /* version 2 */
-    QK_HELPER_CALL
+    QK_HELPER_CALL,
+    /* version 3 */
+    QK_CAST,
+    QK_LAST = QK_CAST
 };
 
-/* The tree format version (std.quote's VERSION). */
-#define QUOTE_FORMAT_VERSION 2
+/* What each hash starts from: the format version when it was fixed. It does
+ * not follow std.quote's VERSION: a tree with a node of a later version has
+ * its kind in the hash, and one without is the tree it was, so what a back
+ * end made from it and stored under its hash stays good. */
+#define QUOTE_HASH_SEED 2
 
 typedef struct QNode {
     int kind;
