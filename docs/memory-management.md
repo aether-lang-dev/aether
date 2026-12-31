@@ -358,6 +358,14 @@ as `free` gives it back). A program writes no `free` for it.
   `contains`, `index_of`). Any other call in the body, or a store into an
   element, and `w` takes a reference. The result is the same either way;
   only the cost differs. `string.length(words[i])` borrows by the same rule.
+- **A view of a borrowed parameter borrows too.** A local only ever given
+  views of slice parameters the function borrows (`r = v[i..i + 8]`), or of
+  other such locals, takes no reference: the caller holds the buffer for the
+  whole call. A parameter the function binds again, frees, grows or keeps is
+  not borrowed this way, nor is a local a closure names. A move out of the
+  local (a `return`, a field, a tuple slot) copies, as it would from the
+  parameter itself. The result is the same either way; only the cost
+  differs.
 - **Not counted**: a slice of C memory (`p as T[]`, a `T[]` an extern
   returns) is not counted, and the program frees it as before.
 

@@ -68,6 +68,7 @@ struct Local {
     int written;        /* a pattern's binding its scope binds again or pushes into */
     int hold;           /* takes a reference of its own where its body starts (classify) */
     int pidx;           /* a parameter: its position, else -1 */
+    int lent;           /* borrows what borrowed parameters hold (classify) */
     Local** srcs;       /* the locals a binding copies it from */
     int nsrcs, srcs_cap;
     int counted;        /* some binding may give it a view of a counted buffer */
@@ -1231,6 +1232,39 @@ static int borrows_elem(Frame* f, const Local* l) {
     return 1;
 }
 
+/* Does `n` name `name` inside a closure (`in` once under one)? */
+static int names_in_closure(ASTNode* n, const char* name, int in) {
+    if (!n || is_opaque(n)) return 0;
+    if (n->type == AST_CLOSURE) in = 1;
+    if (in && n->value && strcmp(n->value, name) == 0 &&
+        (n->type == AST_IDENTIFIER || n->type == AST_VARIABLE_DECLARATION)) return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (names_in_closure(n->children[i], name, in)) return 1;
+    return 0;
+}
+
+/* Does `n` bind `name` again: a binding, `name op= x`, `name++`, a
+ * destructure into it, an assignment naming it? */
+static int frame_binds(ASTNode* n, const char* name) {
+    if (!n || is_opaque(n)) return 0;
+    if ((n->type == AST_VARIABLE_DECLARATION || n->type == AST_COMPOUND_ASSIGNMENT) &&
+        n->value && strcmp(n->value, name) == 0) return 1;
+    if ((n->type == AST_ASSIGNMENT || n->type == AST_UNARY_EXPRESSION) && n->child_count > 0 &&
+        n->children[0] && n->children[0]->type == AST_IDENTIFIER && n->children[0]->value &&
+        strcmp(n->children[0]->value, name) == 0 &&
+        (n->type == AST_ASSIGNMENT || (n->value && (!strcmp(n->value, "++") || !strcmp(n->value, "--") ||
+                                                    !strcmp(n->value, "&")))))
+        return 1;
+    if (n->type == AST_TUPLE_DESTRUCTURE) {
+        for (int i = 0; i + 1 < n->child_count; i++)
+            if (n->children[i] && n->children[i]->value && strcmp(n->children[i]->value, name) == 0)
+                return 1;
+    }
+    for (int i = 0; i < n->child_count; i++)
+        if (frame_binds(n->children[i], name)) return 1;
+    return 0;
+}
+
 static void classify(Frame* f) {
     for (int i = 0; i < f->nlocals; i++) {
         Local* l = f->locals[i];
@@ -1305,6 +1339,39 @@ static void classify(Frame* f) {
             }
         }
     }
+    /* A local only ever given views of parameters the frame borrows (and
+     * of memory no count covers), directly or through other such locals,
+     * borrows as they do (K_OTHER): the caller holds the buffer for the
+     * whole call (R3), and the local, which no closure names, cannot
+     * outlive it except by a move, which copies (R5: borrowing instead of
+     * retaining what is only read). A parameter the frame binds again,
+     * frees, grows or keeps is no such base. `r = v[x..x + 8]` in a loop
+     * took a reference, journaled it and gave it back on every turn. */
+    for (int i = 0; i < f->nlocals; i++) {
+        Local* l = f->locals[i];
+        if (l->kind == K_VIEW && !l->destructured && !l->hold && !l->counted && l->block &&
+            l->nbases > 0 && !names_in_closure(f->body, l->name, 0))
+            l->lent = 1;
+    }
+    for (int changed = 1; changed;) {
+        changed = 0;
+        for (int i = 0; i < f->nlocals; i++) {
+            Local* l = f->locals[i];
+            if (!l->lent) continue;
+            for (int j = 0; j < l->nbases; j++) {
+                Local* b = l->bases[j];
+                int borrowed = b->lent || b->kind == K_RAW ||
+                               (b->kind == K_PARAM && !b->target && !frame_binds(f->body, b->name));
+                if (!borrowed) {
+                    l->lent = 0;
+                    changed = 1;
+                    break;
+                }
+            }
+        }
+    }
+    for (int i = 0; i < f->nlocals; i++)
+        if (f->locals[i]->lent) f->locals[i]->kind = K_OTHER;
 }
 
 static int keeps_arg(Ctx* c, ASTNode* call, int i);
