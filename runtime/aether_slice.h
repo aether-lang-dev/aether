@@ -642,6 +642,17 @@ static inline AetherSlice aether_slice_view_sub(AetherSlice s, int64_t lo, uint6
     return d;
 }
 
+/* aether_slice_sub of a bounded slice where the compiler has proven
+ * 0 <= lo <= hi <= s.len (codegen_subslice_proven): the same result with no
+ * test. A view of a bounded slice's elements owns nothing (#3072). */
+static inline AetherSlice aether_slice_sub_proven(AetherSlice s, int64_t lo, int64_t hi,
+                                                  size_t elem_size) {
+    AetherSlice d = aether_slice_derive(s, aether_slice_offset(s.ptr, lo, elem_size),
+                                        (uint64_t)(hi - lo));
+    d.flags |= AETHER_SLICE_BORROWED;
+    return d;
+}
+
 /* `s[lo..]` — from lo to the end. On an unbounded view the result stays
  * unbounded. */
 static inline AetherSlice aether_slice_from(AetherSlice s, int64_t lo,

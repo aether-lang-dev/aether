@@ -10593,6 +10593,14 @@ static int range_aliased(ASTNode* n) {
 
 static int range_bind_count(ASTNode* n, const char* name);
 
+/* A use of a slice as `n`'s first child that leaves its header as it is:
+ * an index, `.len`, or a sub-slice `s[lo..hi]` (a new header over its
+ * elements; the source keeps its length). */
+static int range_reads_header(ASTNode* n) {
+    return n->type == AST_ARRAY_ACCESS || n->type == AST_SLICE_EXPR ||
+           (n->type == AST_MEMBER_ACCESS && n->value && !strcmp(n->value, "len"));
+}
+
 /* Reject rebinding and shadowing. Only indexing and .len may use the
  * slice, excluding push, append, free and calls that take the header. */
 static int range_stable_in(ASTNode* n, const IndexRange* r) {
@@ -10606,9 +10614,7 @@ static int range_stable_in(ASTNode* n, const IndexRange* r) {
         (n->type == AST_UNARY_EXPRESSION || n->type == AST_ASSIGNMENT ||
          n->type == AST_COMPOUND_ASSIGNMENT || range_op(n, "="))) return 0;
     for (int i = 0; i < n->child_count; i++) {
-        if (range_name(n->children[i], r->slice) &&
-            !(i == 0 && (n->type == AST_ARRAY_ACCESS ||
-              (n->type == AST_MEMBER_ACCESS && n->value && !strcmp(n->value, "len"))))) return 0;
+        if (range_name(n->children[i], r->slice) && !(i == 0 && range_reads_header(n))) return 0;
         if (!range_stable_in(n->children[i], r)) return 0;
     }
     return 1;
@@ -10713,9 +10719,7 @@ static int range_on_slice(const IndexRange* r) {
 static int range_path_uses(ASTNode* n, ASTNode* path) {
     if (!n) return 1;
     for (int i = 0; i < n->child_count; i++) {
-        if (range_same(n->children[i], path) &&
-            !(i == 0 && (n->type == AST_ARRAY_ACCESS ||
-              (n->type == AST_MEMBER_ACCESS && n->value && !strcmp(n->value, "len"))))) return 0;
+        if (range_same(n->children[i], path) && !(i == 0 && range_reads_header(n))) return 0;
         if (!range_path_uses(n->children[i], path)) return 0;
     }
     return 1;
@@ -10854,9 +10858,7 @@ static ASTNode* range_decl(ASTNode* n, const char* name) {
 static int range_view_uses(ASTNode* n, const char* name) {
     if (!n || range_drop_defer(n)) return 1;
     for (int i = 0; i < n->child_count; i++) {
-        if (range_name(n->children[i], name) &&
-            !(i == 0 && (n->type == AST_ARRAY_ACCESS ||
-              (n->type == AST_MEMBER_ACCESS && n->value && !strcmp(n->value, "len"))))) return 0;
+        if (range_name(n->children[i], name) && !(i == 0 && range_reads_header(n))) return 0;
         if (!range_view_uses(n->children[i], name)) return 0;
     }
     return 1;
@@ -11002,10 +11004,26 @@ static int range_guard_terms(CodeGenerator* gen, ASTNode** terms, int n, int inv
     for (int h = 0; h < n && count < max; h++) {
         ASTNode* hi = terms[h];
         IndexRange r = {0};
-        if (!range_op(hi, inverted ? ">=" : "<") || !range_index(gen, hi->children[0], &r)) continue;
+        int closed = range_op(hi, inverted ? ">" : "<=");
+        if ((!closed && !range_op(hi, inverted ? ">=" : "<")) ||
+            !range_index(gen, hi->children[0], &r)) continue;
         r.width = 1;
-        if (!range_literal(gen, hi->children[1], &r.upper) &&
-            !range_limit(gen, hi->children[1], &r)) continue;
+        if (closed) {
+            /* `i <= U` (or a rejecting `i > U`) is `i < U + 1`, and
+             * `i <= E - C` with C >= 1 is `i < E - (C - 1)`: written this
+             * way round nothing is added to i or E, so nothing wraps. */
+            int c;
+            ASTNode* lim = hi->children[1];
+            if (range_literal(gen, lim, &r.upper)) {
+                if (r.upper == INT32_MAX) continue;
+                r.upper++;
+            } else if (range_op(lim, "-") && range_literal(gen, lim->children[1], &c) && c >= 1 &&
+                       range_limit(gen, lim, &r)) {
+                if (range_on_slice(&r) || r.bound) r.reach--;
+                else if (r.upper++ < 0) continue;
+            } else continue;
+        } else if (!range_literal(gen, hi->children[1], &r.upper) &&
+                   !range_limit(gen, hi->children[1], &r)) continue;
         int low = 0;
         for (int l = 0; l < n && !low; l++) {
             ASTNode* lo = terms[l];
@@ -11548,10 +11566,11 @@ static int subrange_index_proven(CodeGenerator* gen, const IndexRange* ranges, A
            index_interval(gen, ranges, hi->children[1], &width) && offset.hi < width.lo;
 }
 
-int codegen_index_proven(CodeGenerator* gen, ASTNode* access) {
+/* `base[index]` in range where `use` reads it: the facts in force, the
+ * length of a view, or a fixed array's extent. */
+static int index_proven_at(CodeGenerator* gen, ASTNode* base, ASTNode* index, ASTNode* use) {
     const IndexRange* ranges = gen->index_range;
-    ASTNode* base = access->children[0];
-    ASTNode* index = access->children[1];
+    ASTNode* access = use;
     if (base->type == AST_SLICE_EXPR)
         return subrange_index_proven(gen, ranges, base, index);
     /* A constant index (`v[NMAX - 1]`) into a fixed array needs no fact. */
@@ -11582,6 +11601,102 @@ int codegen_index_proven(CodeGenerator* gen, ASTNode* access) {
         } else if (slice_index_proven(gen, ranges, r, index)) return 1;
     }
     return 0;
+}
+
+int codegen_index_proven(CodeGenerator* gen, ASTNode* access) {
+    return index_proven_at(gen, access->children[0], access->children[1], access);
+}
+
+/* 1 when `a` and `b` are the same expression and evaluate to the same
+ * value wherever both are read with nothing between: names that are not
+ * module globals, decimal literals, fields of struct values, and integer
+ * operators over them. No call, no write. */
+static int range_same_pure(CodeGenerator* gen, ASTNode* a, ASTNode* b) {
+    if (!a || !b || a->type != b->type || a->child_count != b->child_count) return 0;
+    if (a->type == AST_LITERAL) {
+        int x, y;
+        return range_literal(gen, a, &x) && range_literal(gen, b, &y) && x == y;
+    }
+    if (a->type == AST_IDENTIFIER || a->type == AST_MEMBER_ACCESS)
+        return range_value_path(gen, a) && range_same(a, b);
+    if (a->type != AST_BINARY_EXPRESSION || a->child_count != 2 || !a->value || !b->value ||
+        strcmp(a->value, b->value) || !strchr("+-*/%&", a->value[0]) || a->value[1] ||
+        !range_integer(a->node_type)) return 0;
+    return range_same_pure(gen, a->children[0], b->children[0]) &&
+           range_same_pure(gen, a->children[1], b->children[1]);
+}
+
+/* `e + k` proven an index of `base` where `use` reads it, for 0 <= k. */
+static int offset_proven_at(CodeGenerator* gen, ASTNode* base, ASTNode* e, int k, ASTNode* use) {
+    if (!k) return index_proven_at(gen, base, e, use);
+    char digits[16];
+    snprintf(digits, sizeof digits, "%d", k);
+    ASTNode lit, sum;
+    ASTNode* kids[2] = { e, &lit };
+    memset(&lit, 0, sizeof lit);
+    memset(&sum, 0, sizeof sum);
+    lit.type = AST_LITERAL;
+    lit.value = digits;
+    lit.node_type = e->node_type;
+    sum.type = AST_BINARY_EXPRESSION;
+    sum.value = "+";
+    sum.children = kids;
+    sum.child_count = 2;
+    sum.node_type = e->node_type;
+    return index_proven_at(gen, base, &sum, use);
+}
+
+/* `s[lo..hi]` (or `s[..hi]`) of a slice whose range the facts prove:
+ * 0 <= lo <= hi <= s.len, so making it needs no test. `hi` is `E + C` with
+ * C >= 1, and `E + C - 1` is proven an index of s, so E + C is at most
+ * s.len and does not wrap; `lo` is absent, `E` itself or `E + D` with
+ * 0 <= D <= C (the same pure expression, read twice with nothing between),
+ * or a constant no more than E's least value + C. A constant `hi` H >= 1
+ * needs H - 1 proven. */
+int codegen_subslice_proven(CodeGenerator* gen, ASTNode* slice) {
+    if (!slice || slice->type != AST_SLICE_EXPR || !slice->value || slice->child_count < 2) return 0;
+    ASTNode* base = slice->children[0];
+    if (!base || base->type == AST_PTR_AS_ARRAY_CAST ||
+        !type_is_slice(base->node_type) ||
+        (base->type != AST_IDENTIFIER && base->type != AST_MEMBER_ACCESS)) return 0;
+    ASTNode* lo = NULL;
+    ASTNode* hi = NULL;
+    if (!strcmp(slice->value, "lo..hi") && slice->child_count == 3) {
+        lo = slice->children[1];
+        hi = slice->children[2];
+    } else if (!strcmp(slice->value, "..hi") && slice->child_count == 2) {
+        hi = slice->children[1];
+    } else return 0;
+    if (!hi || !range_integer(hi->node_type)) return 0;
+    const IndexRange* ranges = gen->index_range;
+    int c, top;
+    if (range_literal(gen, hi, &top)) {
+        int from = 0;
+        if (top < 1 || (lo && (!range_literal(gen, lo, &from) || from > top))) return 0;
+        char digits[16];
+        snprintf(digits, sizeof digits, "%d", top - 1);
+        ASTNode last;
+        memset(&last, 0, sizeof last);
+        last.type = AST_LITERAL;
+        last.value = digits;
+        last.node_type = hi->node_type;
+        return index_proven_at(gen, base, &last, slice);
+    }
+    if (!range_op(hi, "+") || !range_literal(gen, hi->children[1], &c) || c < 1) return 0;
+    ASTNode* e = hi->children[0];
+    int64_t least;
+    if (lo) {
+        int d;
+        if (range_same_pure(gen, lo, e)) {
+            if (!range_min(gen, ranges, e, &least) || least < 0) return 0;
+        } else if (range_op(lo, "+") && range_literal(gen, lo->children[1], &d) && d <= c &&
+                   range_same_pure(gen, lo->children[0], e)) {
+            if (!range_min(gen, ranges, e, &least) || least < 0) return 0;
+        } else if (range_literal(gen, lo, &d)) {
+            if (!range_min(gen, ranges, e, &least) || least + c < d) return 0;
+        } else return 0;
+    } else if (!range_same_pure(gen, e, e)) return 0;
+    return offset_proven_at(gen, base, e, c - 1, slice);
 }
 
 /* The least value `e` can hold here: a constant or interval, the lower

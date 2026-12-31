@@ -12146,6 +12146,19 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 fprintf(gen->output, ", sizeof(%s))", elem);
                 break;
             }
+            if (hi && codegen_subslice_proven(gen, expr)) {
+                /* A sub-slice of a slice whose 0 <= lo <= hi <= len is
+                 * proven: a view of its elements, owning nothing. */
+                if (gen->bounds_report) record_bounds(gen, expr, "slice range", BOUNDS_ELIDED);
+                fprintf(gen->output, "aether_slice_sub_proven(");
+                generate_expression_as_slice(gen, base);
+                fprintf(gen->output, ", (int64_t)(");
+                if (lo) generate_expression(gen, lo); else fprintf(gen->output, "0");
+                fprintf(gen->output, "), (int64_t)(");
+                generate_expression(gen, hi);
+                fprintf(gen->output, "), sizeof(%s))", elem);
+                break;
+            }
             if (gen->bounds_report)
                 record_bounds(gen, expr, "slice range",
                               base->type == AST_PTR_AS_ARRAY_CAST || expr_is_c_view_of_slice(gen, base)

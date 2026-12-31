@@ -5866,7 +5866,8 @@ in `0..3`. The limit may be `s.len`, a parameter or a field, as above.
 `j >= s.len / 10` proves `s[j * 10 + k]` for `k` below 10, as a loop
 `for j in 0..s.len / 10` does. Write the constant on the length's side:
 `at + 3 >= s.len` is not proven, because `int` wraps, and for an `at`
-near the largest `int` the sum is negative and passes the guard.
+near the largest `int` the sum is negative and passes the guard. `at > s.len
+- 4` is the same test as `at >= s.len - 3`, and is proven the same way.
 
 ```aether,run
 @checkfree
@@ -5882,7 +5883,10 @@ main() { println(toes([1.0, 2.0, 3.0, 4.0, 5.0], 1)) }
 ```
 
 A record view, `r = xs[at..at + 4]`, has length 4, so `r[0]` through
-`r[3]` need no check; making it still checks `at + 4` against `xs.len`.
+`r[3]` need no check; making it still checks `at + 4` against `xs.len`,
+unless a guard or loop proves `xs[at + 3]` and `at >= 0`, as
+`if at < 0 || at > xs.len - 4 { return }` does: then the record is made
+with no test.
 The start must be a local, a parameter or a field of a struct value, read
 the same both times: a field through a pointer, or a module global, could
 change while the view is made.
