@@ -1,0 +1,198 @@
+// Regression (#4305): a `match` read where it stands, not bound to a name,
+// holds the slice its arm gives until the statement is done.
+//
+// The arm only lent it. A slice of the arm's own (`{ let r = fresh(3)  r }`)
+// was released with the arm's block, so `sum(match k { ... })` read freed
+// memory; a view of an array of the arm's block was read after the block; and
+// an arm that was a call without a block leaked what the call gave.
+//
+// `sum` fills a buffer of the same size before it reads, so a slice freed
+// under it comes back holding 100, and rounds of every shape leave the heap
+// as they found it where the count is exact (mem.heap_in_use_exact).
+
+import std.mem
+
+extern exit(code: int)
+
+struct Row { xs: int[] tag: int }
+
+fn check(got: int, want: int, what: string) {
+    if got != want {
+        println("FAIL #4305: ${what}: ${got}, expected ${want}")
+        exit(1)
+    }
+}
+
+fresh(n: int) -> int[] {
+    var r: int[] = []
+    for i in 0..n { r.push(i + 3) }
+    return r
+}
+
+row(n: int) -> Row { return Row { xs: fresh(n), tag: n } }
+
+sum(xs: int[]) -> int {
+    let other = fresh(xs.len)
+    if other.len > 0 { other[0] = 100 }
+    var t = 0
+    for x in xs { t = t + x }
+    return t
+}
+
+total(r: Row) -> int { return sum(r.xs) + r.tag }
+maybe(o: int[]?) -> int { return match o { none -> 0 some(v) -> sum(v) } }
+same(xs: int[]) -> int[] { return xs }
+
+leaves(n: int) -> int {
+    return sum(match n {
+            0 -> { return -1 }
+            1 -> {
+                let r = fresh(2)
+                r
+            }
+            _ -> fresh(3)[1..]
+        })
+}
+
+round(keep: int[]) {
+    for j in 0..4 {
+        let want = match j { 0 -> 12 1 -> 7 2 -> 11 _ -> 25 }
+        let got = sum(match j {
+                0 -> {
+                    let r = fresh(3)
+                    r
+                }
+                1 -> {
+                    let q: int[2] = [3, 4]
+                    q[..]
+                }
+                2 -> { [5, 6] }
+                _ -> keep
+            })
+        check(got, want, "an argument, arm ${j}")
+
+        var t = 0
+        for v in match j { 0 -> fresh(3) 1 -> { fresh(2) } 2 -> [5, 6] _ -> keep } { t = t + v }
+        check(t, want, "a loop's slice, arm ${j}")
+
+        let rows = total(match j {
+                0 -> {
+                    let r = row(3)
+                    r
+                }
+                1 -> {
+                    let q: int[2] = [3, 4]
+                    Row { xs: q[..], tag: 2 }
+                }
+                2 -> Row { xs: [5, 6], tag: 1 }
+                _ -> Row { xs: keep, tag: 5 }
+            })
+        check(rows, match j { 0 -> 15 1 -> 9 2 -> 12 _ -> 30 }, "a struct, arm ${j}")
+
+        let o = maybe(match j {
+                0 -> fresh(3)
+                1 -> {
+                    let r = fresh(2)
+                    r
+                }
+                2 -> { [5, 6] }
+                _ -> keep
+            })
+        check(o, want, "into an optional, arm ${j}")
+
+        let k = same(match j {
+                0 -> fresh(3)
+                1 -> {
+                    let r = fresh(2)
+                    r
+                }
+                2 -> { [5, 6] }
+                _ -> keep
+            })
+        check(sum(k), want, "handed back, arm ${j}")
+
+        let part = (match j {
+                0 -> fresh(3)
+                1 -> {
+                    let q: int[3] = [9, 3, 4]
+                    q[1..]
+                }
+                _ -> keep
+            })[1..]
+        check(sum(part), match j { 0 -> 9 1 -> 4 _ -> 22 }, "a view of it, arm ${j}")
+
+        let n = (match j {
+                0 -> {
+                    let r = fresh(3)
+                    r
+                }
+                _ -> fresh(1)
+            }).len
+        check(n, match j { 0 -> 3 _ -> 1 }, "its length, arm ${j}")
+    }
+
+    var i = 0
+    while sum(match i {
+            0 -> {
+                let r = fresh(3)
+                r
+            }
+            1 -> [5, 6]
+            _ -> {
+                let q: int[1] = [2]
+                q[..]
+            }
+        }) > 5 { i = i + 1 }
+    check(i, 2, "a loop's condition")
+
+    check(leaves(0), -1, "an arm that returns")
+    check(leaves(1), 7, "a returned call")
+    check(leaves(2), 9, "a view of a call's slice")
+
+    var caught = 0
+    try {
+        caught = sum(match i {
+                2 -> {
+                    let r = fresh(2)
+                    if r.len == 2 { panic("stop") }
+                    r
+                }
+                _ -> keep
+            })
+    } catch e { caught = 1 }
+    check(caught, 1, "an arm that panics")
+}
+
+// #4306: a `defer` that stores into a slice of an outer block did not compile
+// in C, and after a panic nothing would have released what it stored.
+deferred(stop: int) -> int {
+    var d: int[] = []
+    if stop == 0 {
+        let x: int[2] = [3, 4]
+        defer { d = x[..] }
+    }
+    defer { d = fresh(4) }
+    if stop == 1 { panic("stop") }
+    return sum(d)
+}
+
+deferred_round() {
+    check(deferred(0), 7, "a slice stored by a defer")
+    var caught = 0
+    try { caught = deferred(1) } catch e { caught = 1 }
+    check(caught, 1, "a defer that stores while a panic unwinds")
+}
+
+main() {
+    let keep: int[] = fresh(5)
+    round(keep)
+    deferred_round()
+    if mem.heap_in_use_exact() {
+        let grown = mem.steady_growth(|| {
+                round(keep)
+                deferred_round()
+            }, 6)
+        check(grown, 0, "the heap grows in every round")
+    }
+    println("PASS a match read in place holds its slice")
+}

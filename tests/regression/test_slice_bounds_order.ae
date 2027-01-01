@@ -1,0 +1,124 @@
+// Regression (#4305): `xs[lo..hi]` evaluates the slice, `lo` and `hi` in the
+// order they are written, as an element read and a call's arguments are. The
+// C compiler chose: with calls for both bounds `hi` ran first.
+
+import std.mem
+
+extern exit(code: int)
+
+struct Row { xs: int[] tag: int }
+
+var log = 0
+var shared: int[] = []
+
+fn check(got: int, want: int, what: string) {
+    if got != want {
+        println("FAIL #4305: ${what}: ${got}, expected ${want}")
+        exit(1)
+    }
+}
+
+fresh(n: int) -> int[] {
+    var r: int[] = []
+    for i in 0..n { r.push(i + 3) }
+    return r
+}
+
+sum(xs: int[]) -> int {
+    let other = fresh(xs.len)
+    if other.len > 0 { other[0] = 100 }
+    var t = 0
+    for x in xs { t = t + x }
+    return t
+}
+
+// Each call writes its digit after those before it.
+step(digit: int, value: int) -> int {
+    log = log * 10 + digit
+    return value
+}
+
+base(digit: int) -> int[] {
+    log = log * 10 + digit
+    return fresh(6)
+}
+
+replace_shared(n: int) -> int {
+    shared = fresh(2)
+    return n
+}
+
+grow(r: *Row, n: int) -> int {
+    r.xs = fresh(n + 1)
+    return n
+}
+
+returned() -> int[] { return base(1)[step(2, 1)..step(3, 3)] }
+given(b: bool, keep: int[]) -> int[]? { return if b { base(1)[step(2, 1)..step(3, 3)] } else { keep } }
+
+said() -> int {
+    let was = log
+    log = 0
+    return was
+}
+
+round() {
+    let a = fresh(6)
+    let b = a[step(1, 1)..step(2, 3)]
+    check(sum(b), 9, "both bounds")
+    check(said(), 12, "both bounds, order")
+    check(sum(base(1)[step(2, 1)..step(3, 3)]), 9, "a call's slice")
+    check(said(), 123, "a call's slice, order")
+    check(sum(base(1)[..step(2, 2)]), 7, "no lower bound")
+    check(said(), 12, "no lower bound, order")
+    check(sum(base(1)[step(2, 4)..]), 15, "no upper bound")
+    check(said(), 12, "no upper bound, order")
+
+    // The slice is the one read before the call that replaces it.
+    shared = fresh(6)
+    check(sum(shared[1..replace_shared(5)]), 22, "a global replaced by a bound")
+    var r = Row { xs: fresh(6), tag: 0 }
+    check(sum(r.xs[1..grow(&r, 3)]), 9, "a field replaced by a bound")
+    check(r.xs.len, 4, "the field keeps the new slice")
+
+    var i = 1
+    check(sum(a[i++ ..i + 2]), 15, "a step in a bound")
+    let nested = a[step(1, 1)..step(2, 6)][step(3, 1)..step(4, 2)]
+    check(sum(nested), 5, "a slice of a slice")
+    check(said(), 1234, "a slice of a slice, order")
+    // It outlives its statement: returned, stored, wrapped, listed.
+    check(sum(returned()), 9, "returned")
+    check(said(), 123, "returned, order")
+    let row = Row { xs: base(1)[step(2, 1)..step(3, 3)], tag: 1 }
+    check(sum(row.xs), 9, "a field")
+    check(said(), 123, "a field, order")
+    r.xs = base(1)[step(2, 1)..step(3, 3)]
+    check(sum(r.xs), 9, "a store")
+    check(said(), 123, "a store, order")
+    check(match given(true, a) { none -> 0 some(v) -> sum(v) }, 9, "an optional")
+    check(said(), 123, "an optional, order")
+    let list: int[][] = [base(1)[step(2, 1)..step(3, 3)], a]
+    var rows: int[][] = []
+    rows.push(base(4)[step(5, 1)..step(6, 3)])
+    check(sum(list[0]) + sum(rows[0]), 18, "elements")
+    check(said(), 123456, "elements, order")
+    let left, n = (base(1)[step(2, 1)..step(3, 3)], step(4, 7))
+    check(sum(left) + n, 16, "a tuple")
+    check(said(), 1234, "a tuple, order")
+    var t = 0
+    for x in base(1)[step(2, 1)..step(3, 3)] { t = t + x }
+    check(t, 9, "a loop over it")
+    check(said(), 123, "a loop over it, order")
+
+    var fixed: int[4] = [1, 2, 3, 4]
+    check(sum(fixed[step(1, 1)..step(2, 3)]), 5, "a fixed array")
+    check(said(), 12, "a fixed array, order")
+}
+
+main() {
+    round()
+    if mem.heap_in_use_exact() {
+        check(mem.steady_growth(|| { round() }, 6), 0, "bytes kept by six rounds")
+    }
+    println("PASS: a slice's bounds are read in the order written")
+}

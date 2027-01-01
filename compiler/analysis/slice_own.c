@@ -714,6 +714,10 @@ static void hoist_before(R* r, Scope* s, ASTNode* n, ASTNode* block) {
     if (n->type != AST_IF_STATEMENT && n->type != AST_MATCH_STATEMENT &&
         n->type != AST_SWITCH_STATEMENT)
         return;
+    /* A `match` whose value is used keeps its arms' names in the arms
+     * (hoist.h). Taken for one local of the frame, a slice every arm bound
+     * under one name was released nowhere (#4305). */
+    if (annotation_has_marker(n->annotation, "match_value")) return;
     const HoistNames* hn = hoist_common_hoists(n);
     for (int i = 0; hn && i < hn->count; i++) hoist_one(&h, hoist_names_decl(hn, i));
 }
@@ -1074,8 +1078,10 @@ static ASTNode** or_block_value(ASTNode* e) {
 
 /* The value of each arm of `e` that leaves the arm with a view of an array of
  * the arm's block is named (`arm_leaves`), to be copied in the arm (keep_arm):
- * a nested `match` gives its value to the outer one's place. */
-static void mark_exit(Ctx* c, Frame* f, ASTNode* e, int depth, int to) {
+ * a nested `match` gives its value to the outer one's place. With `reaches`
+ * nothing is named: the arm's locals whose slices the value may hold reach
+ * out to where the value goes. */
+static void mark_exit(Ctx* c, Frame* f, ASTNode* e, int depth, int to, int reaches) {
     for (int i = 1; i < e->child_count; i++) {
         ASTNode* nested = NULL;
         ASTNode** slot = e->type == AST_MATCH_STATEMENT && e->children[i]
@@ -1089,11 +1095,16 @@ static void mark_exit(Ctx* c, Frame* f, ASTNode* e, int depth, int to) {
             slot = or_block_value(e);
         }
         if (nested) {
-            mark_exit(c, f, nested, in, to);
+            mark_exit(c, f, nested, in, to, reaches);
             continue;
         }
         if (!slot || !*slot || annotation_has_marker((*slot)->annotation, "arm_leaves")) continue;
         Views v = {0};
+        if (reaches) {
+            frame_views(c, f, *slot, in, 0, to, &v);
+            free(v.at);
+            continue;
+        }
         frame_views(c, f, *slot, in, 0, -1, &v);
         if (name_leaving(*slot, &v, in, to))
             (*slot)->annotation = annotation_add_marker((*slot)->annotation, "arm_leaves");
@@ -1119,6 +1130,16 @@ static void settle_reach(Ctx* c, Frame* f) {
     Views v = {0};
     for (int changed = 1; changed;) {
         changed = 0;
+        /* #4305: what an arm of a `match` or an `or` read in place gives goes
+         * to the statement, out of the arm's block, as a store takes it to
+         * the block of its place. */
+        for (int i = 0; i < f->nexits; i++) {
+            ASTNode* e = f->exits[i].node;
+            if (e->type == AST_MATCH_STATEMENT && !ast_match_is_operand(e)) continue;
+            f->reached = 0;
+            mark_exit(c, f, e, f->exits[i].depth, f->exits[i].depth, 1);
+            if (f->reached) changed = 1;
+        }
         for (int i = 0; i < n; i++) {
             Store* st = &f->stores[i];
             Local* d = st->dest;
@@ -1145,7 +1166,7 @@ static void settle_reach(Ctx* c, Frame* f) {
     }
     free(v.at);
     for (int i = 0; i < f->nexits; i++)
-        mark_exit(c, f, f->exits[i].node, f->exits[i].depth, f->exits[i].depth);
+        mark_exit(c, f, f->exits[i].node, f->exits[i].depth, f->exits[i].depth, 0);
     for (int i = 0; i < n; i++)
         if (!f->stores[i].place && f->stores[i].dest->is_slice &&
             f->stores[i].node->type == AST_VARIABLE_DECLARATION)
@@ -2063,11 +2084,12 @@ static int is_pattern(const ASTNode* n) {
 /* Is `e` a view (`f()[a..b]`, `string.bytes(s)[1..]`, one of one) of a call's
  * result, which holds the reference the call handed over and nothing else
  * does? The view takes that reference over (#3568, #3570). */
+static int gives_fresh(ASTNode* e);
+
 static int view_of_fresh(ASTNode* e) {
     if (!e || e->type != AST_SLICE_EXPR) return 0;
     while (e && e->type == AST_SLICE_EXPR && e->child_count > 0) e = e->children[0];
-    return e && e->type == AST_FUNCTION_CALL && type_is_slice(e->node_type) && e->value &&
-           strncmp(e->value, "__slice_", 8) != 0;
+    return gives_fresh(e);
 }
 
 /* Is `e` a call's `(value, err)` result unwrapped (`f()!`) to its slice?
@@ -2093,25 +2115,53 @@ static int slice_choice(const ASTNode* e) {
            type_is_slice(e->node_type);
 }
 
+/* Does the value `e`, a slice, hand over a reference nothing else holds: a
+ * call's result, an ask's, one unwrapped from either, an `or`'s or a `??`'s,
+ * a view of one, or an `if`'s with a branch that does (its other branches
+ * then give one too, move_if_branches)? */
+static int gives_fresh(ASTNode* e) {
+    if (!e || !type_is_slice(e->node_type)) return 0;
+    switch (e->type) {
+        case AST_FUNCTION_CALL:
+            return e->value && strncmp(e->value, "__slice_", 8) != 0;
+        case AST_SEND_ASK:
+            return 1;
+        case AST_IF_EXPRESSION:
+            for (int i = 1; i < e->child_count; i++)
+                if (gives_fresh(e->children[i])) return 1;
+            return 0;
+        case AST_SLICE_EXPR:
+            return view_of_fresh(e);
+        default:
+            return slice_choice(e) || unwrap_of_fresh(e);
+    }
+}
+
 /* The arms' values of the `match` values being rewritten (rewrite_match_value):
  * each is the match's value, not a statement's, so none is read in place
- * (mark_in_place). A stack, for a `match` in an arm's statements. */
-static ASTNode** g_arm_values = NULL;
+ * (mark_in_place). A stack, for a `match` in an arm's statements. ARM_MOVED
+ * goes to a place that may outlive the statement, ARM_HELD to the temporary of
+ * a `match` read where it stands (rewrite_held_match). */
+enum { ARM_MOVED = 1, ARM_HELD };
+typedef struct { ASTNode* value; int kind; } ArmValue;
+static ArmValue* g_arm_values = NULL;
 static int g_arm_values_n = 0, g_arm_values_cap = 0;
 
-static int is_arm_value(const ASTNode* e) {
-    for (int i = 0; i < g_arm_values_n; i++)
-        if (g_arm_values[i] == e) return 1;
+/* 0 when `e` is none of them. */
+static int arm_value_kind(const ASTNode* e) {
+    for (int i = g_arm_values_n - 1; i >= 0; i--)
+        if (g_arm_values[i].value == e) return g_arm_values[i].kind;
     return 0;
 }
 
-static void push_arm_value(ASTNode* v) {
+static void push_arm_value(ASTNode* v, int kind) {
     if (g_arm_values_n == g_arm_values_cap) {
         g_arm_values_cap = g_arm_values_cap ? g_arm_values_cap * 2 : 16;
-        g_arm_values = (ASTNode**)realloc(g_arm_values,
-                                          (size_t)g_arm_values_cap * sizeof(ASTNode*));
+        g_arm_values = (ArmValue*)realloc(g_arm_values,
+                                          (size_t)g_arm_values_cap * sizeof(ArmValue));
     }
-    g_arm_values[g_arm_values_n++] = v;
+    g_arm_values[g_arm_values_n].value = v;
+    g_arm_values[g_arm_values_n++].kind = kind;
 }
 
 /* Back to the `mark` values there were. */
@@ -2142,16 +2192,16 @@ static void keep_arms(ASTNode* m) {
     }
 }
 
-static void push_arm_values(ASTNode* m) {
+static void push_arm_values(ASTNode* m, int kind) {
     for (int i = 1; i < m->child_count; i++) {
         ASTNode* nested = NULL;
         ASTNode** slot = m->children[i] ? match_arm_value_slot(m->children[i], &nested) : NULL;
         if (nested) {
-            push_arm_values(nested);
+            push_arm_values(nested, kind);
             continue;
         }
         if (!slot || !*slot) continue;
-        push_arm_value(*slot);
+        push_arm_value(*slot, kind);
     }
 }
 
@@ -2159,18 +2209,28 @@ static void push_arm_values(ASTNode* m) {
  * `match` moves into: a local, a place or a view of one is copied, a call's
  * result is the reference it hands over, as is a view of one. */
 static void move_rewritten(Ctx* c, ASTNode** slot);
+static void rewrite_match(Ctx* c, Frame* f, ASTNode* m);
 
-static void move_arm_values(Ctx* c, ASTNode* m) {
-    /* An arm's value is written in the arm's own block (#4294). */
+static void move_arm_values(Ctx* c, ASTNode* m, int kind) {
+    /* An arm's value is written in the arm's own block (#4294). A literal's
+     * storage is its function's, which is there while the statement runs. */
     int outlives = c->outlives;
-    c->outlives = 1;
+    c->outlives = kind == ARM_MOVED;
     for (int i = 1; i < m->child_count; i++) {
         ASTNode* nested = NULL;
         ASTNode** slot = m->children[i] ? match_arm_value_slot(m->children[i], &nested) : NULL;
-        if (nested) move_arm_values(c, nested);
+        if (nested) move_arm_values(c, nested, kind);
         else if (slot && *slot) move_rewritten(c, slot);
     }
     c->outlives = outlives;
+}
+
+/* The `if` a rewritten slice is, or is a view of, gives a reference of its
+ * own whichever branch runs. */
+static void move_if_branches(Ctx* c, ASTNode** slot) {
+    while (*slot && (*slot)->type == AST_SLICE_EXPR && (*slot)->child_count > 0)
+        slot = &(*slot)->children[0];
+    if (*slot && (*slot)->type == AST_IF_EXPRESSION) move_rewritten(c, slot);
 }
 
 static void move_rewritten(Ctx* c, ASTNode** slot) {
@@ -2184,13 +2244,18 @@ static void move_rewritten(Ctx* c, ASTNode** slot) {
             wrap(slot, "__slice_copy");
             return;
         case AST_SLICE_EXPR:
-            if (!view_of_fresh(e)) wrap(slot, "__slice_copy");
+            if (view_of_fresh(e)) move_if_branches(c, slot);
+            else wrap(slot, "__slice_copy");
             return;
         case AST_IF_EXPRESSION:
+            e->annotation = annotation_add_marker(e->annotation, "slice_given");
             for (int i = 1; i < e->child_count; i++) move_rewritten(c, &e->children[i]);
             return;
         case AST_MATCH_STATEMENT:
-            move_arm_values(c, e);
+            /* Held by a temporary of its own: the place takes a reference
+             * beside the temporary's. */
+            if (annotation_has_marker(e->annotation, "match_holds")) wrap(slot, "__slice_copy");
+            else move_arm_values(c, e, ARM_MOVED);
             return;
         case AST_SLICE_FROM_ARRAY:
             give_literal(c, e);
@@ -2218,12 +2283,33 @@ static void move_rewritten(Ctx* c, ASTNode** slot) {
  * statement expression. */
 static void rewrite_match_value(Ctx* c, Frame* f, ASTNode* m) {
     int mark = g_arm_values_n;
-    push_arm_values(m);
-    ASTNode* slot = m;
-    rewrite(c, f, &slot);
+    push_arm_values(m, ARM_MOVED);
+    rewrite_match(c, f, m);
     pop_arm_values(mark);
-    move_arm_values(c, m);
+    move_arm_values(c, m, ARM_MOVED);
     keep_arms(m);
+}
+
+/* #4305: a `match` read where it stands (an argument, `for v in match ...`,
+ * `(match ...).len`) gives its value to a temporary of the statement, which
+ * holds it as any place does: each arm gives it a reference (`match_holds`,
+ * codegen's emit_match_operand releases it). Only lent, an arm's own slice
+ * was released with the arm's block, and read after it. A struct, an optional
+ * or a tuple is held by its temporary already; what it holds of the arm's own
+ * arrays is copied in the arm. */
+static void rewrite_held_match(Ctx* c, Frame* f, ASTNode* m) {
+    int mark = g_arm_values_n;
+    int outlives = c->outlives;
+    c->outlives = 0;
+    push_arm_values(m, ARM_HELD);
+    rewrite_match(c, f, m);
+    pop_arm_values(mark);
+    /* A slice an arm gives an optional or a sum is taken as well. */
+    move_arm_values(c, m, ARM_HELD);
+    if (type_is_slice(m->node_type))
+        m->annotation = annotation_add_marker(m->annotation, "match_holds");
+    keep_arms(m);
+    c->outlives = outlives;
 }
 
 /* A slice moved into a place gives the place one reference (#3568): taken
@@ -2242,9 +2328,13 @@ static void rewrite_value(Ctx* c, Frame* f, ASTNode** slot, Use use) {
             /* A struct, an optional or a tuple each arm gives: what it holds
              * goes where the `match` goes, out of the arm's own block. */
             int mark = g_arm_values_n;
-            push_arm_values(e);
-            rewrite(c, f, slot);
+            push_arm_values(e, ARM_MOVED);
+            rewrite_match(c, f, e);
             pop_arm_values(mark);
+            /* A slice an arm gives an optional beside a `none` is taken as a
+             * slice's place takes it: wrapped as it was, the arm's own was
+             * released with the arm (#4305). */
+            move_arm_values(c, e, ARM_MOVED);
             keep_arms(e);
         } else {
             rewrite(c, f, slot);
@@ -2269,12 +2359,14 @@ static void rewrite_value(Ctx* c, Frame* f, ASTNode** slot, Use use) {
             rewrite(c, f, slot);
             /* A view of a call's result takes over the reference the result
              * handed over, which nothing else holds. */
-            if (use == C_MOVE && !view_of_fresh(e)) wrap(slot, "__slice_copy");
+            if (use == C_MOVE && view_of_fresh(e)) move_if_branches(c, slot);
+            else if (use == C_MOVE) wrap(slot, "__slice_copy");
             return;
         case AST_IF_EXPRESSION:
             /* Each branch is the value, going where the `if` goes. */
             if (e->child_count > 0) rewrite(c, f, &e->children[0]);
             for (int i = 1; i < e->child_count; i++) rewrite_value(c, f, &e->children[i], use);
+            if (use == C_MOVE) e->annotation = annotation_add_marker(e->annotation, "slice_given");
             return;
         case AST_MATCH_STATEMENT:
             if (use == C_MOVE) {
@@ -2322,22 +2414,6 @@ static void rewrite_value(Ctx* c, Frame* f, ASTNode** slot, Use use) {
  * is left alone, C taking no reference, and so is a call whose positions do
  * not map onto the parameters one for one (a builder's `_ctx`, named
  * arguments). */
-/* Does every arm of the `match` value `m` give a call's result? */
-static int match_gives_fresh(ASTNode* m) {
-    for (int i = 1; i < m->child_count; i++) {
-        ASTNode* nested = NULL;
-        ASTNode** slot = match_arm_value_slot(m->children[i], &nested);
-        if (nested) {
-            if (!match_gives_fresh(nested)) return 0;
-            continue;
-        }
-        if (!slot || !*slot || (*slot)->type != AST_FUNCTION_CALL || !(*slot)->value ||
-            strncmp((*slot)->value, "__slice_", 8) == 0)
-            return 0;
-    }
-    return m->child_count > 1;
-}
-
 /* Does the parameter argument `i` of `call` is given wrap it (an optional, a
  * tuple)? Codegen gives a value there that is no place (a call's result, a
  * view, an `if`) an argument temporary of the parameter's type, which drops
@@ -2361,11 +2437,10 @@ static int wraps_arg(Ctx* c, ASTNode* call, int i) {
 static int slice_temp_arg(Ctx* c, ASTNode* call, int i) {
     ASTNode* a = call->children[i];
     /* An `if` that gives the slice holds the reference its branch gave
-     * (each branch moved in, rewrite_call), and so does a `match` each arm
-     * of which gives a call's result. */
+     * (each branch moved in, rewrite_call). A `match` holds its own
+     * (rewrite_held_match). */
     int branches = a && type_is_slice(a->node_type) &&
                    (a->type == AST_IF_EXPRESSION ||
-                    (a->type == AST_MATCH_STATEMENT && match_gives_fresh(a)) ||
                     view_of_fresh(a) || unwrap_of_fresh(a) || slice_choice(a) ||
                     a->type == AST_SEND_ASK);
     if (!a || (!branches && (a->type != AST_FUNCTION_CALL || !type_is_slice(a->node_type) ||
@@ -2532,6 +2607,10 @@ static void rewrite_call_args(Ctx* c, Frame* f, ASTNode* n) {
         if (wraps_arg(c, n, i) && type_is_slice(av->node_type) &&
             av->type != AST_IDENTIFIER && av->type != AST_MEMBER_ACCESS &&
             av->type != AST_ARRAY_ACCESS && av->type != AST_TUPLE_UNWRAP) {
+            if (av->type == AST_MATCH_STATEMENT) {
+                rewrite_match_value(c, f, av);
+                continue;
+            }
             rewrite(c, f, slot);
             move_rewritten(c, slot);
             continue;
@@ -2542,7 +2621,7 @@ static void rewrite_call_args(Ctx* c, Frame* f, ASTNode* n) {
              * parameter borrows, as the move checks read it, so a local
              * that owns is copied, never moved (it read empty after). */
             rewrite(c, f, slot);
-            if ((*slot)->type == AST_IF_EXPRESSION) move_rewritten(c, slot);
+            move_if_branches(c, slot);
             (*slot)->annotation = annotation_add_marker((*slot)->annotation, "slice_temp");
         } else {
             rewrite(c, f, slot);
@@ -2666,26 +2745,29 @@ static void rewrite_binding(Ctx* c, Frame* f, ASTNode* n) {
 /* A call's fresh slice read in place, which nothing binds (`f().len`,
  * `f()[i]`, `for x in f()`, `f()[1..].len`, `f()` as a statement): the
  * reference it hands over is the statement's, released at its end (codegen
- * holds it in a temporary, `slice_stmt_temp`), where it used to leak. */
-static void mark_in_place(ASTNode* e) {
+ * holds it in a temporary, `slice_stmt_temp`), where it used to leak.
+ * Returns the node marked, or NULL. */
+static ASTNode* mark_in_place(ASTNode* e) {
     /* A view of the result used in place leaves it in place too. A view
      * moved somewhere takes the result's reference over (view_of_fresh),
      * so the base of a view is judged by how the view is used, never here
      * for the view's own sake (rewrite's default loop). A `match` arm's
      * value is the match's (rewrite_match_value). */
-    if (e && is_arm_value(e)) return;
+    if (e && arm_value_kind(e)) return NULL;
     while (e && e->type == AST_SLICE_EXPR && e->child_count > 0) e = e->children[0];
     /* So is an ask's, an `or`'s, a `??`'s, and one unwrapped from a call's result (an
      * optional's payload is its optional's, a temporary codegen drops). */
-    int gives = slice_choice(e) || (e && e->type == AST_SEND_ASK && type_is_slice(e->node_type)) ||
+    int gives = slice_choice(e) || (e && e->type == AST_IF_EXPRESSION && gives_fresh(e)) ||
+                (e && e->type == AST_SEND_ASK && type_is_slice(e->node_type)) ||
                 (unwrap_of_fresh(e) && e->children[0]->node_type &&
                  e->children[0]->node_type->kind == TYPE_TUPLE);
     if (!e || (!gives && (e->type != AST_FUNCTION_CALL || !type_is_slice(e->node_type) ||
                           !e->value || strncmp(e->value, "__slice_", 8) == 0)) ||
         annotation_has_marker(e->annotation, "slice_temp") ||
         annotation_has_marker(e->annotation, "slice_stmt_temp"))
-        return;
+        return NULL;
     e->annotation = annotation_add_marker(e->annotation, "slice_stmt_temp");
+    return e;
 }
 
 /* `f() or d`, `f() or { ... d }` and `o ?? d` give a slice of the
@@ -2709,7 +2791,7 @@ static void rewrite_choice(Ctx* c, Frame* f, ASTNode* n) {
     }
     /* The block's value is the expression's, not a statement's to release. */
     int mark = g_arm_values_n;
-    push_arm_value(last->children[0]);
+    push_arm_value(last->children[0], ARM_MOVED);
     rewrite(c, f, &n->children[1]);
     pop_arm_values(mark);
     move_rewritten(c, &last->children[0]);
@@ -2731,11 +2813,21 @@ static void insert_hold(Local* l, ASTNode* body) {
 static void rewrite_node(Ctx* c, Frame* f, ASTNode** slot);
 
 static void rewrite(Ctx* c, Frame* f, ASTNode** slot) {
+    ASTNode* n = *slot;
+    if (n && ast_match_is_operand(n) && type_holds_slice(c, n->node_type, 0)) {
+        rewrite_held_match(c, f, n);
+        return;
+    }
     int outlives = c->outlives;
     /* An arm's value is written in the arm's own block (#4294). */
-    if (*slot && is_arm_value(*slot)) c->outlives = 1;
+    if (n && arm_value_kind(n) == ARM_MOVED) c->outlives = 1;
     rewrite_node(c, f, slot);
     c->outlives = outlives;
+}
+
+/* The parts of the `match` `m`, whose value its caller gives a place. */
+static void rewrite_match(Ctx* c, Frame* f, ASTNode* m) {
+    rewrite_node(c, f, &m);
 }
 
 static void rewrite_node(Ctx* c, Frame* f, ASTNode** slot) {
@@ -2887,8 +2979,10 @@ static void rewrite_node(Ctx* c, Frame* f, ASTNode** slot) {
     for (int i = 0; i < n->child_count; i++) {
         if (!n->children[i]) continue;
         Use u = child_use(n, i);
-        if (u == C_BORROW && n->type != AST_SLICE_EXPR) mark_in_place(n->children[i]);
+        ASTNode* held = u == C_BORROW && n->type != AST_SLICE_EXPR
+                        ? mark_in_place(n->children[i]) : NULL;
         rewrite_value(c, f, &n->children[i], u);
+        if (held && held->type == AST_IF_EXPRESSION) move_rewritten(c, &held);
     }
     /* A struct, an optional or a tuple an `or` block gives. */
     ASTNode** value = or_block_value(n);

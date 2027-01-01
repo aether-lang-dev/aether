@@ -743,7 +743,7 @@ After `as` the parser also accepts a primitive **value cast**: `n as int` and ot
 
 | From → To | How |
 |---|---|
-| `int` → `ptr` (e.g. passing an int to a `ptr`-typed extern param) | Implicit. The compiler emits `(void*)(intptr_t)` automatically at the call site. |
+| `int` → `ptr` (e.g. passing an int to a `ptr`-typed extern param) | Implicit. The compiler emits `(void*)(intptr_t)` automatically at the call site, and for a `return` and the value an `or` gives. |
 | `string` → C `const char*` (passing a `string` to a C extern, or through a `fn(...)` pointer) | Implicit. The auto-unwrap injects `aether_string_data(arg)` at call sites for `string`-typed extern parameters, and for `string` parameters of a typed function pointer (a cast local, a `fn(...)` parameter, a struct field). |
 | `int` → `string` | `string.from_int(n)` (and `string.from_long(n)`, `string.from_float(f)`). |
 | C `const char*` → Aether `string` | Assignment to a `string`-typed variable, or a `return` from a function declared `-> string`. The place takes the value as it takes any string: C's characters are copied into a counted string the place owns, and a counted string behind the pointer is retained. An extern declared `-> string @heap` hands over a string the caller adopts without a copy. |
@@ -1587,7 +1587,7 @@ grade = if score >= 90 { 4 } else { if score >= 80 { 3 } else { 2 } }
 - Two numeric branches have their common type: `if c { 1 } else { big }` with a `long big` is a `long`, and an `int` beside a `float` is a `float`, so neither branch is narrowed into the other's type. A float literal beside an `f32` branch takes the `f32`, as it does beside an `f32` operand. Two integers take the smallest type that holds both, where C's `?:` would take the unsigned one: a signed one beside an unsigned one is an `int` beside a `byte`, a `uint8` or a `uint16`, and a `long` beside a `uint32` (`if c { -1 } else { u }` with a `uint32 u` gives -1, not 4294967295). A literal that fits a `uint32` or `uint64` branch beside it takes that type (`if c { 0 } else { u }` is a `uint32`); of several literal arms or clauses beside one, every one must fit (`0`, `-1` and a `uint32` are a `long`). A signed value beside a `uint64` is a compile error naming both, since no integer type holds both.
 - A `T` beside a `T?`, or beside `none`, is a `T?`.
 - A variant beside its sum, and two variants of one sum, are the sum: `if c { Circle { r: 1 } } else { Square { side: 2 } }` is a `Shape`, each branch wrapped into it. Where the two variants belong to more than one sum, the local's annotation or the function's result type says which (`let s: Shape = ...`).
-- Fixed-size arrays of one element type and length are that type (`int[3]`).
+- Fixed-size arrays of one element type and length are that type (`int[3]`). An array, or an array literal, beside a slice of its element type is the slice, whichever stands first: `match k { 0 -> [1, 2, 3] _ -> rows(2) }` is an `int[]`.
 - Tuples of one length have each position's common type: `(1, "a")` beside `(2, "b")` is an `(int, string)`. A tuple literal is the tuple of its elements' types wherever it stands, so `t = (5, "z")` binds a tuple a later `n, s = t` destructures.
 
 A branch whose type the other branch's takes as a binding would (`null` beside a pointer) is converted into it, and the expression has the wider type. Two branches of no one type (an `int` and a `string`, arrays of another length or element type, tuples of another length) are a compile error naming both types.
@@ -5439,7 +5439,8 @@ uses is evaluated ahead the same way.
 The same holds for every other list of operands: a call's arguments (a
 module call's too, and named arguments in the order written), the two
 sides of a binary operator, an element read's slice or string and then
-its index (`s[f()]`), the slice an assignment's target indexes, its
+its index (`s[f()]`), a sub-slice's slice and then its bounds
+(`xs[f()..g()]`), the slice an assignment's target indexes, its
 indexes and then its value (`s[f()] = g()`), the fields of a struct
 literal or a message, the elements
 of an array literal, and the values of a multi-value `return` are
@@ -6313,6 +6314,37 @@ actor Counter {
 Declare the name as the actor's, `state step = 5`. Put a statement in a
 handler, or where the actor is spawned.
 
+### An Arm That Gives No Value [W1013]
+
+A `match` bound to a name may run an arm that ends in a statement, or, without
+a `_` arm, no arm at all. A name bound before keeps what it holds. A name first
+bound there starts at its type's zero value (`0`, `false`, `""`, the empty
+slice), and `return match ...`, alone or as one of several values, gives the
+result type's. An arm that leaves a
+new name, or the function's result, without a value is warned about:
+
+```aether,run
+main() {
+    for x in 1..3 {
+        let w: int = match x {
+            2 -> { if x == 2 { 1 } else { 5 } }
+            // warning[W1013]: this arm of the `match` gives 'w' no value: 'w' is
+            // first bound here, and starts at its type's zero value
+            _ -> 3
+        }
+        println("${w}")
+    }
+}
+```
+```output
+3
+0
+```
+
+An `if` statement gives no value, whatever its branches hold. As the arm itself
+it is an expression and does: `2 -> if x == 2 { 1 } else { 5 }`. Or end the arm
+with a value, or leave with `return`, `break` or `continue`.
+
 ## Match Expressions
 
 `match` can be used as a statement or as an expression:
@@ -6483,7 +6515,8 @@ When the value of a `match` is used (bound, returned, or the value of an arm
 of such a `match`), every arm that ends in a value gives the `match` its value.
 An arm that ends in a call of a function that returns nothing has none, and is
 an error at the call. An arm that ends in a statement, such as a `return`,
-gives no value and is accepted:
+gives no value and is accepted; when it goes on, see
+[W1013](#an-arm-that-gives-no-value-w1013):
 
 ```aether,fails
 note(x: int) { println("note ${x}") }
@@ -6513,7 +6546,8 @@ the order the expression is written. A `match` used this way has no variable
 or `return` to fall back on, so it must give a value on every path that
 reaches the expression: it runs an arm for every value (a `_` arm, or arms
 that cover the subject's type), and each arm ends in a value or leaves with
-`return`, `break`, `continue` or `panic` (E0200 otherwise).
+`return`, `break`, `continue` or `panic` (E0200 otherwise). What the arm gives
+lasts until the statement is done, a slice of the arm's own included.
 
 ```aether,run
 label(k: int) -> string {

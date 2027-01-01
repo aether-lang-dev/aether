@@ -372,6 +372,14 @@ generate_prog() {
     fi
     { echo "#define AETHER_GCC_COMPAT 0"; cat "$TMP/$2.c"; } > "$TMP/$2_nogcc.c"
 }
+# A match nested in a tuple, a slice element or a try_send field must
+# also compile without GNU statement expressions (#4305).
+for prog in control_value_owners read_ahead_held; do
+    generate_prog "tests/regression/test_$prog.ae" "$prog"
+    [ -z "$use_gcc" ] || strict_c11 "$prog" "Nested match: $prog"
+    [ -z "$use_cl" ] || cl_compile "$prog" "Nested match: $prog"
+done
+
 MSVC_PROGS="std/mem/test_mem_accessors.ae std/message/test_message.ae
     std/cbor/test_cbor.ae std/msgpack/test_msgpack.ae
     tests/regression/test_string_double_roundtrip.ae tests/regression/test_string_parse_hex_float.ae

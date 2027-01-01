@@ -126,6 +126,26 @@ platform's value is compiled into the binary:
 #endif
 ```
 
+A `select()` of values that own something (slices, structs, optionals,
+built strings) is an [`if` expression](language-reference.md#if-expressions) over the platform instead: the
+chosen value goes where an `if`'s would, a branch read from a variable leaves
+the variable its own. The C compiler sees every branch, and drops the ones of
+other platforms, since the condition is a constant:
+
+```aether,run
+paths(extra: string[]) -> int {
+    let all = select(windows: extra, other: extra)
+    return all.len
+}
+
+main() {
+    println("${paths(["a", "b"])}")
+}
+```
+```output
+2
+```
+
 ### Platform names
 
 | Name | C condition | Matches |

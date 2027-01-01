@@ -1,0 +1,97 @@
+// Regression (#4308): a `defer` a panic runs stores into variables of the
+// outer block and then panics itself. The stores stand.
+//
+// The deferred statement works on copies of the variables and gives them back
+// when it is done; a second panic left before that. A slice the store had
+// released was the variable's again, and was released twice.
+
+import std.mem
+import std.string
+
+extern exit(code: int)
+
+struct Row { xs: int[] tag: int }
+
+fn check(got: int, want: int, what: string) {
+    if got != want {
+        println("FAIL #4308: ${what}: ${got}, expected ${want}")
+        exit(1)
+    }
+}
+
+fresh(n: int) -> int[] {
+    var r: int[] = []
+    for i in 0..n { r.push(i + 3) }
+    return r
+}
+
+sum(xs: int[]) -> int {
+    let other = fresh(xs.len)
+    if other.len > 0 { other[0] = 100 }
+    var t = 0
+    for x in xs { t = t + x }
+    return t
+}
+
+maybe(o: int[]?) -> int { return match o { none -> 0 some(v) -> sum(v) } }
+
+// `again`: the deferred block panics once it has stored.
+round(again: bool) {
+    var n = 1
+    var xs = fresh(1)
+    var s = "a${n}"
+    var r = Row { xs: fresh(1), tag: 1 }
+    var o: int[]? = none
+    var why = ""
+    try {
+        defer {
+            n = n + 4
+            xs = fresh(3)
+            s = "${s} and ${n}"
+            r = Row { xs: fresh(2), tag: 9 }
+            o = fresh(2)
+            if again { panic("again") }
+        }
+        panic("first")
+    } catch e {
+        why = "${e}"
+    }
+    check(n, 5, "a number")
+    check(sum(xs), 12, "a slice")
+    check(string.length(s), 8, "a string")
+    check(sum(r.xs) + r.tag, 16, "a struct")
+    check(maybe(o), 7, "an optional")
+    check(string.length(why), 5, "what was caught")
+}
+
+// Two of them: the later one runs first, and each sees what the other left.
+two_defers() -> int {
+    var xs = fresh(1)
+    var n = 0
+    try {
+        defer {
+            n = n * 10 + xs.len
+            xs = fresh(xs.len + 1)
+            panic("outer")
+        }
+        defer {
+            n = n * 10 + xs.len
+            xs = fresh(xs.len + 1)
+            panic("inner")
+        }
+        panic("first")
+    } catch _e {}
+    return n * 10 + xs.len
+}
+
+main() {
+    round(false)
+    round(true)
+    check(two_defers(), 123, "two deferred blocks")
+    if mem.heap_in_use_exact() {
+        check(mem.steady_growth(|| { round(false) }, 6), 0, "bytes kept")
+        check(mem.steady_growth(|| { round(true) }, 6), 0, "bytes kept with a second panic")
+        check(mem.steady_growth(|| { two_defers() }, 6), 0, "bytes kept by two blocks")
+    }
+    println("PASS: what a deferred block stored stands when it panics")
+}

@@ -1,0 +1,119 @@
+// Regression (#4314): a `select()` of values that own something gives the
+// chosen one as an `if` does. Any slice, struct or optional read from a
+// place was released by the place that took it, which corrupted the heap,
+// and a built string leaked.
+
+import std.mem
+import std.string
+
+extern exit(code: int)
+
+struct Row {
+    xs: int[]
+    tag: int
+}
+
+struct Named {
+    s: string
+    n: int
+}
+
+var held: int[] = []
+
+fn check(got: int, want: int, what: string) {
+    if got != want {
+        println("FAIL #4314: ${what}: ${got}, expected ${want}")
+        exit(1)
+    }
+}
+
+fresh(n: int) -> int[] {
+    var r: int[] = []
+    for i in 0..n { r.push(i + 3) }
+    return r
+}
+
+row(n: int) -> Row {
+    return Row { xs: fresh(n), tag: n }
+}
+
+// Takes a buffer of its own first, so one released too early is reused.
+sum(xs: int[]) -> int {
+    let other = fresh(xs.len)
+    if other.len > 0 { other[0] = 100 }
+    var t = 0
+    for x in xs { t = t + x }
+    return t
+}
+
+total(r: Row) -> int {
+    return sum(r.xs) + r.tag
+}
+
+may(o: int[]?) -> int {
+    return match o {
+        none -> 0
+        some(v) -> sum(v)
+    }
+}
+
+chosen(k: int[]) -> int[] {
+    return select(linux: k, windows: k, macos: k)
+}
+
+slices(k: int[]) {
+    let a = fresh(4)
+    let s = select(windows: a, other: k)
+    check(sum(s), 18, "a slice bound")
+    check(sum(select(windows: k, other: k)), 18, "a slice given to a call")
+    check(sum(select(windows: fresh(4), other: k)), 18, "a call or a place")
+    check(select(windows: k, other: k).len, 4, "its length")
+    check(sum(select(windows: k, other: k)[1..]), 15, "a view of it")
+    check(sum(chosen(k)), 18, "returned")
+    let lit: int[] = select(windows: [1, 2], other: [2, 1])
+    check(sum(lit), 3, "literals")
+    var rows: int[][] = []
+    rows.push(select(windows: k, macos: k, linux: k))
+    check(sum(rows[0]), 18, "pushed")
+    held = select(windows: k, other: k)
+    check(sum(held), 18, "stored in a module's var")
+    var t = 0
+    for x in select(windows: k, other: k) { t = t + x }
+    check(t, 18, "a loop over it")
+    let arm = select(windows: match k.len {
+            4 -> {
+                let r = fresh(4)
+                r
+            }
+            _ -> k
+        }, other: k)
+    check(sum(arm), 18, "a match in a branch")
+    check(sum(select(other: k)), 18, "one value for all")
+    check(sum(select(A_SYMBOL_NOBODY_SETS: fresh(1), other: k)), 18, "a build symbol")
+}
+
+others(k: int[]) {
+    let r = row(2)
+    let s = select(windows: r, other: r)
+    check(total(s) * 100 + total(r), 909, "a struct")
+    let o: int[]? = fresh(2)
+    let p = select(windows: o, other: o)
+    check(may(p) * 10 + may(o), 77, "an optional")
+    check(may(select(windows: k, other: k)), 18, "a slice for an optional")
+    let n = Named { s: select(windows: "ab${1}", other: "cd${2}"), n: 1 }
+    check(string.length(n.s), 3, "a built string")
+}
+
+main() {
+    let keep = fresh(4)
+    let round = || {
+        slices(keep)
+        others(keep)
+    }
+    call(round)
+    if mem.heap_in_use_exact() {
+        check(mem.steady_growth(round, 6), 0, "bytes kept by six rounds")
+    }
+    check(sum(keep), 18, "the kept slice")
+    println("PASS: a select of owned values gives the chosen one")
+}

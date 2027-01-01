@@ -12132,6 +12132,22 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
      * compiler can (a statement expression with __auto_type), and declared
      * ahead of the statement with the operand's own type, in a comma
      * expression, where it cannot. */
+    /* #4314: a platform `select()` of values that own something. */
+    print_line(gen, "#ifndef _AE_ON_WINDOWS");
+    print_line(gen, "#  ifdef _WIN32");
+    print_line(gen, "#    define _AE_ON_WINDOWS 1");
+    print_line(gen, "#    define _AE_ON_APPLE 0");
+    print_line(gen, "#    define _AE_ON_OTHER 0");
+    print_line(gen, "#  elif defined(__APPLE__)");
+    print_line(gen, "#    define _AE_ON_WINDOWS 0");
+    print_line(gen, "#    define _AE_ON_APPLE 1");
+    print_line(gen, "#    define _AE_ON_OTHER 0");
+    print_line(gen, "#  else");
+    print_line(gen, "#    define _AE_ON_WINDOWS 0");
+    print_line(gen, "#    define _AE_ON_APPLE 0");
+    print_line(gen, "#    define _AE_ON_OTHER 1");
+    print_line(gen, "#  endif");
+    print_line(gen, "#endif");
     print_line(gen, "#ifndef _AE_SEQ_OPEN");
     print_line(gen, "#  if AETHER_GCC_COMPAT");
     print_line(gen, "#    define _AE_SEQ_OPEN ({");
@@ -13426,6 +13442,7 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     // #2921: every composite type a place can hold, registered before a
     // struct's functions call the retain and drop of its fields.
     own_collect_types(gen, program);
+    own_collect_arm_keeps(gen);
 
     // Emitted in field-dependency order, not in the order the modules were
     // merged (#1856): a struct is written after every type it holds by

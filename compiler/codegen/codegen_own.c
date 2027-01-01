@@ -411,10 +411,16 @@ static void own_collect_type(CodeGenerator* gen, Type* t, int depth) {
  * handler stores into, which may lie behind a pointer the state holds. */
 static int g_keep_in_actor = 0;
 
+/* Does an arm copy what it gives out of its own arrays (`arm_keep`)? */
+static int g_arm_keeps = 0;
+
 static void own_collect_keeps(CodeGenerator* gen, ASTNode* node) {
     ASTNode* first = node->child_count > 0 ? node->children[0] : NULL;
     /* #4300: a place given a view of an array of a block inside its own. */
-    if (annotation_has_marker(node->annotation, "arm_keep")) own_register_keep(gen, node->node_type);
+    if (annotation_has_marker(node->annotation, "arm_keep")) {
+        g_arm_keeps = 1;
+        own_register_keep(gen, node->node_type);
+    }
     if (annotation_has_marker(node->annotation, "frame_keep")) {
         own_register_keep(gen, node->node_type);
         if (node->type == AST_FUNCTION_CALL && first && type_is_slice(first->node_type)) {
@@ -451,6 +457,16 @@ static void own_collect_keeps(CodeGenerator* gen, ASTNode* node) {
     default:
         return;
     }
+}
+
+/* An arm's value is copied as the place takes it: an optional or a sum the
+ * place wraps it in (`let z: int[]? = match ..`) is copied whole, and which
+ * place that is the arm does not say, so each such type of the program has
+ * its function (static, unused where none is written). */
+void own_collect_arm_keeps(CodeGenerator* gen) {
+    if (!g_arm_keeps) return;
+    g_arm_keeps = 0;
+    for (int i = 0; i < g_own_count; i++) own_register_keep(gen, g_own_types[i].type);
 }
 
 void own_collect_types(CodeGenerator* gen, ASTNode* node) {

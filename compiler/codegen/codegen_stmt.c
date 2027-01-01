@@ -3786,6 +3786,10 @@ void generate_array_raw(CodeGenerator* gen, ASTNode* e) {
  * taken (an extern's borrowed one); anything else is copied, every part
  * retained. */
 void emit_composite_take(CodeGenerator* gen, ASTNode* e, Type* t) {
+    /* #4305: an arm's value is copied out of the arm's arrays once it is
+     * taken: copied first, a local's was a buffer the take then counted
+     * twice. */
+    if (emit_arm_take(gen, e, t)) return;
     if (t->kind == TYPE_FUNCTION) {
         emit_closure_take(gen, e);
         return;
@@ -4545,7 +4549,12 @@ static void emit_tuple_return_position(CodeGenerator* gen, ASTNode* expr,
      * `-> T?` return does; the bare value was emitted into the struct. */
     if (rt0 && rt0->kind == TYPE_TUPLE && j >= 0 && j < rt0->tuple_count &&
         needs_optional_coerce(expr, rt0->tuple_types[j])) {
-        emit_optional_coerced(gen, expr, rt0->tuple_types[j]);
+        /* R3: one that owns hands over a value of its own (#4305), as every
+         * position does below. */
+        if (own_type_owns(gen, rt0->tuple_types[j]) && !gen->in_main_function)
+            emit_composite_take(gen, expr, rt0->tuple_types[j]);
+        else
+            emit_optional_coerced(gen, expr, rt0->tuple_types[j]);
         return;
     }
     int pos_heap = 0;
@@ -7748,6 +7757,8 @@ int struct_take_shape(ASTNode* e) {
     }
     /* `x ?? d` is taken operand by operand, as an `if` is arm by arm
      * (emit_struct_take, #4067, #4068). */
+    if (e && e->type == AST_MATCH_STATEMENT)
+        return ast_match_is_operand(e);   /* its temporary holds it (emit_match_operand) */
     return e && (e->type == AST_IDENTIFIER || e->type == AST_MEMBER_ACCESS ||
                  e->type == AST_ARRAY_ACCESS || e->type == AST_IF_EXPRESSION ||
                  e->type == AST_NULL_COALESCE);
@@ -7836,6 +7847,9 @@ int array_value_in_struct(ASTNode* e) {
 /* `e` as the value of type `t` an `or` gives, the caller's own: taken as a
  * place takes it, an array in its result struct. */
 void emit_result_value_take(CodeGenerator* gen, ASTNode* e, Type* t) {
+    if (emit_int_ptr_bridged(gen, e, t->kind)) return;   /* as a `return` gives it (#4306) */
+    if (t->kind == TYPE_PTR && e->node_type && e->node_type->kind == TYPE_STRING)
+        fprintf(gen->output, "(void*)");   /* C's `const char*` */
     if (type_is_sized_array(t)) emit_array_result_value(gen, e, t);
     else if (t->kind == TYPE_STRING) emit_string_take(gen, e, NULL);
     else emit_value_take(gen, e, t);
@@ -7856,6 +7870,7 @@ static int struct_local_owns(CodeGenerator* gen, const char* name) {
 
 void emit_struct_take(CodeGenerator* gen, ASTNode* e, const char* sname,
                       const char* target) {
+    if (emit_arm_take(gen, e, e->node_type)) return;   /* as emit_composite_take */
     if (if_takes_by_branch(e)) {
         fprintf(gen->output, "((");
         generate_expression(gen, e->children[0]);
@@ -7889,7 +7904,7 @@ void emit_struct_take(CodeGenerator* gen, ASTNode* e, const char* sname,
     }
     if (struct_optional_take(gen, e, sname, target)) return;
     if (e->type == AST_IDENTIFIER && e->value && struct_local_owns(gen, e->value) &&
-        !is_promoted_capture(gen, e->value) && !is_env_capture_name(gen, e->value) &&
+        !operand_evaluated_ahead(e) && !is_promoted_capture(gen, e->value) && !is_env_capture_name(gen, e->value) &&
         !alias_source_must_copy(gen, e->value)) {
         /* The local hands its value over and disowns what it held
          * (_aether_move_<Name>): a function, so the move is an expression
@@ -8053,13 +8068,27 @@ void push_struct_destroy_defer(CodeGenerator* gen, const char* var_name,
  * while it is in scope, so a panic leaving the scope drops what it holds
  * then; its scope exits forget it. A declaration being written holds the
  * journal call until its `;` (unwind_track_hold), at the statement level it
- * was pushed at, never inside a statement nested in its initializer. */
+ * was pushed at, never inside a statement nested in its initializer. Such a
+ * nested statement may declare as well (`[match b { true -> { let r = row()
+ * r } .. }]`): it holds its own calls until its own `;`, so the levels
+ * stack. */
 /* As many as the statement declares (#3574): 32 slots ended the compile
  * with a fatal error on a statement declaring more. */
 static const char** g_utrack_call = NULL;
 static int g_utrack_cap = 0;
 static int g_utrack_count = 0;
-static int g_utrack_hold_depth = -1;
+/* The declarations being written, outermost first: the statement level of
+ * each and where its calls start in g_utrack_call. */
+typedef struct { int depth; int first; } UtrackHold;
+static UtrackHold* g_utrack_hold = NULL;
+static int g_utrack_hold_cap = 0;
+static int g_utrack_hold_count = 0;
+
+/* Is a declaration being written at the statement level emitted now? */
+static int unwind_track_held(CodeGenerator* gen) {
+    return g_utrack_hold_count > 0 &&
+           gen->hoist_depth <= g_utrack_hold[g_utrack_hold_count - 1].depth;
+}
 
 static void unwind_track_print(CodeGenerator* gen, const char* call) {
     print_indent(gen);
@@ -8069,7 +8098,7 @@ static void unwind_track_print(CodeGenerator* gen, const char* call) {
 /* The journal call `call`, now or at the `;` of the declaration being
  * written. */
 static void emit_unwind_track_call(CodeGenerator* gen, const char* call) {
-    if (g_utrack_hold_depth < 0 || gen->hoist_depth > g_utrack_hold_depth) {
+    if (!unwind_track_held(gen)) {
         unwind_track_print(gen, call);
         return;
     }
@@ -8092,14 +8121,21 @@ void emit_struct_unwind_track(CodeGenerator* gen, const char* var_name, const ch
 }
 
 static void unwind_track_hold(CodeGenerator* gen) {
-    if (g_utrack_hold_depth < 0) g_utrack_hold_depth = gen->hoist_depth;
+    if (unwind_track_held(gen)) return;
+    if (g_utrack_hold_count == g_utrack_hold_cap) {
+        g_utrack_hold_cap = g_utrack_hold_cap ? g_utrack_hold_cap * 2 : 8;
+        g_utrack_hold = (UtrackHold*)aether_xrealloc(
+            g_utrack_hold, sizeof(UtrackHold) * (size_t)g_utrack_hold_cap);
+    }
+    g_utrack_hold[g_utrack_hold_count].depth = gen->hoist_depth;
+    g_utrack_hold[g_utrack_hold_count++].first = g_utrack_count;
 }
 
 static void unwind_track_release(CodeGenerator* gen) {
-    if (g_utrack_hold_depth < 0 || gen->hoist_depth > g_utrack_hold_depth) return;
-    g_utrack_hold_depth = -1;
-    for (int i = 0; i < g_utrack_count; i++) unwind_track_print(gen, g_utrack_call[i]);
-    g_utrack_count = 0;
+    if (!unwind_track_held(gen)) return;
+    int first = g_utrack_hold[--g_utrack_hold_count].first;
+    for (int i = first; i < g_utrack_count; i++) unwind_track_print(gen, g_utrack_call[i]);
+    g_utrack_count = first;
 }
 
 // #893: innermost enclosing loop whose source label matches `name`, or -1.
@@ -8557,7 +8593,9 @@ static void emit_match_result_value_now(CodeGenerator* gen, ASTNode* result) {
          * it holds (R2), and drops what it held (R3). A fixed-size array
          * is filled, as C assigns no arrays. */
         Type* ot = gen->match_result_own;
-        if (ot->kind == TYPE_ARRAY && own_type_owns(gen, ot)) {
+        if (type_is_slice(ot)) {
+            emit_slice_temp_store(gen, gen->match_result_var, result);   /* #4305 */
+        } else if (ot->kind == TYPE_ARRAY && own_type_owns(gen, ot)) {
             emit_owning_array_store(gen, gen->match_result_var, ot, result);
         } else if (ot->kind == TYPE_ARRAY) {
             emit_array_fill(gen, gen->match_result_var, result, ot);
@@ -10007,7 +10045,9 @@ static void defer_cap_add(DeferCaps* caps, const char* name, const char* decl) {
  * through, the env an env-backed capture is. */
 static void defer_caps_walk(CodeGenerator* gen, ASTNode* n, DeferCaps* caps) {
     if (!n) return;
-    if (n->type == AST_IDENTIFIER && n->value) {
+    /* A store names what it writes itself: `n = 5` reads no `n` (#4306). */
+    if ((n->type == AST_IDENTIFIER || n->type == AST_VARIABLE_DECLARATION ||
+         n->type == AST_COMPOUND_ASSIGNMENT) && n->value) {
         const char* name = n->value;
         if (is_var_declared(gen, name) && !is_module_global_var(gen, name)) {
             Type* t = declared_var_type(gen, name);
@@ -10122,13 +10162,16 @@ static int names(const ASTNode* n, const char* name) {
  * write through it), an assignment of another form, a growth in place
  * (`push`, `append`), and a store inside a `try` the drop is outside,
  * which would journal the place at the frame the `try` opens, where a
- * panic it catches would give back what the place still holds after it. */
-static void place_writes(PlaceWrites* w, const ASTNode* n, int foreign_try) {
+ * panic it catches would give back what the place still holds after it.
+ * Nor is a store in the body of another `defer` (#4306): a panic runs that
+ * body from its own function, after the entries written before it are read,
+ * so the place has to be journaled already. */
+static void place_writes(PlaceWrites* w, const ASTNode* n, int unseen) {
     if (!n || !w->seen || n == w->drop) return;
     switch (n->type) {
         case AST_VARIABLE_DECLARATION:
             if (names(n, w->name) && n != w->anchor &&
-                (foreign_try || n->child_count < 1 || !is_store_into(n->children[0], w->name))) {
+                (unseen || n->child_count < 1 || !is_store_into(n->children[0], w->name))) {
                 w->seen = 0;
                 return;
             }
@@ -10172,7 +10215,8 @@ static void place_writes(PlaceWrites* w, const ASTNode* n, int foreign_try) {
             }
             break;
         case AST_TRY_STATEMENT:
-            if (!foreign_try && !subtree_holds(n, w->drop)) foreign_try = 1;
+        case AST_DEFER_STATEMENT:
+            if (!unseen && !subtree_holds(n, w->drop)) unseen = 1;
             break;
         default:
             break;
@@ -10181,7 +10225,7 @@ static void place_writes(PlaceWrites* w, const ASTNode* n, int foreign_try) {
         w->seen = 0;
         return;
     }
-    for (int i = 0; i < n->child_count; i++) place_writes(w, n->children[i], foreign_try);
+    for (int i = 0; i < n->child_count; i++) place_writes(w, n->children[i], unseen);
 }
 
 /* #3787: may the slice local `name`, which the `defer` `drop` gives back,
@@ -10226,8 +10270,16 @@ const char* slice_place_store_journal(CodeGenerator* gen, const ASTNode* place) 
     return NULL;
 }
 
+/* Does a thunk of the program write its copies back through the journal
+ * (`_ae_write_back`, emit_defer_thunks)? */
+static int g_defer_writes_back = 0;
+
 /* The thunk `_ae_defer_<id>`: the statement over copies of the locals it
- * reads, copied back after, kept in gen->defer_thunks. It is generated
+ * reads, copied back after, kept in gen->defer_thunks. A panic that leaves
+ * the statement copies them back too (#4308): the copy is journaled, first,
+ * so it runs once the statement's own entries have. Without it a slice the
+ * statement had replaced, and so released, was the frame's again and was
+ * released a second time. It is generated
  * here, where the statement's names mean what they mean in place: written
  * at the end of the output, read back, and written over by what follows
  * (the thunks appended at the end make the file at least as long again). */
@@ -10257,11 +10309,27 @@ static void emit_defer_thunk(CodeGenerator* gen, ASTNode* body, int id, DeferCap
     for (int i = 0; i < n; i++)
         fprintf(tmp, "    %s; memcpy(&%s, _ae_c[%d], sizeof(%s));\n", caps[i].decl, caps[i].name, i,
                 caps[i].name);
+    /* The drop of a local (slice_drop_local) runs no code of the program's. */
+    int journaled = n > 0 && !slice_drop_local(body);
+    if (journaled) {
+        g_defer_writes_back = 1;
+        fprintf(tmp, "    const _AeBack _ae_back[] = { ");
+        for (int i = 0; i < n; i++)
+            fprintf(tmp, "{ _ae_c[%d], (const void*)&%s, sizeof(%s) }, ", i, caps[i].name,
+                    caps[i].name);
+        fprintf(tmp, "{ NULL, NULL, 0 } };\n"
+                     "    (void)aether_unwind_track((const void*)_ae_back, _ae_write_back);\n");
+    }
     enter_scope(gen);
     generate_statement(gen, body);
     exit_scope(gen);
-    for (int i = 0; i < n; i++)
-        fprintf(tmp, "    memcpy(_ae_c[%d], &%s, sizeof(%s));\n", i, caps[i].name, caps[i].name);
+    if (journaled)
+        fprintf(tmp, "    aether_unwind_forget((const void*)_ae_back);\n"
+                     "    _ae_write_back((const void*)_ae_back);\n");
+    else
+        for (int i = 0; i < n; i++)
+            fprintf(tmp, "    memcpy(_ae_c[%d], &%s, sizeof(%s));\n", i, caps[i].name,
+                    caps[i].name);
     fprintf(tmp, "}\n");
     fflush(tmp);
     size_t len = (size_t)(ftell(tmp) - start);
@@ -10345,6 +10413,13 @@ void emit_defer_thunks(CodeGenerator* gen) {
         fprintf(stderr, "Fatal: the defer thunks' prototypes could not be written\n");
         exit(1);
     }
+    if (g_defer_writes_back)
+        fputs("typedef struct { void* to; const void* from; size_t size; } _AeBack;\n"
+              "static void _ae_write_back(const void* _ae_p) {\n"
+              "    for (const _AeBack* b = (const _AeBack*)_ae_p; b->to; b++)"
+              " memcpy(b->to, b->from, b->size);\n"
+              "}\n", gen->output);
+    g_defer_writes_back = 0;
     for (int i = 0; i < gen->defer_thunk_count; i++)
         fprintf(gen->output, "static void _ae_defer_%d(const void* _ae_p);\n", i);
     for (int i = 0; i < gen->owned_thunk_count; i++)
@@ -12293,6 +12368,10 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                                     "sizeof(_ae_ask_v%d.a));", tmp_id, tmp_id, tmp_id);
             } else {
                 print_indent(gen);
+                /* Its parts in the order written, a place a later part
+                 * stores into held, as a multi-value `return`'s are. */
+                if (rhs->type == AST_TUPLE_LITERAL)
+                    order_prelude_begin(gen, rhs->children, rhs->child_count, NULL);
                 fprintf(gen->output, "%s _ae_tup%d = ", tuple_type_name, tmp_id);
                 generate_expression(gen, rhs);
                 fprintf(gen->output, ";\n");
@@ -13119,10 +13198,14 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                             fprintf(gen->output, "%s = {0};\n",
                                     c_member_decl(mt, stmt->value));
                         } else {
-                            fprintf(gen->output, (msname || opt_result || composite) ? "%s %s = {0};\n"
-                                                 : str_result ? "%s %s = NULL;\n" : "%s %s;\n",
+                            /* #4306: every other type starts at its zero
+                             * value too: an arm may give none, and a match
+                             * may run no arm. */
+                            fprintf(gen->output, "%s %s%s;\n",
                                     volatile_decl_type(try_volatile_qual_for(gen, stmt->value), c_type),
-                                    stmt->value);   /* #2690 */
+                                    stmt->value,   /* #2690 */
+                                    (msname || opt_result || composite) ? " = {0}"
+                                        : str_result ? " = NULL" : local_zero_init(mt, c_type));
                         }
                         if (msname) {
                             push_struct_destroy_defer(gen, stmt->value, mt,
@@ -15717,12 +15800,20 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                     fprintf(gen->output, "%s = {0};\n", c_member_decl(rtt, tmp));
                 else if (own_ret)
                     fprintf(gen->output, "%s %s = {0};\n", ct, tmp);
-                else
-                    fprintf(gen->output, str_ret ? "%s %s = NULL;\n" : "%s %s;\n", ct, tmp);
+                else   /* the zero value, for an arm that gives none (#4306) */
+                    fprintf(gen->output, "%s %s%s;\n", ct, tmp,
+                            str_ret ? " = NULL" : local_zero_init(rtt, ct));
                 if (str_ret) mark_heap_string_var(gen, tmp);
                 if ((arr_ret || own_ret) && own_type_owns(gen, rtt)) {
                     mark_var_declared_typed(gen, tmp, rtt);
                     push_own_drop(gen, tmp, rtt, stmt->line, stmt->column);
+                }
+                /* A struct that owns is a local as well, which the `return`
+                 * below moves out: copied out of a plain temporary, what the
+                 * arm gave was released nowhere (#4305). */
+                if (rt && struct_owning_strings(gen, rt)) {
+                    mark_var_declared_typed(gen, tmp, rt);
+                    push_struct_destroy_defer(gen, tmp, rt, stmt->line, stmt->column);
                 }
                 const char* saved = gen->match_result_var;
                 int saved_string = gen->match_result_string;

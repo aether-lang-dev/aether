@@ -3299,6 +3299,8 @@ static void tc_yields_settle(ASTNode* program, SymbolTable* global);
 static int tc_return_settle(ASTNode* ret, SymbolTable* table);
 /* #2743: every arm of a `match` whose value is used gives one. */
 static int check_match_value_arms(ASTNode* m, SymbolTable* table);
+static void warn_arms_without_value(ASTNode* m, const char* name);
+static ASTNode* rebound_global_var(ASTNode* stmt, SymbolTable* table);
 /* #2993: a `match` that is an operand of an expression. */
 static int typecheck_match_operand(ASTNode* m, SymbolTable* table);
 
@@ -16807,6 +16809,9 @@ static int tc_value_match_depth = 0;
 static int tc_value_match_cap = 0;
 
 static void tc_push_value_match(ASTNode* m) {
+    /* The ownership pass asks the same: such a `match` keeps the names its
+     * arms bind in the arms (hoist.h, #4305). */
+    m->annotation = annotation_add_marker(m->annotation, "match_value");
     if (tc_value_match_depth == tc_value_match_cap) {
         tc_value_match_cap = tc_value_match_cap ? tc_value_match_cap * 2 : 16;
         tc_value_matches = (ASTNode**)aether_xrealloc(
@@ -18383,6 +18388,13 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                     typecheck_statement(init, table);
                     tc_pop_value_match();
                     check_match_value_arms(init, table);   /* #2743 */
+                    /* #4306: the first binding of a name has no value of its
+                     * own for an arm without one to leave. */
+                    int first = stmt->value && strcmp(stmt->value, "_") != 0 &&
+                                !rebound_global_var(stmt, table);
+                    for (SymbolTable* t = table; t && t->parent && first; t = t->parent)
+                        if (lookup_symbol_local(t, stmt->value)) first = 0;
+                    if (first) warn_arms_without_value(init, stmt->value);
                 } else {
                     typecheck_expression(init, table);
                 }
@@ -20572,11 +20584,17 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                 if (stmt->child_count == 1 && g_tc_return_owner &&
                     g_tc_return_owner->type != AST_CLOSURE && !g_tc_return_owner->type_inferred)
                     place_to_array_literal(stmt->children[i], g_tc_return_type);
-                if (stmt->children[i] && stmt->children[i]->type == AST_MATCH_STATEMENT) {
+                /* One of several values is an operand of the `return`, held
+                 * by a temporary of its own (#4305). */
+                if (stmt->child_count == 1 && stmt->children[i] &&
+                    stmt->children[i]->type == AST_MATCH_STATEMENT) {
                     tc_push_value_match(stmt->children[i]);   /* #2768 */
                     typecheck_node(stmt->children[i], table);
                     tc_pop_value_match();
                 } else {
+                    if (stmt->children[i] && stmt->children[i]->type == AST_MATCH_STATEMENT)
+                        stmt->children[i]->annotation =
+                            annotation_add_marker(stmt->children[i]->annotation, "returned_part");
                     typecheck_expression(stmt->children[i], table);
                     /* `return held` from a `-> fn` function: the named function
                      * is the value returned, so codegen emits its adapter, as
@@ -20633,9 +20651,10 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                 if (settled >= 0) return settled;
                 /* #2743: a `match` returned for its value takes it from
                  * every arm. */
-                if (stmt->children[0]->type == AST_MATCH_STATEMENT &&
-                    check_match_value_arms(stmt->children[0], table) > 0)
-                    return 0;
+                if (stmt->children[0]->type == AST_MATCH_STATEMENT) {
+                    if (check_match_value_arms(stmt->children[0], table) > 0) return 0;
+                    warn_arms_without_value(stmt->children[0], NULL);   /* #4306 */
+                }
             }
             /* #1286: `return arr` from a `-> T[]` function returns a slice. */
             if (stmt->child_count == 1 && g_tc_return_type)
@@ -21059,7 +21078,15 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
             if (handler && handler->type == AST_BLOCK) {
                 SymbolTable* h = create_symbol_table(table);
                 add_symbol(h, "err", create_type(TYPE_STRING), 0, 0, 0);
+                /* The block's last expression is its value, as a match arm's
+                 * is: a function's name there is the function (#4306). */
+                ASTNode* yield_before = g_arm_yield;
+                ASTNode* ends = handler->child_count > 0
+                                    ? handler->children[handler->child_count - 1] : NULL;
+                if (ends && ends->type == AST_EXPRESSION_STATEMENT && ends->child_count > 0)
+                    g_arm_yield = ends->children[0];
                 typecheck_statement(handler, h);
+                g_arm_yield = yield_before;
                 /* The whole `or` expression yields a value, so a block handler
                  * must either produce one or never fall through. Its LAST
                  * statement must therefore be a value expression (assignable to
@@ -21440,6 +21467,10 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                     }
                 }
                 free_type(t);
+                /* #4309: a branch that is an array is viewed as the slice. */
+                for (int i = 1; i < 3 && i < expr->child_count; i++)
+                    if (type_is_slice(expr->node_type) && expr->children[i])
+                        slice_coerce_slot(&expr->children[i], expr->node_type, 0);
             }
             /* #2983: both branches give a value of one type. Numbers join
              * (#2854); otherwise one branch's type takes the other's, as a
@@ -22436,13 +22467,17 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                 /* infer_type only: the object may be a module NAMESPACE
                  * (`fs.read`), which is not a value and must not be
                  * type-checked as one — doing so reported every qualified
-                 * call as an undefined variable. */
+                 * call as an undefined variable. A `match` is a value, and
+                 * is checked first: one whose first arm ends in a name of
+                 * the arm's own block has no type until then. */
+                int checked = expr->children[0]->type == AST_MATCH_STATEMENT;
+                if (checked) typecheck_expression(expr->children[0], table);
                 Type* lt = infer_type(expr->children[0], table);
                 if (lt && lt->kind == TYPE_ARRAY && strcmp(expr->value, "len") == 0) {
                     /* #1286 `s.len`; a `for x in xs` loop's own length is a
                      * long (#3843, the parser's `len64`). */
                     free_type(lt);
-                    typecheck_expression(expr->children[0], table);
+                    if (!checked) typecheck_expression(expr->children[0], table);
                     set_node_type(expr, create_type(annotation_has_marker(expr->annotation, "len64")
                                                         ? TYPE_INT64 : TYPE_INT));
                     return 1;
@@ -25140,6 +25175,40 @@ static int check_match_operand_gives(ASTNode* m, SymbolTable* table) {
     return refused;
 }
 
+/* #4306 [W1013]: `x = match k { ... }`, the first binding of `x`, or
+ * `return match k { ... }` (`name` NULL), with an arm that ends in a statement
+ * and goes on: `x` then holds its type's zero value, where an earlier `x`
+ * would have kept its own, and the function returns its. Often a value the arm
+ * was meant to give (an `if` statement's branches give none). */
+static void warn_arms_without_value(ASTNode* m, const char* name) {
+    for (int i = 1; i < m->child_count; i++) {
+        ASTNode* arm = m->children[i];
+        if (!arm || arm->type != AST_MATCH_ARM || arm->child_count < 2) continue;
+        ASTNode* given = tc_arm_value(arm->children[1]);
+        if (given && given->type == AST_MATCH_STATEMENT) {
+            warn_arms_without_value(given, name);
+            continue;
+        }
+        if (given || tc_arm_leaves(arm->children[1])) continue;
+        /* At the arm's last statement; an empty block records no position. */
+        ASTNode* at = arm->children[1];
+        if (at->type == AST_BLOCK && at->child_count > 0) at = at->children[at->child_count - 1];
+        if (!at->line) at = arm->children[0] && arm->children[0]->line ? arm->children[0] : m;
+        AetherError w = {
+            .filename = m->source_file, .source_code = NULL, .line = at->line, .column = at->column,
+            .message = name
+                ? aether_internf("this arm of the `match` gives '%s' no value: '%s' is first bound "
+                                 "here, and starts at its type's zero value", name, name)
+                : "this arm of the returned `match` gives no value, so the function returns its "
+                  "result type's zero value",
+            .suggestion = "end the arm with a value, or leave with `return`, `break` or `continue`",
+            .context = NULL, .code = AETHER_WARN_ARM_NO_VALUE_CODE
+        };
+        aether_warning_report(&w);
+        warning_count++;
+    }
+}
+
 static int typecheck_match_operand(ASTNode* m, SymbolTable* table) {
     /* Codegen runs it ahead of the expression into a temporary of its own
      * (codegen_expr.c, emit_match_operand); a bound or returned `match` is
@@ -25149,10 +25218,19 @@ static int typecheck_match_operand(ASTNode* m, SymbolTable* table) {
     int ok = typecheck_statement(m, table);
     tc_pop_value_match();
     if (check_match_value_arms(m, table) > 0) ok = 0;
-    if (check_match_operand_gives(m, table) > 0) ok = 0;
+    /* One of several returned values starts at its type's zero value, as a
+     * `match` returned alone does (#4306). */
+    if (annotation_has_marker(m->annotation, "returned_part")) warn_arms_without_value(m, NULL);
+    else if (check_match_operand_gives(m, table) > 0) ok = 0;
     Type* t = infer_type(m, table);
     if (t && t->kind != TYPE_UNKNOWN) set_node_type(m, t);
     else if (t) free_type(t);
+    /* #4309: read where it stands, no place asks its arms for a slice. */
+    if (type_is_slice(m->node_type)) {
+        Type* slice = clone_type(m->node_type);
+        slice_coerce_slot(&m, slice, 0);
+        free_type(slice);
+    }
     return ok;
 }
 
@@ -25968,7 +26046,109 @@ static int check_select_platforms(ASTNode* call) {
     return 0;
 }
 
+/* Is a value of `t` one its holder gives back or copies in parts, and not a
+ * number, a pointer or a literal's text? */
+static int select_owns(const Type* t, const ASTNode* v) {
+    switch (t->kind) {
+        case TYPE_ARRAY: case TYPE_STRUCT: case TYPE_OPTIONAL: case TYPE_SUM:
+        case TYPE_TUPLE: case TYPE_FUNCTION:
+            return 1;
+        case TYPE_STRING:
+            return v->type != AST_LITERAL;
+        default:
+            return 0;
+    }
+}
+
+/* `v`, chosen where `test` holds, ahead of `rest`. */
+static ASTNode* select_branch(ASTNode* call, const char* test, ASTNode* v, ASTNode* rest) {
+    ASTNode* n = create_ast_node(AST_IF_EXPRESSION, NULL, call->line, call->column);
+    ASTNode* cond = create_ast_node(AST_LITERAL, test, call->line, call->column);
+    cond->node_type = create_type(TYPE_BOOL);
+    if (call->source_file) {
+        n->source_file = strdup(call->source_file);
+        cond->source_file = strdup(call->source_file);
+    }
+    add_child(n, cond);
+    add_child(n, v);
+    add_child(n, rest);
+    return n;
+}
+
+/* #4314: a `select()` of values that own something (slices, structs,
+ * optionals, built strings) is an `if` over the platform: which branch gives
+ * its own value and which one read from a place that goes on holding it is
+ * decided branch by branch, as an `if`'s is. Taken for a call that hands
+ * over a value of its own, the place that took it released what the branch
+ * only read. The condition is a macro of the emitted C, 0 or 1 there
+ * (_AE_ON_WINDOWS), so the C stays one file for every platform. A `select()`
+ * of numbers, pointers or literal strings stays the `#ifdef` it is, which a
+ * constant can be initialized with. Returns 1 when `call` became one, or the
+ * value it holds when it has only one. */
+static int select_as_if(ASTNode* call, SymbolTable* table) {
+    ASTNode* on[3] = { NULL, NULL, NULL };
+    static const char* const keys[3] = { "windows", "macos", "linux" };
+    static const char* const tests[3] = { "_AE_ON_WINDOWS", "_AE_ON_APPLE", "_AE_ON_OTHER" };
+    ASTNode* other = NULL;
+    ASTNode* defined = NULL;
+    int owns = 0;
+    for (int i = 0; i < call->child_count; i++) {
+        ASTNode* arg = call->children[i];
+        if (!arg || arg->type != AST_NAMED_ARG || !arg->value || arg->child_count != 1 ||
+            !arg->children[0]) return 0;
+        ASTNode* v = arg->children[0];
+        Type* t = infer_type(v, table);
+        if (t && t->kind != TYPE_UNKNOWN) {
+            if (owns < 0 || (owns && !select_owns(t, v) && t->kind != TYPE_STRING)) {
+                free_type(t);
+                return 0;
+            }
+            if (select_owns(t, v)) owns = 1;
+            else if (t->kind != TYPE_STRING) owns = -1;
+        }
+        if (t) free_type(t);
+        int p = 0;
+        while (p < 3 && strcmp(arg->value, keys[p]) != 0) p++;
+        if (p < 3) on[p] = v;
+        else if (strcmp(arg->value, "other") == 0) other = v;
+        else if (!defined && aether_define_is_set(arg->value)) defined = v;
+    }
+    /* A platform with no value is E0701 (check_select_platforms). */
+    if (owns <= 0 || (!defined && !other && !(on[0] && on[1] && on[2]))) return 0;
+    ASTNode* rest = other;
+    for (int p = 2; p >= 0; p--) {
+        if (!on[p]) continue;
+        rest = rest ? select_branch(call, tests[p], on[p], rest) : on[p];
+    }
+    if (defined) rest = rest ? select_branch(call, "true", defined, rest) : defined;
+    /* A build symbol that is not defined: checked, never the value. */
+    for (int i = 0; i < call->child_count; i++) {
+        ASTNode* v = call->children[i]->children[0];
+        if (v != on[0] && v != on[1] && v != on[2] && v != other && v != defined)
+            rest = select_branch(call, "false", v, rest);
+    }
+    for (int i = 0; i < call->child_count; i++) {
+        call->children[i]->children[0] = NULL;
+        call->children[i]->child_count = 0;
+        free_ast_node(call->children[i]);
+    }
+    call->child_count = 0;
+    /* In the call's place, whatever points at it. */
+    ASTNode shell = *call;
+    *call = *rest;
+    *rest = shell;
+    free_ast_node(rest);
+    return 1;
+}
+
 int typecheck_function_call(ASTNode* call, SymbolTable* table) {
+    if (call && call->type == AST_FUNCTION_CALL && call->value &&
+        strcmp(call->value, "select") == 0) {
+        Symbol* own = lookup_symbol(table, "select");
+        if (!(own && own->node && own->node->type == AST_FUNCTION_DEFINITION) &&
+            select_as_if(call, table))
+            return typecheck_expression(call, table);
+    }
     int ok = typecheck_function_call_inner(call, table);
     /* A program may define its own `select()` with no parameters (only one
      * with parameters is refused as redefining the builtin), and a call to

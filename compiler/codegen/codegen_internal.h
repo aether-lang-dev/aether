@@ -66,6 +66,8 @@ void hoist_declare(CodeGenerator* gen, const char* ctype, const char* name);
 void hoist_declare_null(CodeGenerator* gen, const char* ctype, const char* name);
 void hoist_append_text(CodeGenerator* gen, const char* text);
 void push_scoped_temp_free(CodeGenerator* gen, const char* name);
+void emit_slice_temp_store(CodeGenerator* gen, const char* t, ASTNode* v);
+int emit_arm_take(CodeGenerator* gen, ASTNode* expr, Type* t);   /* #4305 */
 void push_scoped_slice_free(CodeGenerator* gen, const char* name);   /* #3568 */
 /* Where declarations go ahead of a statement, judged by the `n` bytes of C
  * before it: 0 there, 1 after a null statement (a label precedes), 2 in a
@@ -779,6 +781,7 @@ void emit_string_take_owned(CodeGenerator* gen, ASTNode* e, int cell);
  * recorded for string.release_kept. */
 void emit_c_import_string_give(CodeGenerator* gen, ASTNode* v);
 void own_collect_types(CodeGenerator* gen, ASTNode* node);
+void own_collect_arm_keeps(CodeGenerator* gen);
 void emit_own_ops(CodeGenerator* gen);
 const char* own_fn(CodeGenerator* gen, Type* t, const char* op);
 const char* own_cell_release_fn(const char* c_type);

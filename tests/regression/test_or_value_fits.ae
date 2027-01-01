@@ -36,6 +36,7 @@ names(ok: bool) -> string[]! { if !ok { return [], "bad" } return make([]string,
 text(ok: bool) -> string! { if !ok { return "", "bad" } return name(1) }
 maybe(ok: bool) -> (int?, string) { if !ok { return none, "bad" } return 7, "" }
 maybe_ints(ok: bool) -> (int[]?, string) { if !ok { return none, "bad" } return make([]int, 5), "" }
+addr(ok: bool) -> (ptr, string) { if !ok { return null, "bad" } return null, "" }
 row(ok: bool) -> Row! { if !ok { return Row { name: "", cells: [] }, "bad" } return Row { name: "r", cells: make([]int, 1) } }
 call_of(ok: bool) -> (fn, string) { if !ok { return null, "bad" } return | x: int | -> x, "" }
 num(ok: bool) -> int! { if !ok { return 0, "bad" } return 7 }
@@ -81,6 +82,10 @@ main() {
     f = op(false) or twice
     h = op(true) or twice
     check(f(4) == 8 && h(4) == 12, "a function for a function pointer")
+    fb = op(false) or { twice }
+    check(fb(5) == 10, "a function for a function pointer, in a block")
+    let six = 6
+    check((addr(false) or six) != null && (addr(false) or { 0 }) == null, "a number for a ptr")
     k = closure_of(false) or four
     check(call(k) == 4, "a function for a closure")
     let none_yet: fn? = none
