@@ -10,7 +10,7 @@
 #
 # The rest of #3738: the connection as a whole holds no more than that limit
 # of request bodies (a stream past it is refused); a header list past
-# 32 KiB is answered 431; a stream whose request does not arrive whole in
+# 32 KiB is answered 431 (or reset by libnghttp2 itself, from 1.72.0); a stream whose request does not arrive whole in
 # time is reset; a connection with no stream open closes after the idle
 # timeout, PINGs or not; and one past its age (server_set_h2_max_age) gets
 # GOAWAY and closes once its streams are done.

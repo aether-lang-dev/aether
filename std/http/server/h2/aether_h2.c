@@ -364,8 +364,9 @@ static int ng_on_header_callback(nghttp2_session* ng,
 
     /* The header list is bounded as an HTTP/1.1 head is (#3738). HPACK
      * lets a few bytes on the wire stand for a field of up to the dynamic
-     * table's size, over and over, and nghttp2 bounds neither the fields
-     * nor their total, so a HEADERS frame and its CONTINUATIONs grew this
+     * table's size, over and over, and nghttp2 before 1.72.0 bounds neither
+     * the fields nor their total (from there it resets the stream itself at
+     * the limit advertised, and this is not reached), so a HEADERS frame and its CONTINUATIONs grew this
      * stream's header block without limit. Past h2_max_header_list the
      * stream is answered 431 once its HEADERS end (ng_on_frame_recv) and
      * nothing more of the list is kept. */

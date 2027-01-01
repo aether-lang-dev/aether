@@ -234,8 +234,10 @@ the way a run of HTTP/1.1 requests is (#3738):
   request was not processed and can be sent again.
 - **A header list is at most 32 KiB**, counted as
   `SETTINGS_MAX_HEADER_LIST_SIZE` counts it and advertised there. Past it
-  the stream is answered `431` and never dispatched. HPACK lets a few bytes
-  on the wire stand for a large field, over and over.
+  the stream is answered `431` and never dispatched; libnghttp2 from 1.72.0
+  enforces the limit itself and resets it with `PROTOCOL_ERROR` instead. The
+  connection goes on either way. HPACK lets a few bytes on the wire stand for
+  a large field, over and over.
 - **A stream's request must arrive whole in time**: within the head and
   body budgets (`server_set_head_timeout`, `server_set_body_timeout`) of
   its first HEADERS, the body's extended by its minimum rate, held to the

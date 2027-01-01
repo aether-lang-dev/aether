@@ -84,6 +84,12 @@ fi
 # 3. Compile the wrapper into a Python extension module linked against our lib.
 PY_INCLUDE="$(python3-config --includes)"
 PY_LDFLAGS="$(python3-config --ldflags)"
+# --ldflags names no libpython, whose symbols the interpreter provides when it
+# loads the extension. macOS's linker has to be told so, and LD_LIBRARY_PATH
+# (below) means nothing there: the extension holds the library's directory.
+case "$(uname -s 2>/dev/null)" in
+    Darwin) PY_LDFLAGS="$PY_LDFLAGS -undefined dynamic_lookup -Wl,-rpath,$(dirname "$LIB_PATH")" ;;
+esac
 if ! ${CC:-cc} -fPIC -shared $PY_INCLUDE aether_lib_wrap.c "$LIB_PATH" $PY_LDFLAGS -o "_aether_lib${PY_EXT}" 2>"$TMPDIR/gcc.log"; then
     echo "  [FAIL] gcc could not build the Python extension"
     cat "$TMPDIR/gcc.log"
