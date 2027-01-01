@@ -397,7 +397,9 @@ one call bends the copy for 50 ms, and a steady tone swells by up to 6 dB.
 - **Every setting glides** to its new value over 50 ms on the mixer's
   side, so a source moved every frame changes smoothly. A tap's delay moved
   each frame moves at a steady speed, which is the Doppler shift of a
-  moving image source. A silent tap (gain 0 now) takes a new delay at once.
+  moving image source. Repeating a target leaves its glide on schedule.
+  For example, a gain set to zero reaches silence in 50 ms even if the
+  delay and pan keep changing. A silent tap takes a new delay at once.
 - **The filters are the RBJ cookbook's magnitudes** (Robert
   Bristow-Johnson's "Audio EQ Cookbook"), computed as a linear trapezoidal
   state-variable filter (Andrew Simper, Cytomic). It has the same response
