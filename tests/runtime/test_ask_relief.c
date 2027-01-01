@@ -337,7 +337,7 @@ static OvActor* ov_actor(int core) {
     return a;
 }
 
-/* What D's overflow still holds, read with D dead: none once it is drained. */
+/* Read after the worker has joined, before cleanup detaches the inbox. */
 static int ov_overflow_left(OvActor* d) {
     ActorInbox* ib = atomic_load(&d->inbox);
     return ib ? atomic_load(&ib->count) : 0;
@@ -418,9 +418,8 @@ static void test_ask_relief_overflow_queued_behind(void) {
     free(d);
 }
 
-/* D, moved with 68 messages in its overflow, panics on its first: what the
- * overflow holds is dropped with it and credited as handled, or the
- * shutdown's wait for every message sent would never end. */
+/* D panics on its first number. The rest, in its mailbox and overflow,
+ * must be dropped and credited or shutdown would wait forever. */
 static void test_ask_relief_overflow_panic_drains(void) {
     scheduler_init(3);
     OvActor* d = ov_actor(0);
@@ -433,12 +432,16 @@ static void test_ask_relief_overflow_panic_drains(void) {
     d->panic_first = 1;
     scheduler_start();
 
+    uint64_t dead_before = scheduler_dead_sends();
     ov_send(a, OV_ASK, 0);
     int asked = ov_wait(&b->asked, 1, 3000);
     for (int i = 1; i <= 100; i++) ov_send(d, OV_NUMBER, i);
     int done = ov_wait(&a->done, 1, 12000);
-    int left = ov_overflow_left(d);
+    /* B replies when D publishes its death. D's worker can still be
+     * draining the overflow when A receives the reply (#4335). */
     scheduler_shutdown();
+    int left = ov_overflow_left(d);
+    uint64_t dropped = scheduler_dead_sends() - dead_before;
     scheduler_cleanup();
 
     ASSERT_TRUE(asked);
@@ -447,6 +450,7 @@ static void test_ask_relief_overflow_panic_drains(void) {
     ASSERT_EQ(1, atomic_load(&d->first_core));
     ASSERT_EQ(0, atomic_load(&d->got));
     ASSERT_EQ(0, left);
+    ASSERT_EQ(99, (int)dropped);
     free(a);
     free(b);
     free(d);
