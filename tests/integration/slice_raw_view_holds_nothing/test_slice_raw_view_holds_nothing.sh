@@ -6,8 +6,10 @@
 # so `buf = c.data as float[]; return buf[i]` is an indexed load once the C
 # compiler inlines the view, as it was before #3568. A local that may be
 # given a view of a counted buffer on some path, directly or through
-# another local, a parameter's view or a field's, still holds and releases
-# its own. What runs is tests/regression/test_slice_raw_view_holds_nothing.ae's.
+# another local or a field's view, still holds and releases its own. A view
+# of a parameter the function borrows holds nothing either (the caller
+# holds the buffer for the call), unless the function binds the parameter
+# again. What runs is tests/regression/test_slice_raw_view_holds_nothing.ae's.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -76,6 +78,13 @@ mixed_param(xs: int[], p: ptr) -> int {
     return v[0]
 }
 
+mixed_param_rebound(xs: int[], p: ptr) -> int {
+    v = p as int[]
+    v = xs[0..1]
+    xs = make([]int, 2)
+    return v[0] + xs[1]
+}
+
 mixed_field(h: Holder, p: ptr) -> int {
     v = p as int[]
     v = h.data
@@ -133,7 +142,8 @@ holds_none column_set
 holds_none raw_chain
 holds_own mixed_make
 holds_own mixed_chain
-holds_own mixed_param
+holds_none mixed_param
+holds_own mixed_param_rebound
 holds_own mixed_field
 
 if [ "$fails" -eq 0 ]; then

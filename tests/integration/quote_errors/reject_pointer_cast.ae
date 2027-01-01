@@ -1,0 +1,11 @@
+// A cast to a pointer in a quote: E0800 (docs/quote.md). Must not compile: tests/integration/quote_errors.
+import std.quote
+
+take(t: quote.Tree) {}
+
+main() {
+    p = null as ptr
+    take() quote -> (p as *Spot).x
+}
+
+struct Spot { x: int }

@@ -151,7 +151,7 @@ expect 40 "0 1"
 expect 45 "0 1"   # out[3] after if out.len < 4 { return }
 # Kept.
 expect 51 "1 0"   # b.data rebound
-expect 55 "1 0"   # through a pointer, a call could change it
+expect 55 "0 1"   # through a pointer, nothing between the guard and the index
 expect 59 "1 0"   # the guard bounds b.data, not c.data
 expect 68 "1 0"   # b.data passed to a call
 expect 71 "1 0"   # x & 31 into 16 entries

@@ -75,6 +75,9 @@ int aether_unwind_track_owned_place(const void* place, AetherUnwindDropPtr drop)
 // still-live entries (the panic path, just before the longjmp).
 void aether_unwind_exit_frame(void);
 void aether_unwind_drain_current(void);
+// The same entries dropped with nothing released, for a fault after which
+// the heap cannot be trusted: what the frame held leaks.
+void aether_unwind_discard_current(void);
 
 // Number of live journal entries on this thread. Exposed for tests.
 int aether_unwind_journal_size(void);

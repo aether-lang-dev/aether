@@ -973,6 +973,7 @@ static void walk(Walk* w, ASTNode* n, FState* s) {
             return;
         }
         case AST_RETURN_STATEMENT:
+        case AST_RETURN_FROM:
             for (int i = 0; i < n->child_count; i++) walk(w, n->children[i], s);
             check_exit(w, s, n);
             s->dead = 1;

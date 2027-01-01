@@ -1210,7 +1210,7 @@ static int typed_declarations(ASTNode* n, const char* name, ASTNode** first) {
  * a closure nested in it? */
 static int may_return(ASTNode* n) {
     if (!n || ast_is_own_function(n)) return 0;
-    if (n->type == AST_RETURN_STATEMENT) return 1;
+    if (n->type == AST_RETURN_STATEMENT || n->type == AST_RETURN_FROM) return 1;
     for (int i = 0; i < n->child_count; i++)
         if (may_return(n->children[i])) return 1;
     return 0;
@@ -1662,6 +1662,7 @@ static void flow(Esc* esc, Frame* f, ASTNode* n, Views* v, int rep) {
             closure_call_rebinds(f, v, n);
             return;
         case AST_RETURN_STATEMENT:
+        case AST_RETURN_FROM:
             flow_children(esc, f, n, v, rep, 0);
             if (rep) {
                 for (int i = 0; i < n->child_count; i++)

@@ -1,0 +1,58 @@
+// os.executable_path(): the running program's own path, absolute, existing,
+// and the binary argv[0] names. Where argv[0] holds a directory part (the
+// test runners start every test by path), resolving argv[0] must give the
+// same file. Running through a symlink is
+// tests/integration/os_executable_path_symlink.
+
+import std.os
+import std.fs
+import std.string
+
+extern exit(code: int)
+
+fn fail(msg: string) {
+    println("  FAIL: ${msg}")
+    exit(1)
+}
+
+// The name without a Windows .exe, compared without case there.
+fn stem(name: string) -> string {
+    n = name
+    if os.platform() == "windows" {
+        n = string.to_lower(n)
+        if string.ends_with(n, ".exe") == 1 {
+            n = string.substring(n, 0, string.length(n) - 4)
+        }
+    }
+    return n
+}
+
+main() {
+    println("=== os.executable_path ===")
+    exe, err = os.executable_path()
+    if err != "" { fail("error: ${err}") }
+    if exe == "" { fail("empty path") }
+    if fs.path_is_absolute(exe) != 1 { fail("not absolute: ${exe}") }
+    if fs.exists(exe) != 1 { fail("does not exist: ${exe}") }
+    println("  PASS: ${exe} is absolute and exists")
+
+    a0 = os.argv0()
+    if a0 == "" { fail("no argv[0] to compare with") }
+    if stem(fs.path_basename(exe)) != stem(fs.path_basename(a0)) {
+        fail("basename ${fs.path_basename(exe)} is not argv[0]'s ${fs.path_basename(a0)}")
+    }
+    println("  PASS: names the binary argv[0] names")
+
+    // On POSIX, where argv[0] names a path, it resolves to the same file.
+    if string.contains(a0, "/") == 1 && os.platform() != "windows" {
+        real, _k, rerr = fs.realpath(a0)
+        if rerr != "" { fail("realpath(argv[0]) failed: ${rerr}") }
+        if real != exe { fail("argv[0] resolves to ${real}, not ${exe}") }
+        println("  PASS: argv[0] resolves to the same path")
+    }
+
+    // Asked again, the same answer (nothing cached, nothing changed).
+    again, err2 = os.executable_path()
+    if err2 != "" || again != exe { fail("a second call gave ${again} / ${err2}") }
+    println("  PASS: os.executable_path")
+}

@@ -52,8 +52,8 @@ main() {
     t = q() quote | r: float | {
         return luma(r, r, r) + sq(r) + plain(r)
     }
-    fails = fails + check("version", "${quote.version(t)}", "2")
-    fails = fails + check("VERSION", "${quote.VERSION}", "2")
+    fails = fails + check("version", "${quote.version(t)}", "3")
+    fails = fails + check("VERSION", "${quote.VERSION}", "3")
     fails = fails + check("helper count", "${quote.helper_count(t)}", "2")
     // Callees first: sq before luma, though the body names luma first.
     fails = fails + check("first helper", quote.function_name(quote.helper(t, 0)), "sq")

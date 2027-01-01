@@ -1,0 +1,390 @@
+// `return E from f`: E is the result of the innermost active call of f, and
+// each function in between is left as one that failed.
+import std.string
+import std.list
+
+var trace = ""
+
+note(s: string) {
+    trace = string.concat(trace, s)
+}
+
+check(what: string, got: string, want: string) {
+    if got != want {
+        println("FAIL ${what}: got '${got}', want '${want}'")
+        exit(1)
+    }
+}
+
+// Three frames deep, with plain results in between.
+outer(n: int) -> (int, string) {
+    v = middle(n)
+    return v + 1, ""
+}
+
+middle(n: int) -> int {
+    return inner(n) * 10
+}
+
+inner(n: int) -> int {
+    if n < 0 {
+        return 0, "negative: ${n}" from outer
+    }
+    return n
+}
+
+// Recursion: the innermost call of the target catches.
+nest(depth: int) -> (int, string) {
+    note("<${depth}")
+    r = nest_step(depth)
+    note(">${depth}")
+    return r, ""
+}
+
+nest_step(depth: int) -> int {
+    if depth == 0 {
+        return 7, "bottom" from nest
+    }
+    v, err = nest(depth - 1)
+    note("[${depth}:${v}:${err}]")
+    return depth
+}
+
+// Mutual recursion below one target.
+parity(n: int) -> (string, string) {
+    return even(n), ""
+}
+
+even(n: int) -> string {
+    if n == 0 { return "even" }
+    if n == 12 { return "", "unlucky" from parity }
+    return odd(n - 1)
+}
+
+odd(n: int) -> string {
+    if n == 0 { return "odd" }
+    return even(n - 1)
+}
+
+// The defers of a function left: plain ones and `defer catch` run, last
+// first, and `defer try` does not.
+walk(fail: int) -> (int, string) {
+    defer note("w")
+    defer catch note("W")
+    defer try note("t")
+    return walk_a(fail), ""
+}
+
+walk_a(fail: int) -> int {
+    defer note("a")
+    defer catch note("A")
+    defer try note("x")
+    v = walk_b(fail)
+    note("?")
+    return v
+}
+
+walk_b(fail: int) -> int {
+    defer note("b")
+    defer catch note("B")
+    defer try note("y")
+    if fail == 1 {
+        return 0, "stop" from walk
+    }
+    return 5
+}
+
+// What a function left owns is given back, and a string it built for the
+// error is the target's result.
+struct Held {
+    name: string
+    n: int
+}
+
+make_held(n: int) -> Held {
+    return Held { name: string.concat("held-", string.from_int(n)), n: n }
+}
+
+owning(n: int) -> (string, string) {
+    prefix = string.concat("p", string.from_int(n))
+    return string.concat(prefix, own_step(n)), ""
+}
+
+own_step(n: int) -> string {
+    h = make_held(n)
+    local = string.concat(h.name, "!")
+    if n > 2 {
+        return "", string.concat("too big: ", local) from owning
+    }
+    return own_step2(string.concat(local, "?"), n)
+}
+
+own_step2(s: string, n: int) -> string {
+    keep = string.concat(s, ".")
+    if n == 2 {
+        return "", keep from owning
+    }
+    return keep
+}
+
+// Nothing after the call in its statement runs.
+ordered(fail: int) -> (int, string) {
+    return add3(first(), second(fail), third()), ""
+}
+
+add3(a: int, b: int, c: int) -> int { return a + b + c }
+first() -> int { note("1"); return 1 }
+third() -> int { note("3"); return 3 }
+
+second(fail: int) -> int {
+    note("2")
+    if fail == 1 { return 0, "second" from ordered }
+    return 2
+}
+
+shorted(a: int, fail: int) -> (string, string) {
+    if a > 0 && second_ok(fail) || third() == 4 {
+        return "taken", ""
+    }
+    return "not taken", ""
+}
+
+second_ok(fail: int) -> bool {
+    if fail == 1 { return "", "in the condition" from shorted }
+    return fail == 0
+}
+
+// In a loop's condition and body, and as a statement of its own.
+looped(stop: int) -> (int, string) {
+    i = 0
+    while below(i, stop) {
+        must(i)
+        i = i + 1
+    }
+    return i, ""
+}
+
+below(i: int, stop: int) -> bool {
+    if i == 50 { return i, "ran on" from looped }
+    return i < stop
+}
+
+must(i: int) {
+    if i == 20 { return i, "twenty" from looped }
+}
+
+// From one `try` inside another function: a later panic reaches the `try`
+// that is then in force.
+tried(n: int) -> (int, string) {
+    return try_step(n), ""
+}
+
+try_step(n: int) -> int {
+    v = 0
+    try {
+        v = try_leaf(n)
+    } catch e {
+        note("caught ${e}")
+        v = 100
+    }
+    return v
+}
+
+try_leaf(n: int) -> int {
+    if n == 1 { panic("leaf") }
+    if n == 2 { return 2, "left the try" from tried }
+    return n
+}
+
+// A `return ... from` inside the `try` itself, whose frame goes with it.
+tried_here(n: int) -> (int, string) {
+    return try_here(n), ""
+}
+
+try_here(n: int) -> int {
+    try {
+        if n == 2 {
+            return 2, "left from the try" from tried_here
+        }
+    } catch e {
+        note(e)
+    }
+    return n
+}
+
+// A defer that panics while its function is being left ends the return.
+abandoned() -> (int, string) {
+    v = ab_mid()
+    w = ab_plain()
+    return v + w, ""
+}
+
+ab_mid() -> int {
+    v = 0
+    try {
+        v = ab_bad()
+    } catch e {
+        note(e)
+        v = 40
+    }
+    return v
+}
+
+ab_bad() -> int {
+    defer panic("in defer")
+    return ab_leaf()
+}
+
+ab_leaf() -> int {
+    return 1, string.concat("never ", "seen") from abandoned
+}
+
+ab_plain() -> int {
+    if trace == "never" { return 1, "x" from abandoned }
+    return 2
+}
+
+// Two targets at once.
+far(n: int) -> (int, string) {
+    v, err = near(n)
+    if err != "" { return v, string.concat("near: ", err) }
+    return v, ""
+}
+
+near(n: int) -> (int, string) {
+    return both(n), ""
+}
+
+both(n: int) -> int {
+    if n == 1 { return 10, "one" from near }
+    if n == 2 { return 20, "two" from far }
+    return n
+}
+
+// A `T!` target, a result handed on whole, and written clauses.
+parse(s: string) -> int! {
+    return digits(s, 0)
+}
+
+digits(s: string, at: int) -> int {
+    if string.length(s) == 0 { return empty() from parse }
+    return digit(string.char_at(s, at)) * 2
+}
+
+empty() -> (int, string) {
+    return 0, string.concat("nothing", " there")
+}
+
+digit(c: int) when c < 48 -> int { return 0, "low" from parse }
+digit(c: int) when c > 57 -> int { return 0, "high" from parse }
+digit(c: int) -> int { return c - 48 }
+
+// `from` is still a name.
+from(from: int) -> int {
+    return from
+}
+
+main() {
+    a, e1 = outer(4)
+    check("value", "${a}${e1}", "41")
+    b, e2 = outer(-3)
+    check("error", "${b}:${e2}", "0:negative: -3")
+
+    n, e3 = nest(2)
+    check("recursion", "${n}:${e3}", "2:")
+    check("recursion trace", trace, "<2<1<0[1:7:bottom]>1[2:1:]>2")
+
+    p, e4 = parity(7)
+    check("parity", "${p}:${e4}", "odd:")
+    q, e5 = parity(20)
+    check("parity left", "${q}:${e5}", ":unlucky")
+
+    trace = ""
+    w, e6 = walk(0)
+    check("defers", "${w}:${e6}:${trace}", "5::yb?xatw")
+    trace = ""
+    w2, e7 = walk(1)
+    check("defers left", "${w2}:${e7}:${trace}", "0:stop:BbAaWw")
+
+    i = 0
+    while i < 3 {
+        o, e8 = owning(1)
+        check("owned", "${o}:${e8}", "p1held-1!?.:")
+        o2, e9 = owning(2)
+        check("owned left", "${o2}:${e9}", ":held-2!?.")
+        o3, e10 = owning(3)
+        check("owned left at once", "${o3}:${e10}", ":too big: held-3!")
+        i = i + 1
+    }
+
+    trace = ""
+    r, e11 = ordered(0)
+    check("order", "${r}:${e11}:${trace}", "6::123")
+    trace = ""
+    r2, e12 = ordered(1)
+    check("order left", "${r2}:${e12}:${trace}", "0:second:12")
+
+    trace = ""
+    s, e13 = shorted(1, 1)
+    check("condition left", "${s}:${e13}:${trace}", ":in the condition:")
+    s2, e14 = shorted(0, 1)
+    check("condition", "${s2}:${e14}:${trace}", "not taken::3")
+
+    l, e15 = looped(5)
+    check("loop", "${l}:${e15}", "5:")
+    l2, e16 = looped(30)
+    check("loop left", "${l2}:${e16}", "20:twenty")
+
+    trace = ""
+    t, e17 = tried(0)
+    t1, e18 = tried(1)
+    t2, e19 = tried(2)
+    check("try", "${t}${e17} ${t1}${e18} ${t2}${e19} ${trace}", "0 100 2left the try caught leaf")
+    got = ""
+    try {
+        try_leaf3()
+    } catch e {
+        got = e
+    }
+    check("try after", got, "after")
+
+    // The `try` around both, entered before they left theirs.
+    got = ""
+    try {
+        _, got = tried(2)
+        panic("outer")
+    } catch e {
+        got = "${got}, ${e}"
+    }
+    check("outer try", got, "left the try, outer")
+    try {
+        _, got = tried_here(2)
+        panic("outer")
+    } catch e {
+        got = "${got}, ${e}"
+    }
+    check("outer try here", got, "left from the try, outer")
+
+    trace = ""
+    ab, e20 = abandoned()
+    check("abandoned", "${ab}:${e20}:${trace}", "42::in defer")
+
+    f0, g0 = far(0)
+    f1, g1 = far(1)
+    f2, g2 = far(2)
+    check("two targets", "${f0}:${g0} ${f1}:${g1} ${f2}:${g2}", "0: 10:near: one 20:two")
+
+    x1, h1 = parse("7")
+    x2, h2 = parse("")
+    x3, h3 = parse("z")
+    x4, h4 = parse(" ")
+    check("result", "${x1}:${h1} ${x2}:${h2} ${x3}:${h3} ${x4}:${h4}",
+        "14: 0:nothing there 0:high 0:low")
+
+    check("from", "${from(3)}", "3")
+    println("return from OK")
+}
+
+try_leaf3() {
+    panic("after")
+}

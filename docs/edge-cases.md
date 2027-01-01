@@ -120,7 +120,8 @@ literal this is free; for `const X = make_thing()` it re-calls
 process-global initialised once belongs in `std.config` or `std.actors`.
 [language-reference.md § const](language-reference.md).
 
-**Tail calls are not turned into loops.** *Settled.* A recursive walk
+**Tail calls are not turned into loops.** *Settled.* (The C compiler may
+make one of a call that comes last; do not count on it.) A recursive walk
 over a `*Struct` chain costs one C stack frame per cell. For a chain whose
 length you do not control, walk the spine iteratively, as `*StringSeq`
 does internally. [language-reference.md](language-reference.md),

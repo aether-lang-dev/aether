@@ -112,6 +112,10 @@ typedef struct {
     struct ContractReport* contract_report;
     const struct IndexRange* index_range;
     ASTNode* range_block;  // lexical parent for adjacent while initializers
+    /* 1 while a rejecting guard is read whose statements after it run no
+     * code and store nothing (range_inert): a slice field reached through a
+     * pointer, `b.view` for `b: *Box`, keeps its length until they end. */
+    int range_pointer_paths;
     const char* fn_cname_override;
     const char** slice_view_dispatch;
     int slice_view_dispatch_count;
@@ -440,6 +444,17 @@ typedef struct {
 
     // Cooperative preemption: insert sched_yield() at loop back-edges
     int preempt_loops;
+    /* The program imports std.deadline: its loop heads are safe points
+     * where a deadline it put on its own code can end that code. Under
+     * --emit=lib they are already, for the host's. */
+    int own_deadlines;
+
+    // `--stack-check`: a function that calls anything panics at its entry
+    // when its thread's stack is nearly used up.
+    int stack_check;
+    /* --null-check: a field or an element reached through a raw pointer
+     * tests the pointer first, and panics on null (AETHER_NN). */
+    int null_check;
 
     // Nonzero while the series collapse emits the loop it could not replace
     // (its overflow fallback), so that loop is emitted as written (#2271).
@@ -447,6 +462,11 @@ typedef struct {
 
     // Current function's return type (for multi-return codegen)
     Type* current_func_return_type;
+    // While the value of `return E from f` is written: f's definition, whose
+    // result current_func_return_type then is, and the current function's own
+    // result type, which a `!` in E still propagates by.
+    ASTNode* return_from;
+    Type* return_from_own_type;
 
     // Current function's AST node — needed by AST_RETURN_STATEMENT
     // codegen to find the function's `ensures` clauses (issue #348).
@@ -820,6 +840,7 @@ typedef struct BoundsReport {
 
 int codegen_index_proven(CodeGenerator* gen, ASTNode* access);
 int codegen_slice_range_proven(CodeGenerator* gen, ASTNode* slice);
+int codegen_subslice_proven(CodeGenerator* gen, ASTNode* slice);
 void codegen_function_body(CodeGenerator* gen, ASTNode* fn, ASTNode* body);
 int codegen_has_checkfree(ASTNode* program);
 void codegen_verify_checkfree(ASTNode* program, BoundsReport* report, const char* input, int no_contracts);

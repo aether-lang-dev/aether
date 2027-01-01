@@ -1,0 +1,44 @@
+// A slice parameter the function binds again: to a fresh buffer, to a view
+// of itself, to another parameter, in a loop, with a view of the first
+// value still held. Each buffer a binding gives it is given back.
+// test_slice_param_rebound.sh checks the output and the heap.
+
+fresh(v: int[]) -> int {
+    r = v[0..2]
+    v = make([]int, 1)
+    return r[1] + v.len
+}
+
+narrowed(v: int[]) -> int {
+    v = v[1..]
+    return v[0] + v.len
+}
+
+swapped(v: int[], w: int[]) -> int {
+    v = w
+    return v[0]
+}
+
+looped(v: int[]) -> int {
+    t = 0
+    for (k = 0; k < 3; k++) {
+        v = make([]int, k + 1)
+        t = t + v.len
+    }
+    return t
+}
+
+kept(v: int[]) -> int[] {
+    v = make([]int, 2)
+    v[1] = 7
+    return v
+}
+
+main() {
+    a = make([]int, 6)
+    for (k = 0; k < 6; k++) { a[k] = k + 1 }
+    b = make([]int, 1)
+    b[0] = 9
+    x = kept(a)
+    println("${fresh(a)} ${narrowed(a)} ${swapped(a, b)} ${looped(a)} ${x[1]} ${a[0]}")
+}

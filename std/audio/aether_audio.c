@@ -1621,7 +1621,8 @@ typedef struct { double ic1, ic2; } SvfState;
 
 typedef struct {
     double v[4], to[4], dv[4];   /* delay (frames), gain, gl, gr */
-    ma_uint32 left;
+    ma_uint32 left[4];           /* frames left to each target */
+    int gliding;                 /* how many of left[] are nonzero */
     int on;
     StageRun f;
     SvfState  fs;
@@ -1632,7 +1633,7 @@ typedef struct {
     ma_uint32 whole[FX_DIFF];   /* m at rest */
     int diffuse;         /* runs */
     int moving;          /* the lengths glide */
-    ma_uint32 mleft;     /* frames of that left, never more than `left` */
+    ma_uint32 mleft;     /* frames of that left */
     ma_uint32 dw, still;
 } TapRun;
 
@@ -1728,12 +1729,13 @@ static int stage_retarget(StageRun* r, const FxStageSet* t, ma_uint32 G, int fad
     double to[6];
     int was_on = r->on;
     if (t->kind == FX_KIND_OFF) {
-        if (!r->on) return 0;
+        if (!r->on || r->off_after) return 0;
         memcpy(to, r->to, sizeof to);
         to[3] = 1.0; to[4] = 0.0; to[5] = 0.0;
         r->off_after = 1;
     } else {
         memcpy(to, t->sv.c, sizeof to);
+        if (r->on && !r->off_after && memcmp(r->to, to, sizeof to) == 0) return 0;
         if (!r->on) {
             r->on = 1;
             memcpy(r->c, to, sizeof r->c);
@@ -1907,27 +1909,38 @@ static void fx_take(SourceFx* fx) {
     for (int k = 0; k < FX_TAPS; k++) {
         TapRun* r = &fx->tap[k];
         const FxTapSet* ts = &t->tap[k];
-        if (!r->on && ts->gain == 0.0) continue;
+        if (ts->gain == 0.0 && (!r->on || r->v[1] == 0.0)) {
+            r->on = 0;
+            continue;
+        }
         if (!r->on) {
+            /* A previous fade may have finished while the delay, filter
+             * or diffusion was still moving. Start this tap fresh. */
+            memset(r, 0, sizeof *r);
             r->on = 1;
             r->v[0] = ts->delay;
-            r->v[1] = 0.0;
             r->v[2] = ts->gl;
             r->v[3] = ts->gr;
-            r->f.on = 0;
-            r->f.left = 0;
-            memset(&r->fs, 0, sizeof r->fs);
-            r->diffuse = 0;
-            r->moving = 0;
+            memcpy(r->to, r->v, sizeof r->to);
         }
         diffuse_take(fx, r, k, ts, G);
-        if (r->v[1] == 0.0) r->v[0] = ts->delay;   /* silent: moves at once */
-        double to[4] = { ts->delay, ts->gain, ts->gl, ts->gr };
-        for (int j = 0; j < 4; j++) {
-            r->to[j] = to[j];
-            r->dv[j] = (to[j] - r->v[j]) / (double)G;
+        if (r->v[1] == 0.0) {   /* silent: moves at once */
+            r->v[0] = r->to[0] = ts->delay;
+            r->left[0] = 0;
         }
-        r->left = G;
+        /* A publication repeats every setting, including those of the
+         * other taps. Only a changed target gets a new deadline. Even
+         * a moving reflection must finish fading out on time (#4327). */
+        double to[4] = { ts->delay, ts->gain, ts->gl, ts->gr };
+        r->gliding = 0;
+        for (int j = 0; j < 4; j++) {
+            if (r->to[j] != to[j]) {
+                r->to[j] = to[j];
+                r->left[j] = r->v[j] == to[j] ? 0 : G;
+                r->dv[j] = (to[j] - r->v[j]) / (double)G;
+            }
+            if (r->left[j]) r->gliding++;
+        }
         if (stage_retarget(&r->f, &ts->filter, G, 0))
             memset(&r->fs, 0, sizeof r->fs);
     }
@@ -2170,11 +2183,12 @@ static int fx_silent_block(SourceFx* fx, const float* src, float* dst, ma_uint32
             r->f.left = 0;
             if (r->f.off_after) { r->f.on = 0; r->f.off_after = 0; }
         }
-        if (r->left) {
+        if (r->moving) diffuse_rest(r);
+        if (r->gliding) {
             memcpy(r->v, r->to, sizeof r->v);
-            r->left = 0;
-            if (r->moving) diffuse_rest(r);
-            if (r->v[1] == 0.0) { r->on = 0; r->f.on = 0; r->diffuse = 0; continue; }
+            memset(r->left, 0, sizeof r->left);
+            r->gliding = 0;
+            if (r->v[1] == 0.0) { r->on = 0; continue; }
         }
         any = 1;
     }
@@ -2266,22 +2280,19 @@ static void pan_fx(PanNode* p, SourceFx* fx, const float* src, float* dst, ma_ui
                 for (ma_uint32 c = 0; c < ch; c++) fo[c] += (float)y;
             }
             if (stage_step(&r->f)) memset(&r->fs, 0, sizeof r->fs);
-            if (r->left) {
-                for (int j = 0; j < 4; j++) r->v[j] += r->dv[j];
-                if (r->moving) {
-                    for (int s = 0; s < FX_DIFF; s++) r->m[s] += r->dm[s];
-                    if (--r->mleft == 0) diffuse_rest(r);
+            if (r->moving) {
+                for (int s = 0; s < FX_DIFF; s++) r->m[s] += r->dm[s];
+                if (--r->mleft == 0) diffuse_rest(r);
+            }
+            if (r->gliding) {
+                for (int j = 0; j < 4; j++) {
+                    if (!r->left[j]) continue;
+                    if (--r->left[j] == 0) {
+                        r->v[j] = r->to[j];
+                        r->gliding--;
+                    } else r->v[j] += r->dv[j];
                 }
-                if (--r->left == 0) {
-                    memcpy(r->v, r->to, sizeof r->v);
-                    if (r->v[1] == 0.0) {   /* faded out: off */
-                        r->on = 0;
-                        r->f.on = 0;
-                        r->f.left = 0;
-                        memset(&r->fs, 0, sizeof r->fs);
-                        r->diffuse = 0;
-                    }
-                }
+                if (!r->left[1] && r->v[1] == 0.0) r->on = 0;
             }
         }
     }

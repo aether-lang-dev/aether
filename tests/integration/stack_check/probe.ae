@@ -1,0 +1,48 @@
+import std.string
+
+wordy(n: int, s: string) -> int {
+    t = "${s}${n}"
+    return 1 + wordy(n + 1, string.substring(t, 0, 5)) + string.length(t)
+}
+
+// The `%` after the call keeps any C compiler from making a loop of the pair.
+ping(n: int) -> int { return pong(n + 1) % 1009 + n }
+pong(n: int) -> int { return ping(n + 1) % 1013 + n }
+
+// These the C compiler makes loops of, which use no stack, unless told not to.
+again(n: int) -> int { return again((n * 7 + 1) % 1000003) }
+deeper(n: int) -> int { return 1 + deeper(n + 1) }
+through(n: int) -> int { return other(n + 1) * 2 + n }
+other(n: int) -> int { return through(n) - 1 }
+
+bounded(n: int) -> int {
+    if n == 0 { return 0 }
+    return 1 + bounded(n - 1) % 1000003
+}
+
+export run_wordy() -> int { return wordy(0, "a") }
+
+// Many panics caught, each some calls deep: what they leave must not add up,
+// in the program or in a sanitizer's own record of the calls.
+down(n: int) -> int {
+    if n == 0 { panic("bottom") }
+    return down(n - 1) % 1009 + n
+}
+
+main() {
+    int i = 0
+    while i < 3 {
+        try { println("${wordy(0, "a")}") } catch e { println("caught ${e}") }
+        i = i + 1
+    }
+    try { println("${ping(0)}") } catch e { println("caught a stack exhausted in ping or pong") }
+    try { println("${again(1)}") } catch e { println("caught ${e}") }
+    try { println("${deeper(1)}") } catch e { println("caught ${e}") }
+    try { println("${through(1)}") } catch e { println("caught a stack exhausted in through or other") }
+    int caught = 0
+    while caught < 1000 {
+        try { println("${down(1000)}") } catch e { caught = caught + 1 }
+    }
+    println("caught ${caught} from the bottom")
+    println("bounded ${bounded(2000)}")
+}

@@ -10,6 +10,7 @@
 #include <limits.h>
 #include <math.h>
 #include "codegen_internal.h"
+#include "../analysis/return_from.h"
 #include "../../std/string/aether_string_abi.h"
 #include "aether_stdlib_symbols.h"   /* #1366: generated */
 #include "../aether_module.h"
@@ -473,7 +474,7 @@ int loop_sends_without_waiting(ASTNode* node) {
     if (!node) return 1;
     switch (node->type) {
         case AST_FUNCTION_CALL: case AST_PRINT_STATEMENT: case AST_SEND_ASK:
-        case AST_CLOSURE: case AST_RETURN_STATEMENT:
+        case AST_CLOSURE: case AST_RETURN_STATEMENT: case AST_RETURN_FROM:
             return 0;
         case AST_BREAK_STATEMENT: case AST_CONTINUE_STATEMENT:
             if (node->value) return 0;
@@ -709,9 +710,14 @@ CodeGenerator* create_code_generator(FILE* output) {
     gen->match_result_replace = 0;
     gen->match_result_cell = NULL;
     gen->preempt_loops = 0;
+    gen->own_deadlines = 0;
+    gen->stack_check = 0;
+    gen->null_check = 0;
     gen->series_collapse_off = 0;
     gen->in_string_closure = 0;
     gen->current_func_return_type = NULL;
+    gen->return_from = NULL;
+    gen->return_from_own_type = NULL;
     gen->current_function = NULL;
     gen->no_contracts = 0;
     gen->tuple_type_names = NULL;
@@ -7499,6 +7505,14 @@ static void begin_main_c_function(CodeGenerator* gen) {
     enter_scope(gen);
 }
 
+static int program_has_try(const ASTNode* n) {
+    if (!n) return 0;
+    if (n->type == AST_TRY_STATEMENT) return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (program_has_try(n->children[i])) return 1;
+    return 0;
+}
+
 static void emit_main_prologue(CodeGenerator* gen, int runs_scheduler, int needs_main_exit) {
     // On Windows: UTF-8 console code pages so programs can print Unicode,
     // and stdout/stderr in binary mode so printf does not translate every
@@ -7516,6 +7530,13 @@ static void emit_main_prologue(CodeGenerator* gen, int runs_scheduler, int needs
     // capability mode here — after rtld has loaded every shared library,
     // before any user code or file/socket access. No-op otherwise.
     print_line(gen, "aether_capsicum_autosandbox();");
+    // AETHER_CATCH_SIGNALS=1 for a `try`. The threaded scheduler installs the
+    // handlers too, for actors (doing it twice is harmless); a program with
+    // no actors, or on the cooperative one, has only this. A program with a
+    // `try` links the panic frames already.
+    if (program_has_try(gen->program)) {
+        print_line(gen, "aether_panic_install_signal_handlers();");
+    }
     // main_exit_ret and main_exit: label are needed when actors exist
     // (scheduler cleanup) or when main() contains return statements.
     if (needs_main_exit) {
@@ -11266,6 +11287,13 @@ static void emit_message_definition(CodeGenerator* gen, ASTNode* child) {
  * Clang, cl.exe, emcc and the ESP32 toolchain. A constant divisor other than
  * 0 and -1, or a float constant, never reaches them. */
 static void emit_int_edge_helpers(CodeGenerator* gen) {
+    /* A signed integer against an unsigned one, by value (emit_mixed_sign_
+     * compare, codegen_expr.c): -1, 0 or 1 as s is below, at or above u. */
+    fprintf(gen->output,
+        "static inline AETHER_MAYBE_UNUSED int _ae_cmp_su(int64_t s, uint64_t u) {\n"
+        "    if (s < 0) return -1;\n"
+        "    return (uint64_t)s < u ? -1 : (uint64_t)s > u ? 1 : 0;\n"
+        "}\n");
     fprintf(gen->output,
         "#if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__)\n"
         "static inline AETHER_MAYBE_UNUSED int _ae_shift_add_i32(int x, int y, unsigned k) {\n"
@@ -11853,6 +11881,7 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
      * this file declares, so a `static inline` they carry is what the calls
      * to it resolve to. */
     emit_c_include_directives(gen, program);
+    gen->own_deadlines = strmap_has(&program_index(program)->externs, "aether_limit_begin");
     /* Issue #343 codegen tripwire: when --emit=lib is set, the loop
      * codegen emits a check at every loop head that calls
      * aether_caps_deadline_tripped() / __aether_abort_call(). The
@@ -11878,6 +11907,9 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
          * cancel ends it (runtime/aether_exec.h); outside one the loop
          * breaks as before. */
         print_line(gen, "extern int  aether_exec_poll(void);");
+    } else if (gen->own_deadlines) {
+        print_line(gen, "extern _Atomic int aether_caps_armed;");
+        print_line(gen, "extern void aether_limit_poll(void);");
     }
     print_line(gen, "#ifdef _WIN32");
     /* The program TU does not include <windows.h> (#2673): mingw-w64's
@@ -11916,6 +11948,39 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
     print_line(gen, "#    define unlikely(x) (x)");
     print_line(gen, "#  endif");
     print_line(gen, "#endif");
+    /* --stack-check: one comparison at a function's entry, against this
+     * unit's copy of the thread's limit (0 until it is asked for). A static
+     * copy, not the runtime's variable: Windows cannot import a
+     * thread-local from the shared runtime. */
+    if (gen->stack_check) {
+        print_line(gen, "#if (defined(__GNUC__) || defined(__clang__)) && !defined(__wasm__)");
+        print_line(gen, "static AETHER_TLS_SHARED uintptr_t _aether_stack_inv;");
+        print_line(gen, "#define AETHER_STACK_CHECK(fn) do { \\");
+        print_line(gen, "    if (__builtin_expect((uintptr_t)__builtin_frame_address(0) < ~_aether_stack_inv, 0) && \\");
+        print_line(gen, "        aether_stack_exhausted(&_aether_stack_inv)) aether_panic(\"stack exhausted in \" fn); } while (0)");
+        print_line(gen, "#else");
+        print_line(gen, "#define AETHER_STACK_CHECK(fn) ((void)0)");
+        print_line(gen, "#endif");
+    }
+    /* --null-check. Out of line and cold, so a check is a test and a branch
+     * never taken, and one the C compiler has proved is gone. */
+    if (gen->null_check) {
+        print_line(gen, "#if defined(__GNUC__) || defined(__clang__)");
+        print_line(gen, "#  define AETHER_NULL_COLD __attribute__((noreturn, cold, noinline, unused))");
+        print_line(gen, "#else");
+        print_line(gen, "#  define AETHER_NULL_COLD");
+        print_line(gen, "#endif");
+        print_line(gen, "static AETHER_NULL_COLD void _aether_null_reached(const char* why) { aether_panic(why); }");
+        print_line(gen, "static inline AETHER_MAYBE_UNUSED void* _aether_nn(const void* p, const char* why) {");
+        print_line(gen, "    if (unlikely(!p)) _aether_null_reached(why);");
+        print_line(gen, "    return (void*)(uintptr_t)p;");
+        print_line(gen, "}");
+        print_line(gen, "static inline AETHER_MAYBE_UNUSED AetherSlice _aether_nn_view(AetherSlice s, const char* why) {");
+        print_line(gen, "    if (unlikely(!s.ptr) && s.len == AETHER_SLICE_UNBOUNDED) _aether_null_reached(why);");
+        print_line(gen, "    return s;");
+        print_line(gen, "}");
+        print_line(gen, "#define AETHER_NN(p, why) ((void)_aether_nn((const void*)(p), why), (p))");
+    }
     // Cooperative preemption: reduction counter for loop yield points
     if (gen->preempt_loops) {
         print_line(gen, "static int _aether_reductions = 10000;");
@@ -13444,6 +13509,15 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
         if ((child->type == AST_FUNCTION_DEFINITION || child->type == AST_BUILDER_FUNCTION) &&
             child->node_type && child->node_type->kind == TYPE_TUPLE) {
             ensure_tuple_typedef(gen, child->node_type);
+        }
+        /* `return E from f`: f's slot, one typedef for a clause set. */
+        if ((child->type == AST_FUNCTION_DEFINITION || child->type == AST_BUILDER_FUNCTION) &&
+            child->value && return_from_is_target(child->value) &&
+            find_function_definition_by_name(program, child->value) == child) {
+            Type* rt = fn_result_type(gen, child);
+            ensure_tuple_typedef(gen, rt);
+            fprintf(gen->output, "typedef struct { int set; %s val; } _AeFrom_%s;\n", get_c_type(rt),
+                    child->value);
         }
         // Externs with `-> (T1, T2, ...)` need the same typedef (#271).
         if (child->type == AST_EXTERN_FUNCTION && child->node_type &&

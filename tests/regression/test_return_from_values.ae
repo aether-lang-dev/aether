@@ -1,0 +1,115 @@
+// `return E from f`: whatever a statement had evaluated before the call that
+// left it, of every type that owns something, is given back (a leak checker
+// reports it otherwise), and a result thrown away is dropped as ever.
+import std.list
+import std.string
+
+var got = ""
+
+line(s: string) {
+    got = string.concat(got, string.concat(s, "\n"))
+}
+
+struct Box { s: string n: int }
+
+mk(s: string) -> string { return string.concat(s, "+") }
+mkb(s: string) -> Box { return Box { s: string.concat(s, "b"), n: 1 } }
+
+f(n: int) -> (string, string) {
+    return join(g(n), h(n)), ""
+}
+join(a: string, b: string) -> string { return string.concat(a, b) }
+g(n: int) -> string { if n == 9 { return "", "g" from f }
+    return string.concat("g", string.from_int(n)) }
+h(n: int) -> string { if n == 1 { return "", mk("h left") from f }
+    return string.concat("h", string.from_int(n)) }
+
+f2(n: int) -> (string, string) {
+    b = pair(gb(n), hb(n))
+    return b.s, ""
+}
+pair(a: Box, b: Box) -> Box { return Box { s: string.concat(a.s, b.s), n: a.n + b.n } }
+gb(n: int) -> Box { if n == 9 { return "", "gb" from f2 }
+    return mkb("g") }
+hb(n: int) -> Box { if n == 1 { return "", "hb left" from f2 }
+    return mkb("h") }
+
+f3(n: int) -> (string, string) {
+    return "${g3(n)} and ${h3(n)}", ""
+}
+g3(n: int) -> string { if n == 9 { return "", "g" from f3 }
+    return mk("g3") }
+h3(n: int) -> string { if n == 1 { return "", "h3 left" from f3 }
+    return mk("h3") }
+
+f4(n: int) -> (int, string) {
+    fs = [| x: int | -> x + n, | x: int | -> x * n]
+    int[3] s = arr(n)
+    return s[1] + arr(n)[0] + call(fs[0], 1), ""
+}
+arr(n: int) -> int[3] { if n == 1 { return 0, "arr left" from f4 }
+    return [n, n + 1, n + 2] }
+
+f5(n: int) -> (string, string) {
+    o = opt(n)
+    return o ?? mk("none"), ""
+}
+opt(n: int) -> string? { if n == 1 { return "", "opt left" from f5 }
+    if n == 2 { return none }
+    return mk("o") }
+
+discard(n: int) -> (int, string) {
+    g5(n)
+    g5b(n)
+    return 1, ""
+}
+g5(n: int) -> string { if n == 1 { return 0, "disc" from discard }
+    return mk("x") }
+g5b(n: int) -> Box { if n == 2 { return 0, "discb" from discard }
+    return mkb("x") }
+
+main() {
+    for (i = 0; i < 3; i++) {
+        a, e = f(i)
+        line("${a}|${e}")
+        a2, e2 = f2(i)
+        line("${a2}|${e2}")
+        a3, e3 = f3(i)
+        line("${a3}|${e3}")
+        a4, e4 = f4(i)
+        line("${a4}|${e4}")
+        a5, e5 = f5(i)
+        line("${a5}|${e5}")
+        a6, e6 = discard(i)
+        line("${a6}|${e6}")
+    }
+    a, e = f(9)
+    line("${a}|${e}")
+    want = <<WANT
+g0h0|
+gbhb|
+g3+ and h3+|
+2|
+o+|
+1|
+|h left+
+|hb left
+|h3 left
+0|arr left
+|opt left
+0|disc
+g2h2|
+gbhb|
+g3+ and h3+|
+8|
+none+|
+0|discb
+|g
+WANT
+    if string.trim(got) != string.trim(want) {
+        println("FAIL, got:")
+        println(got)
+        exit(1)
+    }
+    println("OK")
+}

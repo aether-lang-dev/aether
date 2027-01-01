@@ -1,0 +1,33 @@
+import std.string
+
+struct Rec { v: int }
+
+read_it(p: *Rec) -> int { return p.v }
+
+held_across(p: *Rec) -> int {
+    s = "held ${1 + 1}"
+    defer println("defer ${s}")
+    return read_it(p) + string.length(s)
+}
+
+inner(p: *Rec) -> int {
+    try {
+        return held_across(p)
+    } catch e {
+        return 0 - 1
+    }
+}
+
+main() {
+    int i = 0
+    while i < 2 {
+        try { println("${held_across(null as *Rec)}") } catch e { println("caught ${e}") }
+        i = i + 1
+    }
+    try {
+        kept = "kept ${3 + 4}"
+        println("inner ${inner(null as *Rec)}")
+        panic(kept)
+    } catch e { println("outer ${e}") }
+    println("after")
+}

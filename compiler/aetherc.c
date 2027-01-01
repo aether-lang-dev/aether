@@ -26,6 +26,7 @@
 #include "ast.h"
 #include "parser/parser.h"
 #include "analysis/actor_protocol.h"
+#include "analysis/return_from.h"
 #include "analysis/typechecker.h"
 #include "analysis/derive.h"
 #include "analysis/quote.h"
@@ -103,6 +104,8 @@ static bool check_only_mode = false;
 static bool bce_lines = false;
 static bool contract_lines = false;
 static bool preempt_mode = false;
+static bool stack_check_mode = false;   /* --stack-check */
+static bool null_check_mode = false;    /* --null-check (#4272) */
 // Issue #348 — suppress runtime emission of `requires` / `ensures`
 // contract checks. Default is OFF (contracts checked at runtime).
 // `--no-contracts` is the analog of C's `-DNDEBUG`: zero per-call
@@ -2021,6 +2024,7 @@ int compile_source(const char* input_path, const char* output_path) {
 
     if (verbose_mode) printf("Type checking successful\n");
     if (check_only_mode && !emit_short_names_mode) typecheck_warn_short_names();
+    if (check_only_mode) return_from_report(program);
 
     // --emit=short-names: the calls `ae fmt --short-names` may shorten
     // (#2976), once the file has checked; no codegen.
@@ -2185,6 +2189,8 @@ int compile_source(const char* input_path, const char* output_path) {
         codegen = create_code_generator(output);
     }
     if (preempt_mode) codegen->preempt_loops = 1;
+    if (stack_check_mode) codegen->stack_check = 1;
+    if (null_check_mode) codegen->null_check = 1;
     if (no_contracts_mode) codegen->no_contracts = 1;
     codegen->emit_exe = emit_exe ? 1 : 0;
     codegen->emit_lib = emit_lib ? 1 : 0;
@@ -2655,6 +2661,8 @@ void print_help(const char* program_name) {
     printf("  -D SYMBOL                        Define a build symbol for `when defined(SYMBOL)`\n");
     printf("                                   and select(). Present or absent; no value.\n");
     printf("  --no-contracts                   Skip runtime emission of `requires`/`ensures` checks (#348)\n");
+    printf("  --stack-check                    Panic at a function's entry when the stack is nearly used up\n");
+    printf("  --null-check                     Panic at a field or element reached through a null pointer\n");
     printf("  --file-prefix-map=OLD=NEW        Write source paths starting OLD with NEW instead, in #line\n");
     printf("                                   and every other path the C carries (#3890). Repeatable.\n");
     printf("  --dump-ast                       Print AST and exit (no code generation)\n");
@@ -2878,6 +2886,12 @@ static int aetherc_main(int argc, char *argv[]) {
             arg_offset++;
         } else if (strcmp(argv[arg_offset], "--preempt") == 0) {
             preempt_mode = true;
+            arg_offset++;
+        } else if (strcmp(argv[arg_offset], "--stack-check") == 0) {
+            stack_check_mode = true;
+            arg_offset++;
+        } else if (strcmp(argv[arg_offset], "--null-check") == 0) {
+            null_check_mode = true;
             arg_offset++;
         } else if (strcmp(argv[arg_offset], "--no-contracts") == 0) {
             no_contracts_mode = true;

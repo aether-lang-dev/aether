@@ -14,6 +14,365 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1057.0]
+
+### Added
+
+- **`return E from f` returns an error across several calls.** It ends the
+  innermost active call of `f` with `E`; each function in between is left as
+  one that failed (its defers run, `defer catch` among them, and what it owns
+  is released), so a helper deep in a parser needs no error result of its
+  own. Every call that may leave this way must be made inside a call of `f`,
+  over direct calls within one module; any other, through a closure, a `fn`
+  value, an actor's handler, a `defer` or an export, is E0907, which names
+  the call path. `ae check` lists the functions that return through each
+  target. No unwinding: such a function takes one hidden pointer, and a
+  program without the form pays nothing. `std.msgpack`'s decoder uses it: 98
+  lines shorter, its compiled decoder 7.9 kB where it was 26.2 kB, and
+  unpacking and freeing a document takes 28% less time.
+
+### Fixed
+
+- **`f(g(), h()!)` no longer leaks what `g` returned when `h` fails.** `!`
+  left the function with the operands evaluated before it still held in
+  temporaries nothing released: a string, a slice, or a struct, array,
+  optional or closure a `!` had unwrapped. Each is now given back on that
+  exit.
+
+## [0.1056.0]
+
+### Fixed
+
+- **Repeated audio updates let a tap finish fading out** (#4327).
+  Writing the same targets every frame used to restart their 50 ms
+  glides. A tap could keep sounding indefinitely and bend the pitch
+  when reused at a new delay. Each tap control and filter now finishes
+  its glide on time even as other settings change.
+
+## [0.1055.0]
+
+### Added
+
+- **A local bound once bounds a view and a loop, as a parameter does.**
+  `n = k + 1; v = (p as T[])[0..n]; for (i = 0; i < n; i++) { ... v[i] }`
+  needs no check on `v[i]` (found in ae3d, the commonest kept check there):
+  the local's one declaration comes before the view and the loop, in a
+  block around them, and nothing captures it, takes its address or writes
+  it again.
+
+- **An address taken in a function no longer costs every bounds proof in
+  it.** `peek(&o.inner)` through a pointer `o`, `&s[0]` of a slice's element
+  and `&c` of an unrelated local each kept every check in the function
+  (found in ae3d). An address now counts only against the local it points
+  into, as a binding of it, for the whole function: the index, the slice,
+  a bound or the struct a bound is read from still keeps its checks when
+  its address is taken, wherever that happens.
+
+- **A `while` loop's bound survives an early step before `continue`.** In
+  `while i < n { if c { i = i + 1; continue } ... v[i] ... i = i + 1 }`
+  the index after the `if` is proven (found in ae3d): the early step is the
+  loop's own stride and only `continue` follows it. A step with no
+  `continue` after it, of another stride, or with an index between it and
+  the `continue`, keeps the check.
+
+- **The element before and the element after are proven.** A loop from 1
+  proves `v[i - 1]`, and a loop to `v.len - 1` (or to `n - 1` for a view
+  made with `n`) proves `v[i + 1]` (found in ae3d). `v[i - 1]` from 0 and
+  `v[i + 2]` keep their checks.
+
+- **A loop counting down is proven.** `for (i = v.len - 1; i >= 0; i--)`
+  proves `v[i]` (found in ae3d), and so does a literal start into a fixed
+  array or `n - 1` for a view made with `n`, with `i--`, `i -= c` or
+  `i = i - c`. A start at `v.len`, an offset past the start, or a body that
+  changes `i` keeps the check.
+
+- **Room for a record proves the record.** After a rejecting
+  `if x < 0 || x > v.len - 8 { return }` (the same test as
+  `x >= v.len - 7`, now read as such, as `x <= v.len - 8` is in an `if`),
+  `v[x]` through `v[x + 7]` need no check, and the record `v[x..x + 8]` is
+  made with no range test: a slice of a slice is proven when its start is
+  at least 0 and its last element is a proven index (found in ae3d).
+  `x + 7 >= v.len`, which can wrap, still keeps its checks.
+
+- **A local holding an index expression proves what the expression
+  proves.** `at = i * 8` under `i < v.len / 8` proves `v[at]`, `v[at + 7]`
+  and the record `v[at..at + 8]`, as `v[i * 8 + 7]` already was (found in
+  ae3d). The local is bound once, its value calls nothing, and it is
+  declared where the loop or guard holds `i` unchanged; declared before the
+  loop, or written again, it keeps the check.
+
+- **A record whose ends are expressions has a known length.**
+  `r = v[i * 8..i * 8 + 8]` has length 8, so `r[0]` through `r[7]` need no
+  check, as they already didn't when the start was a plain name (found in
+  ae3d). Ends that differ, call something or read a module global keep it.
+
+- **Two views with one count share a bound.** With
+  `v = (p as T[])[0..n]` and `w = (q as T[])[0..n]`, a loop on `i < v.len`
+  proves `w[i]` as well as `v[i]` (found in ae3d). A second view made with
+  another count, or a shorter one, keeps its check.
+
+- **A pointer's slice field guarded just before its index is proven.**
+  `if i < 0 || i >= b.view.len { return }` then `return b.view[i]`, for
+  `b: *Box`, needs no check when nothing from the guard's condition to the
+  index runs code or stores (found in ae3d). A call or a store in that
+  stretch, which could change the field through another path to the
+  struct, keeps the check.
+
+- **`ae run` takes `--stack-check` and `--null-check`**, as `ae build` does.
+  It ignored them without a word.
+
+- **A quote takes a cast between numbers.** `n as float` in a quote or a
+  `@quotable` function was refused ("can't be quoted"); it is now a `CAST`
+  node, and `quote.VERSION` is 3. Quotes without one keep their hashes. A
+  back end needs to know the new node.
+
+### Changed
+
+- **A view of a borrowed parameter takes no reference.** A local only ever
+  given views of slice parameters the function borrows, such as
+  `r = v[i..i + 8]` in a loop, borrows as the parameter does: no
+  `aether_slice_copy`, journal entry or release on each turn. On a loop of
+  three-element records (found in ae3d) that went from 1150 to 933 ns per
+  1000 records on Apple M-series, against 979 for indexing `v` in place. A
+  move out of the local (return, field, tuple, closure) still copies.
+
+### Fixed
+
+- **The bounds prover no longer holds a bound fixed that `++` or `--`
+  changes.** In `v = (p as int[])[0..n]; n++; for (i = 0; i < n; i++) {
+  ... v[i] ... }` the parameter `n` counted as bound once, because `n++`
+  is a unary node over the name rather than a node that carries it, so the
+  loop's `v[i]` lost its check and read one element past the view. Such a
+  write now counts as a binding (as `n += 1` and `n = n + 1` already did),
+  and the check is kept.
+
+- **A closure with no result, called as a statement through an untyped
+  `fn`, is called through its own function type.** `call(f, i)` for
+  `f: fn`, its result unread, went through an `int`-returning C function
+  type, while a closure with no result is defined returning `void`: C
+  leaves the call undefined and clang's `-fsanitize=function` stopped on it
+  (std.bytes.cursor's `build` takes its `drop` as a typed `fn(ptr)` because
+  of it). Each closure and function of another C result that the call may
+  reach now gets its own branch, as one whose arguments need converting
+  already did.
+
+- **A slice parameter bound again no longer leaks what it was given.**
+  `v = make([]int, 1)` in a function whose parameter `v` borrowed the
+  caller's slice left the new buffer held by nothing: no store gave it back
+  and no exit released it (seen with a view of `v` taken first). A
+  parameter the function binds again now takes a reference of its own where
+  the body starts, as a local does. `free`, `append` and `push` of a
+  parameter are refused as before (E0901).
+
+- **`--stack-check` covers a closure's body.** One that called itself without
+  end still ended the program with a segmentation fault; it now panics with
+  "stack exhausted in the closure at app.ae:12", which `try` catches.
+
+- **`int[] v = x` where a slice `v` is in scope stores into that `v`.** It is
+  a store for a number, but a slice's was half taken for a new local: what
+  `v` held leaked, and one in an inner block left the outer `v` empty once
+  the block ended.
+
+## [0.1054.0]
+
+### Added
+
+- **`os.executable_path()`: the running program's own path.** Absolute and
+  with symlinks resolved, as `(path, "")` or `("", error)`, for a program
+  that finds files installed beside it or re-executes itself. Asked of the
+  OS on each call, nothing cached: macOS `_NSGetExecutablePath` then
+  `realpath`, Linux `/proc/self/exe`, FreeBSD and NetBSD the
+  `KERN_PROC_PATHNAME` sysctl with `/proc` as the fallback, Windows
+  `GetModuleFileNameW` and the final path of that file, in UTF-8. OpenBSD
+  keeps no such path, so there it is `argv[0]` resolved (as a path, or on
+  `PATH`): best effort, wrong after a `chdir`. wasm targets give an error.
+
+- **`ae build --null-check`: null pointers as panics (#4272).** A field or an
+  element read or written through a null raw pointer panics with
+  `null_pointer:`, the field's name and its source position, where it would
+  end the program with a segmentation fault. Off by default.
+
+- **`std.deadline`: a time limit a program puts on its own code (#4282).**
+  `deadline.within_ms(2000, || { ... })` ends the code at its next loop head
+  once the time is up, runs its `defer`s and panics with "the deadline
+  passed", which the `try` around it catches and one inside it cannot.
+  `within_cpu_ms` counts processor time instead. Only a program that imports
+  the module gets the checks at its loop heads.
+
+### Changed
+
+- **`std.bytes.cursor` is written in Aether and has a strict mode for
+  untrusted input.** The cursor's 182 lines of C are gone; every element
+  read now goes through a bounds-checked slice index as well as the
+  cursor's own checks. `cursor.strict(c)` records the first failed read or
+  check with its offset (`cursor.error`), makes every later operation do
+  nothing, and refuses a seek outside the input instead of clamping it;
+  `cursor.failed(c)` is the verdict. New beside the reads: `declared` (a
+  count read from the input must fit in what remains, tested without
+  computing the product), `within`, `skip`, `expect_u8`, `read_u8_range`,
+  `expect_end`, `reject`, the varints `read_uleb` / `read_sleb` (shortest
+  encoding only) and `read_uleb_lenient` / `read_sleb_lenient` (padded
+  encodings too, as WebAssembly, DWARF and protobuf allow), and
+  `cursor.build(data, walk, drop)`, which reads in one walk that also builds
+  and hands the value back only when nothing failed. `std.bytes.cursor.links`
+  checks that offsets inside the input name element starts, with memory in
+  proportion to the number of marks and links. Lenient reads behave as
+  before, with one change: `cursor.new(b)` now reads the buffer's memory as
+  it was when the cursor was made, so the buffer must not grow, shrink or be
+  freed while the cursor reads it. Experimental.
+
+- **`std.zip` reads archives through a strict `std.bytes.cursor`.** `open`
+  walks the end record and the central directory once, with
+  `cursor.build`, and hands the archive back only when nothing failed.
+  Two refusals are new: an entry count the rest of the archive cannot hold
+  (65534 entries in a 300-byte file, or a ZIP64 total of 2^62) is refused
+  before the loop it would bound, and a last entry whose extra field or
+  comment runs past the end of the archive is refused instead of read
+  short. `entry_read` checks the local header and the data's span through
+  the cursor. The reader's tests gain every truncation and every
+  single-byte corruption of the reference archive, count bombs, and lying
+  directory and local-header offsets.
+
+### Removed
+
+- **`std.verify` is gone; its checks are `std.bytes.cursor`'s strict mode.**
+  The experimental module (508 lines of C) was a second reader walking the
+  same bytes as the cursor. Its reads, `declared`, `within`, `expect_u8`,
+  `read_u8_range`, `expect_end`, `reject` and the varints are now cursor
+  functions under strict mode (`cursor.strict(c)`, `cursor.failed(c)`,
+  `cursor.error(c)`); `mark`, `link` and `link_or_null` moved to
+  `std.bytes.cursor.links`, with `links.resolve` in place of `done()`, and
+  marks held as a list instead of one bit per input byte. `open(data, len)`
+  becomes `cursor.from_slice((data as byte[])[0..len])`, a failed read
+  returns -1 as every cursor read does, not 0, and `at_end` is `eof`.
+  `examples/03-std/12-verify.ae` is removed with it.
+
+### Fixed
+
+- **A signed integer compared with an unsigned one compares their values.**
+  The comparison went to C as written, and C's usual arithmetic conversions
+  turn the signed operand into the unsigned type first: a `uint64` 3 was not
+  greater than a `long` -5, an `int` -1 was not less than a `uint32`
+  4000000000, and a `uint64` holding 2^64-1 equalled an `int` -1, with no
+  diagnostic. Code that holds a count read from its input in a `uint64` and
+  compares it with a signed remainder got the wrong answer exactly when the
+  remainder was negative. An `int` beside a `uint32`, and an `int` or `long`
+  beside a `uint64`, now compare by value (each operand evaluated once); a
+  `long` beside a `uint32` was right already. A constant on either side
+  at or above zero still takes the other side's type, as in C, so a bit
+  pattern written as a wide hex literal (`get_le64(b, 0) !=
+  0xFFFFFFFFFFFFFFFF`) still compares bits. A negative constant beside a
+  `uint32` or `uint64` (`u > -1`, `w == -1`) is now a compile error: C read
+  it as a bit pattern while a variable holding -1 compares by value, so one
+  expression had two answers, and either is a bug in the program.
+
+- **A closure has the function type it is called through.** A closure was
+  defined as taking its environment as `_closure_env_N*` and called, through
+  a closure value (`call(f, ...)`), as a function taking `void*`. C leaves a
+  call through a pointer of another function type undefined, and clang's
+  `-fsanitize=function`, part of `-fsanitize=undefined` for C since clang 17
+  and so of the fuzz builds, stopped on the first one. A closure now takes
+  `void*` and names its environment typed in its first line.
+
+- **An array literal kept in its block compiles where `memcpy` is a macro.**
+  The storage an array literal is copied into (#4294) was filled with
+  `memcpy(t, (int[2]){7, 8}, sizeof(t))`; FreeBSD's C library defines
+  `memcpy` as a function-like macro, and the comma between the elements
+  split its arguments, so every program with such a literal failed to
+  compile there ("too many arguments provided to function-like macro
+  invocation"). The compound literal now has brackets of its own.
+
+- **A module's C is compiled position independent for a PIE executable.**
+  `ae build` links an executable with `-fPIE -pie`, and compiled the
+  program's own C with `-fPIE`, but a module's `@source` files (compiled
+  apart with that module's flags) without it. Ubuntu's gcc makes PIE code
+  by default, so nothing showed there; on FreeBSD the link refused the
+  module's objects ("relocation R_X86_64_32 cannot be used against local
+  symbol; recompile with -fPIC").
+
+## [0.1053.0]
+
+### Added
+
+- **`ae build --stack-check`**: running out of stack is a panic a `try`
+  catches, with defers run and memory released. Opt-in; one comparison at the
+  entry of each function that calls another.
+- **`AETHER_CATCH_SIGNALS=1` covers a `try` outside an actor** for a read or
+  write through a null pointer and an integer division fault. It acted only
+  inside an actor's step, and a program without actors never installed it.
+
+### Fixed
+
+- **Deep recursion inside a `try` no longer slows with the square of its
+  depth.** Each new owned value searched the whole list of what a panic
+  would release. 16,000 levels of a string-building recursion took 388 ms
+  inside a `try` and 2 ms outside; they now take 3 ms. Past 64 entries the
+  list is looked up through an index.
+- **A `try` nested more than 32 deep is a panic, not an abort.** The process
+  stopped with "try/catch nesting exceeded 32", which no outer `try` saw. The
+  innermost of the 32 now catches it.
+- **A deadline ends a function that calls itself for ever.** The C compiler
+  makes a loop of `return f(x)`, `return 1 + f(x)` or a last statement
+  `f(x)`, and with no loop in the source it had no safe point: a library
+  call's deadline or cancel never ended it, and `aetherc --preempt` never
+  yielded in it. Such a function now has a loop head's check at its entry.
+- **A native fault in a `try` inside an actor's step no longer leaves dead
+  entries behind** (`AETHER_CATCH_SIGNALS=1`). What the `try` had held stayed
+  listed for the step, and a later panic there wrote to stack slots of
+  functions that had gone.
+
+## [0.1052.0]
+
+### Added
+
+- **`std.audio`: a generator's ring can be short.** `generator_open(rate,
+  channels, fill, state, ring_frames)` says how many frames may stand made
+  ahead. The default stays a tenth of a second, heard about 78 ms late on
+  average; 2048 frames at 44,100 Hz are 35 ms and 1024 are 23, with no silent
+  frame in 6 seconds on Windows. A length under two passes of the device is
+  raised to that. (#4301)
+
+- **`ae build --jobs=<n>`** runs at most `n` C compilers at once. With
+  `--units=<n>` it bounds a large build's memory: `--units=4 --jobs=1`
+  compiles one unit after the other, each in a part of what the whole program
+  takes (0.7 to 1.2 GB instead of 2.0 GB for 44 MB of C). (#4302)
+
+### Fixed
+
+- **The value an `or` gives is checked, and more of them fit.** In
+  `f() or v`, `v` was not checked: a number given for a string compiled and
+  read memory at that address, and other mismatches failed in the C compiler.
+  Both forms, and `??`, now fit as a returned value does. A list, `[]` or
+  `null` for a slice, a plain value for an optional and `null` for a string or
+  a closure work in each, and a call that returns nothing is refused.
+- **`return o ?? arr` no longer hands out a finished function's array.** A
+  slice of the function's own array given by `??` or `or` was not seen to
+  leave it, and the caller read what had run since. It is refused (E0900), as
+  `return arr` is.
+- **A statement in an actor's body is warned about** (W1012). Nothing runs
+  there, so `println("ready")` was dropped without a word, and a handler that
+  read a name bound there failed in the C compiler. That is now "Undefined
+  variable".
+- **A struct literal inside brackets in a condition parses.**
+  `for p in [Pt { x: 1 }] {`, `if (Pt { x: 1 }).x == 1 {` and
+  `if a[Pt { x: 1 }.x] == 2 {` were syntax errors.
+- **`none as T?` compiles.** It gave C a cast to a struct.
+- **A list in one arm and `none` in the other fits an optional slice.** `let o:
+  int[]? = if c { [1, 2] } else { none }`, or a `match`, failed in the C
+  compiler.
+
+- **A slice made in an inner block keeps its elements outside it.** In a loop,
+  `let row: int[] = [i, 5]` followed by `rows.push(row)`, `last = row`, or the
+  same through a struct, an optional, a tuple or a call, left a view of storage
+  the next turn wrote over: every row read as the last one, and a row of
+  strings was gone. A slice of a fixed array declared in the block (`last =
+  x[..]`) did the same. The literal is now a buffer all its names share, and
+  the slice of an array is copied when it leaves the array's block, or the
+  `match` arm or `or` block that gives it. A slice that stays in its block
+  costs what it did. (#4300)
+- **Two `or { }` blocks beside each other may declare the same name.** The
+  second one's `let q` was left out, and the C did not compile.
+
 ## [0.1051.0]
 
 ### Added

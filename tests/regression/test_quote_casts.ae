@@ -1,0 +1,60 @@
+// Regression: `x as T` between numbers in a quote and in a @quotable
+// function is a CAST node (quote.VERSION 3), whose type is T and whose
+// child has the type it had. It was E0800, "can't be quoted". A quote with
+// no cast keeps the hash it had, which a back end's stored output is under.
+
+import std.quote
+
+type vec2 = distinct f32x4
+type meters = distinct float
+
+fn check(label: string, got: string, want: string) -> int {
+    if got != want {
+        println("FAIL quote casts: ${label}")
+        println("  got:  ${got}")
+        println("  want: ${want}")
+        return 1
+    }
+    return 0
+}
+
+q(t: quote.Tree) -> quote.Tree { return t }
+
+@quotable
+half(n: int) -> float { return n as float / 2.0 }
+
+main() {
+    int fails = 0
+    t = q() quote | n: int, x: float | -> n as float * x
+    fails = fails + check("tree", quote.dump(t), "(param n :int) (param x :float) (BLOCK (RETURN :float (BINARY * :float (CAST :float (LOCAL n :int)) (LOCAL x :float))))")
+    fails = fails + check("source", quote.to_source(t), "| n: int, x: float | {\n    return (n as float) * x\n}")
+    fails = fails + check("kind", quote.kind_name(quote.CAST), "CAST")
+    fails = fails + check("version", "${quote.version(t)}", "3")
+    quote.free(t)
+
+    // What binds looser than `as` comes back in parentheses.
+    t = q() quote | n: int, x: float | -> -(n + 1) as long + ((x as int) as long)
+    fails = fails + check("parentheses", quote.to_source(t), "| n: int, x: float | {\n    return -((n + 1) as long) + ((x as int) as long)\n}")
+    quote.free(t)
+
+    // A type before a `{` would read as a struct literal.
+    t = q() quote | n: int, x: float | { return if x > (n as float) { x } else { 0.0 } }
+    fails = fails + check("condition", quote.to_source(t), "| n: int, x: float | {\n    return if (x > (n as float)) { x } else { 0.0 }\n}")
+    quote.free(t)
+
+    // Distinct types over numbers and lanes, both ways.
+    t = q() quote | v: vec2, f: float | -> (v as f32x4).x * (f as meters as float)
+    fails = fails + check("distinct", quote.to_source(t), "| v: vec2, f: float | {\n    return (v as f32x4).x * ((f as meters) as float)\n}")
+    quote.free(t)
+
+    t = q() quote | n: int | -> half(n)
+    fails = fails + check("helper", quote.dump(quote.helper(t, 0)), "(param n :int) (BLOCK (RETURN :float (BINARY / :float (CAST :float (LOCAL n :int)) (LIT 2.0 :float))))")
+    quote.free(t)
+
+    t = q() quote { return 1 + 2 * 3 }
+    fails = fails + check("hash without a cast", "${quote.hash(t)}", "7265633839697730790")
+    quote.free(t)
+
+    if fails > 0 { exit(1) }
+    println("quote casts: ok")
+}

@@ -12,6 +12,7 @@
 #include "../aether_strmap.h"
 #include "actor_reply.h"
 #include "missing_return.h"
+#include "return_from.h"
 #include "slice_escape.h"
 #include "slice_own.h"
 #include "actor_protocol.h"
@@ -2467,6 +2468,23 @@ static void warn_conditional_defers_in_infallible(ASTNode* func, Type* ret) {
     for (int i = 0; i < func->child_count; i++)
         warn_conditional_defers_walk(func->children[i], 0);
 }
+
+/* In a program with a `return E from f`, a function with no error result
+ * may still be left as one that failed, when f's result passes it by:
+ * `defer catch` then runs. Which functions those are is known once the
+ * whole call graph is checked, so the warnings wait for it. */
+static int g_defers_wait = 0;
+static void warn_conditional_defers_waiting(ASTNode* program) {
+    for (int i = 0; i < program->child_count; i++) {
+        ASTNode* fn = program->children[i];
+        if (!fn || (fn->type != AST_FUNCTION_DEFINITION && fn->type != AST_BUILDER_FUNCTION) ||
+            return_from_leaves(fn->value)) continue;
+        g_tc_file = fn->source_file;
+        warn_conditional_defers_in_infallible(fn, fn->node_type);
+    }
+    g_tc_file = NULL;
+}
+
 
 void type_warning(const char* message, int line, int column) {
     AetherError w = {
@@ -7445,7 +7463,8 @@ static int is_terminating(ASTNode* node) {
 /* What W1002 says the unreachable code comes after. */
 static const char* terminating_name(ASTNode* stmt) {
     switch (stmt->type) {
-        case AST_RETURN_STATEMENT:   return "return";
+        case AST_RETURN_STATEMENT:
+        case AST_RETURN_FROM:        return "return";
         case AST_BREAK_STATEMENT:    return "break";
         case AST_CONTINUE_STATEMENT: return "continue";
         case AST_PANIC_STATEMENT:    return "panic";
@@ -9495,6 +9514,7 @@ static int typecheck_program_checked(ASTNode* program) {
         }
     }
 
+    g_defers_wait = return_from_used(program);
     loop_scope_pass(program);   /* an element loop's variable is its own */
 
     error_count = 0;
@@ -10497,6 +10517,14 @@ static int typecheck_program_checked(ASTNode* program) {
     check_effect_tags(program);
     // #3849: what `@inline` cannot be, over the same call graph.
     check_inline_functions(program);
+    /* `return E from f`: every call that may leave through f is made inside
+     * a call of f, over the same call graph; then the parameter those calls
+     * hand f's slot down in, which is no argument for a check to see. */
+    if (error_count == 0) {
+        error_count += check_return_from(program);
+        if (g_defers_wait) warn_conditional_defers_waiting(program);
+    }
+    if (error_count == 0) lower_return_from(program);
 
     free_symbol_table(global_table);
     g_tc_card_builtin = NULL;   /* a symbol of the table just freed */
@@ -11437,7 +11465,7 @@ static int call_arg_mode(ASTNode* program, ASTNode* call, int i);   /* defined b
 /* Reason string if `node` escapes `name` AT THIS NODE, else NULL. */
 static const char* scoped_escape_reason(ASTNode* node, const char* name) {
     if (!node) return NULL;
-    if (node->type == AST_RETURN_STATEMENT) {
+    if (node->type == AST_RETURN_STATEMENT || node->type == AST_RETURN_FROM) {
         for (int i = 0; i < node->child_count; i++)
             if (scoped_carries(node->children[i], name))
                 return "it is returned from the function";
@@ -13256,7 +13284,8 @@ static void owned_walk(ASTNode* program, ASTNode* fn, ASTNode* n) {
                 }
             }
             break;
-        case AST_RETURN_STATEMENT: {
+        case AST_RETURN_STATEMENT:
+        case AST_RETURN_FROM: {
             ASTNode* v = n->child_count > 0 ? n->children[0] : NULL;
             if (v && v->type == AST_IDENTIFIER && v->value && owned_def_of(v->node_type)) {
                 if (owned_param_named(fn, v->value)) {
@@ -14374,7 +14403,9 @@ static void check_ptr_keeps_in(ASTNode* program, ASTNode* n, KeepSet* s,
             report_borrowed_keep(s, n, c, "stored in a field or an element");
         }
     }
-    if (n->type == AST_RETURN_STATEMENT && !in_closure) {
+    if ((n->type == AST_RETURN_STATEMENT || n->type == AST_RETURN_FROM) && !in_closure) {
+        /* What `return E from f` gives, f's caller is given. */
+        Type* ret = n->type == AST_RETURN_FROM ? n->node_type : s->ret;
         for (int i = 0; i < n->child_count; i++) {
             c = carried_whole(carries_borrowed_ptr(n->children[i], s));
             /* An `@into` parameter may be handed back; a `ptr` returned at
@@ -14384,7 +14415,7 @@ static void check_ptr_keeps_in(ASTNode* program, ASTNode* n, KeepSet* s,
                 /* #3034: a `fn` or struct parameter handed back is the
                  * caller's own value again; only a store keeps it. */
                 if (keep_set_other_param(s, c.params[k]) >= 0) continue;
-                if (!c.vias[k] && returns_string_at(s->ret, i, n->child_count)) continue;
+                if (!c.vias[k] && returns_string_at(ret, i, n->child_count)) continue;
                 Carried one = { 0 };
                 carried_add(&one, c.params[k], c.vias[k]);
                 report_borrowed_keep(s, c.vias[k] ? n->children[i] : n, one, "returned");
@@ -16525,7 +16556,7 @@ int typecheck_function_definition(ASTNode* func, SymbolTable* table) {
      * would never fire and a `defer try` is just a plain `defer` — either way
      * the author has written something that does not do what it says, so say so
      * rather than silently compiling it. */
-    warn_conditional_defers_in_infallible(func, func->node_type);
+    if (!g_defers_wait) warn_conditional_defers_in_infallible(func, func->node_type);
 
     /* Contract folding, definition-site tier: reject clauses that are
      * decidably false with no arguments substituted. */
@@ -18027,6 +18058,105 @@ static int report_uncalled_function(ASTNode* e, SymbolTable* table) {
     ASTNode* at = e->type == AST_MEMBER_ACCESS ? e->children[0] : e;
     type_error_hint(msg, hint, at->line, at->column);
     return 1;
+}
+
+/* The function `return ... from` statement `stmt` names, in `table`'s scope,
+ * which must be one of the same module that can fail: its result's last
+ * slot is an error. Reports what is wrong and returns NULL otherwise. */
+static ASTNode* return_from_target(ASTNode* stmt, SymbolTable* table) {
+    char shown[200], res[200];
+    const char* msg;
+    const char* help = NULL;
+    Symbol* sym = strchr(stmt->value, '.') ? lookup_qualified_symbol(table, stmt->value)
+                                           : lookup_symbol(table, stmt->value);
+    ASTNode* def = sym && sym->is_function ? sym->node : NULL;
+    const char* here = g_tc_return_owner ? g_tc_return_owner->origin_module : NULL;
+    if (!def || (def->type != AST_FUNCTION_DEFINITION && def->type != AST_BUILDER_FUNCTION)) {
+        msg = aether_internf("`return ... from %s`: '%s' is no function of this module",
+                             stmt->value, stmt->value);
+        help = "name the function whose result this is, one further out on the call path";
+    } else if (g_tc_return_owner && g_tc_return_owner->type != AST_CLOSURE &&
+               (here != def->origin_module &&
+                !(here && def->origin_module && strcmp(here, def->origin_module) == 0))) {
+        msg = aether_internf("`return ... from %s`: '%s' is another module's function",
+                             ast_source_name(def, shown, sizeof(shown)),
+                             ast_source_name(def, shown, sizeof(shown)));
+        help = "a function is returned from only inside its own module";
+    } else if (!function_can_fail(def->node_type)) {
+        int known = def->node_type && def->node_type->kind != TYPE_UNKNOWN &&
+                    def->node_type->kind != TYPE_VOID;
+        ast_source_name(def, shown, sizeof(shown));
+        msg = aether_internf("`return ... from %s`: '%s' returns %s, which has no error to give",
+                             ast_source_name(def, shown, sizeof(shown)),
+                             ast_source_name(def, shown, sizeof(shown)),
+                             known ? ret_type_spell(def->node_type, res, sizeof(res)) : "nothing");
+        help = "only a function that can fail is returned from: one whose result is `T!` or "
+               "ends in a `string`";
+    } else {
+        return def;
+    }
+    type_error_code_hint(msg, help, stmt->line, stmt->column, AETHER_ERR_RETURN_FROM);
+    return NULL;
+}
+
+/* `return E from f`: E is checked as `return E` in f is. Two things f's own
+ * return may give are refused: a success (an error of `""`, which one value
+ * from a `T!` function has), since every function left takes its error exit,
+ * and a slice, which may view what those functions hold. */
+static int typecheck_return_from(ASTNode* stmt, SymbolTable* table) {
+    ASTNode* def = return_from_target(stmt, table);
+    if (!def) return 0;
+    ASTNode* owner = g_tc_return_owner;
+    if (owner && owner->type != AST_CLOSURE && owner->value && def->value &&
+        strcmp(owner->value, def->value) == 0) {
+        char shown[200];
+        type_warning(aether_internf("`from %s` inside '%s' itself is a plain `return`",
+                                    ast_source_name(def, shown, sizeof(shown)),
+                                    ast_source_name(def, shown, sizeof(shown))),
+                     stmt->line, stmt->column);
+        stmt->type = AST_RETURN_STATEMENT;
+        free(stmt->value);
+        stmt->value = NULL;
+        return typecheck_statement(stmt, table);
+    }
+    Type* rt = def->node_type;
+    int n = stmt->child_count;
+    ASTNode* last = n > 0 ? stmt->children[n - 1] : NULL;
+    int success = n > 1 && last && last->type == AST_LITERAL && last->value && !last->value[0];
+    int* null_at = (int*)aether_xrealloc(NULL, sizeof(int) * (size_t)(n + 1));
+    for (int i = 0; i < n; i++)
+        null_at[i] = stmt->children[i] && stmt->children[i]->type == AST_NULL_LITERAL;
+    Type* saved_ret = g_tc_return_type;
+    int before = error_count;
+    g_tc_return_type = rt;
+    g_tc_return_owner = def;
+    stmt->type = AST_RETURN_STATEMENT;
+    int ok = typecheck_statement(stmt, table);
+    stmt->type = AST_RETURN_FROM;
+    g_tc_return_owner = owner;
+    g_tc_return_type = saved_ret;
+    set_node_type(stmt, clone_type(rt));
+    if (ok && error_count == before) {
+        ASTNode* only = n == 1 ? stmt->children[0] : NULL;
+        if (success || (only && !(only->node_type && only->node_type->kind == TYPE_TUPLE))) {
+            type_error_code_hint("`return ... from` gives no error: the functions it leaves are "
+                                 "left as ones that failed",
+                                 "give an error in the last place, or return the value from each "
+                                 "function in turn",
+                                 stmt->line, stmt->column, AETHER_ERR_RETURN_FROM);
+            ok = 0;
+        }
+        for (int i = 0; ok && i < rt->tuple_count; i++) {
+            if (!type_is_slice(rt->tuple_types[i]) || (i < n && n > 1 && null_at[i])) continue;
+            type_error_code_hint("`return ... from` gives a slice, which may view what the "
+                                 "functions it leaves hold",
+                                 "give `null` beside the error", stmt->line, stmt->column,
+                                 AETHER_ERR_RETURN_FROM);
+            ok = 0;
+        }
+    }
+    free(null_at);
+    return ok;
 }
 
 int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
@@ -20193,6 +20323,7 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
                 if (body && body->type != AST_BLOCK &&
                     body->type != AST_EXPRESSION_STATEMENT &&
                     body->type != AST_RETURN_STATEMENT &&
+                    body->type != AST_RETURN_FROM &&
                     body->type != AST_PRINT_STATEMENT &&
                     body->type != AST_VARIABLE_DECLARATION &&
                     body->type != AST_ASSIGNMENT) {
@@ -20422,6 +20553,9 @@ int typecheck_statement(ASTNode* stmt, SymbolTable* table) {
             if (subject) free_type(subject);
             return 1;
         }
+
+        case AST_RETURN_FROM:
+            return typecheck_return_from(stmt, table);
 
         case AST_RETURN_STATEMENT:
             // #1044 implicit enum selector: `return Blue` in a function whose
@@ -23415,6 +23549,48 @@ int typecheck_binary_expression(ASTNode* expr, SymbolTable* table) {
         return 0;
     }
 
+    /* A negative constant compared with a uint32 or uint64 (`u > -1`,
+     * `n == -1`): C reads the constant as the unsigned type's bit pattern,
+     * and the comparison of two values (emit_mixed_sign_compare) would make
+     * it always true or always false. Either reading is a bug in the
+     * program, so it is refused. A constant at or above zero, a wide hex
+     * literal among them, keeps C's meaning: it names a bit pattern. */
+    if (expr->value && left_type && right_type &&
+        (!strcmp(expr->value, "<") || !strcmp(expr->value, "<=") ||
+         !strcmp(expr->value, ">") || !strcmp(expr->value, ">=") ||
+         !strcmp(expr->value, "==") || !strcmp(expr->value, "!="))) {
+        ASTNode* konst = NULL;
+        const Type* ut = NULL;
+        if ((right_type->kind == TYPE_UINT32 || right_type->kind == TYPE_UINT64) &&
+            (left_type->kind == TYPE_INT || left_type->kind == TYPE_INT64)) {
+            konst = left; ut = right_type;
+        } else if ((left_type->kind == TYPE_UINT32 || left_type->kind == TYPE_UINT64) &&
+                   (right_type->kind == TYPE_INT || right_type->kind == TYPE_INT64)) {
+            konst = right; ut = left_type;
+        }
+        int64_t kv = 0;
+        if (konst && contract_eval_int64(konst, g_typecheck_program, &kv) && kv < 0) {
+            char msg[256];
+            /* What C's reading gives, the side the constant is on deciding. */
+            int s_left = konst == left;
+            const char* op = expr->value;
+            int always = !strcmp(op, "!=") ? 1 : !strcmp(op, "==") ? 0
+                       : s_left ? (op[0] == '<') : (op[0] == '>');
+            snprintf(msg, sizeof msg,
+                     "%lld compared with a %s is always %s: no %s value is negative",
+                     (long long)kv, ut->kind == TYPE_UINT64 ? "uint64" : "uint32",
+                     always ? "true" : "false",
+                     ut->kind == TYPE_UINT64 ? "uint64" : "uint32");
+            type_error_hint(msg,
+                            "compare with the bit pattern you mean (`0xFFFFFFFFFFFFFFFF` for "
+                            "all ones), or test a signed value before it is converted",
+                            expr->line, expr->column);
+            free_type(left_type);
+            free_type(right_type);
+            return 0;
+        }
+    }
+
     /* #3045: a number less a pointer is no value: C refuses `n - p`
      * ("invalid operands to binary -"), which it reached. */
     if (operator == TOKEN_MINUS && left_type && right_type && right_type->kind == TYPE_PTR &&
@@ -24462,7 +24638,7 @@ static int tc_value_yields(ASTNode* v, SymbolTable* table, StrMap* locals, int d
 static ASTNode* tc_arm_value(ASTNode* body) {
     if (!body) return NULL;
     switch (body->type) {
-        case AST_PRINT_STATEMENT: case AST_RETURN_STATEMENT:
+        case AST_PRINT_STATEMENT: case AST_RETURN_STATEMENT: case AST_RETURN_FROM:
         case AST_VARIABLE_DECLARATION: case AST_ASSIGNMENT:
         case AST_COMPOUND_ASSIGNMENT: case AST_EXPRESSION_STATEMENT:
             return NULL;

@@ -1,0 +1,35 @@
+// Closures called through closure values (`call(f, ...)`) whose result the
+// caller binds with its type, with captures read and set: each call goes
+// through the pointer type a closure value is called through.
+// test_closure_call_function_type.sh builds this with clang's
+// -fsanitize=function.
+
+fn run(walk: fn, x: ptr) -> ptr {
+    let v: ptr = call(walk, x)
+    return v
+}
+
+fn count(n: int, f: fn) -> int {
+    total = 0
+    i = 0
+    while i < n {
+        let got: int = call(f, i)
+        total = total + got
+        i = i + 1
+    }
+    return total
+}
+
+main() {
+    calls = 0
+    r = run(| c: ptr | {
+            calls = calls + 1
+            return null
+        }, null)
+    step = 2
+    sum = count(4, | i: int | { return i * step })
+    label = "sum"
+    show = | n: int | { return "${label} ${n}" }
+    let s: string = call(show, sum + calls)
+    println("${s} ${r == null}")
+}

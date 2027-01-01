@@ -967,6 +967,7 @@ static void walk(Walk* w, ASTNode* n, PState* s) {
             return;
         }
         case AST_RETURN_STATEMENT:
+        case AST_RETURN_FROM:
         case AST_PANIC_STATEMENT:
             for (int i = 0; i < n->child_count; i++) walk(w, n->children[i], s);
             s->dead = 1;

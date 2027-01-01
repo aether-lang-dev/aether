@@ -27,7 +27,7 @@ exports(
     Tree, Node, Capture, VERSION,
     BLOCK, LET, ASSIGN, RETURN, IF, WHILE, FOR, BREAK, CONTINUE, EXPR,
     LIT, LOCAL, CAPTURE, UNARY, BINARY, CHOOSE, CALL, FIELD, INDEX, MAKE, FIELD_VALUE,
-    HELPER_CALL,
+    HELPER_CALL, CAST,
     kind_name,
     version, body, source, hash, param_count, param_name, param_type,
     capture_count, capture, capture_named,
@@ -46,7 +46,7 @@ type Node = distinct ptr
 type Capture = distinct ptr
 
 // The tree format's version. Goes up by one each time a kind is added.
-const VERSION = 2
+const VERSION = 3
 
 // Node kinds, version 1. Children are listed after each.
 const BLOCK = 1 // statements
@@ -72,6 +72,8 @@ const MAKE = 20 // FIELD_VALUEs, one per field set; `type` is the struct
 const FIELD_VALUE = 21 // value; `name` is the field it sets, in a MAKE
 // Version 2.
 const HELPER_CALL = 22 // arguments; `name` is a @quotable function the tree carries (helper_named)
+// Version 3.
+const CAST = 23 // value; `x as T` between numbers: `type` is T, the value's own type its child's
 
 extern aether_quote_version(t: ptr) -> int
 extern aether_quote_body(t: ptr) -> ptr
@@ -134,6 +136,7 @@ kind_name(k: int) -> string {
         20 -> { return "MAKE" }
         21 -> { return "FIELD_VALUE" }
         22 -> { return "HELPER_CALL" }
+        23 -> { return "CAST" }
         _ -> { return "?" }
     }
 }
@@ -333,7 +336,7 @@ fn quoted(s: string) -> string {
 fn operand(n: Node, p: int, right: int) -> string {
     s = expr_source(n)
     k = kind(n)
-    if k == CHOOSE { return "(${s})" }
+    if k == CHOOSE || k == CAST { return "(${s})" }
     if k == BINARY {
         q = prec(op(n))
         if q < p { return "(${s})" }
@@ -344,7 +347,8 @@ fn operand(n: Node, p: int, right: int) -> string {
 
 fn ends_in_call(n: Node) -> bool {
     k = kind(n)
-    if k == CALL || k == HELPER_CALL { return true }
+    // A type before a `{` reads as a struct literal.
+    if k == CALL || k == HELPER_CALL || k == CAST { return true }
     if k == BINARY { return ends_in_call(child(n, 1)) }
     if k == UNARY { return ends_in_call(child(n, 0)) }
     return false
@@ -372,7 +376,7 @@ fn expr_source(n: Node) -> string {
     if k == UNARY {
         x = child(n, 0)
         xs = expr_source(x)
-        if kind(x) == BINARY || kind(x) == CHOOSE { xs = "(${xs})" }
+        if kind(x) == BINARY || kind(x) == CHOOSE || kind(x) == CAST { xs = "(${xs})" }
         return "${op(n)}${xs}"
     }
     if k == BINARY {
@@ -390,11 +394,17 @@ fn expr_source(n: Node) -> string {
         b = expr_source(child(n, 2))
         return "if ${c} { ${a} } else { ${b} }"
     }
+    if k == CAST {
+        x = child(n, 0)
+        xs = expr_source(x)
+        if kind(x) == BINARY || kind(x) == UNARY || kind(x) == CHOOSE || kind(x) == CAST { xs = "(${xs})" }
+        return "${xs} as ${type_of(n)}"
+    }
     if k == CALL || k == HELPER_CALL { return "${name(n)}(${args_source(n, 0)})" }
     if k == FIELD {
         o = child(n, 0)
         os = expr_source(o)
-        if kind(o) == BINARY || kind(o) == UNARY || kind(o) == CHOOSE { os = "(${os})" }
+        if kind(o) == BINARY || kind(o) == UNARY || kind(o) == CHOOSE || kind(o) == CAST { os = "(${os})" }
         return "${os}.${name(n)}"
     }
     if k == INDEX {

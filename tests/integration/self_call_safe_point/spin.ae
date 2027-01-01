@@ -1,0 +1,26 @@
+// Functions the C compiler turns into loops, with no loop in them.
+round_again(n: int) -> int { return round_again((n * 7 + 1) % 1000003) }
+
+count_up(n: int) -> int { return 1 + count_up((n + 1) % 1000) }
+
+last_statement(n: int) {
+    if n < 0 { return }
+    last_statement((n + 1) % 1000)
+}
+
+either(n: int) -> int {
+    return if n % 2 == 0 { either(n + 1) } else { either(n - 1) }
+}
+
+// Two calls a level: it uses stack and ends, and pays for no check.
+fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+export spin_tail() -> int { return round_again(1) }
+export spin_either() -> int { return either(0) }
+export spin_last() { last_statement(0) }
+export fib_20() -> int { return fib(20) }
+
+main() { println("${fib(10)} ${count_up(0)}") }

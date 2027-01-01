@@ -86,7 +86,11 @@ did not (no frame live, no room), and generated C skips the exit's
 and could leave a dead stack slot in the journal; 8,
 `aether_unwind_track_place` returns 1 when the place is in the journal and
 0 when nothing was written, and generated C skips the forget after a call
-that held a string argument on 0 (#3840), for the reason revision 7 gave.
+that held a string argument on 0 (#3840), for the reason revision 7 gave;
+9, C generated with `--stack-check` calls a new entry point,
+`aether_stack_exhausted`; without the flag the generated C calls nothing new;
+10, C generated for a program that imports `std.deadline` calls new entry
+points, `aether_limit_poll`, `aether_limit_begin` and `aether_limit_end`.
 
 **Shared facilities.** A library without `--shared-runtime` brings a copy
 of the runtime, and copies in one process share the sandbox levels and the

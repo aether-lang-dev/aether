@@ -3,6 +3,7 @@
 #include "../analysis/missing_return.h"
 #include "../analysis/contract_eval.h"
 #include "codegen_internal.h"
+#include "../analysis/return_from.h"
 #include "../analysis/actor_reply.h"   /* what an ask reads (#4295) */
 #include "../analysis/sandbox_trust.h"
 #include "../analysis/slice_own.h"
@@ -2681,6 +2682,54 @@ static void emit_fnptr_take_close(CodeGenerator* gen, int took) {
 }
 
 static void emit_slice_diag_file(CodeGenerator* gen, const ASTNode* n);
+
+/* --null-check. The panic's text, a C string literal, kept for the emission. */
+static const char* null_check_text(const char* field, const ASTNode* at) {
+    const char* path = at && at->source_file ? codegen_output_path(at->source_file) : "?";
+    size_t n = strlen(path), o = 0;
+    char* esc = malloc(n * 4 + 1);
+    if (!esc) return "\"null_pointer\"";
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)path[i];
+        if (c == '\\' || c == '"') { esc[o++] = '\\'; esc[o++] = (char)c; }
+        else if (c < 0x20 || c == 0x7f) o += (size_t)snprintf(esc + o, 5, "\\%03o", c);
+        else esc[o++] = (char)c;
+    }
+    esc[o] = '\0';
+    const char* what = field ? cg_internf("field '%s'", field) : "an element";
+    const char* text = cg_internf("\"null_pointer: %s reached through a null pointer at %s:%d:%d\"", what, esc,
+                                  at ? at->line : 0, at ? at->column : 0);
+    free(esc);
+    return text;
+}
+
+const char* c_ptr_checked(CodeGenerator* gen, const char* c, const char* field, const ASTNode* at) {
+    if (!gen->null_check) return c;
+    return cg_internf("AETHER_NN(%s, %s)", c, null_check_text(field, at));
+}
+
+void emit_ptr_checked(CodeGenerator* gen, ASTNode* p, const char* field, const ASTNode* at) {
+    Type* t = p ? p->node_type : NULL;
+    if (!gen->null_check || !t || t->kind != TYPE_PTR || !t->element_type) {
+        generate_expression(gen, p);
+        return;
+    }
+    fprintf(gen->output, "((%s)_aether_nn((const void*)(", get_c_type(t));
+    generate_expression(gen, p);
+    fprintf(gen->output, "), %s))", null_check_text(field, at));
+}
+
+/* The same for a slice about to be indexed: only a view with no bound, made
+ * of a raw pointer (`p as int[]`), can hold null and pass the index check. */
+static void emit_view_checked(CodeGenerator* gen, ASTNode* base, int proven, const ASTNode* at) {
+    if (!gen->null_check || proven) {
+        generate_expression(gen, base);
+        return;
+    }
+    fprintf(gen->output, "_aether_nn_view(");
+    generate_expression(gen, base);
+    fprintf(gen->output, ", %s)", null_check_text(NULL, at));
+}
 
 /* #3098: the check before a call through a typed function pointer, which
  * panics at the call when `callee` is null instead of jumping to address 0.
@@ -5490,7 +5539,13 @@ static void emit_closure_signature(CodeGenerator* gen, int ci, const char* ret_t
                                    int definition) {
     int id = gen->closures[ci].id;
     ASTNode* closure = gen->closures[ci].closure_node;
-    fprintf(gen->output, "static %s _closure_fn_%d(_closure_env_%d* _ae_env", ret_type, id, id);
+    /* The env comes in as `void*`, the type every call through a closure
+     * value (`call(f, ...)`) casts the function to, and the body names it
+     * typed in its first line. Declared typed here, the function and
+     * the pointer it is called through had different types: undefined in
+     * C, and what clang's -fsanitize=function (in -fsanitize=undefined
+     * since clang 17) stops on. */
+    fprintf(gen->output, "static %s _closure_fn_%d(void* _ae_env_p", ret_type, id);
     for (int i = 0; i < closure->child_count; i++) {
         ASTNode* p = closure->children[i];
         if (p && p->type == AST_CLOSURE_PARAM) {
@@ -5760,6 +5815,17 @@ void emit_closure_definitions(CodeGenerator* gen) {
         restore_fnptr_scope_for_closure(gen, parent_func);
         emit_closure_signature(gen, ci, ret_type, 1);
         fprintf(gen->output, " {\n");
+        fprintf(gen->output, "    _closure_env_%d* _ae_env = (_closure_env_%d*)_ae_env_p;\n"
+                             "    (void)_ae_env;\n",
+                gen->closures[ci].id, gen->closures[ci].id);
+        /* --stack-check, as at a function's entry (emit_entry_checks): a
+         * closure calls itself through a variable or a list that holds it.
+         * It has no name, so its place is given. */
+        if (gen->stack_check && calls_anything(body)) {
+            fprintf(gen->output, "    AETHER_STACK_CHECK(\"the closure at \" ");
+            emit_slice_diag_file(gen, closure);
+            fprintf(gen->output, " \":%d\");\n", closure->line);
+        }
         gen->in_string_closure = strcmp(ret_type, "const char*") == 0;
         /* #2501: a multi-value return builds the closure's tuple. */
         Type* closure_ret_tuple = closure_tuple_return_type(closure);
@@ -7667,6 +7733,12 @@ ASTNode* trailing_dsl_block(CodeGenerator* gen, ASTNode* call) {
     return NULL;
 }
 
+/* The result type of the function being written, in the value of a `return E
+ * from f` too, whose own type is f's. */
+static Type* own_result_type(CodeGenerator* gen) {
+    return gen->return_from ? gen->return_from_own_type : gen->current_func_return_type;
+}
+
 /* --- Values computed ahead of their statement (#2765) --------------------
  *
  * Three constructs run statements as part of an expression: an `or` whose
@@ -8028,12 +8100,17 @@ static int is_control_construct(CodeGenerator* gen, ASTNode* e) {
     }
     if (e->type == AST_TUPLE_UNWRAP) {
         Type* tup = e->child_count > 0 && e->children[0] ? e->children[0]->node_type : NULL;
-        return tup && tup->kind == TYPE_TUPLE && tup->tuple_count >= 2 &&
-               gen->current_func_return_type && gen->current_func_return_type->is_result;
+        Type* own = own_result_type(gen);
+        return tup && tup->kind == TYPE_TUPLE && tup->tuple_count >= 2 && own && own->is_result;
     }
     if (e->type == AST_FUNCTION_CALL) {
-        if (e == gen->trailing_stmt_call) return 0;
+        /* The call whose block its statement runs itself: plain by now,
+         * unless it is a builder's whose block has yet to run. */
+        if (e == gen->trailing_stmt_call)
+            return call_may_return_from(e) &&
+                   (builder_call_configured(e) || !is_builder_func_reg(gen, e->value));
         ASTNode* block = trailing_dsl_block(gen, e);
+        if (call_may_return_from(e) && !block) return 1;
         if (!block || block->child_count == 0 || !trailing_call_c_type(gen, e)) return 0;
         /* A call generate_expression wraps before it reaches the block (its
          * arguments evaluated in order, its result taken as owned or
@@ -8056,6 +8133,114 @@ static int is_control_construct(CodeGenerator* gen, ASTNode* e) {
 }
 
 static int emit_trailing_call_expression(CodeGenerator* gen, ASTNode* call);
+
+/* ---- `return E from f` (analysis/return_from.c) ----
+ *
+ * A call that may leave through a function further out passes the address of
+ * that function's slot, and is followed by a look at it: a full slot means
+ * the value the call gave is none, and this function returns too. So the
+ * call is a construct that runs statements, as a `!` that propagates is: it
+ * runs ahead of its statement with what the statement evaluates before it,
+ * and what comes after it in the statement is not reached. */
+static int is_from_slot(const ASTNode* arg) {
+    return arg && arg->type == AST_IDENTIFIER && arg->value &&
+           strncmp(arg->value, RETURN_FROM_SLOT, sizeof(RETURN_FROM_SLOT) - 1) == 0;
+}
+
+int call_may_return_from(const ASTNode* call) {
+    if (!call || call->type != AST_FUNCTION_CALL) return 0;
+    for (int i = call->child_count - 1; i >= 0; i--)
+        if (is_from_slot(call->children[i])) return 1;
+    return 0;
+}
+
+void emit_from_leave(CodeGenerator* gen) {
+    /* C's zero, which owns nothing: the caller looks at the slot first. */
+    Type* rt = fn_result_type(gen, gen->current_function);
+    if (rt) print_line(gen, "return (%s){0};", c_result_type(rt));
+    else print_line(gen, "return;");
+}
+
+void emit_from_checks(CodeGenerator* gen, ASTNode* call) {
+    const char* own = NULL;
+    const char* test = NULL;
+    for (int i = 0; i < call->child_count; i++) {
+        if (!is_from_slot(call->children[i])) continue;
+        const char* f = call->children[i]->value + sizeof(RETURN_FROM_SLOT) - 1;
+        if (gen->current_function && gen->current_function->value &&
+            strcmp(gen->current_function->value, f) == 0) {
+            own = f;
+            continue;
+        }
+        const char* one = cg_internf("((_AeFrom_%s*)" RETURN_FROM_SLOT "%s)->set", f, f);
+        test = test ? cg_internf("%s || %s", test, one) : one;
+    }
+    /* Each on a line of its own: a defer's body may carry a `#line`. */
+    if (test) {
+        fprintf(gen->output, "if (%s) {\n", test);
+        gen->indent_level++;
+        DeferExit prev_exit = gen->defer_exit;
+        gen->defer_exit = DEFER_EXIT_ERROR;
+        emit_all_defers(gen);
+        gen->defer_exit = prev_exit;
+        emit_try_pops_for_nonlocal_exit(gen);
+        emit_from_leave(gen);
+        gen->indent_level--;
+        print_line(gen, "}");
+    }
+    if (own) {
+        /* The call this function was returned from: what it was given is its
+         * result, and it ends as its own `return` of that ends it. */
+        Type* rt = fn_result_type(gen, gen->current_function);
+        fprintf(gen->output, "if (_ae_slot_%s.set) {\n", own);
+        gen->indent_level++;
+        print_line(gen, "%s _ae_builder_ret = _ae_slot_%s.val;", get_c_type(rt), own);
+        DeferExit prev_exit = gen->defer_exit;
+        const char* prev_slot = gen->defer_err_slot;
+        gen->defer_exit = DEFER_EXIT_RUNTIME;
+        gen->defer_err_slot = cg_internf("_ae_builder_ret._%d", rt->tuple_count - 1);
+        emit_all_defers(gen);
+        gen->defer_exit = prev_exit;
+        gen->defer_err_slot = prev_slot;
+        emit_try_pops_for_nonlocal_exit(gen);
+        print_line(gen, "return _ae_builder_ret;");
+        gen->indent_level--;
+        print_line(gen, "}");
+    }
+}
+
+/* The call itself is being written: what wraps it is already. */
+static const ASTNode* g_from_call = NULL;
+
+/* `call`, then the look at what it may have been left through: statements
+ * ahead of its own when it is run there (emit_control_prelude), else a
+ * statement expression. Its value is taken before the look, and read only
+ * past it. */
+static void emit_from_call(CodeGenerator* gen, ASTNode* call) {
+    static int seq = 0;
+    int as_stmts = g_ctl_emitting == call;
+    const ASTNode* saved_call = g_from_call;
+    ASTNode* def = call->value && gen->program
+        ? find_function_definition_by_name(gen->program, codegen_normalise_callee(call->value)) : NULL;
+    Type* rt = def ? fn_result_type(gen, def) : NULL;
+    const char* v = rt ? cg_internf("_ae_fc%d", seq++) : NULL;
+    if (as_stmts) {
+        if (v) hoist_declare(gen, c_result_type(rt), v);
+        print_indent(gen);
+    } else {
+        fprintf(gen->output, "({ ");
+        if (v) fprintf(gen->output, "%s %s; ", c_result_type(rt), v);
+    }
+    if (v) fprintf(gen->output, "%s = ", v);
+    g_from_call = call;
+    generate_expression(gen, call);
+    g_from_call = saved_call;
+    fprintf(gen->output, ";\n");
+    if (as_stmts) print_indent(gen);
+    emit_from_checks(gen, call);
+    if (as_stmts) ctl_bind(call, v ? v : "((void)0)");
+    else fprintf(gen->output, "%s; })", v ? v : "(void)0");
+}
 
 /* #2993: `match` operand `m` (ast_match_is_operand) runs as the statement
  * it is, ahead of the statement it is in (emit_control_prelude), each arm
@@ -8155,10 +8340,13 @@ int emit_control_prelude(CodeGenerator* gen, ASTNode* e, int discarded) {
     g_ctl_emitting = e;
     /* A call goes straight to its block's lowering: nothing wraps it here
      * (is_control_value). */
-    if (e->type == AST_FUNCTION_CALL) emit_trailing_call_expression(gen, e);
+    if (e->type == AST_FUNCTION_CALL && e != gen->trailing_stmt_call && trailing_dsl_block(gen, e))
+        emit_trailing_call_expression(gen, e);
+    else if (e->type == AST_FUNCTION_CALL) emit_from_call(gen, e);
     else generate_expression(gen, e);
     g_ctl_emitting = saved;
-    if (g_ctl_count > mark && discarded) {
+    /* A call's own value the statement may still have to give back. */
+    if (g_ctl_count > mark && discarded && !call_may_return_from(e)) {
         char* v = g_ctl_subs[g_ctl_count - 1].name;
         g_ctl_subs[g_ctl_count - 1].name = strdup(cg_internf("(void)%s", v));
         free(v);
@@ -8595,11 +8783,30 @@ static int ctl_linearize_ops(CodeGenerator* gen, ASTNode* parent, ASTNode** ops,
     int last = -1;
     for (int i = 0; i < n; i++)
         if (ctl_contains(gen, ops[i])) last = i;
-    for (int i = 0; i < last; i++) {
-        if (ctl_contains(gen, ops[i]) && !ctl_linearize(gen, ops[i], 0)) return 0;
-        if (!ctl_hoist_operand(gen, parent, ops[i])) return 0;
+    if (last < 0) return 1;
+    /* A construct may leave the function, before what takes the operands
+     * already evaluated has run: until the last is written, an exit gives
+     * back those that own what they hold. */
+    ASTNode** held = last > 0 ? aether_xrealloc(NULL, sizeof(ASTNode*) * (size_t)last) : NULL;
+    int nheld = 0;
+    int ok = 1;
+    for (int i = 0; ok && i < last; i++) {
+        int bound = order_bound(ops[i]) || ctl_lookup(ops[i]);
+        ok = (!ctl_contains(gen, ops[i]) || ctl_linearize(gen, ops[i], 0)) &&
+             ctl_hoist_operand(gen, parent, ops[i]);
+        /* ctl_hoist_slice already registered the temporary's release. Its
+         * binding may be a take expression, not the temporary itself. */
+        if (!ok || bound || order_held(ops[i]) || order_operand_hands_off(gen, parent, ops[i]))
+            continue;
+        const char* run = ctl_lookup(ops[i]);
+        const char* name = run ? run : order_lookup(ops[i]);
+        ASTNode* c = name ? push_operand_exit_free(gen, ops[i], name, !run) : NULL;
+        if (c) held[nheld++] = c;
     }
-    return last < 0 || ctl_linearize(gen, ops[last], 0);
+    ok = ok && ctl_linearize(gen, ops[last], 0);
+    while (nheld > 0) drop_defer(gen, held[--nheld]);
+    free(held);
+    return ok;
 }
 
 int ctl_linearize_list(CodeGenerator* gen, ASTNode** ops, int n) {
@@ -8907,7 +9114,8 @@ static int erased_call_args(ASTNode* call, ASTNode** out, int cap) {
 
 /* One target the erased call may reach: its C function `sym`, parameter
  * types `ps` and C result `rc`. When the call's arguments reach it only
- * coerced, writes `((f.fn == sym) ? <its call> : ` and returns 1. A call
+ * coerced, or the call discards a result of another C type than `ret`,
+ * writes `((f.fn == sym) ? <its call> : ` and returns 1. A call
  * whose value is not used (`is_void`) takes any result, each branch cast
  * to void; one whose value is used, only the C type it reads. */
 static int erased_dispatch_branch_in(CodeGenerator* gen, ASTNode* call, ASTNode* f,
@@ -8924,7 +9132,11 @@ static int erased_dispatch_branch_in(CodeGenerator* gen, ASTNode* call, ASTNode*
         if (fit < 0) return 0;
         if (fit > 0) coerced = 1;
     }
-    if (!coerced) return 0;
+    /* A call whose value nobody reads is emitted through an `int` result
+     * (the erased default); a target with another C result, a closure with
+     * no result above all, gets its own branch so it is called through its
+     * own function type (clang's -fsanitize=function stops on the other). */
+    if (!coerced && !(is_void && strcmp(rc, ret) != 0)) return 0;
     fprintf(gen->output, "((");   /* the second closes the test; the first, after the plain call */
     generate_expression(gen, f);
     fprintf(gen->output, ".fn == (void(*)(void))%s) ? %s((%s(*)(void*", sym,
@@ -9337,9 +9549,12 @@ static void emit_frame_literal(CodeGenerator* gen, ASTNode* lit, const char* ct,
     const char* t = cg_internf("_ae_fl%d", seq++);
     hoist_append_text(gen, cg_internf("%s %s[%d]; ", ct, t, n));
     frame_literal_named(lit, t);
-    fprintf(gen->output, "memcpy(%s, (%s[%d])", t, ct, n);
+    /* The compound literal in brackets of its own: a C library may define
+     * memcpy as a function-like macro (FreeBSD's <ssp/string.h> does), and
+     * the commas between the elements would split its arguments. */
+    fprintf(gen->output, "memcpy(%s, ((%s[%d])", t, ct, n);
     generate_expression(gen, lit);
-    fprintf(gen->output, ", sizeof(%s))", t);
+    fprintf(gen->output, "), sizeof(%s))", t);
 }
 
 /* R3: the caller owns what it passes. A fresh optional or tuple argument is
@@ -9618,6 +9833,73 @@ static int emit_serial_remainder(CodeGenerator* gen, ASTNode* e) {
 static void ie_emit_operand(CodeGenerator* gen, ASTNode* n, const char* text) {
     if (text) fputs(text, gen->output);
     else generate_read(gen, n);
+}
+
+/* A comparison of a signed integer with an unsigned one compares their
+ * values. C converts the signed operand to the unsigned type first (its
+ * usual arithmetic conversions), so `-1 < u` was false for every `uint32`
+ * or `uint64` u, and a `uint64` 3 was not greater than a `long` -5: the
+ * hazard in any reader that holds a count read from its input in a
+ * `uint64` and compares it with a signed remainder. Only the pairs C gets
+ * wrong take this path: an `int` beside a `uint32`, and an `int` or `long`
+ * beside a `uint64`. A `long` beside a `uint32` is right already (the
+ * `uint32` widens to `long`), and the narrower unsigned types promote to
+ * `int`. A comparison with a constant on either side keeps C's operator
+ * (the constant takes the other side's type). Otherwise the operands go
+ * through _ae_cmp_su (the prelude), each evaluated once. */
+static int ie_signed_kind(const Type* t) {
+    return t && (t->kind == TYPE_INT || t->kind == TYPE_INT64);
+}
+
+static int mixed_sign_compare(const ASTNode* e, int* signed_left) {
+    if (!e || e->type != AST_BINARY_EXPRESSION || e->child_count != 2 || !e->value) return 0;
+    const char* op = e->value;
+    if (strcmp(op, "<") && strcmp(op, "<=") && strcmp(op, ">") && strcmp(op, ">=") &&
+        strcmp(op, "==") && strcmp(op, "!="))
+        return 0;
+    const Type* lt = e->children[0]->node_type;
+    const Type* rt = e->children[1]->node_type;
+    if (!lt || !rt) return 0;
+    const Type* st;
+    const Type* ut;
+    if (ie_signed_kind(lt) && (rt->kind == TYPE_UINT32 || rt->kind == TYPE_UINT64)) {
+        st = lt; ut = rt; *signed_left = 1;
+    } else if (ie_signed_kind(rt) && (lt->kind == TYPE_UINT32 || lt->kind == TYPE_UINT64)) {
+        st = rt; ut = lt; *signed_left = 0;
+    } else {
+        return 0;
+    }
+    /* `long` beside `uint32`: C widens the uint32 to long and is right. */
+    if (st->kind == TYPE_INT64 && ut->kind == TYPE_UINT32) return 0;
+    return 1;
+}
+
+static int emit_mixed_sign_compare(CodeGenerator* gen, ASTNode* e) {
+    int signed_left = 0;
+    if (!mixed_sign_compare(e, &signed_left)) return 0;
+    /* A constant on either side takes the other side's type, as in C:
+     * `get_le64(b, 0) != 0xFFFFFFFFFFFFFFFF` compares the bits it names,
+     * and that is how a bit pattern too wide for a signed literal is
+     * written. Only two values neither of which is a constant compare by
+     * value. */
+    int64_t ignored = 0;
+    if (gen->in_const_init || contract_eval_int64(e->children[0], gen->program, &ignored) ||
+        contract_eval_int64(e->children[1], gen->program, &ignored))
+        return 0;
+    ASTNode* s = e->children[signed_left ? 0 : 1];
+    ASTNode* u = e->children[signed_left ? 1 : 0];
+    const char* op = e->value;
+    /* `s op u` is `cmp op 0`; `u op s` is `0 op cmp`. */
+    fprintf(gen->output, "(");
+    if (!signed_left) fprintf(gen->output, "0 %s ", op);
+    fprintf(gen->output, "_ae_cmp_su((int64_t)(");
+    generate_read(gen, s);
+    fprintf(gen->output, "), (uint64_t)(");
+    generate_read(gen, u);
+    fprintf(gen->output, "))");
+    if (signed_left) fprintf(gen->output, " %s 0", op);
+    fprintf(gen->output, ")");
+    return 1;
 }
 
 /* #3524: emits `l op r` for an integer `/`, `%`, `<<` or `>>` where C's own
@@ -10225,7 +10507,8 @@ static int emit_slice_own_intrinsic(CodeGenerator* gen, ASTNode* expr) {
     if ((strcmp(f, "__slice_set") == 0 || strcmp(f, "__slice_set_shared") == 0) &&
         expr->child_count == 2) {
         const char* set = strcmp(f, "__slice_set") == 0 ? "aether_slice_set" : "aether_slice_set_shared";
-        if (hoist_ready(gen) && place_has_index(a)) {
+        /* --null-check: the place's check may panic as an index's may. */
+        if (hoist_ready(gen) && (place_has_index(a) || gen->null_check)) {
             /* #3568: C orders a call's arguments as it likes, and a value
              * made before the place's bounds check panicked was held by
              * nothing (a leak of `rows[k] = mk(2)` on a slice too short).
@@ -10925,6 +11208,11 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
             return;
         }
     }
+    /* A call that may leave through a function further out. */
+    if (expr->type == AST_FUNCTION_CALL && g_from_call != expr && call_may_return_from(expr)) {
+        emit_from_call(gen, expr);
+        return;
+    }
     /* The call of fields read ahead and handed to it: once it is written,
      * an exit no longer frees them (order_handover_done). */
     if (g_handover_count > 0 && expr != g_handover_call_emitting && order_handover_pending(expr)) {
@@ -11392,7 +11680,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
             int unw_fresh = tuple_operand_handed_over(operand);
             int unw_retain = !unw_fresh && own_part_owns(gen, tup->tuple_types[0]);
 
-            if (!(gen->current_func_return_type && gen->current_func_return_type->is_result)) {
+            if (!(own_result_type(gen) && own_result_type(gen)->is_result)) {
                 /* #2765: unwrap or panic, a sequence of temporaries. The
                  * propagating form below returns from the function, a
                  * statement, so it stays a statement expression. */
@@ -11487,7 +11775,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
              * value slot, discarded here, is given back when the operand
              * handed it over, as the `or` gives it back. */
             {
-                Type* crt = gen->current_func_return_type;
+                Type* crt = own_result_type(gen);
                 int cerr = crt->tuple_count - 1;
                 int cur_err_heap =
                     cerr > 0 && crt->tuple_types && crt->tuple_types[cerr] &&
@@ -11618,8 +11906,10 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
             seq_let_named(gen, &s, get_c_type(ot), cg_internf("_ae_g_oc%d", id));
             generate_expression(gen, operand);
             seq_next(gen, &s);
-            fprintf(gen->output, "_ae_g_oc%d.has ? (%s){ .has = 1, .val = _ae_g_oc%d.val%s%s } : (%s){0}",
-                    id, rc, id, acc, expr->value, rc);
+            const char* held = cg_internf("_ae_g_oc%d.val", id);
+            if (acc[0] == '-') held = c_ptr_checked(gen, held, expr->value, expr);
+            fprintf(gen->output, "_ae_g_oc%d.has ? (%s){ .has = 1, .val = %s%s%s } : (%s){0}",
+                    id, rc, held, acc, expr->value, rc);
             seq_close(gen, &s);
             break;
         }
@@ -12054,7 +12344,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                         const char* sname = root->node_type->element_type->struct_name;
                         if (aether_c_struct_resolve(sname, cpath, &off, &width) && width) {
                             fprintf(gen->output, "aether_mem_get_%s((void*)(", width);
-                            generate_expression(gen, root);
+                            emit_ptr_checked(gen, root, cpath, expr);
                             fprintf(gen->output, "), %ld)", off);
                         } else {
                             fprintf(gen->output, "/* @c_struct: unknown field %s.%s */0",
@@ -12130,7 +12420,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                      * Produced by `expr as *StructName`, by `*T` type
                      * annotations on locals/params, and by struct fields
                      * of pointer-to-struct type. */
-                    generate_expression(gen, child);
+                    emit_ptr_checked(gen, child, expr->value, expr);
                     fprintf(gen->output, "->%s", expr->value);
                 } else if (child->type == AST_IDENTIFIER && child->value &&
                            (!child->node_type ||
@@ -12139,7 +12429,13 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                     /* #datastar-10: an `as *Struct` local whose type did not
                      * survive into this context (a struct-literal initialiser
                      * is the case that bit). It is still a pointer. */
-                    generate_expression(gen, child);
+                    if (gen->null_check) {
+                        fprintf(gen->output, "AETHER_NN(");
+                        generate_expression(gen, child);
+                        fprintf(gen->output, ", %s)", null_check_text(expr->value, expr));
+                    } else {
+                        generate_expression(gen, child);
+                    }
                     fprintf(gen->output, "->%s", expr->value);
                 } else {
                     generate_expression(gen, child);
@@ -12209,6 +12505,19 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                     fprintf(gen->output, "AETHER_SLICE_UNBOUNDED");
                 }
                 fprintf(gen->output, ", sizeof(%s))", elem);
+                break;
+            }
+            if (hi && codegen_subslice_proven(gen, expr)) {
+                /* A sub-slice of a slice whose 0 <= lo <= hi <= len is
+                 * proven: a view of its elements, owning nothing. */
+                if (gen->bounds_report) record_bounds(gen, expr, "slice range", BOUNDS_ELIDED);
+                fprintf(gen->output, "aether_slice_sub_proven(");
+                generate_expression_as_slice(gen, base);
+                fprintf(gen->output, ", (int64_t)(");
+                if (lo) generate_expression(gen, lo); else fprintf(gen->output, "0");
+                fprintf(gen->output, "), (int64_t)(");
+                generate_expression(gen, hi);
+                fprintf(gen->output, "), sizeof(%s))", elem);
                 break;
             }
             if (gen->bounds_report)
@@ -12795,7 +13104,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                     if (!skip_parens) fprintf(gen->output, "(");
                     if (aether_c_struct_resolve(sname, cpath, &off, &width) && width) {
                         fprintf(gen->output, "aether_mem_set_%s((void*)(", width);
-                        generate_expression(gen, root);
+                        emit_ptr_checked(gen, root, cpath, root);
                         fprintf(gen->output, "), %ld, ", off);
                         generate_expression(gen, expr->children[1]);
                         fprintf(gen->output, ")");
@@ -12857,6 +13166,9 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                 } else if (!is_assignment && expr->value && !strcmp(expr->value, "%") &&
                            emit_serial_remainder(gen, expr)) {
                     /* A loop-carried scalar remainder with a constant divisor. */
+                } else if (!is_assignment && emit_mixed_sign_compare(gen, expr)) {
+                    /* A signed integer compared with a uint32 or uint64, by
+                     * value rather than by C's conversion. */
                 } else if (!is_assignment &&
                            emit_int_edge_op(gen, expr->value, expr->children[0], NULL,
                                             expr->children[0]->node_type, expr->children[1],
@@ -13243,7 +13555,9 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                     int took = emit_fnptr_take_open(gen, expr);
                     int narrow = gen->discard_call_node != expr && fnptr_returns_bool(field_sig);
                     if (narrow) fprintf(gen->output, "((_Bool)(unsigned char)(");
-                    const char* callee = cg_internf("%s%s%s", recv_c, is_ptr ? "->" : ".", field_c);
+                    const char* callee = cg_internf("%s%s%s",
+                                                    is_ptr ? c_ptr_checked(gen, recv_c, field_c, expr) : recv_c,
+                                                    is_ptr ? "->" : ".", field_c);
                     emit_fnptr_null_check(gen, callee, expr);
                     fprintf(gen->output, "%s)(", callee);
                     generate_fnptr_call_args(gen, field_sig, expr, 0);
@@ -15547,7 +15861,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                                 gen->generating_lvalue ? "_w" : "");
                         int saved = gen->generating_lvalue;
                         gen->generating_lvalue = 0;
-                        generate_expression(gen, base);
+                        emit_view_checked(gen, base, proven, expr);
                         fprintf(gen->output, ", (int64_t)(");
                         generate_read(gen, expr->children[1]);
                         gen->generating_lvalue = saved;
@@ -15566,7 +15880,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                      * so an extern-struct field there still becomes a view. */
                     int saved_lvalue = gen->generating_lvalue;
                     gen->generating_lvalue = 0;
-                    generate_expression(gen, base);
+                    emit_view_checked(gen, base, proven, expr);
                     gen->generating_lvalue = saved_lvalue;
                     fprintf(gen->output, ", (int64_t)(");
                     generate_read(gen, expr->children[1]);
@@ -15622,7 +15936,7 @@ void generate_expression(CodeGenerator* gen, ASTNode* expr) {
                             get_c_type(base->node_type->element_type),
                             base->node_type->array_size);
                 if (!(lit_base && !compound && array_literal_arg_temp(gen, base)))
-                    generate_expression(gen, base);
+                    emit_ptr_checked(gen, base, NULL, expr);
                 if (compound) fprintf(gen->output, ")");
                 if (str_base) fprintf(gen->output, ")");
                 fprintf(gen->output, "[");

@@ -1,0 +1,113 @@
+// Copyright (c) 2026 Aether Developers.
+//
+// std.bytes.cursor.links — offsets inside an input that must name element
+// starts, checked beside a strict std.bytes.cursor.
+//
+// Formats whose fields point back into the input (an element pool, a
+// tree's child offsets, a table of records) need each such offset to land
+// on the start of an element and not in the middle of one. The walk marks
+// every element start it reads (`mark`), queues every offset field it reads
+// (`link`, or `link_or_null` where 0 means none), and `resolve` checks
+// every queued offset against the marks at the end, so an offset may point
+// forward to an element the walk has not reached yet.
+//
+// Memory is in proportion to the number of marks and links, not to the
+// size of the input: eight bytes a mark and sixteen a link. How many there
+// are is set by the walk's loops, so bound those by counts that passed
+// `cursor.declared`.
+//
+// Failures are recorded in the cursor, which should be strict: a mark
+// outside the input at `mark`, the first offset that is not a marked start
+// at `resolve`.
+//
+//   l = links.new()
+//   defer links.free(l)
+//   links.mark(l, c, cursor.pos(c))       // at each element start
+//   links.link(l, c, off)                 // for each offset field read
+//   ok = links.resolve(l, c)              // once the walk is over
+
+import std.bytes.cursor
+import std.sort
+
+exports(new, free, mark, link, link_or_null, resolve)
+
+struct Links {
+    marks: long[] // element starts, in the order marked
+    targets: long[] // offsets queued
+    ats: long[] // where each queued offset was read, for the error
+}
+
+// An empty set of marks and links. Free it with free().
+new() -> ptr {
+    l = heap.new(Links)
+    l.marks = make([]long, 0)
+    l.targets = make([]long, 0)
+    l.ats = make([]long, 0)
+    return l as ptr
+}
+
+// Free the lists. Idempotent on null.
+free(lp: @frees ptr) {
+    if lp == null {
+        return
+    }
+    heap.free(lp as *Links)
+}
+
+// `off` is an element start, a legal target for a link. It must lie inside
+// the cursor's input; otherwise false, recorded in the cursor.
+mark(lp: ptr, c: ptr, off: long) -> bool {
+    if lp == null || cursor.failed(c) {
+        return false
+    }
+    total = (cursor.pos(c) + cursor.remaining(c)) as long
+    if off < 0 || off >= total {
+        cursor.reject(c, "element start ${off} at offset ${cursor.pos(c)}: outside the ${total}-byte input")
+        return false
+    }
+    l = lp as *Links
+    l.marks.push(off)
+    return true
+}
+
+// Queue `off`, read at the cursor's offset, to be checked by resolve(): it
+// must be a marked element start. 0 is an offset like any other here; use
+// link_or_null where 0 means none.
+link(lp: ptr, c: ptr, off: long) -> bool {
+    if lp == null || cursor.failed(c) {
+        return false
+    }
+    l = lp as *Links
+    l.targets.push(off)
+    l.ats.push(cursor.pos(c) as long)
+    return true
+}
+
+// link() for an optional field: 0 is none and needs no mark.
+link_or_null(lp: ptr, c: ptr, off: long) -> bool {
+    if off == 0 {
+        return lp != null && !cursor.failed(c)
+    }
+    return link(lp, c, off)
+}
+
+// Check every queued offset against the marks. true when each is a marked
+// element start; otherwise false, with the first that is not recorded in
+// the cursor. Marks and links added after a call are seen by the next.
+resolve(lp: ptr, c: ptr) -> bool {
+    if lp == null || cursor.failed(c) {
+        return false
+    }
+    l = lp as *Links
+    sort.longs(l.marks)
+    n = l.marks.len
+    for i in 0..l.targets.len {
+        off = l.targets[i]
+        at = sort.long_search(l.marks, off)
+        if at >= n || l.marks[at] != off {
+            cursor.reject(c, "link at offset ${l.ats[i]}: ${off} is not a marked element start")
+            return false
+        }
+    }
+    return true
+}

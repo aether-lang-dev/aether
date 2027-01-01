@@ -177,6 +177,8 @@ true 0.05
 
 The other widths follow C's usual arithmetic conversions: `uint8`/`uint16` promote to `int`, `uint32 op int → uint32` (`unsigned int` wins over `int`, so `u + 1` with `u = 4000000000` is `4000000001`, not a negative `int`), and any 64-bit operand makes the result 64-bit. A shift (`<<`, `>>`) has the type of its promoted left operand; the count's type does not take part (`-8 >> n` is `-1` whatever `n`'s width). `print("%d", b)` is the right conversion for a `byte`/`uint8`/`uint16` argument; a `uint32` takes `%u`, and the compiler corrects a mismatched specifier with a warning.
 
+**A comparison of a signed and an unsigned integer compares their values.** `<`, `<=`, `>`, `>=`, `==` and `!=` between an `int` and a `uint32`, or an `int` or `long` and a `uint64`, give the answer for the two numbers, not C's (which converts the signed one to the unsigned type, so that `-1 < u` would be false): with `uint64 n = 3` and `long r = -5`, `n > r` is true, and a `uint64` holding 2^64-1 is not equal to an `int` -1. Each operand is evaluated once. A constant at or above zero on either side takes the other side's type, as in C, which is how a bit pattern too wide for a signed literal is written: `get_le64(b, 0) != 0xFFFFFFFFFFFFFFFF` compares the 64 bits. A negative constant beside a `uint32` or `uint64` (`u > -1`, `w == -1`, a `const` bound to one) is a compile error, *-1 compared with a uint64 is always true: no uint64 value is negative*: by value its answer never changes, and C's reading of it (the constant as the unsigned type's bit pattern) is not what the number says. Write the bit pattern you mean (`0xFFFFFFFFFFFFFFFF`).
+
 #### `f32x4`, `f64x2`, `i32x4`, `f32x8`, `f64x4` SIMD lanes
 
 Four single-precision values in one register, two double-precision ones,
@@ -2192,8 +2194,9 @@ are resolved statically and no guard is emitted at all. As with a plain `defer`,
 the bodies are emitted inline at each exit; a plain `defer` is also recorded in
 the unwind journal while a `try` is live, so a caught panic runs it.
 
-**They only mean something in a function that can fail.** In a function with no
-error channel, a `defer catch` could never fire and a `defer try` is just a plain
+**They only mean something in a function that can fail**, or that a
+[`return E from f`](#return-e-from-f-a-return-across-several-calls) may leave.
+In any other function a `defer catch` could never fire and a `defer try` is just a plain
 `defer`, so the compiler warns rather than silently accepting code that does not
 do what it says:
 
@@ -2471,6 +2474,55 @@ rule. A slice of the function's own array given by either is still that
 array's, so it does not leave the function (E0900): `return f() or arr` is
 refused where `return arr` is.
 
+
+#### `return E from f`: a return across several calls
+
+`return E from f` ends the innermost active call of `f` with the result `E`. Every function between the `return` and that call is left as one that failed, so a helper deep in a parser reports an error without each level on the way handing it on:
+
+```aether,run
+import std.string
+
+// "3+4+5" -> 12
+sum(s: string) -> (int, string) {
+    return terms(s, 0), ""
+}
+
+terms(s: string, at: int) -> int {
+    v = digit(s, at)
+    if at + 1 == string.length(s) { return v }
+    return v + terms(s, at + 2)
+}
+
+digit(s: string, at: int) -> int {
+    c = string.char_at(s, at)
+    if c < 48 || c > 57 {
+        return 0, "no digit at ${at}" from sum
+    }
+    return c - 48
+}
+
+main() {
+    for s in ["3+4+5", "3+x"] {
+        v, err = sum(s)
+        println("${v} '${err}'")
+    }
+}
+```
+
+```output
+12 ''
+0 'no digit at 2'
+```
+
+- **`E` is checked as `return E` in `f`.** `f` must be able to fail (its result is `T!`, or a tuple whose last part is a `string`), and `E` must be a failure: a literal `""` for the error, or a lone value from a `T!` function, is a compile error, and so is a slice other than `null`. Inside `f` itself the clause means nothing, and the compiler warns.
+- **Every function left takes its error exit**: defers run, last first, `defer catch` among them and `defer try` not, what it owns is released, and its `try` blocks and builder contexts end. `defer catch` is thus meaningful in a function with no error result of its own, when it may be left this way. What follows the call in its statement is not evaluated: in `f(g(), h())`, `h` does not run when `g` leaves.
+- **A panic wins.** When a `defer` of a function being left panics, the return is abandoned and the panic goes to the nearest `catch`.
+- **Every call path is checked.** A call that may leave through `f` must be made inside a call of `f`, whatever functions lie between; otherwise it is E0907, which names the path. Only direct calls are followed, trailing and builder blocks included, which are part of the function they are written in. What starts a path of its own, or is called by code that could not stop, may not reach one: `main`, an actor's handler, a closure or `callback` block, a function used as a value, a `@c_callback`, a `defer`, a guard or a contract, and an export of a module or of an `--emit=lib` library. `f` is a function of the same module.
+
+`ae check` lists, for each function of the file returned from this way, the functions that do it (`note: 'sum' is returned from by: terms, digit`).
+
+**Cost.** A function that may be left this way takes one hidden pointer for each function it may return from, and each call of it is followed by one test. A program without the form pays nothing. `from` is an ordinary name anywhere else.
+
 ### Panics: `panic`, `try` and `catch`
 
 An error result is for a failure the caller expects and handles; a panic is
@@ -2569,6 +2621,7 @@ downstream triage match on it, so it does not change with the prose after it.
 | `forced_unwrap_none` | `x!` on an optional holding `none` |
 | `empty_closure_call` | a call through the empty closure (a closure slot or a `fn?` holding `null`) |
 | `null_function_call` | a call through a typed function pointer (`fn(int) -> int`, a `cfn` type) holding `null` |
+| `null_pointer` | under `--null-check`, a field or an element reached through a null pointer |
 | `division_by_zero` | an integer `/` or `%` (or `/=`, `%=`) by zero ([Integer edge cases](#integer-edge-cases-division-shifts-and-float-conversion)) |
 
 A failure that forwards an existing error value (`expr!` on a fallible) prints
@@ -5769,9 +5822,15 @@ outside the counts.
 For a loop such as `for i in 0..xs.len { total = total + xs[i] }`,
 Aether can omit the index check. It also recognizes a saved local length
 and a `while i < limit` loop with a nonnegative integer initializer just
-before it and `i = i + 1` as its final statement. On a fixed array it
+before it and `i = i + 1` as its final statement, even when an `if c { i =
+i + 1; continue }` earlier in the body takes the same step early (only
+`continue` may follow that step). On a fixed array it
 can prove constant offsets such as `words[i - 16]` when the loop starts
-at 16 and stops within the array.
+at 16 and stops within the array; on a slice, a loop from 1 proves
+`v[i - 1]`, and a loop to `v.len - 1` (or `n - 1` for a view of length
+`n`) proves `v[i + 1]`. Counting down works too: `for (i = v.len - 1; i >=
+0; i--)` proves `v[i]`, as does a literal start into a fixed array or
+`n - 1` for a view made with `n`.
 
 A limit or an index can be a `const`, an enum member or arithmetic over
 them and literals: `while i < NMAX` over a `uint32[NMAX]` field is proven,
@@ -5812,9 +5871,13 @@ length `n`, so a guard or loop that bounds an index by that same `n` proves
 `s[i]`. The bound can be a constant (`c = (p as f32[])[0..16]` proves
 `c[15]`), a parameter the function never binds again, or a field of a
 struct-value parameter that nothing in the function writes (`b.count` for
-`b: Floats`, not `*Floats`, where a call could change it). A local is not
-enough: a loop can read it before the statement that binds it runs again.
-The view must be bound once, before the index and in a block around it, and
+`b: Floats`, not `*Floats`, where a call could change it). A local counts
+too when it is bound once, nothing takes its address or captures it, and
+its declaration comes before both the view and the guard or loop, in a
+block around them (`n = k + 1`, then `v = (p as T[])[0..n]` and `for i in
+0..n`): a loop that read it before the statement binding it ran again would
+see the old value, and that shape is refused. `n++`, `n += 1` or `n = n + 1`
+anywhere in the function is a second binding. The view must be bound once, before the index and in a block around it, and
 used only for indexing and `.len`:
 
 ```aether,run
@@ -5852,9 +5915,13 @@ One guard can also cover the offsets after an index. `at >= s.len - 3`
 proves `s[at]` through `s[at + 3]`, and an offset `k` that a guard keeps
 in `0..3`. The limit may be `s.len`, a parameter or a field, as above.
 `j >= s.len / 10` proves `s[j * 10 + k]` for `k` below 10, as a loop
-`for j in 0..s.len / 10` does. Write the constant on the length's side:
+`for j in 0..s.len / 10` does. A local bound once to such an expression
+counts as the expression: `at = j * 10` declared inside that loop proves
+`s[at + 3]`, as long as nothing writes `at` again and its value calls
+nothing. Write the constant on the length's side:
 `at + 3 >= s.len` is not proven, because `int` wraps, and for an `at`
-near the largest `int` the sum is negative and passes the guard.
+near the largest `int` the sum is negative and passes the guard. `at > s.len
+- 4` is the same test as `at >= s.len - 3`, and is proven the same way.
 
 ```aether,run
 @checkfree
@@ -5870,16 +5937,25 @@ main() { println(toes([1.0, 2.0, 3.0, 4.0, 5.0], 1)) }
 ```
 
 A record view, `r = xs[at..at + 4]`, has length 4, so `r[0]` through
-`r[3]` need no check; making it still checks `at + 4` against `xs.len`.
-The start must be a local, a parameter or a field of a struct value, read
-the same both times: a field through a pointer, or a module global, could
-change while the view is made.
+`r[3]` need no check; making it still checks `at + 4` against `xs.len`,
+unless a guard or loop proves `xs[at + 3]` and `at >= 0`, as
+`if at < 0 || at > xs.len - 4 { return }` does: then the record is made
+with no test.
+The start must be read the same both times: a local, a parameter, a field
+of a struct value, or arithmetic over them and constants (`v[i * 8..i * 8 +
+8]` has length 8 too). A field through a pointer, a module global or a call
+could change while the view is made.
 
 A slice field counts as well: in `at(b: Buf, i: int)`, a guard or loop on
 `b.data.len` proves `b.data[i]`, as long as `b` is a struct value (not
 `*Buf`), the function writes no field of `b` (writing an element,
 `b.data[i] = v`, is fine) and uses `b.data` only for indexing and `.len`.
-Passing `b.data` to a call keeps the check.
+Passing `b.data` to a call keeps the check. Through a pointer, `b: *Buf`,
+a guard proves `b.data[i]` only when nothing from the guard's condition to
+the index can run code or store anything (reads, arithmetic, new locals and
+a `return` of such a value are fine): `if i < 0 || i >= b.data.len {
+return 0 }` then `return b.data[i]`. A call or a store in between could
+change the field through another path to the struct, and keeps the check.
 
 The two sides of a bound may come from different tests, as long as nothing
 changes the index between them: two `requires` clauses, two rejecting `if`s
@@ -5944,9 +6020,16 @@ main() { println(sum_pairs([1, 2, 3, 4, 5, 6, 7])) }
 ```
 
 The compiler checks for overflow in intermediate index calculations and
-in the final loop increment. A second slice needs its own bound. Rebinding
+in the final loop increment. A second slice needs its own bound, unless
+both are views made with the same count: with `v = (p as T[])[0..n]` and
+`w = (q as T[])[0..n]`, a loop on `i < v.len` proves `w[i]` too. Rebinding
 the slice, exposing the index's address or changing the saved length can
-prevent the proof. A store still checks the read-only flag even when its
+prevent the proof. An address taken anywhere in the function of the index,
+the slice, a bound or a struct a bound is read from keeps the checks that
+rest on it, since a callee may keep the pointer and write through it later.
+Other addresses cost nothing: `&o.inner` through a pointer `o` and `&s[0]`
+reach no local, and `&c` of an unrelated local reaches only `c`. A closure,
+a `defer` or an `ensures` in the function still keeps every check in it. A store still checks the read-only flag even when its
 index is proven.
 
 ### Requiring a check-free function

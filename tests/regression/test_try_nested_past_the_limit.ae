@@ -1,0 +1,29 @@
+// A `try` nested deeper than 32 is a panic the `try` around it catches. It
+// used to abort the process.
+import std.string
+
+nest(n: int) -> int {
+    if n == 0 { return 0 }
+    held = "level ${n}"
+    try {
+        return nest(n - 1) + 1
+    } catch e {
+        if string.contains(e, "nested deeper than 32") == 0 { exit(2) }
+        return 1000 + string.length(held)
+    }
+}
+
+main() {
+    // Within the limit nothing changes, and again after going past it.
+    if nest(32) != 32 { println("FAIL: 32 levels"); exit(1) }
+    int round = 0
+    while round < 100 {
+        // The 32nd frame (n = 9) catches the 33rd's panic, and the 31
+        // outside it return.
+        got = nest(40)
+        if got != 1000 + 7 + 31 { println("FAIL: 40 levels gave ${got}"); exit(1) }
+        round = round + 1
+    }
+    if nest(32) != 32 { println("FAIL: 32 levels after"); exit(1) }
+    println("ok")
+}

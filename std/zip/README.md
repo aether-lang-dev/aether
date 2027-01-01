@@ -34,6 +34,16 @@ zip.close(ar)
 
 `find(ar, name)` returns an entry index by exact name, or `-1`.
 
+**Reading an archive from elsewhere.** `open` reads the end record and the
+central directory through a strict `std.bytes.cursor` in one walk
+(`cursor.build`): a field past the end, an entry count the rest of the
+archive cannot hold, a directory offset outside it, or a name, extra field
+or comment that runs off the end is refused with an error naming it, and
+the archive is handed back only when nothing failed. `entry_read` checks the
+local header and the data's span the same way before it reads, and checks
+the CRC and the size after. A ZIP64 extra field is still read leniently (a
+block that runs past the field ends the walk), as before.
+
 ## Writing
 
 The mirror of the reader: build an archive in memory, entry by entry, and get

@@ -1,0 +1,170 @@
+// `f(g()!, h()!)`: when `h` fails, `!` leaves the function before `f` runs, and
+// what `g` handed over, held in a temporary by then, is given back (a leak
+// checker reports it otherwise): a string, a struct, a slice, an array, an
+// optional and a closure, as an argument, a field, an interpolation's
+// segment and an operand.
+import std.string
+
+var got = ""
+
+line(s: string) {
+    got = string.concat(got, string.concat(s, "\n"))
+}
+
+struct Box { s: string n: int }
+g(n: int) -> string! { return string.concat("g", string.from_int(n)) }
+h(n: int) -> string! { if n == 1 { return "", "left" }
+    return string.concat("h", string.from_int(n)) }
+bb(n: int) -> Box { return Box { s: string.from_int(n), n: n } }
+join(a: string, b: string) -> string { return string.concat(a, b) }
+joinb(a: Box, b: string) -> string { return string.concat(a.s, b) }
+plain(n: int) -> string { return string.concat("p", string.from_int(n)) }
+a(n: int) -> string! { return join(g(n)!, h(n)!) }
+b(n: int) -> string! { return join(plain(n), h(n)!) }
+c(n: int) -> string! { return joinb(bb(n), h(n)!) }
+d(n: int) -> string! { return "${plain(n)} ${h(n)!}" }
+sl(n: int) -> int[] { s = make([]int, 3)
+    s[0] = n
+    return s }
+slb(n: int) -> int[]! { s = make([]int, 3)
+    s[0] = n
+    return s }
+hi(n: int) -> int! { if n == 1 { return 0, "lefti" }
+    return n }
+len2(a: int[], b: int) -> int { return a.len + b }
+bbb(n: int) -> Box! { return bb(n) }
+pr(a: Box, b: Box) -> string { return string.concat(a.s, b.s) }
+arr(n: int) -> string[2] { return [string.from_int(n), string.from_int(n)] }
+al(a: string[2], b: int) -> int { return b }
+e(n: int) -> int! { return len2(sl(n), hi(n)!) }
+f(n: int) -> int! { return len2(slb(n)!, hi(n)!) }
+i(n: int) -> string! { return pr(bbb(n)!, Box { s: h(n)!, n: 1 }) }
+j(n: int) -> int! { b = Box { s: plain(n), n: hi(n)! }
+    return b.n }
+k(n: int) -> string! { return join(join(plain(n), g(n)!), h(n)!) }
+l(n: int) -> int! { return al(arr(n), hi(n)!) }
+m(n: int) -> int! { if plain(n) == h(n)! { return 1 }
+    return 2 }
+p(n: int) -> int! { println("${plain(n)} ${h(n)!}")
+    return 2 }
+arb(n: int) -> string[2]! { return [string.from_int(n), string.from_int(n)] }
+q(n: int) -> int! { return al(arb(n)!, hi(n)!) }
+op(n: int) -> string? { return plain(n) }
+opb(n: int) -> string?! { return plain(n) }
+ol(a: string?, b: int) -> int { return b }
+r(n: int) -> int! { return ol(op(n), hi(n)!) + ol(opb(n)!, hi(n)!) }
+mkf(n: int) -> fn { s = plain(n)
+    return | x: int | -> x + string.length(s) }
+cf(c: fn, b: int) -> int { return call(c, b) }
+t(n: int) -> int! { return cf(mkf(n), hi(n)!) }
+keep(s: int[], b: int) -> int[] { return s }
+u(n: int) -> int! { s = sl(n)
+    z = keep(s, hi(n)!)
+    return z.len + s.len + keep(s[1..], hi(n)!).len }
+main() {
+    _vq1, _eq1 = q(1)
+    line("q1 ${_vq1} ${_eq1}")
+    _vq2, _eq2 = q(2)
+    line("q2 ${_vq2} ${_eq2}")
+    _vr1, _er1 = r(1)
+    line("r1 ${_vr1} ${_er1}")
+    _vr2, _er2 = r(2)
+    line("r2 ${_vr2} ${_er2}")
+    _vt1, _et1 = t(1)
+    line("t1 ${_vt1} ${_et1}")
+    _vt2, _et2 = t(2)
+    line("t2 ${_vt2} ${_et2}")
+    _vu1, _eu1 = u(1)
+    line("u1 ${_vu1} ${_eu1}")
+    _vu2, _eu2 = u(2)
+    line("u2 ${_vu2} ${_eu2}")
+
+    _va1, _ea1 = a(1)
+    line("a1 ${_va1} ${_ea1}")
+    _va2, _ea2 = a(2)
+    line("a2 ${_va2} ${_ea2}")
+    _vb1, _eb1 = b(1)
+    line("b1 ${_vb1} ${_eb1}")
+    _vb2, _eb2 = b(2)
+    line("b2 ${_vb2} ${_eb2}")
+    _vc1, _ec1 = c(1)
+    line("c1 ${_vc1} ${_ec1}")
+    _vc2, _ec2 = c(2)
+    line("c2 ${_vc2} ${_ec2}")
+    _vd1, _ed1 = d(1)
+    line("d1 ${_vd1} ${_ed1}")
+    _vd2, _ed2 = d(2)
+    line("d2 ${_vd2} ${_ed2}")
+    _ve1, _ee1 = e(1)
+    line("e1 ${_ve1} ${_ee1}")
+    _ve2, _ee2 = e(2)
+    line("e2 ${_ve2} ${_ee2}")
+    _vf1, _ef1 = f(1)
+    line("f1 ${_vf1} ${_ef1}")
+    _vf2, _ef2 = f(2)
+    line("f2 ${_vf2} ${_ef2}")
+    _vi1, _ei1 = i(1)
+    line("i1 ${_vi1} ${_ei1}")
+    _vi2, _ei2 = i(2)
+    line("i2 ${_vi2} ${_ei2}")
+    _vj1, _ej1 = j(1)
+    line("j1 ${_vj1} ${_ej1}")
+    _vj2, _ej2 = j(2)
+    line("j2 ${_vj2} ${_ej2}")
+    _vk1, _ek1 = k(1)
+    line("k1 ${_vk1} ${_ek1}")
+    _vk2, _ek2 = k(2)
+    line("k2 ${_vk2} ${_ek2}")
+    _vl1, _el1 = l(1)
+    line("l1 ${_vl1} ${_el1}")
+    _vl2, _el2 = l(2)
+    line("l2 ${_vl2} ${_el2}")
+    _vm1, _em1 = m(1)
+    line("m1 ${_vm1} ${_em1}")
+    _vm2, _em2 = m(2)
+    line("m2 ${_vm2} ${_em2}")
+    _vp1, _ep1 = p(1)
+    line("p1 ${_vp1} ${_ep1}")
+    _vp2, _ep2 = p(2)
+    line("p2 ${_vp2} ${_ep2}")
+    want = <<WANT
+q1 0 lefti
+q2 2 
+r1 0 lefti
+r2 4 
+t1 0 lefti
+t2 4 
+u1 0 lefti
+u2 8 
+a1  left
+a2 g2h2 
+b1  left
+b2 p2h2 
+c1  left
+c2 2h2 
+d1  left
+d2 p2 h2 
+e1 0 lefti
+e2 5 
+f1 0 lefti
+f2 5 
+i1  left
+i2 2h2 
+j1 0 lefti
+j2 2 
+k1  left
+k2 p2g2h2 
+l1 0 lefti
+l2 2 
+m1 0 left
+m2 2 
+p1 0 left
+p2 2 
+WANT
+    if string.trim(got) != string.trim(want) {
+        println("FAIL, got:")
+        println(got)
+        exit(1)
+    }
+    println("OK")
+}

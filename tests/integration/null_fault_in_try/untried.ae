@@ -1,0 +1,6 @@
+struct Rec { v: int }
+read_it(p: *Rec) -> int { return p.v }
+main() {
+    try { println("in a try") } catch e { println(e) }
+    println("${read_it(null as *Rec)}")
+}

@@ -29,6 +29,7 @@ header comment is the authoritative description.
 | `std.config` | Process-global immutable string to string store. | 6 | [guide](../std/config/README.md) · [source](../std/config/module.ae) |
 | `std.cryptography` | Cryptographic hashes, HMAC, and the Base64 codec. | 29 | [full section](#cryptography-stdcryptography) |
 | `std.csv` | CSV with quoted fields, read a record at a time and written. | 10 | [guide](../std/csv/README.md) · [source](../std/csv/module.ae) |
+| `std.deadline` | A time limit a program puts on code of its own, by the clock or by processor time. | 3 | [guide](../std/deadline/README.md) · [source](../std/deadline/module.ae) |
 | `std.decimal` | Arbitrary-precision decimal fixed-point arithmetic with explicit rounding modes, for money math. | 43 | [guide](../std/decimal/README.md) · [source](../std/decimal/module.ae) |
 | `std.deque` | Fixed-capacity double-ended queue over `long` values. | 16 | [guide](../std/deque/README.md) · [source](../std/deque/module.ae) |
 | `std.dir` | Directory operations, re-exported from `std.fs`. | 11 | [guide](../std/dir/README.md) · [source](../std/dir/module.ae) |
@@ -65,13 +66,13 @@ header comment is the authoritative description.
 | `std.net` | TCP sockets and the HTTP client and server externs. | 64 | [guide](../std/net/README.md) · [source](../std/net/module.ae) |
 | `std.number` | Locale-aware number, percent and currency formatting. | 15 | [guide](../std/number/README.md) · [source](../std/number/module.ae) |
 | `std.observe` | Observable struct models: run closures after every field store on a `struct T @observable` value. | 9 | [guide](../std/observe/README.md) · [source](../std/observe/module.ae) |
-| `std.os` | Shell and process execution: run, capture, spawn, pipes, wait. | 111 | [full section](#os-stdos) |
+| `std.os` | Shell and process execution: run, capture, spawn, pipes, wait. | 113 | [full section](#os-stdos) |
 | `std.path` | Lexical path manipulation, with no filesystem access. | 11 | [guide](../std/path/README.md) · [source](../std/path/module.ae) |
 | `std.plural` | CLDR plural-rule categories. | 2 | [guide](../std/plural/README.md) · [source](../std/plural/module.ae) |
 | `std.pqueue` | Priority queue over (priority, item) pairs, backed by a binary heap. | 9 | [guide](../std/pqueue/README.md) · [source](../std/pqueue/module.ae) |
 | `std.reflect` | Read a struct's field table from `@derive(schema)`: names, types, offsets, sizes, attributes. | 46 | [guide](../std/reflect/README.md) · [source](../std/reflect/module.ae) |
 | `std.posix.regex` | POSIX regular expressions (BRE and ERE, leftmost-longest, back-references), FreeBSD's libc engine. | 20 | [guide](../std/posix/regex/README.md) · [source](../std/posix/regex/module.ae) |
-| `std.quote` | The tree a `quote` trailing block hands to a function: typed nodes, captures read through their cells, and a printer. | 66 | [guide](../std/quote/README.md) · [source](../std/quote/module.ae) |
+| `std.quote` | The tree a `quote` trailing block hands to a function: typed nodes, captures read through their cells, and a printer. | 67 | [guide](../std/quote/README.md) · [source](../std/quote/module.ae) |
 | `std.recoverable` | A small text file kept with the copy before it: written atomically, read back from the copy when the file is damaged. | 14 | [guide](../std/recoverable/README.md) · [source](../std/recoverable/module.ae) |
 | `std.regex` | Perl-compatible regular expressions, backed by PCRE2. | 27 | [guide](../std/regex/README.md) · [source](../std/regex/module.ae) |
 | `std.resp` | RESP codec (Redis Serialization Protocol): RESP3-native, RESP2-compatible, resumable decoder. | 42 | [guide](../std/resp/README.md) · [source](../std/resp/module.ae) |
@@ -101,7 +102,6 @@ header comment is the authoritative description.
 | `std.unicode` | Unicode normalization, lowercasing, case/accent folding and grapheme-aware length/substring (utf8proc). | 9 | [guide](../std/unicode/README.md) · [source](../std/unicode/module.ae) |
 | `std.url` | Percent-encoding, query strings, and whole URLs parsed and resolved (RFC 3986). | 12 | [guide](../std/url/README.md) · [source](../std/url/module.ae) |
 | `std.uuid` | UUID v4 and v7 (RFC 9562). | 2 | [guide](../std/uuid/README.md) · [source](../std/uuid/module.ae) |
-| `std.verify` | A checked reader for untrusted byte images: bounds-checked reads, declared lengths, shortest-encoding varints, internal links, one verdict. Experimental. | 30 | [guide](../std/verify/README.md) · [source](../std/verify/module.ae) |
 | `std.worker` | Run blocking work off the loop thread, deliver the result back on it. | 11 | [guide](../std/worker/README.md) · [source](../std/worker/module.ae) |
 | `std.xml` | XML pull parsing and document writing. | 27 | [full section](#xml-stdxml) |
 | `std.yaml` | YAML parsing and emitting. | 16 | [guide](../std/yaml/README.md) · [source](../std/yaml/module.ae) |
@@ -3071,6 +3071,7 @@ main() {
 - `os.args_count()` → `int` - Number of command-line arguments
 - `os.args_get(index)` → `string` - The i-th argument, a copy of its own; `""` when out of range, sealed or not initialised
 - `os.argv0()` → `string` - Path the OS launched the current process with (argv[0]), a copy of its own; `""` before argv is initialised
+- `os.executable_path()` → `(string, string)` - The running executable's path, absolute and with symlinks resolved, as `(path, "")` or `("", error)`, asked of the OS on each call: macOS `_NSGetExecutablePath`, Linux `/proc/self/exe`, FreeBSD and NetBSD the `KERN_PROC_PATHNAME` sysctl (then `/proc`), Windows `GetModuleFileNameW` and the final path of that file. OpenBSD keeps no such path, so there it is best effort: `argv[0]` resolved as a path (relative to the current directory, so wrong after a `chdir`) or found on `PATH`, and an error once `os.args_seal()` has run. wasm targets give an error. Checked under `fs_read`, as `os.getcwd()` is. For a program that finds files installed beside it
 - `os.args_seal()` - **One-shot runtime seal** of the argv accessors. After this returns, `os.args_count()` reports `0`, `os.args_get(i)` and `os.argv0()` return `""`, and `os.aether_argv_raw()` returns null, as if argv had never been initialised. Idempotent (calling twice is a no-op); there is no unseal. Intended use: once `main()` has parsed its CLI flags into config state, call `os.args_seal()` to prevent any later code (imported libraries, plugin callbacks, untrusted Aether modules) from reading the original argv. Complements the compile-time `hide` / `seal except` scope directives, those deny *lexical* access, this denies *runtime* access. Caveat: this is a co-operative Aether-side gate, not a kernel boundary; the OS still has the original argv in process memory (Linux `/proc/self/cmdline`, macOS sysctl) and code that goes around the Aether accessors can still read it. Pair with the LD_PRELOAD libc sandbox if the threat model demands true inaccessibility.
 - `os.args_sealed()` → `int` - Returns `1` if `args_seal()` has been called in this process, `0` otherwise. Cheap; useful for cooperative callers that want to check before they call.
 - `os_execv(prog, argv_list)` → `int` - Replace the current process image with `prog`, passing an explicit `list<ptr>` argv. Uses POSIX `execvp(3)` so `prog` is looked up on `PATH` when it does not contain a slash. Flushes stdio before the exec so pre-exec output is not lost. On success this call **never returns**; on failure returns `-1` and the current process continues. Windows cannot replace a running process, so there it runs `prog`, waits for it and exits with its status, which is what a caller of exec observes.

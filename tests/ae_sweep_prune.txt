@@ -22,6 +22,7 @@ tests/integration/ae_cflags_extra_env/
 tests/integration/ae_run_cflags/
 tests/integration/ae_run_ends_with_ae/
 tests/integration/fs_full_fsync/
+tests/integration/mixed_sign_negative_constant_reject/
 tests/integration/os_sigchld_ignored/
 tests/integration/sandbox_spawn_socket/
 tests/integration/server_jobs_helpers/
@@ -476,3 +477,10 @@ tests/integration/module_enums_same_name/
 tests/integration/module_const_array_string_field/
 # reject_*.ae are expected to fail; test_glob_import_ambiguous.sh builds each and runs the ok_ ones.
 tests/integration/glob_import_ambiguous/
+# Programs the .sh beside them builds with flags or runs to a fault.
+tests/integration/null_fault_in_try/
+tests/integration/stack_check/
+tests/integration/self_call_safe_point/
+tests/integration/null_check/
+tests/integration/deadline_in_library/
+tests/integration/ae_run_checks/

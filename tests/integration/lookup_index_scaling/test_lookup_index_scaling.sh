@@ -14,8 +14,7 @@
 # times the time. Linear is eight; the walks made it twelve at four times
 # the declarations, which is about 45 at eight.
 #
-# The time is the CPU time aetherc spent, the fastest of three runs of
-# each size, taken in turn (a run a busy runner stalled counts for nothing,
+# The time is the CPU time aetherc spent, the least of three rounds, taken in turn (a run a busy runner stalled counts for nothing,
 # where a sum carried it: 35x on a macOS x86_64 runner, linear on its rerun),
 # not the wall clock: the sweep runs this beside other
 # tests, many of them running a scheduler on every core, and the wall clock
@@ -87,19 +86,27 @@ program 1000
 program 8000
 small=
 large=
-for run in 1 2 3; do
-    check_ms 1000
-    { [ -z "$small" ] || [ "$MS" -lt "$small" ]; } && small=$MS
+# Eight compiles of the small program are timed against one of the large, the
+# same work, three times over, and the least of each taken. Windows charges
+# CPU time a clock tick, about 15.6 ms, at a time: one small compile there
+# read 31 ms, two ticks, for one that takes up to 46, and the fastest of
+# several is always such a low one (31 against 765 on two runners, with the
+# compiler's instruction count growing 8.0 times). Over eight compiles the
+# ticks average out.
+for round in 1 2 3; do
+    sum=0
+    for run in 1 2 3 4 5 6 7 8; do
+        check_ms 1000
+        sum=$((sum + MS))
+    done
+    { [ -z "$small" ] || [ "$sum" -lt "$small" ]; } && small=$sum
     check_ms 8000
     { [ -z "$large" ] || [ "$MS" -lt "$large" ]; } && large=$MS
 done
 
-# Below 30 ms a run the clock's grain decides: Windows charges CPU time a
-# clock tick, about 15.6 ms, at a time.
-[ "$small" -lt 30 ] && small=30
-if [ "$large" -ge $(( small * 24 )) ]; then
-    echo "  [FAIL] $NAME: checked 1000 declarations in ${small} ms of CPU, 8000 in ${large} ms (the fastest of three runs each): eight times the declarations cost $(( large / small ))x the time (linear is 8x, the bound 24x)"
+if [ "$large" -ge $(( small * 3 )) ]; then
+    echo "  [FAIL] $NAME: checked eight programs of 1000 declarations in ${small} ms of CPU, one of 8000 in ${large} ms (the least of three rounds): $(( large * 10 / small )) tenths of the time (linear is 10, the bound 30)"
     exit 1
 fi
-echo "  [PASS] $NAME: checked 1000 declarations in ${small} ms of CPU, 8000 in ${large} ms (the fastest of three runs each)"
+echo "  [PASS] $NAME: checked eight programs of 1000 declarations in ${small} ms of CPU, one of 8000 in ${large} ms"
 exit 0

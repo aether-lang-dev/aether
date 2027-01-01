@@ -374,7 +374,14 @@ typedef enum {
     // the program takes whenever the module is in the closure, as the
     // `// aether-cflags:` header line. Inside a `when target.os == ...` arm
     // they are the flags of that target only.
-    AST_CFLAGS_DIRECTIVE
+    AST_CFLAGS_DIRECTIVE,
+    // `return E from f`: E is the result of the innermost active call of f,
+    // a function of the same module, and the functions in between are left.
+    // children = the values of E; `value` names f; node_type is f's result
+    // once checked. No AST_RETURN_STATEMENT: what it gives is no result of
+    // the function it is written in, which every walk over a function's
+    // returns would take it for. (analysis/return_from.c)
+    AST_RETURN_FROM
 } ASTNodeType;
 
 typedef enum {
