@@ -1954,6 +1954,11 @@ static int order_add_operand(ASTNode** ops, int n, int cap, ASTNode* a) {
     return n;
 }
 
+static int is_consuming_append(ASTNode* call) {
+    return call->type == AST_FUNCTION_CALL && call->value && strcmp(call->value, "append") == 0 &&
+           annotation_has_marker(call->annotation, "slice_consumes");
+}
+
 /* The operands of a construct whose C spelling leaves their order open: a
  * call's arguments (its receiver among them, a named argument's value in
  * its place), the two sides of a binary operator other than `&&` / `||`
@@ -1981,9 +1986,7 @@ static int order_operands(ASTNode* expr, ASTNode** ops, int cap) {
              * instead, and the place, a cell a closure shares, kept the
              * reference the growth had used, which its next store gave back
              * again. */
-            if (expr->value && strcmp(expr->value, "append") == 0 &&
-                annotation_has_marker(expr->annotation, "slice_consumes"))
-                return 0;
+            if (is_consuming_append(expr)) return 0;
             for (int k = 0; k < expr->child_count; k++) {
                 /* Named arguments stand in parameter order and are
                  * evaluated in the order written (#2850). */
@@ -8338,13 +8341,19 @@ static ASTNode* slice_intrinsic_value(ASTNode* call) {
 /* The operands `e` evaluates unconditionally, in source order, into `ops`:
  * an operation whose C spelling leaves their order open (order_operands),
  * and the ones C orders or that have one: a unary operation's, a field's
- * or an element's object (and index), an array literal's elements, an
+ * or an element's object (and index), a tuple or array literal's elements, an
  * interpolation's segments, the operand of `!`, `??`, `?.` and `or` and an
  * `if` expression's condition (what they run otherwise is conditional). -1
  * for anything else. */
 static int ctl_operands(CodeGenerator* gen, ASTNode* e, ASTNode** ops, int cap) {
     (void)gen;
     int n = 0;
+    /* A consuming append reads the new element before it empties the
+     * slice. Only the element can be evaluated ahead, not the place. */
+    if (is_consuming_append(e) && e->child_count == 2) {
+        ops[0] = e->children[1];
+        return 1;
+    }
     if (e->type == AST_FUNCTION_CALL && e->value && strncmp(e->value, "__slice_", 8) == 0) {
         /* #3568: slice ownership's intrinsics order their operands
          * themselves (order_operands lists none), and the place one names
@@ -8372,6 +8381,7 @@ static int ctl_operands(CodeGenerator* gen, ASTNode* e, ASTNode** ops, int cap) 
         case AST_UNARY_EXPRESSION: case AST_MEMBER_ACCESS: case AST_VALUE_CAST:
         case AST_TUPLE_UNWRAP: case AST_NULL_COALESCE: case AST_OR_ELSE:
         case AST_OPTIONAL_CHAIN: case AST_IF_EXPRESSION:
+        case AST_SLICE_FROM_ARRAY: case AST_SLICE_TO_PTR:
             if (e->child_count < 1) return -1;
             ops[0] = e->children[0];
             return 1;
@@ -8384,7 +8394,7 @@ static int ctl_operands(CodeGenerator* gen, ASTNode* e, ASTNode** ops, int cap) 
             for (int i = 0; i < e->child_count && i < 3 && n < cap; i++)
                 if (e->children[i]) ops[n++] = e->children[i];
             return n > 0 ? n : -1;
-        case AST_ARRAY_LITERAL: case AST_STRING_INTERP:
+        case AST_TUPLE_LITERAL: case AST_ARRAY_LITERAL: case AST_STRING_INTERP:
             for (int i = 0; i < e->child_count; i++) {
                 ASTNode* c = e->children[i];
                 if (e->type == AST_STRING_INTERP && interp_segment_is_text(c)) continue;
@@ -8613,18 +8623,18 @@ static int ctl_linearize(CodeGenerator* gen, ASTNode* e, int discarded) {
     if (!e || !ctl_contains(gen, e)) return 1;
     if (is_control_construct(gen, e)) {
         /* What the construct evaluates first: the tuple an `or` or a `!`
-         * tests, the arguments of a call whose trailing block runs after
-         * it. A builder's block runs first, and its arguments after it, in
-         * its lowering (emit_trailing_call_expression). */
-        if (e->type == AST_FUNCTION_CALL) {
-            if (!trailing_call_is_builder(gen, e)) {
-                OrderOps room;
-                order_ops_init(&room, order_operand_room(e));
-                int n = order_operands(e, room.ops, room.cap);
-                int ran = n <= 0 || ctl_linearize_ops(gen, e, room.ops, n);
-                order_ops_free(&room);
-                if (!ran) return 0;
-            }
+         * tests, the recipient and fields of a try_send in source order,
+         * or a call's arguments. A builder runs its block before its
+         * arguments (emit_trailing_call_expression). */
+        if (e->type == AST_FUNCTION_CALL && trailing_call_is_builder(gen, e))
+            return emit_control_prelude(gen, e, discarded);
+        if (e->type == AST_FUNCTION_CALL || e->type == AST_SEND_FIRE_FORGET) {
+            OrderOps room;
+            order_ops_init(&room, order_operand_room(e));
+            int n = order_operands(e, room.ops, room.cap);
+            int ran = n <= 0 || ctl_linearize_ops(gen, e, room.ops, n);
+            order_ops_free(&room);
+            if (!ran) return 0;
         } else if (e->child_count > 0 && !ctl_linearize(gen, e->children[0], 0)) {
             return 0;
         }

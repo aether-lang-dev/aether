@@ -33,3 +33,5 @@
   leave it reading the new one.
 - **`(match k { ... }).len` compiles when the first arm ends in a name of its
   own block**; an interpolation of it was refused as having no type.
+- A `match` inside a tuple, a slice literal, a consuming `append` or a
+  `try_send` field compiles without GNU statement expressions (#4305).
