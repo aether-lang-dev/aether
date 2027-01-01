@@ -1,4 +1,5 @@
 #include "codegen_internal.h"
+#include "../analysis/return_from.h"
 #include "../aether_error.h"
 #include "../analysis/missing_return.h"
 
@@ -2291,6 +2292,17 @@ static void emit_function(CodeGenerator* gen, ASTNode* func, const char* clause_
                 register_fnptr_local(gen, child->value, child->node_type);
             }
         }
+    }
+
+    /* `return E from f`, in f: the slot of this activation, which the calls
+     * that may return from f are handed the address of (emit_from_checks). */
+    if (func->value && return_from_is_target(func->value)) {
+        print_line(gen, "_AeFrom_%s _ae_slot_%s = {0};", func->value, func->value);
+        print_line(gen, "void* " RETURN_FROM_SLOT "%s = &_ae_slot_%s;", func->value, func->value);
+        print_line(gen, "(void)" RETURN_FROM_SLOT "%s;", func->value);
+        Type* st = create_type(TYPE_PTR);
+        mark_var_declared_typed(gen, cg_internf(RETURN_FROM_SLOT "%s", func->value), st);
+        free_type(st);
     }
 
     /* A builder's hidden `void* _builder` parameter is one of its locals

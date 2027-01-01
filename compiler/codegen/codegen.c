@@ -10,6 +10,7 @@
 #include <limits.h>
 #include <math.h>
 #include "codegen_internal.h"
+#include "../analysis/return_from.h"
 #include "../../std/string/aether_string_abi.h"
 #include "aether_stdlib_symbols.h"   /* #1366: generated */
 #include "../aether_module.h"
@@ -473,7 +474,7 @@ int loop_sends_without_waiting(ASTNode* node) {
     if (!node) return 1;
     switch (node->type) {
         case AST_FUNCTION_CALL: case AST_PRINT_STATEMENT: case AST_SEND_ASK:
-        case AST_CLOSURE: case AST_RETURN_STATEMENT:
+        case AST_CLOSURE: case AST_RETURN_STATEMENT: case AST_RETURN_FROM:
             return 0;
         case AST_BREAK_STATEMENT: case AST_CONTINUE_STATEMENT:
             if (node->value) return 0;
@@ -715,6 +716,8 @@ CodeGenerator* create_code_generator(FILE* output) {
     gen->series_collapse_off = 0;
     gen->in_string_closure = 0;
     gen->current_func_return_type = NULL;
+    gen->return_from = NULL;
+    gen->return_from_own_type = NULL;
     gen->current_function = NULL;
     gen->no_contracts = 0;
     gen->tuple_type_names = NULL;
@@ -13489,6 +13492,15 @@ void generate_program(CodeGenerator* gen, ASTNode* program) {
         if ((child->type == AST_FUNCTION_DEFINITION || child->type == AST_BUILDER_FUNCTION) &&
             child->node_type && child->node_type->kind == TYPE_TUPLE) {
             ensure_tuple_typedef(gen, child->node_type);
+        }
+        /* `return E from f`: f's slot, one typedef for a clause set. */
+        if ((child->type == AST_FUNCTION_DEFINITION || child->type == AST_BUILDER_FUNCTION) &&
+            child->value && return_from_is_target(child->value) &&
+            find_function_definition_by_name(program, child->value) == child) {
+            Type* rt = fn_result_type(gen, child);
+            ensure_tuple_typedef(gen, rt);
+            fprintf(gen->output, "typedef struct { int set; %s val; } _AeFrom_%s;\n", get_c_type(rt),
+                    child->value);
         }
         // Externs with `-> (T1, T2, ...)` need the same typedef (#271).
         if (child->type == AST_EXTERN_FUNCTION && child->node_type &&

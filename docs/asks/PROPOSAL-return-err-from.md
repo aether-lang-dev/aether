@@ -3,6 +3,12 @@
 For Nic. From Paul, 2026-12-30, against Aether 0.1052.0. Claude wrote
 this note. No compiler change goes with it.
 
+**Status (2027-01-01):** stages 1 and 2 are built; the language reference
+describes the feature. Stage 2 measured on `std.msgpack`, gcc -O2, x86-64, a
+document of 4096 small maps unpacked and freed: 143 ms before, 103 ms after
+(40 rounds), and the same for a truncated one; `unpack_inner` 26,249 bytes
+before, 7,891 after; the program's code 246,668 bytes before, 227,100 after.
+
 ## Summary
 
 A function deep in a parser returns an error straight from an outer

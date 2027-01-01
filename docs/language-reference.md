@@ -2194,8 +2194,9 @@ are resolved statically and no guard is emitted at all. As with a plain `defer`,
 the bodies are emitted inline at each exit; a plain `defer` is also recorded in
 the unwind journal while a `try` is live, so a caught panic runs it.
 
-**They only mean something in a function that can fail.** In a function with no
-error channel, a `defer catch` could never fire and a `defer try` is just a plain
+**They only mean something in a function that can fail**, or that a
+[`return E from f`](#return-e-from-f-a-return-across-several-calls) may leave.
+In any other function a `defer catch` could never fire and a `defer try` is just a plain
 `defer`, so the compiler warns rather than silently accepting code that does not
 do what it says:
 
@@ -2472,6 +2473,55 @@ moves out of `d`, as it does in `x = d`). An optional's `??` follows the same
 rule. A slice of the function's own array given by either is still that
 array's, so it does not leave the function (E0900): `return f() or arr` is
 refused where `return arr` is.
+
+
+#### `return E from f`: a return across several calls
+
+`return E from f` ends the innermost active call of `f` with the result `E`. Every function between the `return` and that call is left as one that failed, so a helper deep in a parser reports an error without each level on the way handing it on:
+
+```aether,run
+import std.string
+
+// "3+4+5" -> 12
+sum(s: string) -> (int, string) {
+    return terms(s, 0), ""
+}
+
+terms(s: string, at: int) -> int {
+    v = digit(s, at)
+    if at + 1 == string.length(s) { return v }
+    return v + terms(s, at + 2)
+}
+
+digit(s: string, at: int) -> int {
+    c = string.char_at(s, at)
+    if c < 48 || c > 57 {
+        return 0, "no digit at ${at}" from sum
+    }
+    return c - 48
+}
+
+main() {
+    for s in ["3+4+5", "3+x"] {
+        v, err = sum(s)
+        println("${v} '${err}'")
+    }
+}
+```
+
+```output
+12 ''
+0 'no digit at 2'
+```
+
+- **`E` is checked as `return E` in `f`.** `f` must be able to fail (its result is `T!`, or a tuple whose last part is a `string`), and `E` must be a failure: a literal `""` for the error, or a lone value from a `T!` function, is a compile error, and so is a slice other than `null`. Inside `f` itself the clause means nothing, and the compiler warns.
+- **Every function left takes its error exit**: defers run, last first, `defer catch` among them and `defer try` not, what it owns is released, and its `try` blocks and builder contexts end. `defer catch` is thus meaningful in a function with no error result of its own, when it may be left this way. What follows the call in its statement is not evaluated: in `f(g(), h())`, `h` does not run when `g` leaves.
+- **A panic wins.** When a `defer` of a function being left panics, the return is abandoned and the panic goes to the nearest `catch`.
+- **Every call path is checked.** A call that may leave through `f` must be made inside a call of `f`, whatever functions lie between; otherwise it is E0907, which names the path. Only direct calls are followed, trailing and builder blocks included, which are part of the function they are written in. What starts a path of its own, or is called by code that could not stop, may not reach one: `main`, an actor's handler, a closure or `callback` block, a function used as a value, a `@c_callback`, a `defer`, a guard or a contract, and an export of a module or of an `--emit=lib` library. `f` is a function of the same module.
+
+`ae check` lists, for each function of the file returned from this way, the functions that do it (`note: 'sum' is returned from by: terms, digit`).
+
+**Cost.** A function that may be left this way takes one hidden pointer for each function it may return from, and each call of it is followed by one test. A program without the form pays nothing. `from` is an ordinary name anywhere else.
 
 ### Panics: `panic`, `try` and `catch`
 

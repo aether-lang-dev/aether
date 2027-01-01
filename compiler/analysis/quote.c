@@ -796,6 +796,8 @@ static QNode* lower_stmt(Lower* L, ASTNode* s) {
             return qnode(QK_CONTINUE, "", NULL, NULL, NULL, s->line);
         case AST_DEFER_STATEMENT:
             return reject(L, s, "'defer'", "it has no 'defer' node");
+        case AST_RETURN_FROM:
+            return reject(L, s, "'return ... from'", "a tree's RETURN leaves the tree only");
         case AST_TRY_STATEMENT:
             return reject(L, s, "'try'/'catch'", "it has no node for unwinding");
         case AST_PANIC_STATEMENT:

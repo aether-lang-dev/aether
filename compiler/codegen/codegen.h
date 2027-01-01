@@ -462,6 +462,11 @@ typedef struct {
 
     // Current function's return type (for multi-return codegen)
     Type* current_func_return_type;
+    // While the value of `return E from f` is written: f's definition, whose
+    // result current_func_return_type then is, and the current function's own
+    // result type, which a `!` in E still propagates by.
+    ASTNode* return_from;
+    Type* return_from_own_type;
 
     // Current function's AST node — needed by AST_RETURN_STATEMENT
     // codegen to find the function's `ensures` clauses (issue #348).

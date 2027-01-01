@@ -123,6 +123,7 @@ AetherModule* module_lib_package_module_of(const ASTNode* decl);
  * merge: in an `--emit=lib` build a struct its module exports keeps its
  * plain C name. */
 void module_set_emit_lib(int on);
+int module_emits_lib(void);
 /* #4274: name the program's own functions and `@extern`s that share a builtin's
  * name, and every reference to them, as an import of the file would: codegen
  * and the checker know a builtin's call by its name, so `release(&h)` beside

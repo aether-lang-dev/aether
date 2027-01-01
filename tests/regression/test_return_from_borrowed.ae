@@ -1,0 +1,46 @@
+// `return E from f`: E outlives the functions it leaves, when it is read from
+// what they own or from what they were given, and when f's own errors are
+// all literals.
+import std.string
+
+var got = ""
+
+line(s: string) {
+    got = string.concat(got, string.concat(s, "\n"))
+}
+
+struct H { s: string n: int }
+mk(n: int) -> H { return H { s: string.concat("h", string.from_int(n)), n: n } }
+f(n: int) -> (string, string) { return g(n), "" }
+g(n: int) -> string { h = mk(n)
+    if n == 1 { return h.s, h.s from f }
+    return g2(string.concat("x", h.s), n) }
+g2(s: string, n: int) -> string { if n == 2 { return s, "lit" from f }
+    if n == 3 { return "lit", s from f }
+    return "ok" }
+// the target's own errors are all literals
+p(n: int) -> (int, string) { if n == 0 { return 0, "zero" }
+    return q(n), "" }
+q(n: int) -> int { h = mk(n)
+    return 1, h.s from p }
+t(n: int) -> (int, string) { return u(n), "" }
+u(n: int) -> int { if n < 0 { return n, "neg" from t }
+    return n }
+main() {
+    for (n = 0; n < 5; n++) { a, b = f(n)
+        c, d = p(n)
+        line("${a} ${b} ${c} ${d}") }
+    want = <<WANT
+ok  0 zero
+h1 h1 1 h1
+xh2 lit 1 h2
+lit xh3 1 h3
+ok  1 h4
+WANT
+    if string.trim(got) != string.trim(want) {
+        println("FAIL, got:")
+        println(got)
+        exit(1)
+    }
+    println("OK")
+}
