@@ -51551,20 +51551,21 @@ MA_API ma_result ma_fader_process_pcm_frames(ma_fader* pFader, void* pFramesOut,
             frameCount = UINT_MAX - pFader->cursorInFrames;
         }
 
-        /* Optimized path if volumeBeg and volumeEnd are equal. */
+        /* Aether #4330. Both fast paths must retain float headroom like the ramp below.
+           ma_fader_init only accepts f32. Group attenuation and limiting happen downstream. */
         if (pFader->volumeBeg == pFader->volumeEnd) {
             if (pFader->volumeBeg == 1) {
                 /* Straight copy. */
                 ma_copy_pcm_frames(pFramesOut, pFramesIn, frameCount, pFader->config.format, pFader->config.channels);
             } else {
                 /* Copy with volume. */
-                ma_copy_and_apply_volume_and_clip_pcm_frames(pFramesOut, pFramesIn, frameCount, pFader->config.format, pFader->config.channels, pFader->volumeBeg);
+                ma_copy_and_apply_volume_factor_pcm_frames_f32((float*)pFramesOut, (const float*)pFramesIn, frameCount, pFader->config.channels, pFader->volumeBeg);
             }
         } else {
             /* Slower path. Volumes are different, so may need to do an interpolation. */
             if ((ma_uint64)pFader->cursorInFrames >= pFader->lengthInFrames) {
                 /* Fast path. We've gone past the end of the fade period so just apply the end volume to all samples. */
-                ma_copy_and_apply_volume_and_clip_pcm_frames(pFramesOut, pFramesIn, frameCount, pFader->config.format, pFader->config.channels, pFader->volumeEnd);
+                ma_copy_and_apply_volume_factor_pcm_frames_f32((float*)pFramesOut, (const float*)pFramesIn, frameCount, pFader->config.channels, pFader->volumeEnd);
             } else {
                 /* Slow path. This is where we do the actual fading. */
                 ma_uint64 iFrame;

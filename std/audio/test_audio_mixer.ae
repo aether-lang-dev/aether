@@ -232,6 +232,19 @@ fn test_groups() -> int {
     _ = audio.render(1000)
     fails = fails + ck(near(audio.rendered_peak(0), AMP * CENTRE * 4.0, TOL), "a group volume of 4 gives four times the peak (got ${audio.rendered_peak(0)})")
 
+    // A held gain and a completed fade must retain float headroom
+    // for the group. The source alone reaches 2 before attenuation.
+    _ = audio.group_volume(g, 0.125)
+    _ = audio.fade_ms(src, 16.0, 16.0, 0)
+    _ = audio.render(1000)
+    expected = AMP * CENTRE * 2.0
+    fails = fails + ck(near(audio.rendered_sample(999, 0), expected, TOL), "a held fade keeps headroom until group attenuation")
+    _ = audio.fade_ms(src, 8.0, 16.0, 125)
+    _ = audio.render(1000)
+    _ = audio.render(1000)
+    fails = fails + ck(near(audio.rendered_sample(999, 0), expected, TOL), "a completed fade keeps the same float headroom")
+    _ = audio.fade_ms(src, 1.0, 1.0, 0)
+
     // Back to the output directly: full level again.
     fails = fails + ck(audio.set_group(src, null), "set_group(null) routes to the output")
     _ = audio.render(1000)
