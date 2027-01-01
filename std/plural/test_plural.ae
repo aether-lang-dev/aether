@@ -19,6 +19,19 @@ fn assert_category_decimal(lang: string, n: float, i: long, v: int, w: int, f: l
     }
 }
 
+// The category of each of some numbers, in turn
+fn assert_forms(lang: string, numbers: int[], expected: string) {
+    got = ""
+    for n in numbers {
+        if got != "" { got = "${got} " }
+        got = "${got}${plural.category(lang, n)}"
+    }
+    if got != expected {
+        print("FAIL: ${lang} expected ${expected}, got ${got}\n")
+        exit(1)
+    }
+}
+
 main() {
     print("=== std.plural ===\n\n")
 
@@ -57,6 +70,7 @@ main() {
     print("PASS: ru rules\n")
 
     // 4. Arabic (ar) Tests
+    assert_forms("ars", [0, 1, 2, 3, 11, 100], "zero one two few many other") // Najdi Arabic, by its own code
     assert_category("ar", 0, "zero")
     assert_category_decimal("ar", 0.0, 0, 1, 0, 0, 0, "zero")
     assert_category("ar", 1, "one")
@@ -92,9 +106,93 @@ main() {
     assert_category("en-US", 1, "one")
     assert_category("fr-FR", 1, "one")
     assert_category("ru-RU", 2, "few")
-    assert_category("de", 1, "other") // unknown falls back to other-only
+    assert_category("tlh", 1, "other") // a language CLDR has no rule for falls back to other-only
     assert_category("invalid--tag", 1, "other") // invalid structure falls back to other-only
     print("PASS: fallback tags and invalid tags\n")
+
+    // 8. One case for each rule the module had no branch for before, and each
+    // place a rule turns on how a number is written. Expected values are
+    // ICU 79.1's (CLDR 49), by Intl.PluralRules with as many fraction digits.
+    assert_forms("de", [0, 1, 2, 11, 21], "other one other other other")
+    assert_category_decimal("de", 1.0, 1, 1, 0, 0, 0, "other")
+    assert_forms("fa", [0, 1, 2], "one one other")
+    assert_category_decimal("fa", 0.5, 0, 1, 1, 5, 5, "one")
+    assert_category_decimal("fa", 1.0, 1, 1, 0, 0, 0, "one")
+    assert_category_decimal("fa", 1.5, 1, 1, 1, 5, 5, "other")
+    assert_forms("tr", [0, 1, 2], "other one other")
+    assert_category_decimal("tr", 1.0, 1, 1, 0, 0, 0, "one")
+    assert_category_decimal("tr", 1.5, 1, 1, 1, 5, 5, "other")
+    assert_forms("hy", [0, 1, 2], "one one other")
+    assert_category_decimal("hy", 1.5, 1, 1, 1, 5, 5, "one")
+    assert_forms("pa", [0, 1, 2], "one one other")
+    assert_category_decimal("pa", 0.5, 0, 1, 1, 5, 5, "other")
+    assert_forms("he", [0, 1, 2, 20], "other one two other")
+    assert_category_decimal("he", 0.5, 0, 1, 1, 5, 5, "one")
+    assert_category_decimal("he", 1.0, 1, 1, 0, 0, 0, "other")
+    assert_forms("da", [0, 1, 2], "other one other")
+    assert_category_decimal("da", 0.5, 0, 1, 1, 5, 5, "one")
+    assert_category_decimal("da", 1.0, 1, 1, 0, 0, 0, "one")
+    assert_forms("is", [1, 11, 21, 30], "one other one other")
+    assert_category_decimal("is", 0.1, 0, 1, 1, 1, 1, "one")
+    assert_forms("mk", [1, 11, 21], "one other one")
+    assert_category_decimal("mk", 0.1, 0, 1, 1, 1, 1, "one")
+    assert_forms("hr", [1, 2, 5, 11, 12, 21, 22], "one few other other other one few")
+    assert_category_decimal("hr", 0.2, 0, 1, 1, 2, 2, "few")
+    assert_forms("cs", [1, 2, 4, 5], "one few few other")
+    assert_category_decimal("cs", 1.5, 1, 1, 1, 5, 5, "many")
+    assert_forms("sl", [1, 2, 3, 5, 101, 102], "one two few other one two")
+    assert_category_decimal("sl", 1.5, 1, 1, 1, 5, 5, "few")
+    assert_category_decimal("sl", 5.0, 5, 1, 0, 0, 0, "few")
+    assert_forms("hsb", [1, 2, 3, 5], "one two few other")
+    assert_category_decimal("hsb", 5.02, 5, 2, 2, 2, 2, "two")
+    assert_forms("lt", [1, 2, 10, 11, 12, 21], "one few other other other one")
+    assert_category_decimal("lt", 1.5, 1, 1, 1, 5, 5, "many")
+    assert_category_decimal("lt", 1.0, 1, 1, 0, 0, 0, "one")
+    assert_forms("lv", [0, 1, 2, 10, 11, 21], "zero one other zero zero one")
+    assert_category_decimal("lv", 0.11, 0, 2, 2, 11, 11, "zero")
+    assert_category_decimal("lv", 0.21, 0, 2, 2, 21, 21, "one")
+    assert_category_decimal("lv", 2.1, 2, 1, 1, 1, 1, "one")
+    assert_forms("ro", [0, 1, 2, 19, 20, 101, 120], "few one few few other few other")
+    assert_category_decimal("ro", 1.5, 1, 1, 1, 5, 5, "few")
+    assert_forms("be", [0, 1, 2, 5, 11, 21], "many one few many many one")
+    assert_category_decimal("be", 1.0, 1, 1, 0, 0, 0, "one")
+    assert_forms("uk", [1, 2, 5, 11, 21], "one few many many one")
+    assert_forms("fil", [1, 4, 5, 6, 9, 14], "one other one other other other")
+    assert_category_decimal("fil", 1.4, 1, 1, 1, 4, 4, "other")
+    assert_forms("mt", [0, 1, 2, 10, 11, 20], "few one two few many other")
+    assert_forms("ga", [1, 2, 3, 7, 11], "one two few many other")
+    assert_forms("gd", [1, 2, 3, 11, 12, 13, 20], "one two few one two few other")
+    assert_forms("gv", [0, 1, 2, 3, 20, 30], "few one two other few other")
+    assert_category_decimal("gv", 1.5, 1, 1, 1, 5, 5, "many")
+    assert_forms("cy", [0, 1, 2, 3, 4, 6], "zero one two few other many")
+    assert_forms("br", [1, 2, 3, 11, 21, 71, 1000000], "one two few other one other many")
+    assert_forms("kw", [0, 1, 2, 3, 21, 22, 1000, 100000], "zero one two few many two two two")
+    assert_forms("shi", [0, 1, 2, 10, 11], "one one few few other")
+    assert_forms("sgs", [1, 2, 3, 11, 22], "one two few other few")
+    assert_forms("tzm", [1, 2, 10, 11, 99, 100], "one other other one one other")
+    assert_forms("lag", [0, 1, 2], "zero one other")
+    assert_forms("ksh", [0, 1, 2], "zero one other")
+    assert_forms("se", [0, 1, 2, 3], "other one two other")
+    assert_forms("si", [0, 1, 2], "one one other")
+    assert_category_decimal("si", 0.1, 0, 1, 1, 1, 1, "one")
+    assert_category_decimal("si", 0.2, 0, 1, 1, 2, 2, "other")
+    assert_forms("ko", [0, 1, 2], "other other other")
+    print("PASS: a case for each rule\n")
+
+    // 9. Whole millions ("un million de"), and Portugal's Portuguese
+    assert_forms("fr", [999999, 1000000, 2000000, 1000001], "other many many other")
+    assert_forms("es", [0, 1, 1000000], "other one many")
+    assert_category_decimal("es", 1.0, 1, 1, 0, 0, 0, "one")
+    assert_forms("it", [0, 1, 1000000], "other one many")
+    assert_category_decimal("it", 1.0, 1, 1, 0, 0, 0, "other")
+    assert_forms("pt", [0, 1, 2, 1000000], "one one other many")
+    assert_forms("pt-PT", [0, 1, 2, 1000000], "other one other many")
+    print("PASS: millions, pt and pt-PT\n")
+
+    // 10. Three, written 3.0, is three: these rules ask n, not how it is written
+    assert_category_decimal("ar", 3.0, 3, 1, 0, 0, 0, "few")
+    assert_category_decimal("ar", 11.0, 11, 1, 0, 0, 0, "many")
+    print("PASS: a whole number with a fraction of zeros\n")
 
     print("\nAll PASS\n")
 }

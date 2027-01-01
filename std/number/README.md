@@ -39,6 +39,21 @@ The `*_string` variants take and return strings throughout, for callers
 holding a decimal that must not go through a float at all: arbitrary-precision
 values, or money where a rounding step would be a bug.
 
+## Languages
+
+English, French, German, Russian, Polish, Japanese, Chinese, Arabic and Persian
+are known. Any other locale is written as English is.
+
+Persian is written with its own digits. Which digits Arabic has depends on the
+country: `ar-EG` and `ar-SA` are among those with `١٢٣`, and `ar` by itself,
+`ar-AE` and `ar-MA` among those with `123`. A `-u-nu-` extension, which asks for
+other digits, is not read.
+
+What Arabic and Persian write round a number holds marks that are not seen
+(U+200E, U+200F, U+061C), which keep a minus sign or a currency on the right
+side of it in a line written right to left. So compare such text with what this
+module gives, and not with what it looks like.
+
 ## Byte sizes
 
 `bytes(n, style, locale)` renders a byte count the way a file manager does.

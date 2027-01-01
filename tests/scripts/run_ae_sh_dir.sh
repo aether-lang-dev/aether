@@ -114,6 +114,11 @@ for sh_test in $scripts; do
             touch "$tmpdir/SKIP_$name"
         else
             echo "  [PASS] $name"
+            # A test that runs alone asserts on its own timing: what it measured
+            # is worth having from the runs that pass too, to read a failure by.
+            if [ -f "$(dirname "$sh_test")/RUN_ALONE" ]; then
+                grep "\[PASS\]" "$tmpdir/run_$name.out" 2>/dev/null | sed 's/^/      | /'
+            fi
             touch "$tmpdir/PASS_$name"
         fi
     elif [ $sh_rc -eq 124 ]; then

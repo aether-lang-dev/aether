@@ -32,6 +32,15 @@ fn seq2(a: string, b: string) -> *StringSeq {
     return t2
 }
 
+fn check_direction(tag: string, expected: string) -> int {
+    parsed, err = language.parse(tag)
+    got = ""
+    if err == "" { got = language.direction(parsed as Tag) }
+    if got == expected { return 0 }
+    print("FAIL: direction(${tag}) expected ${expected}, got ${got}${err}\n")
+    return 1
+}
+
 main() {
     print("=== std.language ===\n\n")
 
@@ -281,6 +290,36 @@ main() {
         exit(1)
     }
     print("PASS: match_strings script mismatch, equal-q order, q=0\n")
+
+    // Which way a language is written: expected values are ICU 79.1's
+    wrong = 0
+    for tag in ["ar", "fa-IR", "he", "iw", "ur", "yi", "ps", "dv", "ckb", "ug", "syr", "nqo", "sd", "arz"] {
+        wrong = wrong + check_direction(tag, "rtl")
+    }
+    for tag in ["en", "de-DE", "zh-Hant-TW", "ru", "hi", "ja", "tr", "ku", "pa", "uz", "az", "ms", "tlh"] {
+        wrong = wrong + check_direction(tag, "ltr")
+    }
+    // the script, where the tag names one, whatever the language's usual one
+    for tag in ["az-Arab", "en-Arab", "uz-arab-AF", "ff-Adlm", "ur-Aran", "und-Hebr"] {
+        wrong = wrong + check_direction(tag, "rtl")
+    }
+    for tag in ["ar-Latn", "he-Latn-IL", "sd-Deva", "pa-Guru-PK", "ur-Deva-IN"] {
+        wrong = wrong + check_direction(tag, "ltr")
+    }
+    // the region, where the language is written otherwise there
+    for tag in ["pa-PK", "uz-AF", "az-IR", "ku-IQ", "kk-CN", "ms-CC", "ar-US"] {
+        wrong = wrong + check_direction(tag, "rtl")
+    }
+    for tag in ["sd-IN", "ug-KZ", "pa-IN", "az-AZ", "en-SA"] {
+        wrong = wrong + check_direction(tag, "ltr")
+    }
+    // a four-letter word of an extension is not a script
+    wrong = wrong + check_direction("en-u-nu-arab", "ltr")
+    wrong = wrong + check_direction("ar-u-nu-latn", "rtl")
+    if wrong != 0 {
+        exit(1)
+    }
+    print("PASS: direction\n")
 
     print("\nAll PASS\n")
 }

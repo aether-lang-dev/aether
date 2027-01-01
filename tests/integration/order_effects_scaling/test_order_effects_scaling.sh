@@ -110,8 +110,7 @@ for run in 1 2 3; do
     { [ -z "$large" ] || [ "$MS" -lt "$large" ]; } && large=$MS
 done
 
-# Below 50 ms a run the clock's grain decides: Windows charges CPU time a
-# clock tick, about 15.6 ms, at a time.
+# Below 50 ms a run, noise decides more than the work does.
 [ "$small" -lt 50 ] && small=50
 if [ "$large" -ge $(( small * 24 )) ]; then
     echo "  [FAIL] order_effects_scaling: 2000 calls compiled in ${small} ms of CPU, 16000 in ${large} ms (the fastest of three runs each): eight times the functions cost $(( large / small ))x the time (linear is 8x, the bound 24x)"

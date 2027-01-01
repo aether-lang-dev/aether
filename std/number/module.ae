@@ -438,68 +438,144 @@ fn round_and_pad_decimal(int_part: string, frac_part: string, min_frac: int, max
     return curr_int, curr_frac
 }
 
-// Bounded CLDR-derived locale-specific data from Common Locale Data Repository (CLDR) Version 44.0
-fn get_locale_info(locale: string) -> (string, string, string, int, string) {
+// How a locale writes a number. What it writes round one may hold a mark that
+// is not seen (U+200E, U+200F, U+061C) and keeps a sign or a currency on its
+// side of the digits in text that runs right to left.
+struct LocaleInfo {
+    zero: int // the code point of its 0; 1 to 9 follow
+    decimal_sep: string
+    group_sep: string
+    minus: string
+    percent: string // the sign, and the space before it
+    currency_lead: string // before an amount of money, and
+    currency_minus: string // before one below zero, its minus included
+    currency_prefix: int // 1: the symbol goes before the digits
+    currency_spacing: string
+}
+
+// The countries whose Arabic is written with the digits U+0660 to U+0669, and
+// those that write 1.234,5 with 0 to 9. The rest, and "ar" by itself, write
+// 1,234.5.
+const ARABIC_DIGITS = " BH DJ EG ER IL IQ JO KM KW LB MR OM PS QA SA SD SO SS SY TD YE "
+const ARABIC_COMMA = " DZ LY MA TN "
+
+fn listed(list: string, item: string) -> bool {
+    return string_contains(list, " ${item} ") == 1
+}
+
+// Bounded CLDR-derived locale-specific data from Common Locale Data Repository
+// (CLDR) Version 44.0; Arabic's and Persian's are from Version 49
+fn get_locale_info(locale: string) -> LocaleInfo {
+    info = LocaleInfo {
+        zero: 48,
+        decimal_sep: ".",
+        group_sep: ",",
+        minus: "-",
+        percent: "%",
+        currency_lead: "",
+        currency_minus: "-",
+        currency_prefix: 1,
+        currency_spacing: ""
+    }
     canonical, err = language.parse(locale)
-    tag_str = ""
-    if err != "" {
-        tag_str = string_copy("en")
-        string_release(canonical)
-        string_release(err)
-    } else {
-        tag_str = canonical
-        string_release(err)
-    }
+    if err != "" { return info }
+    tag = canonical as Tag
+    base_lang = language.language(tag)
 
-    t_tag = tag_str as Tag
-    base_lang = language.language(t_tag)
-
-    // Default: en
-    decimal_sep = "."
-    group_sep = ","
-    percent_spacing = ""
-    currency_prefix = 1
-    currency_spacing = ""
-
-    if string_equals(tag_str, "en-GB") == 1 {
-        // use default (en)
-    } else if string_equals(base_lang, "en") == 1 {
-        // use default (en)
-    } else if string_equals(base_lang, "fr") == 1 {
-        decimal_sep = ","
-        group_sep = "\xe2\x80\xaf" // Narrow NBSP (U+202F)
-        percent_spacing = "\xc2\xa0" // NBSP (U+00A0)
-        currency_prefix = 0
-        currency_spacing = "\xc2\xa0"
+    if string_equals(base_lang, "fr") == 1 {
+        info.decimal_sep = ","
+        info.group_sep = "\u{202F}" // Narrow NBSP
+        info.percent = "\u{A0}%"
+        info.currency_prefix = 0
+        info.currency_spacing = "\u{A0}"
     } else if string_equals(base_lang, "de") == 1 {
-        decimal_sep = ","
-        group_sep = "."
-        percent_spacing = "\xc2\xa0"
-        currency_prefix = 0
-        currency_spacing = "\xc2\xa0"
+        info.decimal_sep = ","
+        info.group_sep = "."
+        info.percent = "\u{A0}%"
+        info.currency_prefix = 0
+        info.currency_spacing = "\u{A0}"
     } else if string_equals(base_lang, "ru") == 1 {
-        decimal_sep = ","
-        group_sep = "\xe2\x80\xaf"
-        percent_spacing = "\xc2\xa0"
-        currency_prefix = 0
-        currency_spacing = "\xc2\xa0"
+        info.decimal_sep = ","
+        info.group_sep = "\u{202F}"
+        info.percent = "\u{A0}%"
+        info.currency_prefix = 0
+        info.currency_spacing = "\u{A0}"
     } else if string_equals(base_lang, "pl") == 1 {
-        decimal_sep = ","
-        group_sep = "\xc2\xa0"
-        percent_spacing = ""
-        currency_prefix = 0
-        currency_spacing = "\xc2\xa0"
-    } else if string_equals(base_lang, "ja") == 1 {
-        // default prefix spacing
-    } else if string_equals(base_lang, "zh") == 1 {
-        // default prefix spacing
+        info.decimal_sep = ","
+        info.group_sep = "\u{A0}"
+        info.currency_prefix = 0
+        info.currency_spacing = "\u{A0}"
+    } else if string_equals(base_lang, "fa") == 1 {
+        info.zero = 0x6F0
+        info.decimal_sep = "\u{066B}"
+        info.group_sep = "\u{066C}"
+        info.minus = "\u{200E}\u{2212}"
+        info.percent = "\u{066A}"
+        if string_equals(language.region(tag), "AF") == 1 {
+            info.currency_minus = info.minus
+            info.currency_spacing = "\u{A0}"
+        } else {
+            info.currency_lead = "\u{200E}"
+            info.currency_minus = "\u{200E}\u{2212}\u{200E}"
+        }
+    } else if string_equals(base_lang, "ar") == 1 {
+        info.currency_lead = "\u{200F}"
+        info.currency_prefix = 0
+        info.currency_spacing = "\u{A0}"
+        region = language.region(tag)
+        if listed(ARABIC_DIGITS, region) {
+            info.zero = 0x660
+            info.decimal_sep = "\u{066B}"
+            info.group_sep = "\u{066C}"
+            info.minus = "\u{061C}-"
+            info.currency_minus = "\u{061C}-\u{200F}"
+            info.percent = "\u{066A}\u{061C}"
+        } else {
+            info.minus = "\u{200E}-"
+            info.currency_minus = "\u{200F}\u{200E}-"
+            info.percent = "\u{200E}%\u{200E}"
+            if listed(ARABIC_COMMA, region) {
+                info.decimal_sep = ","
+                info.group_sep = "."
+            }
+        }
     }
+    return info
+}
 
-    string_release(tag_str)
-    tag_str = ""
-    string_release(base_lang)
-    base_lang = ""
-    return decimal_sep, group_sep, percent_spacing, currency_prefix, currency_spacing
+// The digits of a number, 0 to 9 with its separators, as the locale writes them
+fn localize_digits(text: string, zero: int) -> string {
+    if zero == 48 { return string_copy(text) }
+    len = string_length(text)
+    sb = strbuilder.new(2 * len)
+    i = 0
+    while i < len {
+        c = string_char_at(text, i)
+        if c >= 48 && c <= 57 {
+            strbuilder.append_codepoint(sb, zero + c - 48)
+        } else {
+            strbuilder.append_byte(sb, c)
+        }
+        i = i + 1
+    }
+    return strbuilder.finish(sb)
+}
+
+// A rounded number without its sign, grouped or not
+fn write_number(info: LocaleInfo, int_part: string, frac_part: string, use_grouping: int) -> string {
+    sb = strbuilder.new(64)
+    if use_grouping == 1 {
+        grouped = group_integer_part(int_part, info.group_sep)
+        strbuilder.append(sb, grouped)
+    } else {
+        strbuilder.append(sb, int_part)
+    }
+    if string_length(frac_part) > 0 {
+        strbuilder.append(sb, info.decimal_sep)
+        strbuilder.append(sb, frac_part)
+    }
+    plain = strbuilder.finish(sb)
+    return localize_digits(plain, info.zero)
 }
 
 // Bounded CLDR-derived currency symbol mapping from CLDR Version 44.0
@@ -522,29 +598,46 @@ fn get_currency_symbol_and_digits(locale: string, currency: string) -> (string, 
     digits = 2
     is_known = 1
 
+    arabic = string_equals(base_lang, "ar") == 1
+    persian = string_equals(base_lang, "fa") == 1
+
     if string_equals(currency, "USD") == 1 {
         symbol = string_copy("$")
+        if arabic { symbol = string_copy("US$") }
         digits = 2
     } else if string_equals(currency, "EUR") == 1 {
         symbol = string_copy("\xe2\x82\xac") // "€"
         digits = 2
     } else if string_equals(currency, "GBP") == 1 {
         symbol = string_copy("\xc2\xa3") // "£"
+        if arabic { symbol = string_copy("UK\xc2\xa3") } // "UK£"
+        if arabic && string_equals(language.region(t_tag), "SS") == 1 {
+            symbol = string_copy("GB\xc2\xa3") // South Sudan has a pound too
+        }
         digits = 2
     } else if string_equals(currency, "JPY") == 1 {
         digits = 0
         if string_equals(base_lang, "ja") == 1 {
             symbol = string_copy("\xef\xbf\xa5") // "￥" fullwidth
+        } else if arabic {
+            symbol = string_copy("JP\xc2\xa5") // "JP¥"
         } else {
             symbol = string_copy("\xc2\xa5") // "¥"
         }
     } else if string_equals(currency, "PLN") == 1 {
         symbol = string_copy("z\xc5\x82") // "zł"
+        if arabic || persian {
+            symbol = string_copy("PLN")
+            is_known = 0
+        }
         digits = 2
     } else if string_equals(currency, "CNY") == 1 {
         digits = 2
         if string_equals(base_lang, "zh") == 1 {
             symbol = string_copy("\xc2\xa5") // "¥"
+        } else if persian {
+            symbol = string_copy("\xc2\xa5CN") // "¥CN", spaced as a code is
+            is_known = 0
         } else {
             symbol = string_copy("CN\xc2\xa5") // "CN¥"
         }
@@ -568,58 +661,13 @@ fn format_decimal_string(locale: string, decimal: string, options: FormatOptions
         return "", err
     }
 
-    decimal_sep, group_sep, percent_spacing, _currency_prefix, currency_spacing = get_locale_info(locale)
-
+    info = get_locale_info(locale)
     rounded_int, rounded_frac = round_and_pad_decimal(int_part, frac_part, options.min_fraction_digits, options.max_fraction_digits)
-
-    if negative == 1 && is_decimal_zero(rounded_int, rounded_frac) == 1 {
-        negative = 0
+    number = write_number(info, rounded_int, rounded_frac, options.use_grouping)
+    if negative == 1 && is_decimal_zero(rounded_int, rounded_frac) == 0 {
+        return "${info.minus}${number}", ""
     }
-
-    grouped_int = ""
-    if options.use_grouping == 1 {
-        grouped_int = group_integer_part(rounded_int, group_sep)
-    } else {
-        grouped_int = string_copy(rounded_int)
-    }
-
-    sb = strbuilder.new(64)
-
-    if negative == 1 {
-        strbuilder.append(sb, "-")
-    }
-    strbuilder.append(sb, grouped_int)
-
-    if string_length(rounded_frac) > 0 {
-        strbuilder.append(sb, decimal_sep)
-        strbuilder.append(sb, rounded_frac)
-    }
-
-    res = strbuilder.finish(sb)
-
-    string_release(int_part)
-    int_part = ""
-    string_release(frac_part)
-    frac_part = ""
-    string_release(err)
-    err = ""
-    string_release(rounded_int)
-    rounded_int = ""
-    string_release(rounded_frac)
-    rounded_frac = ""
-    string_release(grouped_int)
-    grouped_int = ""
-
-    string_release(decimal_sep)
-    decimal_sep = ""
-    string_release(group_sep)
-    group_sep = ""
-    string_release(percent_spacing)
-    percent_spacing = ""
-    string_release(currency_spacing)
-    currency_spacing = ""
-
-    return res, ""
+    return number, ""
 }
 
 fn format_percent_string(locale: string, decimal: string, options: FormatOptions) -> (string, string) {
@@ -670,67 +718,17 @@ fn format_percent_string(locale: string, decimal: string, options: FormatOptions
         }
     }
 
-    decimal_sep, group_sep, percent_spacing, _currency_prefix, currency_spacing = get_locale_info(locale)
-
+    info = get_locale_info(locale)
     rounded_int, rounded_frac = round_and_pad_decimal(curr_int, curr_frac, options.min_fraction_digits, options.max_fraction_digits)
-
-    if negative == 1 && is_decimal_zero(rounded_int, rounded_frac) == 1 {
-        negative = 0
-    }
-
-    grouped_int = ""
-    if options.use_grouping == 1 {
-        grouped_int = group_integer_part(rounded_int, group_sep)
-    } else {
-        grouped_int = string_copy(rounded_int)
-    }
-
-    sb = strbuilder.new(64)
-
-    if negative == 1 {
-        strbuilder.append(sb, "-")
-    }
-    strbuilder.append(sb, grouped_int)
-
-    if string_length(rounded_frac) > 0 {
-        strbuilder.append(sb, decimal_sep)
-        strbuilder.append(sb, rounded_frac)
-    }
-
-    if string_length(percent_spacing) > 0 {
-        strbuilder.append(sb, percent_spacing)
-    }
-    strbuilder.append(sb, "%")
-
-    res = strbuilder.finish(sb)
-
-    string_release(int_part)
-    int_part = ""
-    string_release(frac_part)
-    frac_part = ""
-    string_release(err)
-    err = ""
+    number = write_number(info, rounded_int, rounded_frac, options.use_grouping)
     string_release(curr_int)
     curr_int = ""
     string_release(curr_frac)
     curr_frac = ""
-    string_release(rounded_int)
-    rounded_int = ""
-    string_release(rounded_frac)
-    rounded_frac = ""
-    string_release(grouped_int)
-    grouped_int = ""
-
-    string_release(decimal_sep)
-    decimal_sep = ""
-    string_release(group_sep)
-    group_sep = ""
-    string_release(percent_spacing)
-    percent_spacing = ""
-    string_release(currency_spacing)
-    currency_spacing = ""
-
-    return res, ""
+    if negative == 1 && is_decimal_zero(rounded_int, rounded_frac) == 0 {
+        return "${info.minus}${number}${info.percent}", ""
+    }
+    return "${number}${info.percent}", ""
 }
 
 fn format_currency_string(locale: string, currency: string, decimal: string) -> (string, string) {
@@ -739,80 +737,21 @@ fn format_currency_string(locale: string, currency: string, decimal: string) -> 
         return "", err
     }
 
-    decimal_sep, group_sep, percent_spacing, currency_prefix, currency_spacing = get_locale_info(locale)
-
+    info = get_locale_info(locale)
     symbol, default_digits, is_known = get_currency_symbol_and_digits(locale, currency)
-
     rounded_int, rounded_frac = round_and_pad_decimal(int_part, frac_part, default_digits, default_digits)
+    number = write_number(info, rounded_int, rounded_frac, 1)
 
-    if negative == 1 && is_decimal_zero(rounded_int, rounded_frac) == 1 {
-        negative = 0
+    lead = info.currency_lead
+    if negative == 1 && is_decimal_zero(rounded_int, rounded_frac) == 0 { lead = info.currency_minus }
+    // A code such as SEK always stands apart from the digits
+    spacing = info.currency_spacing
+    if is_known == 0 { spacing = "\u{A0}" }
+
+    if info.currency_prefix == 1 {
+        return "${lead}${symbol}${spacing}${number}", ""
     }
-
-    grouped_int = group_integer_part(rounded_int, group_sep)
-
-    num_sb = strbuilder.new(32)
-    strbuilder.append(num_sb, grouped_int)
-
-    if string_length(rounded_frac) > 0 {
-        strbuilder.append(num_sb, decimal_sep)
-        strbuilder.append(num_sb, rounded_frac)
-    }
-    num_str = strbuilder.finish(num_sb)
-
-    sb = strbuilder.new(64)
-
-    if currency_prefix == 1 {
-        if negative == 1 {
-            strbuilder.append(sb, "-")
-        }
-        strbuilder.append(sb, symbol)
-        if is_known == 0 {
-            strbuilder.append(sb, "\xc2\xa0") // NBSP
-        }
-        strbuilder.append(sb, num_str)
-    } else {
-        if negative == 1 {
-            strbuilder.append(sb, "-")
-        }
-        strbuilder.append(sb, num_str)
-        if is_known == 0 {
-            strbuilder.append(sb, "\xc2\xa0") // NBSP
-        } else if string_length(currency_spacing) > 0 {
-            strbuilder.append(sb, currency_spacing)
-        }
-        strbuilder.append(sb, symbol)
-    }
-
-    res = strbuilder.finish(sb)
-
-    string_release(int_part)
-    int_part = ""
-    string_release(frac_part)
-    frac_part = ""
-    string_release(err)
-    err = ""
-    string_release(rounded_int)
-    rounded_int = ""
-    string_release(rounded_frac)
-    rounded_frac = ""
-    string_release(grouped_int)
-    grouped_int = ""
-    string_release(num_str)
-    num_str = ""
-    string_release(symbol)
-    symbol = ""
-
-    string_release(decimal_sep)
-    decimal_sep = ""
-    string_release(group_sep)
-    group_sep = ""
-    string_release(percent_spacing)
-    percent_spacing = ""
-    string_release(currency_spacing)
-    currency_spacing = ""
-
-    return res, ""
+    return "${lead}${number}${spacing}${symbol}", ""
 }
 
 fn format_decimal(locale: string, value: float, options: FormatOptions) -> string {
@@ -915,8 +854,11 @@ fn bytes(n: long, style: int, locale: string) -> string {
     // grouping (byte counts are not thousands-grouped by these formatters).
     // Both bounds are tested on n itself: INT64_MIN has no positive |n|.
     if n > 0 - divisor && n < divisor {
+        plain = default_options()
+        plain.use_grouping = 0
+        count, _ = format_decimal_string(locale, "${n}", plain)
         u = byte_unit(style, 0)
-        body = "${n} ${u}"
+        body = "${count} ${u}"
         string_free(u)
         return body
     }

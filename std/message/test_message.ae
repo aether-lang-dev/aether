@@ -171,6 +171,18 @@ main() {
     catalog_free(cat)
     print("PASS: message catalog add, format, and missing-id lookup\n")
 
+    // German, which std.plural had no rule for: one file took the plural
+    args8 = map_new()
+    map.put(args8, "n", "1")
+    assert_format("de", "{n, plural, one {# Datei} other {# Dateien}}", args8, "1 Datei")
+    map.put(args8, "n", "2")
+    assert_format("de", "{n, plural, one {# Datei} other {# Dateien}}", args8, "2 Dateien")
+    // a branch a language gained (millions, in French) need not be there
+    map.put(args8, "n", "1000000")
+    assert_format("fr", "{n, plural, one {# fichier} other {# fichiers}}", args8, "1000000 fichiers")
+    map_free(args8)
+    print("PASS: plural branches of a language beyond the first seven\n")
+
     map_free(empty_args)
 
     print("\nAll PASS\n")

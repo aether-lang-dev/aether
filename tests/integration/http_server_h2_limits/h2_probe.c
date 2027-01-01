@@ -13,7 +13,8 @@
  *   3. stream 3 then sends 1000 bytes and ends: answered "len=1000", so the
  *      connection is still good;
  *   4. stream 5 sends a header list of about 41 KiB (HEADERS and
- *      CONTINUATION): answered 431, never dispatched;
+ *      CONTINUATION): answered 431, or reset by a libnghttp2 that enforces
+ *      the limit itself (1.72.0), never dispatched;
  *   5. streams 7 and 9 each send 15000 bytes and leave the stream open:
  *      the connection would hold 30000, past the 20000 limit, so stream 9
  *      is reset with REFUSED_STREAM, and stream 7, ended, is answered
@@ -285,12 +286,22 @@ int main(int argc, char** argv) {
             off += take;
             first = 0;
         }
-        n = await_frame(s, 5, 0x1, &flags, buf, sizeof(buf));
+        /* libnghttp2 from 1.72.0 enforces the SETTINGS_MAX_HEADER_LIST_SIZE
+         * it advertised itself, before the server sees the field that passes
+         * it: the stream is reset with PROTOCOL_ERROR and there is none left
+         * to answer. Either way it is refused, and the connection lives. */
         int has_431 = 0;
-        for (long i = 0; i + 3 <= n; i++)
+        long code5 = -1;
+        do {
+            n = read_frame(s, &type, &flags, &stream, buf, sizeof(buf));
+        } while (n >= 0 && !(stream == 5 && (type == 0x1 || type == 0x3)));
+        if (n == 4 && type == 0x3) code5 = rst_code_of(buf);
+        for (long i = 0; type == 0x1 && i + 3 <= n; i++)
             if (memcmp(buf + i, "431", 3) == 0) has_431 = 1;
-        printf("  stream 5 answered with HEADERS of %ld bytes%s\n", n, has_431 ? ", status 431" : "");
-        check(n > 0 && has_431, "a 41 KiB header list is answered 431");
+        if (code5 >= 0) printf("  stream 5 RST_STREAM code: %ld\n", code5);
+        else printf("  stream 5 answered with HEADERS of %ld bytes%s\n", n, has_431 ? ", status 431" : "");
+        check(has_431 || code5 == 0x1,
+              "a 41 KiB header list is answered 431, or reset with PROTOCOL_ERROR by libnghttp2");
     }
 
     /* 5. Two streams that would hold 30000 bytes on the connection. */

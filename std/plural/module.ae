@@ -1,4 +1,7 @@
 // std.plural — CLDR Plural Rules evaluation (Phase 2 of #863)
+//
+// The cardinal rules of CLDR's plurals.xml, for every language CLDR has one
+// for. Checked against CLDR 49 as ICU 79.1 has it (test_plural.ae says how).
 
 import std.string(*)
 import std.language
@@ -7,136 +10,328 @@ exports(
     plural_category, plural_category_decimal
 )
 
-fn plural_en(n: float, i: long, v: int, w: int, f: long, t: long) -> string {
-    if i == 1 && v == 0 {
-        return "one"
-    }
+// The languages that share a rule, each between two spaces. Withdrawn codes
+// still in use are beside the ones that took their place (iw he, in id, ji yi,
+// jw jv, mo ro, sh sr, tl fil).
+
+// one: n = 1
+const ONE_IS_ONE = " af an asa az bal bem bez bg brx ce cgg chr ckb dv ee el eo eu fo fur gsw ha haw hu jgo jmc ka kaj kcg kk kkj kl ks ksb ku ky lb lg mas mgo ml mn mr nah nb nd ne nn nnh no nr ny nyn om or os pap ps rm rof rwk saq sd sdh seh sn so sq ss ssy st syr ta te teo tig tk tn tr ts ug uz ve vo vun wae xh xog "
+// one: i = 1 and v = 0
+const ONE_WITHOUT_FRACTION = " ast de en et fi fy ia ie io ji lij nl sc sv sw ur yi "
+// one: i = 1 and v = 0; many: a whole number of millions
+const ONE_AND_MILLIONS = " ca gl it lld scn vec "
+// one: i = 0 or n = 1
+const ONE_BELOW_ONE = " am as bn doi fa gu hi kn kok pcm tg vi zu "
+// one: i = 0, 1
+const ONE_BELOW_TWO = " ff hy kab "
+// one: n = 0, 1
+const ONE_IS_ZERO_OR_ONE = " ak bho csw guw ln mg nso pa ti wa "
+// zero: n = 0; one: n = 1
+const ZERO_AND_ONE = " blo cv ksh "
+// one: n = 1; two: n = 2
+const ONE_AND_TWO = " iu naq sat se sma smi smj smn sms "
+// one, few: by the last digits of the whole part, or of the fraction
+const SOUTH_SLAVIC = " bs hr sh sr "
+// one: i = 1 and v = 0; few: i = 2..4 and v = 0; many: v != 0
+const CZECH_SLOVAK = " cs sk "
+// one, two, few: by the last two digits of the whole part, or the fraction
+const SORBIAN = " dsb hsb "
+const FILIPINO = " ceb fil tl "
+const LATVIAN = " lv prg "
+const ROMANIAN = " mo ro "
+const HEBREW = " he iw "
+const EAST_SLAVIC = " ru uk "
+
+fn among(languages: string, lang: string) -> bool {
+    return string_contains(languages, " ${lang} ") == 1
+}
+
+fn within(x: long, low: int, high: int) -> bool { return x >= low && x <= high }
+
+fn one_if(one: bool) -> string {
+    if one { return "one" }
     return "other"
 }
 
-fn plural_fr(n: float, i: long, v: int, w: int, f: long, t: long) -> string {
-    if i == 0 || i == 1 {
-        return "one"
-    }
+// Ends in 1 and not in 11; ends in 2 to 4 and not in 12 to 14
+fn ends_in_one(x: long) -> bool { return x % 10 == 1 && x % 100 != 11 }
+fn ends_in_few(x: long) -> bool { return within(x % 10, 2, 4) && !within(x % 100, 12, 14) }
+
+// A number of whole millions, which a few languages say with "de" or "di"
+fn whole_millions(i: long, v: int) -> bool { return v == 0 && i != 0 && i % 1000000 == 0 }
+
+fn plural_ar(i: long, whole: bool) -> string {
+    if !whole { return "other" }
+    if i == 0 { return "zero" }
+    if i == 1 { return "one" }
+    if i == 2 { return "two" }
+    if within(i % 100, 3, 10) { return "few" }
+    if within(i % 100, 11, 99) { return "many" }
     return "other"
 }
 
-fn plural_ru(n: float, i: long, v: int, w: int, f: long, t: long) -> string {
-    if v == 0 {
-        mod10 = i % 10
-        mod100 = i % 100
-        if mod10 == 1 && mod100 != 11 {
-            return "one"
-        }
-        if mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) {
-            return "few"
-        }
-        if mod10 == 0 || (mod10 >= 5 && mod10 <= 9) || (mod100 >= 11 && mod100 <= 14) {
-            return "many"
-        }
-    }
+fn plural_be(i: long, whole: bool) -> string {
+    if !whole { return "other" }
+    if ends_in_one(i) { return "one" }
+    if ends_in_few(i) { return "few" }
+    return "many"
+}
+
+fn plural_br(i: long, whole: bool) -> string {
+    if !whole { return "other" }
+    ten = i % 10
+    hundred = i % 100
+    teens = within(hundred, 10, 19) || within(hundred, 70, 79) || within(hundred, 90, 99)
+    if ten == 1 && !teens { return "one" }
+    if ten == 2 && !teens { return "two" }
+    if (ten == 3 || ten == 4 || ten == 9) && !teens { return "few" }
+    if i != 0 && i % 1000000 == 0 { return "many" }
     return "other"
 }
 
-fn plural_ar(n: float, i: long, v: int, w: int, f: long, t: long) -> string {
-    if n == 0.0 {
-        return "zero"
-    }
-    if n == 1.0 {
-        return "one"
-    }
-    if n == 2.0 {
-        return "two"
-    }
-    if v == 0 {
-        mod100 = i % 100
-        if mod100 >= 3 && mod100 <= 10 {
-            return "few"
-        }
-        if mod100 >= 11 && mod100 <= 99 {
-            return "many"
-        }
-    }
+fn plural_cy(i: long, whole: bool) -> string {
+    if !whole { return "other" }
+    if i == 0 { return "zero" }
+    if i == 1 { return "one" }
+    if i == 2 { return "two" }
+    if i == 3 { return "few" }
+    if i == 6 { return "many" }
     return "other"
 }
 
-fn plural_ja_zh(n: float, i: long, v: int, w: int, f: long, t: long) -> string {
+fn plural_ga(i: long, whole: bool) -> string {
+    if !whole { return "other" }
+    if i == 1 { return "one" }
+    if i == 2 { return "two" }
+    if within(i, 3, 6) { return "few" }
+    if within(i, 7, 10) { return "many" }
     return "other"
 }
 
-fn plural_pl(n: float, i: long, v: int, w: int, f: long, t: long) -> string {
-    if v == 0 {
-        if i == 1 {
-            return "one"
-        }
-        mod10 = i % 10
-        mod100 = i % 100
-        if mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) {
-            return "few"
-        }
-        if (mod10 == 0 || mod10 == 1) || (mod10 >= 5 && mod10 <= 9) || (mod100 >= 12 && mod100 <= 14) {
-            return "many"
-        }
+fn plural_gd(i: long, whole: bool) -> string {
+    if !whole { return "other" }
+    if i == 1 || i == 11 { return "one" }
+    if i == 2 || i == 12 { return "two" }
+    if within(i, 3, 10) || within(i, 13, 19) { return "few" }
+    return "other"
+}
+
+fn plural_gv(i: long, v: int) -> string {
+    if v != 0 { return "many" }
+    if i % 10 == 1 { return "one" }
+    if i % 10 == 2 { return "two" }
+    if i % 20 == 0 { return "few" }
+    return "other"
+}
+
+fn plural_kw(i: long, whole: bool) -> string {
+    if !whole { return "other" }
+    if i == 0 { return "zero" }
+    if i == 1 { return "one" }
+    score = i % 100 % 20
+    if score == 2 { return "two" }
+    if i % 1000 == 0 {
+        k = i % 100000
+        if within(k, 1000, 20000) || k == 40000 || k == 60000 || k == 80000 { return "two" }
     }
+    if i % 1000000 == 100000 { return "two" }
+    if score == 3 { return "few" }
+    if score == 1 { return "many" }
+    return "other"
+}
+
+fn plural_lt(i: long, whole: bool) -> string {
+    if !whole { return "many" }
+    teens = within(i % 100, 11, 19)
+    if i % 10 == 1 && !teens { return "one" }
+    if within(i % 10, 2, 9) && !teens { return "few" }
+    return "other"
+}
+
+fn plural_lv(i: long, v: int, f: long, whole: bool) -> string {
+    if whole && (i % 10 == 0 || within(i % 100, 11, 19)) { return "zero" }
+    if v == 2 && within(f % 100, 11, 19) { return "zero" }
+    if whole && ends_in_one(i) { return "one" }
+    if v == 2 && ends_in_one(f) { return "one" }
+    if v != 2 && f % 10 == 1 { return "one" }
+    return "other"
+}
+
+fn plural_mt(i: long, whole: bool) -> string {
+    if !whole { return "other" }
+    if i == 1 { return "one" }
+    if i == 2 { return "two" }
+    if i == 0 || within(i % 100, 3, 10) { return "few" }
+    if within(i % 100, 11, 19) { return "many" }
+    return "other"
+}
+
+fn plural_pl(i: long, v: int) -> string {
+    if v != 0 { return "other" }
+    if i == 1 { return "one" }
+    if ends_in_few(i) { return "few" }
+    return "many"
+}
+
+fn plural_ro(i: long, v: int) -> string {
+    if v != 0 { return "few" }
+    if i == 1 { return "one" }
+    if i == 0 || within(i % 100, 1, 19) { return "few" }
+    return "other"
+}
+
+fn plural_ru(i: long, v: int) -> string {
+    if v != 0 { return "other" }
+    if ends_in_one(i) { return "one" }
+    if ends_in_few(i) { return "few" }
+    return "many"
+}
+
+fn plural_sgs(i: long, whole: bool) -> string {
+    if !whole { return "many" }
+    if i == 2 { return "two" }
+    teens = within(i % 100, 11, 19)
+    if i % 10 == 1 && !teens { return "one" }
+    if within(i % 10, 2, 9) && !teens { return "few" }
+    return "other"
+}
+
+fn plural_shi(i: long, whole: bool) -> string {
+    if i == 0 || (whole && i == 1) { return "one" }
+    if whole && within(i, 2, 10) { return "few" }
+    return "other"
+}
+
+// Slovenian and Sorbian count by the last two digits
+fn by_hundreds(x: long) -> string {
+    last = x % 100
+    if last == 1 { return "one" }
+    if last == 2 { return "two" }
+    if last == 3 || last == 4 { return "few" }
+    return "other"
+}
+
+// Cebuano and Filipino: one, but for a number that ends in 4, 6 or 9
+fn not_four_six_nine(x: long) -> bool {
+    ten = x % 10
+    return ten != 4 && ten != 6 && ten != 9
+}
+
+// The category of a number whose sign has been taken off. `whole` is CLDR's
+// "n is an integer": 1.0 is, and has a fraction (v = 1) all the same.
+fn category_of(lang: string, region: string, i: long, v: int, f: long, t: long) -> string {
+    whole = t == 0
+
+    if among(ONE_WITHOUT_FRACTION, lang) { return one_if(i == 1 && v == 0) }
+    if among(ONE_IS_ONE, lang) { return one_if(whole && i == 1) }
+    if among(ONE_BELOW_ONE, lang) { return one_if(i == 0 || (whole && i == 1)) }
+    if among(ONE_BELOW_TWO, lang) { return one_if(i == 0 || i == 1) }
+    if among(ONE_IS_ZERO_OR_ONE, lang) { return one_if(whole && (i == 0 || i == 1)) }
+
+    // Portugal's Portuguese counts as Italian does, Brazil's as French
+    portugal = string_equals(lang, "pt") == 1 && string_equals(region, "PT") == 1
+    if portugal || among(ONE_AND_MILLIONS, lang) {
+        if i == 1 && v == 0 { return "one" }
+        if whole_millions(i, v) { return "many" }
+        return "other"
+    }
+    if among(" fr pt ", lang) {
+        if i == 0 || i == 1 { return "one" }
+        if whole_millions(i, v) { return "many" }
+        return "other"
+    }
+    if among(ZERO_AND_ONE, lang) {
+        if whole && i == 0 { return "zero" }
+        return one_if(whole && i == 1)
+    }
+    if among(ONE_AND_TWO, lang) {
+        if whole && i == 2 { return "two" }
+        return one_if(whole && i == 1)
+    }
+    if among(EAST_SLAVIC, lang) { return plural_ru(i, v) }
+    if among(SOUTH_SLAVIC, lang) {
+        if (v == 0 && ends_in_one(i)) || ends_in_one(f) { return "one" }
+        if (v == 0 && ends_in_few(i)) || ends_in_few(f) { return "few" }
+        return "other"
+    }
+    if among(CZECH_SLOVAK, lang) {
+        if v != 0 { return "many" }
+        if within(i, 2, 4) { return "few" }
+        return one_if(i == 1)
+    }
+    if among(HEBREW, lang) {
+        if v == 0 && i == 2 { return "two" }
+        return one_if((i == 1 && v == 0) || (i == 0 && v != 0))
+    }
+    if among(ROMANIAN, lang) { return plural_ro(i, v) }
+    if among(LATVIAN, lang) { return plural_lv(i, v, f, whole) }
+    if among(FILIPINO, lang) {
+        if v == 0 { return one_if(not_four_six_nine(i)) }
+        return one_if(not_four_six_nine(f))
+    }
+    if among(SORBIAN, lang) {
+        if v == 0 { return by_hundreds(i) }
+        return by_hundreds(f)
+    }
+
+    if among(" ar ars ", lang) { return plural_ar(i, whole) }
+    if string_equals(lang, "be") == 1 { return plural_be(i, whole) }
+    if string_equals(lang, "br") == 1 { return plural_br(i, whole) }
+    if string_equals(lang, "cy") == 1 { return plural_cy(i, whole) }
+    if string_equals(lang, "da") == 1 { return one_if((whole && i == 1) || (!whole && (i == 0 || i == 1))) }
+    if string_equals(lang, "es") == 1 {
+        if whole && i == 1 { return "one" }
+        if whole_millions(i, v) { return "many" }
+        return "other"
+    }
+    if string_equals(lang, "ga") == 1 { return plural_ga(i, whole) }
+    if string_equals(lang, "gd") == 1 { return plural_gd(i, whole) }
+    if string_equals(lang, "gv") == 1 { return plural_gv(i, v) }
+    if string_equals(lang, "is") == 1 { return one_if((whole && ends_in_one(i)) || ends_in_one(t)) }
+    if string_equals(lang, "kw") == 1 { return plural_kw(i, whole) }
+    if string_equals(lang, "lag") == 1 {
+        if whole && i == 0 { return "zero" }
+        return one_if(i == 0 || i == 1)
+    }
+    if string_equals(lang, "lt") == 1 { return plural_lt(i, whole) }
+    if string_equals(lang, "mk") == 1 { return one_if((v == 0 && ends_in_one(i)) || ends_in_one(f)) }
+    if string_equals(lang, "mt") == 1 { return plural_mt(i, whole) }
+    if string_equals(lang, "pl") == 1 { return plural_pl(i, v) }
+    if string_equals(lang, "sgs") == 1 { return plural_sgs(i, whole) }
+    if string_equals(lang, "shi") == 1 { return plural_shi(i, whole) }
+    if string_equals(lang, "si") == 1 { return one_if((whole && (i == 0 || i == 1)) || (i == 0 && f == 1)) }
+    if string_equals(lang, "sl") == 1 {
+        if v != 0 { return "few" }
+        return by_hundreds(i)
+    }
+    if string_equals(lang, "tzm") == 1 { return one_if(whole && (i == 0 || i == 1 || within(i, 11, 99))) }
+
+    // Languages with one form for every number, Japanese and Chinese among
+    // them, and those CLDR has no rule for.
     return "other"
 }
 
 fn plural_category(lang_tag: string, n: int) -> string {
-    abs_n = n
-    if abs_n < 0 {
-        abs_n = -abs_n
-    }
-    return plural_category_decimal(lang_tag, abs_n as float, abs_n as long, 0, 0, 0, 0)
+    i = n as long
+    if i < 0 { i = -i }
+    return plural_category_decimal(lang_tag, i as float, i, 0, 0, 0, 0)
 }
 
+// The operands are CLDR's: n the number, i its whole part, v and w how many
+// digits it is written with after the point, with and without the zeros at
+// their end, and f and t those digits as a number, with and without them. They
+// say the one number between them; n and w decide nothing the others do not.
 fn plural_category_decimal(lang_tag: string, n: float, i: long, v: int, w: int, f: long, t: long) -> string {
-    if string_length(lang_tag) == 0 {
-        return "other"
-    }
-
+    if string_length(lang_tag) == 0 { return "other" }
     canonical, err = language.parse(lang_tag)
-    if err != "" {
-        return "other"
-    }
+    if err != "" { return "other" }
+    tag = canonical as Tag
 
-    t_tag = canonical as Tag
-    base_lang = language.language(t_tag)
-
-    abs_n = n
-    if abs_n < 0.0 {
-        abs_n = -abs_n
-    }
     abs_i = i
-    if abs_i < 0 {
-        abs_i = -abs_i
-    }
+    if abs_i < 0 { abs_i = -abs_i }
     abs_f = f
-    if abs_f < 0 {
-        abs_f = -abs_f
-    }
+    if abs_f < 0 { abs_f = -abs_f }
     abs_t = t
-    if abs_t < 0 {
-        abs_t = -abs_t
-    }
-
-    result = "other"
-
-    if string_equals(base_lang, "en") == 1 {
-        result = plural_en(abs_n, abs_i, v, w, abs_f, abs_t)
-    } else if string_equals(base_lang, "fr") == 1 {
-        result = plural_fr(abs_n, abs_i, v, w, abs_f, abs_t)
-    } else if string_equals(base_lang, "ru") == 1 {
-        result = plural_ru(abs_n, abs_i, v, w, abs_f, abs_t)
-    } else if string_equals(base_lang, "ar") == 1 {
-        result = plural_ar(abs_n, abs_i, v, w, abs_f, abs_t)
-    } else if string_equals(base_lang, "ja") == 1 || string_equals(base_lang, "zh") == 1 {
-        result = plural_ja_zh(abs_n, abs_i, v, w, abs_f, abs_t)
-    } else if string_equals(base_lang, "pl") == 1 {
-        result = plural_pl(abs_n, abs_i, v, w, abs_f, abs_t)
-    }
-
-    canonical = ""
-    base_lang = ""
-
-    return result
+    if abs_t < 0 { abs_t = -abs_t }
+    return category_of(language.language(tag), language.region(tag), abs_i, v, abs_f, abs_t)
 }

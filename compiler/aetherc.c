@@ -81,8 +81,8 @@ static double phase_clock_ms(void) {
 /* Ends the phase running since the last mark; a NULL name only starts one. */
 static void phase_mark(const char* name) {
     if (!time_phases) return;
+    double cpu = phase_cpu_ms();   /* first: its first call takes some ms on Windows */
     double now = phase_clock_ms();
-    double cpu = phase_cpu_ms();
     if (name)
         fprintf(stderr, "phase %s %.3f %.3f\n", name, now - phase_started_ms,
                 cpu - phase_started_cpu_ms);
@@ -333,12 +333,55 @@ static bool emit_aea_mode = false;
     #define PATH_SEP '/'
 #endif
 
-/* The process's CPU time in ms, for --time-phases. Windows charges CPU time
- * a clock tick (about 15.6 ms) at a time, so a phase shorter than a few
- * ticks reads coarse there; POSIX's clock() counts it in microseconds.
- * (Windows' clock() is the wall clock, so it is not used there.) */
+#ifdef _WIN32
+/* How many cycles of QueryThreadCycleTime make a ms, or 0 when it cannot be
+ * told. Windows gives no rate for them, so it is measured: this thread spins
+ * for 1 ms of the monotonic clock, fifteen times, and the most cycles one
+ * spin ran is the rate, for a spin that lost its processor ran fewer (a
+ * virtual machine's host takes it unseen). Three spins have to agree on it,
+ * within 5%. The time stamp counter is not read: on a virtual
+ * machine it can differ from one processor to the next, and two readings of
+ * it across a move gave a phase no time at all. */
+static double phase_cycles_per_ms(void) {
+    double best = 0, second = 0, third = 0;
+    for (int spin = 0; spin < 15; spin++) {
+        ULONG64 from, to;
+        double start = phase_clock_ms(), now;
+        if (!QueryThreadCycleTime(GetCurrentThread(), &from)) return 0;
+        do now = phase_clock_ms(); while (now - start < 1.0);
+        if (!QueryThreadCycleTime(GetCurrentThread(), &to)) return 0;
+        double rate = (double)(to - from) / (now - start);
+        if (rate > best) {
+            third = second;
+            second = best;
+            best = rate;
+        } else if (rate > second) {
+            third = second;
+            second = rate;
+        } else if (rate > third) {
+            third = rate;
+        }
+    }
+    return third > best * 0.95 ? best : 0;
+}
+#endif
+
+/* The process's CPU time in ms, for --time-phases. POSIX's clock() counts it
+ * in microseconds. Windows' clock() is the wall clock, and GetProcessTimes
+ * charges CPU time a clock tick (about 15.6 ms) at a time, so a phase of one
+ * tick or two reads as anything from none to three. The cycles the process
+ * ran are exact, so they are used where their rate can be told; which of the
+ * two is settled at the first call, for the whole compile. */
 static double phase_cpu_ms(void) {
 #ifdef _WIN32
+    static double cycles_per_ms = -1;
+    ULONG64 cycles;
+    if (cycles_per_ms < 0)
+        cycles_per_ms = QueryProcessCycleTime(GetCurrentProcess(), &cycles)
+                            ? phase_cycles_per_ms() : 0;
+    if (cycles_per_ms > 0)
+        return QueryProcessCycleTime(GetCurrentProcess(), &cycles)
+                   ? (double)cycles / cycles_per_ms : 0;
     FILETIME created, exited, kernel, user;
     if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return 0;
     ULARGE_INTEGER k, u;

@@ -294,6 +294,33 @@ main() {
     check_decimal("en-US", "12.5e-4", 0, 6, 1, "0.00125", "negative exponent past the integer digits")
     check_decimal("en-US", "1.25e1", 0, 3, 1, "12.5", "positive exponent inside the fraction")
 
+    // Persian and Arabic. Expected values are ICU 79.1's (CLDR 49), marks that
+    // are not seen included: U+200E, U+200F and U+061C keep a sign and a
+    // currency on their side of the digits.
+    check_decimal("fa", "1234567.5", 0, 3, 1, "۱٬۲۳۴٬۵۶۷٫۵", "fa digits and separators")
+    check_decimal("fa-IR", "-7", 0, 3, 1, "\u{200E}\u{2212}۷", "fa minus")
+    check_decimal("fa", "1234", 0, 3, 0, "۱۲۳۴", "fa without grouping")
+    check_decimal("fa", "-0.0001", 0, 3, 1, "۰", "fa has no minus zero")
+    check_percent("fa", "0.45", 0, 0, 1, "۴۵٪", "fa percent")
+    check_currency("fa", "USD", "1234.5", "\u{200E}$۱٬۲۳۴٫۵۰", "fa dollars")
+    check_currency("fa", "USD", "-1234.5", "\u{200E}\u{2212}\u{200E}$۱٬۲۳۴٫۵۰", "fa dollars below zero")
+    check_currency("fa", "SEK", "5", "\u{200E}SEK\u{A0}۵٫۰۰", "fa currency by its code")
+    check_currency("fa-AF", "USD", "-5", "\u{200E}\u{2212}$\u{A0}۵٫۰۰", "Afghanistan's spaces the symbol")
+    check_decimal("ar-EG", "1234567.5", 0, 3, 1, "١٬٢٣٤٬٥٦٧٫٥", "ar-EG digits and separators")
+    check_decimal("ar-SA", "-7", 0, 3, 1, "\u{061C}-٧", "ar-SA minus")
+    check_percent("ar-EG", "-0.45", 0, 0, 1, "\u{061C}-٤٥٪\u{061C}", "ar-EG percent")
+    check_currency("ar-EG", "USD", "1234.5", "\u{200F}١٬٢٣٤٫٥٠\u{A0}US$", "ar-EG dollars")
+    check_currency("ar-EG", "JPY", "-1235", "\u{061C}-\u{200F}١٬٢٣٥\u{A0}JP¥", "ar-EG yen below zero")
+    // Arabic by itself, and the Emirates', have 0 to 9; the Maghreb's has a comma
+    check_decimal("ar", "1234567.5", 0, 3, 1, "1,234,567.5", "ar has 0 to 9")
+    check_decimal("ar-AE", "-7", 0, 3, 1, "\u{200E}-7", "ar-AE minus")
+    check_decimal("ar-MA", "1234567.5", 0, 3, 1, "1.234.567,5", "ar-MA separators")
+    check_percent("ar", "0.45", 0, 0, 1, "45\u{200E}%\u{200E}", "ar percent")
+    check_currency("ar", "GBP", "-5", "\u{200F}\u{200E}-5.00\u{A0}UK£", "ar pounds below zero")
+    check_currency("ar-SS", "GBP", "5", "\u{200F}٥٫٠٠\u{A0}GB£", "South Sudan names the British pound")
+    check_bytes(number.bytes(1500, number.BYTES_SI, "fa"), "۱٫۵۰ KB", "fa size")
+    check_bytes(number.bytes(512, number.BYTES_SI, "fa"), "۵۱۲ B", "fa size below one unit")
+
     // Repeated formatting to ensure no leaks
     i = 0
     while i < 100 {
