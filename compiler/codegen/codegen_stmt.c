@@ -9650,10 +9650,13 @@ static ASTNode* g_ctl_deferred = NULL;
 /* #2798: a builder call its statement runs (gen->trailing_stmt_call) runs
  * the builder's block first and evaluates its arguments after it, so the
  * constructs in them run there, from the statement's emitter, after the
- * block: stmt_control_run leaves such a statement alone. */
+ * block: stmt_control_run leaves such a statement alone. One whose call may
+ * leave through a function further out has the call itself to run ahead,
+ * once the block has filled its config. */
 static int stmt_runs_builder(CodeGenerator* gen) {
     ASTNode* call = gen->trailing_stmt_call;
-    return call && call->value && is_builder_func_reg(gen, call->value);
+    return call && call->value && is_builder_func_reg(gen, call->value) &&
+           !(builder_call_configured(call) && call_may_return_from(call));
 }
 
 static void emit_builder_args_prelude(CodeGenerator* gen, ASTNode* call) {
@@ -11949,6 +11952,7 @@ void generate_statement(CodeGenerator* gen, ASTNode* stmt) {
     if (builder_stmt) {
         const char* cfg = emit_builder_prelude(gen, bcall);
         bsaved = builder_cfg_begin(gen, bcall, cfg);
+        if (hoist_ready(gen)) stmt_control_prelude(gen, stmt);
     }
     generate_statement_body(gen, stmt);
     emit_state_binding_keep(gen, stmt);

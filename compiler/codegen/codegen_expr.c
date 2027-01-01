@@ -8018,7 +8018,11 @@ static int is_control_construct(CodeGenerator* gen, ASTNode* e) {
         return tup && tup->kind == TYPE_TUPLE && tup->tuple_count >= 2 && own && own->is_result;
     }
     if (e->type == AST_FUNCTION_CALL) {
-        if (e == gen->trailing_stmt_call) return 0;
+        /* The call whose block its statement runs itself: plain by now,
+         * unless it is a builder's whose block has yet to run. */
+        if (e == gen->trailing_stmt_call)
+            return call_may_return_from(e) &&
+                   (builder_call_configured(e) || !is_builder_func_reg(gen, e->value));
         ASTNode* block = trailing_dsl_block(gen, e);
         if (call_may_return_from(e) && !block) return 1;
         if (!block || block->child_count == 0 || !trailing_call_c_type(gen, e)) return 0;
@@ -8241,7 +8245,7 @@ int emit_control_prelude(CodeGenerator* gen, ASTNode* e, int discarded) {
     g_ctl_emitting = e;
     /* A call goes straight to its block's lowering: nothing wraps it here
      * (is_control_value). */
-    if (e->type == AST_FUNCTION_CALL && trailing_dsl_block(gen, e))
+    if (e->type == AST_FUNCTION_CALL && e != gen->trailing_stmt_call && trailing_dsl_block(gen, e))
         emit_trailing_call_expression(gen, e);
     else if (e->type == AST_FUNCTION_CALL) emit_from_call(gen, e);
     else generate_expression(gen, e);
