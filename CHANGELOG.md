@@ -14,6 +14,12 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1059.0]
+
+### Fixed
+
+- **The ask relief panic test waits for the worker to drain the overflow (#4335).** It could report messages left behind while the worker was still dropping them. It now checks that the queue is empty and all 99 remaining messages were credited as dropped.
+
 ## [0.1058.0]
 
 ### Fixed
