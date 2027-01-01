@@ -21,6 +21,7 @@
     <li><a href="#script">script</a></li>
     <li><a href="#region">region</a></li>
     <li><a href="#base">base</a></li>
+    <li><a href="#direction">direction</a></li>
     <li><a href="#Matcher">Matcher</a></li>
     <li><a href="#matcher_create">matcher_create</a></li>
     <li><a href="#matcher_free">matcher_free</a></li>
@@ -163,6 +164,12 @@
       <h3 class="function-name">base <span class="kind">fn</span></h3>
       <pre class="usage"><code>base(tag) <span class="arrow">-&gt;</span> Tag</code></pre>
       <p class="signature"><span class="sig-params">tag: Tag</span></p>
+    </div>
+    <div class="function" id="direction" data-name="direction">
+      <h3 class="function-name">direction <span class="kind">fn</span></h3>
+      <pre class="usage"><code>direction(tag) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">tag: Tag</span></p>
+      <p class="doc">Which way the text of a tag is written: &quot;rtl&quot; or &quot;ltr&quot;. The script says so where the tag names one, and otherwise the one the language is likely to be written in there. &quot;ltr&quot; for a language not known.</p>
     </div>
     <div class="function" id="Matcher" data-name="Matcher">
       <h3 class="function-name">Matcher <span class="kind">struct</span></h3>

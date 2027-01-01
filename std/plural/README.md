@@ -34,6 +34,19 @@ readable rather than to nothing.
 `plural_category_decimal` is the form for fractional values, where the digits
 after the point change the answer in some locales.
 
+There is a rule for every language CLDR has one for, by its two-letter code or,
+where it has none, its three-letter one. A region changes the answer in one
+place: `pt-PT` counts 0 as `other` and `pt` as `one`. A tag of a language CLDR
+has no rule for, or one that is not a tag, gives `other` for every number, as
+Japanese does, so `other` is not a sign that a language is known.
+
+French, Spanish, Italian, Portuguese, Catalan, Galician and Breton have a `many`, for
+whole millions ("un million **de** fichiers"). A message without that branch
+takes `other`, as it would for any category it does not name.
+
+The rules are checked against CLDR 49. The compact forms CLDR also has a rule
+for ("1 M") are not asked about: there is no operand for the exponent.
+
 Pair it with `std.message` to select the phrasing.
 
 ## Exports

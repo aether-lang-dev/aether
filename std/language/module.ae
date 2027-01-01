@@ -6,7 +6,7 @@ import std.strbuilder
 import std.list
 
 exports(
-    Tag, parse, language, script, region, base,
+    Tag, parse, language, script, region, base, direction,
     Matcher, matcher_create, matcher_free, match_tags, match_strings
 )
 
@@ -354,6 +354,36 @@ fn region(tag: Tag) -> string {
 
 fn base(tag: Tag) -> Tag {
     return language(tag) as Tag
+}
+
+// The scripts written from right to left, as ICU 79.1 has them, and the styles
+// of Arabic and Syriac that have codes of their own (Aran, Syre, Syrj, Syrn).
+const RTL_SCRIPTS = " Adlm Arab Aran Armi Avst Chrs Cprt Elym Gara Hatr Hebr Hung Khar Lydi Mand Mani Mend Merc Mero Narb Nbat Nkoo Orkh Ougr Palm Phli Phlp Phnx Prti Rohg Samr Sarb Sidt Sogd Sogo Syrc Syre Syrj Syrn Thaa Yezi "
+
+// The languages usually written in one of them: CLDR 49's likely script of
+// each. A tag says the language in two letters where it has such a code; the
+// codes of three are here too, for a tag that does not.
+const RTL_LANGUAGES = " aao abh abv acm acq acw acx adf ae aeb aec aee aeq afb aib aii aij aiq ajp ajt aju amw apc apd ar ara arb arc arq ars ary arz ask atn auj auz avd ave avl ayh ayl ayn ayp azb bal bcc bdz bej bft bgn bgp bhe bhm bhn bjf bjm bqi brh brk bsh bsk chg cja ckb cld clh czk dcc def deh dgl div dmk dml drw dv ecy esh fa fas fay faz fia fub gbz ggg gha ghr gig gjk gju glh glk grr gwc gwf gwt gzi hac haz hbo he heb hkh hnd hno hoh hrt hrz hss huy isk itk iw jad jat jbe jbn jdg ji jnd jog jpa jpr jrb jye kas kbu kby kcy kfm khw klj kmz kqd ks ktl kvx kxp kzh lad lah lhs lki lrc lrk lrl lsa lsd lss luv luz mby mde mey mfa mfi mhj mid mki mnj mve mvy myz mzb mzn nli nlm nqo ntz nyq oar obm odk omy oru ota otk oui pal pbt pbu per pes pgd phl phn phr phv plk pmu pnb prc prd prs prx ps psh psi pst pus qxq rdb rhg rmt sam sbn scl sd sdb sdf sdg sdh sds sgl sgr sgy shd shm shu shv siy siz skr smp smy snd sog sqo sqt srh srz ssh sts swb syc syn syr tjo tks tmr tnf tov tra trg trm trw ug uig ur urd ush uzs vaf vgr vmh wbk wne wni wsv xco xhe xka xkc xkj xkp xld xly xmn xmr xna xpr xsa xsd xvi ydd ydg yhd yi yid yih yud zba zdj zrp zum "
+
+// Where a language is written in a script of the other direction than is usual
+// for it: Punjabi in Pakistan, Sindhi in India.
+const OTHER_DIRECTION = " az-IQ az-IR aze-IQ aze-IR azj-IQ azj-IR ha-CM ha-SD hau-CM hau-SD kaz-AF kaz-CN kaz-IR kaz-MN kir-CN kk-AF kk-CN kk-IR kk-MN kmr-IQ kmr-IR kmr-LB ku-IQ ku-IR ku-LB kur-IQ kur-IR kur-LB ky-CN may-CC mey-SN ms-CC msa-CC pa-PK pan-PK sd-IN snd-IN tg-PK tgk-PK ug-KZ ug-MN uig-KZ uig-MN uz-AF uzb-AF uzn-AF zsm-CC "
+
+// Which way the text of a tag is written: "rtl" or "ltr". The script says so
+// where the tag names one, and otherwise the one the language is likely to be
+// written in there. "ltr" for a language not known.
+fn direction(tag: Tag) -> string {
+    written = script(tag)
+    if written != "" {
+        if string_contains(RTL_SCRIPTS, " ${written} ") == 1 { return "rtl" }
+        return "ltr"
+    }
+    lang = language(tag)
+    rtl = string_contains(RTL_LANGUAGES, " ${lang} ") == 1
+    place = region(tag)
+    if place != "" && string_contains(OTHER_DIRECTION, " ${lang}-${place} ") == 1 { rtl = !rtl }
+    if rtl { return "rtl" }
+    return "ltr"
 }
 
 fn matcher_create(supported: *StringSeq) -> *Matcher {
