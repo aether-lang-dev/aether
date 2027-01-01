@@ -10,19 +10,21 @@
 # module's top level for the file's own declaration (and searched a list of
 # the symbols made for them), and every read of a var walked the program's
 # vars. The check (aetherc --time-phases, its typecheck phase) is timed at
-# 1000 and at 8000: eight times the declarations must cost less than 24
-# times the time. Linear is eight; the walks made it twelve at four times
-# the declarations, which is about 45 at eight.
+# 2000 and at 16000: one program of 16000 must cost less than 4.5 times what
+# eight of 2000 do. The compiler runs 8.0 times the instructions, but the
+# time is not exactly linear: the larger program's data no longer fits the
+# processor's caches. Idle, one against eight reads 1.2; with the walks put
+# back, 6.9 to 7.8.
+#
+# The sizes were 1000 and 8000 and the bound 3. That read 1.5 idle and 5.1
+# with the walks, and 3.2 to 3.4 on GitHub's Windows runners for a compiler
+# that was linear, which held up two releases.
 #
 # The time is the CPU time aetherc spent, the least of three rounds, taken in turn (a run a busy runner stalled counts for nothing,
 # where a sum carried it: 35x on a macOS x86_64 runner, linear on its rerun),
 # not the wall clock: the sweep runs this beside other
 # tests, many of them running a scheduler on every core, and the wall clock
-# of the longer compile counted the time it waited for a core. CPU time
-# moves too: a linear check at four times the size read 8.9x on a busy
-# Windows runner and 4.8x alone, against a bound of 8x (#3604). Eight
-# times the size and a bound of 24x leave a factor of two or more on each
-# side, between a linear check slowed by its runner and the walks.
+# of the longer compile counted the time it waited for a core.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -82,31 +84,27 @@ check_ms() {
     fi
 }
 
-program 1000
-program 8000
+program 2000
+program 16000
 small=
 large=
 # Eight compiles of the small program are timed against one of the large, the
-# same work, three times over, and the least of each taken. Windows charges
-# CPU time a clock tick, about 15.6 ms, at a time: one small compile there
-# read 31 ms, two ticks, for one that takes up to 46, and the fastest of
-# several is always such a low one (31 against 765 on two runners, with the
-# compiler's instruction count growing 8.0 times). Over eight compiles the
-# ticks average out.
+# same work, three times over, and the least of each taken: one small compile
+# is short enough for a stray interrupt to show.
 for round in 1 2 3; do
     sum=0
     for run in 1 2 3 4 5 6 7 8; do
-        check_ms 1000
+        check_ms 2000
         sum=$((sum + MS))
     done
     { [ -z "$small" ] || [ "$sum" -lt "$small" ]; } && small=$sum
-    check_ms 8000
+    check_ms 16000
     { [ -z "$large" ] || [ "$MS" -lt "$large" ]; } && large=$MS
 done
 
-if [ "$large" -ge $(( small * 3 )) ]; then
-    echo "  [FAIL] $NAME: checked eight programs of 1000 declarations in ${small} ms of CPU, one of 8000 in ${large} ms (the least of three rounds): $(( large * 10 / small )) tenths of the time (linear is 10, the bound 30)"
+if [ "$large" -ge $(( small * 9 / 2 )) ]; then
+    echo "  [FAIL] $NAME: checked eight programs of 2000 declarations in ${small} ms of CPU, one of 16000 in ${large} ms (the least of three rounds): $(( large * 10 / small )) tenths of the time (linear is 10, the bound 45)"
     exit 1
 fi
-echo "  [PASS] $NAME: checked eight programs of 1000 declarations in ${small} ms of CPU, one of 8000 in ${large} ms"
+echo "  [PASS] $NAME: checked eight programs of 2000 declarations in ${small} ms of CPU, one of 16000 in ${large} ms"
 exit 0

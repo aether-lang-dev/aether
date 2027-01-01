@@ -16,11 +16,10 @@
 # a doubling), and the code generator 63, 188 and 641 ms; with the index,
 # 31, 63 and 156 ms and 31, 94 and 156 ms.
 #
-# Typecheck and codegen (aetherc --time-phases) are timed at 1000 and at
-# 8000, the CPU time (see lookup_index_scaling for why): eight times the
-# declarations must cost less than 24 times the time in each phase.
-# Linear is eight; the walks made it about 45 for codegen and over 100 for
-# typecheck.
+# Typecheck and codegen (aetherc --time-phases) are timed at 2000 and at
+# 16000, the CPU time: in each phase one program of 16000 must cost less than
+# 4.5 times what eight of 2000 do (see lookup_index_scaling for why). Idle,
+# typecheck reads 1.4 and codegen 1.2; with the walks put back, 12.3 and 5.9.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -78,25 +77,21 @@ phase_ms() {
     fi
 }
 
-program 1000
-program 8000
+program 2000
+program 16000
 tc_small=; tc_large=; cg_small=; cg_large=
 # Eight compiles of the small program are timed against one of the large, the
-# same work, three times over, and the least of each taken. Windows charges
-# CPU time a clock tick, about 15.6 ms, at a time: one small compile there
-# read 31 ms, two ticks, for one that takes up to 46, and the fastest of
-# several is always such a low one (31 against 765 on two runners, with the
-# compiler's instruction count growing 8.0 times). Over eight compiles the
-# ticks average out.
+# same work, three times over, and the least of each taken: one small compile
+# is short enough for a stray interrupt to show.
 for round in 1 2 3; do
     tc_sum=0; cg_sum=0
     for run in 1 2 3 4 5 6 7 8; do
-        phase_ms 1000
+        phase_ms 2000
         tc_sum=$((tc_sum + TC)); cg_sum=$((cg_sum + CG))
     done
     { [ -z "$tc_small" ] || [ "$tc_sum" -lt "$tc_small" ]; } && tc_small=$tc_sum
     { [ -z "$cg_small" ] || [ "$cg_sum" -lt "$cg_small" ]; } && cg_small=$cg_sum
-    phase_ms 8000
+    phase_ms 16000
     { [ -z "$tc_large" ] || [ "$TC" -lt "$tc_large" ]; } && tc_large=$TC
     { [ -z "$cg_large" ] || [ "$CG" -lt "$cg_large" ]; } && cg_large=$CG
 done
@@ -104,11 +99,11 @@ done
 fails=0
 for phase in typecheck codegen; do
     if [ "$phase" = typecheck ]; then small=$tc_small; large=$tc_large; else small=$cg_small; large=$cg_large; fi
-    if [ "$large" -ge $(( small * 3 )) ]; then
-        echo "  [FAIL] $NAME: $phase took ${small} ms of CPU for eight programs of 1000 declarations of each kind, ${large} ms for one of 8000 (the least of three rounds): $(( large * 10 / small )) tenths of the time (linear is 10, the bound 30)"
+    if [ "$large" -ge $(( small * 9 / 2 )) ]; then
+        echo "  [FAIL] $NAME: $phase took ${small} ms of CPU for eight programs of 2000 declarations of each kind, ${large} ms for one of 16000 (the least of three rounds): $(( large * 10 / small )) tenths of the time (linear is 10, the bound 45)"
         fails=1
     fi
 done
 [ "$fails" -eq 0 ] || exit 1
-echo "  [PASS] $NAME: typecheck ${tc_small} to ${tc_large} ms, codegen ${cg_small} to ${cg_large} ms of CPU for eight programs of 1000 declarations of each kind and one of 8000"
+echo "  [PASS] $NAME: typecheck ${tc_small} to ${tc_large} ms, codegen ${cg_small} to ${cg_large} ms of CPU for eight programs of 2000 declarations of each kind and one of 16000"
 exit 0

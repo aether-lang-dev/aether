@@ -324,6 +324,7 @@ static bool emit_aea_mode = false;
 
 #ifdef _WIN32
     #include <windows.h>
+    #include <intrin.h>  // __rdtsc, for phase_cpu_ms
     #include <io.h>
     #define access _access
     #define F_OK 0
@@ -333,12 +334,37 @@ static bool emit_aea_mode = false;
     #define PATH_SEP '/'
 #endif
 
-/* The process's CPU time in ms, for --time-phases. Windows charges CPU time
- * a clock tick (about 15.6 ms) at a time, so a phase shorter than a few
- * ticks reads coarse there; POSIX's clock() counts it in microseconds.
- * (Windows' clock() is the wall clock, so it is not used there.) */
+/* The process's CPU time in ms, for --time-phases. POSIX's clock() counts it
+ * in microseconds. Windows' clock() is the wall clock, and GetProcessTimes
+ * charges CPU time a clock tick (about 15.6 ms) at a time, so a phase of one
+ * tick or two reads as anything from none to three: what made a linear check
+ * look worse than it is. On x86 the cycles the process ran
+ * (QueryProcessCycleTime) are exact, and count at the rate of the time stamp
+ * counter, which is measured against the monotonic clock since the first
+ * call. Each call adds the cycles since the last one, so the first, which
+ * has no rate yet, returns 0; only differences mean anything. */
 static double phase_cpu_ms(void) {
 #ifdef _WIN32
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+    static bool started = false;
+    static ULONG64 first_tsc, last_cycles;
+    static double first_ms, total_ms;
+    ULONG64 cycles;
+    if (QueryProcessCycleTime(GetCurrentProcess(), &cycles)) {
+        ULONG64 tsc = __rdtsc();
+        double ms = phase_clock_ms();
+        if (!started) {
+            started = true;
+            first_tsc = tsc;
+            first_ms = ms;
+        } else if (tsc > first_tsc && ms > first_ms) {
+            total_ms += (double)(cycles - last_cycles) * (ms - first_ms) /
+                        (double)(tsc - first_tsc);
+        }
+        last_cycles = cycles;
+        return total_ms;
+    }
+#endif
     FILETIME created, exited, kernel, user;
     if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return 0;
     ULARGE_INTEGER k, u;

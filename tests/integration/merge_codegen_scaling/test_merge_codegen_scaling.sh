@@ -107,8 +107,7 @@ for run in 1 2 3; do
     { [ -z "$gen_large" ] || [ "$MS" -lt "$gen_large" ]; } && gen_large=$MS
 done
 
-# Below 30 ms a run the clock's grain decides: Windows charges CPU time a
-# clock tick, about 15.6 ms, at a time.
+# Below 30 ms a run, noise decides more than the work does.
 [ "$merge_small" -lt 30 ] && merge_small=30
 [ "$gen_small" -lt 30 ] && gen_small=30
 fail=0
