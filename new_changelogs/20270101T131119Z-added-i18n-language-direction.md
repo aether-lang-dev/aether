@@ -1,1 +1,0 @@
-- **`language.direction(tag)`** says which way a language is written, `"rtl"` or `"ltr"`: by the tag's script where it names one (`az-Arab`, `ar-Latn`), and otherwise by the script CLDR says is likely there (`pa-PK` and `pa`).

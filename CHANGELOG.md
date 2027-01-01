@@ -14,6 +14,98 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1060.0]
+
+### Added
+
+- **`language.direction(tag)`** says which way a language is written, `"rtl"` or `"ltr"`: by the tag's script where it names one (`az-Arab`, `ar-Latn`), and otherwise by the script CLDR says is likely there (`pa-PK` and `pa`).
+
+### Changed
+
+- **`std.number` writes Persian and Arabic as they are written.** `fa`, and `ar` in the countries that use them (`ar-EG`, `ar-SA` and others), get their own digits, separators, minus and percent sign: `format_decimal_default("fa", 1234567.5)` is `۱٬۲۳۴٬۵۶۷٫۵`. `ar` by itself, `ar-AE` and the Maghreb's keep 0 to 9. All of them had been written as English. Signs and currencies come with the unseen direction marks CLDR gives them, so a program that reads the text back, or compares it, has to allow for those. No other locale's output changes.
+
+### Fixed
+
+- **A `match` used in place holds the slice its arm gives.** In
+  `sum(match k { 0 -> { let r = rows(3)  r } _ -> keep })` the arm's own slice
+  was released with the arm's block, so `sum` read freed memory and gave a
+  wrong number without a word. A slice of a fixed array of the arm was read
+  after its block (#4305), and a call given as an arm without a block
+  (`0 -> rows(3)`) leaked. The statement now holds what the arm gives, and
+  releases it.
+- **A `match` in a branch of an `if`, in a list, in a tuple or beside other
+  arguments owns its value too** (#4305): `total(if b { match k { ... } } else
+  { r })` released a struct twice, `two(a, match k { ... })` read an `a` the
+  arm had replaced, and a struct holding a slice of the arm's own array was
+  read after the arm. `[match k { 0 -> { let r = row(3)  r } .. }, row(2)]`
+  compiles.
+- **Arms that bind one name release it** (#4305): `match b { true -> { let r =
+  rows(1)  r } _ -> { let r = rows(2)  r } }` leaked the slice on every run.
+- **An arm's own list keeps its elements** (#4305): `join(match k { 0 -> { let
+  w: string[] = ["a${n}", "b"]  w } .. })` read released strings.
+- **A slice an arm gives an optional is taken** (#4305): `let o: int[]? = match
+  b { true -> { let r = rows(3)  r } _ -> none }` corrupted the heap, and
+  `return match ..` of a struct that owns something leaked it.
+- **A string, a struct or an optional read before an argument that replaces it
+  is the one that was read** (#4305): `f(row, set(&row))` and `f(name, match b
+  { true -> { name = "x"  1 } .. })` read memory the store had released, and
+  so did a message's fields (`w ! Go { r: row, k: set(&row) }`, `try_send`) and
+  a destructured tuple's parts (`let p, q = (row, set(&row))`), which are now
+  read in the order written too. Slices were held already.
+- **An `if`, an `or`, a `??` or an ask viewed or read in place releases the
+  slice it made** (#4305): `(if b { rows(3) } else { keep }).len` and
+  `let s = (o ?? rows(4))[1..3]` leaked it on every run.
+- **`xs[lo..hi]` evaluates the slice, `lo` and `hi` in the order written.**
+  With calls for both bounds the C compiler chose, and GCC ran `hi` first and
+  a call giving the slice last; a call in a bound that replaced the slice could
+  leave it reading the new one.
+- **`(match k { ... }).len` compiles when the first arm ends in a name of its
+  own block**; an interpolation of it was refused as having no type.
+- A `match` inside a tuple, a slice literal, a consuming `append` or a
+  `try_send` field compiles without GNU statement expressions (#4305).
+
+- **A name first bound by a `match` that gives it nothing starts at zero**
+  (#4306). An arm that ends in a statement, and a `match` with no `_` arm for
+  the value, left it unset: a number was whatever the stack held, and a slice
+  could stop the program. `return match ...` is the same, alone or as one of
+  several values. An arm that leaves
+  such a name without a value is warned about (W1013).
+- **A `defer` may store into a slice of an outer block** (#4306).
+  `defer { d = x[..] }` failed in the C compiler, and so did a store into a
+  number, a string, a struct or an optional: `if b { defer { n = 5 } }`.
+- **A number for a `ptr` after `or` compiles** (#4306), converted as a
+  `return`ed one is, and a function's name is a value in an `or` block:
+  `f() or { twice }`.
+
+- **What a `defer` stored stands when it panics while a panic unwinds**
+  (#4308). The store into an outer variable was lost, and a slice it had
+  replaced was released twice, which corrupted the heap.
+
+- **A list literal beside a slice is a slice, whichever comes first** (#4309):
+  `let x = match k { 0 -> [1, 2, 3] _ -> rows(2) }`, and the same with `if`,
+  failed in the C compiler.
+
+- **A `select()` of slices, structs, optionals or built strings gives the
+  chosen one safely** (#4314). `let s = select(windows: a, other: b)` with a
+  slice read from a variable released the variable's slice, which corrupted
+  the heap, and a built string leaked. `select(windows: [1, 2], other: [3, 4])`
+  compiles.
+
+- **`std.plural` has a rule for every language CLDR has one for.** It knew seven, and gave `other` for every number in the rest, so a German message about one file took its plural wording (`plural.category("de", 1)` was `other`), as did Persian, Hebrew, Hindi, Turkish and more than 170 others. Two answers change in the seven: French has `many` for whole millions, and an Arabic number with zeros after the point (`3.0`) counts as the whole number it is. `std.message` picks its plural branches by these. Checked against ICU 79.1 (CLDR 49).
+
+- **The HTTP/2 limits test passes with libnghttp2 1.72.0, and the SWIG one on macOS.** From that version libnghttp2 enforces the header list limit itself: a request past it is reset with `PROTOCOL_ERROR`, where the server answered `431`. It is refused and the connection goes on, as before; the test waited for the `431` until the connection idled out. `docs/http-server.md` says which is sent. The SWIG test linked its Python extension without what macOS's linker needs.
+
+- **`aetherc --time-phases` counts CPU time finely on Windows, and the two
+  tests that compare it no longer fail there for a linear compiler.** Windows'
+  process times move a clock tick, about 15.6 ms, at a time, so a short phase
+  read as one or two ticks; the cycles the process ran are used instead, where
+  their rate can be measured. `lookup_index_scaling` and `name_index_scaling` read 3.0 to 3.4
+  against a bound of 3 on GitHub's Windows runners, which stopped the 0.1056.0
+  and 0.1057.0 releases. They now compare 2000 with 16000 declarations against
+  a bound of 4.5 (idle, 1.2 to 1.4; with the walks they guard against put
+  back, 5.9 to 15.6), and the sweep prints what a test that runs alone
+  measured when it passes too.
+
 ## [0.1059.0]
 
 ### Fixed
