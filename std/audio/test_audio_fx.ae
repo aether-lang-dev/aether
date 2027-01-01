@@ -518,6 +518,74 @@ fn test_delay_glide() -> int {
     return ck(across <= steady * 1.05, "a moved delay glides: largest step ${across} against the steady ${steady}")
 }
 
+// A 60 Hz control loop publishes the whole FX set every 800 frames.
+// Hold the right channel (the tap alone) against a single publication
+// through a sounding delay change, a fade to silence and reuse (#4327).
+fn tap_updates(repeat: bool) -> float[] {
+    open_engine()
+    src = load_mono(18000, 1000.0, 12000.0)
+    _ = audio.pan(src, -1.0)
+    _ = audio.tap(src, 0, 12.0, 0.5, 1.0)
+    _ = audio.play(src)
+    _ = audio.render(4800)
+    out = make([]float, 9600)
+    for i in 0..12 {
+        if repeat || i % 4 == 0 {
+            if i < 4 {
+                _ = audio.filter(src, 0, audio.FILTER_LOW_PASS, 1800.0, 0.7, 0.0)
+                _ = audio.tap(src, 0, 27.821, 0.7, 0.6)
+            } else if i < 8 {
+                _ = audio.filter(src, 0, audio.FILTER_OFF, 0.0, 0.0, 0.0)
+                _ = audio.tap(src, 0, 27.821, 0.0, 0.6)
+            } else {
+                _ = audio.tap(src, 0, 5.43924, 0.6, 1.0)
+            }
+        }
+        _ = audio.render(800)
+        for j in 0..800 { out[800 * i + j] = audio.rendered_sample(j, 1) }
+    }
+    audio.unload(src)
+    audio.close()
+    return out
+}
+
+fn test_tap_updates() -> int {
+    once = tap_updates(false)
+    again = tap_updates(true)
+    same = 0
+    for i in 0..once.len {
+        if once[i] == again[i] { same = same + 1 }
+    }
+    fails = ck(same == once.len, "tap set at 60 Hz agrees with one setting in ${same} of ${once.len} samples")
+    fails = fails + ck(rms(again, 5600, 800) == 0.0, "silent after 50 ms")
+    // Once the silent line has filled past the new delay (262 frames),
+    // a 1 kHz sine has ten rising crossings in 480 frames. Gliding from
+    // the old delay on reuse raises its pitch.
+    crossings = 0
+    for i in 6720..7200 {
+        if again[i - 1] <= 0.0 && again[i] > 0.0 { crossings = crossings + 1 }
+    }
+    fails = fails + ck(crossings == 10, "a reused tap keeps pitch (${crossings} crossings)")
+
+    // The gain has its own deadline even as the reflection keeps moving.
+    open_engine()
+    src = load_mono(12000, 1000.0, 12000.0)
+    _ = audio.pan(src, -1.0)
+    _ = audio.tap(src, 0, 8.0, 0.5, 1.0)
+    _ = audio.play(src)
+    _ = audio.render(4800)
+    for i in 0..3 {
+        _ = audio.tap(src, 0, 9.0 + (i as float), 0.0, 1.0 - 0.1 * (i as float))
+        _ = audio.render(800)
+    }
+    fails = fails + ck(nonzero_frames(0, 800, 1) > 700, "still fading through the last block")
+    _ = audio.render(800)
+    fails = fails + ck(nonzero_frames(0, 800, 1) == 0, "moving delay and pan do not extend a fade")
+    audio.unload(src)
+    audio.close()
+    return fails
+}
+
 // ---- a group's filter (#3816) ----
 
 // Channel 0 of a mono sine through a group at volume 0.5, the group's stage
@@ -658,6 +726,7 @@ main() {
     fails = fails + test_tap_filter()
     fails = fails + test_tail_after_stop()
     fails = fails + test_delay_glide()
+    fails = fails + test_tap_updates()
     if fails > 0 {
         println("${fails} filter/tap check(s) failed")
         exit(1)
