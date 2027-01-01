@@ -14,6 +14,37 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1058.0]
+
+### Fixed
+
+- **`std.audio.fade_ms` preserves floating-point headroom after a fade (#4330).** A boosted source routed through a quieter group could distort as soon as its fade stopped moving. Held gains now preserve the same headroom as the ramp.
+
+## [0.1057.0]
+
+### Added
+
+- **`return E from f` returns an error across several calls.** It ends the
+  innermost active call of `f` with `E`; each function in between is left as
+  one that failed (its defers run, `defer catch` among them, and what it owns
+  is released), so a helper deep in a parser needs no error result of its
+  own. Every call that may leave this way must be made inside a call of `f`,
+  over direct calls within one module; any other, through a closure, a `fn`
+  value, an actor's handler, a `defer` or an export, is E0907, which names
+  the call path. `ae check` lists the functions that return through each
+  target. No unwinding: such a function takes one hidden pointer, and a
+  program without the form pays nothing. `std.msgpack`'s decoder uses it: 98
+  lines shorter, its compiled decoder 7.9 kB where it was 26.2 kB, and
+  unpacking and freeing a document takes 28% less time.
+
+### Fixed
+
+- **`f(g(), h()!)` no longer leaks what `g` returned when `h` fails.** `!`
+  left the function with the operands evaluated before it still held in
+  temporaries nothing released: a string, a slice, or a struct, array,
+  optional or closure a `!` had unwrapped. Each is now given back on that
+  exit.
+
 ## [0.1056.0]
 
 ### Fixed
