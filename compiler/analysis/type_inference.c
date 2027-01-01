@@ -1195,6 +1195,7 @@ void collect_expression_constraints(ASTNode* node, InferenceContext* ctx) {
             break;
             
         case AST_RETURN_STATEMENT:
+        case AST_RETURN_FROM:
             // Infer from the return expression -- from EVERY one. `return a, b`
             // carries one child per tuple slot, and only the first used to be
             // visited, so a slot after it stayed untyped unless it happened to

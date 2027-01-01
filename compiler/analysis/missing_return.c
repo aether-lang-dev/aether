@@ -256,6 +256,7 @@ static int completes(Flow* f, ASTNode* n) {
     if (!n) return 1;
     switch (n->type) {
         case AST_RETURN_STATEMENT:
+        case AST_RETURN_FROM:
         case AST_PANIC_STATEMENT:
         case AST_CONTINUE_STATEMENT:
             return 0;

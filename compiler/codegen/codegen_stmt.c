@@ -1,4 +1,5 @@
 #include "codegen_internal.h"
+#include "../analysis/return_from.h"
 #include "../analysis/actor_reply.h"
 #include "optimizer.h"
 #include "../aether_module.h"
@@ -4516,6 +4517,12 @@ static void emit_tuple_array_fills(CodeGenerator* gen, ASTNode* stmt, const char
 static int return_moves_string_local(CodeGenerator* gen, ASTNode* v, Type* rt);
 static void emit_string_local_moved_out(CodeGenerator* gen, ASTNode* v);
 
+/* The function whose result a return being written gives: the one it is in,
+ * or f for a `return E from f`. */
+static ASTNode* returning_function(CodeGenerator* gen) {
+    return gen->return_from ? gen->return_from : gen->current_function;
+}
+
 static void emit_tuple_return_position(CodeGenerator* gen, ASTNode* expr,
                                        int j) {
     Type* rt0 = gen ? gen->current_func_return_type : NULL;
@@ -4550,7 +4557,7 @@ static void emit_tuple_return_position(CodeGenerator* gen, ASTNode* expr,
              * string closure does its result (#2054): its caller reaches it
              * through a value and cannot ask which returns are heap. */
             pos_heap = gen->current_function->type == AST_CLOSURE ||
-                       function_def_returns_heap_at(gen, gen->current_function, j);
+                       function_def_returns_heap_at(gen, returning_function(gen), j);
         }
     }
     Type* pt = rt0 && rt0->kind == TYPE_TUPLE && j >= 0 && j < rt0->tuple_count
@@ -7537,6 +7544,7 @@ static int statement_value_struct_temps(CodeGenerator* gen, ASTNode* stmt,
             break;
         }
         case AST_RETURN_STATEMENT:
+        case AST_RETURN_FROM:
             if (gen->in_main_function) return 0;
             for (int i = 0; i < stmt->child_count; i++) {
                 ASTNode* v = stmt->children[i];
@@ -7656,7 +7664,8 @@ static int value_temps_open_expr(CodeGenerator* gen, ASTNode* e, int kept, Value
 static int value_temps_open(CodeGenerator* gen, ASTNode* stmt, ValueTemps* vt) {
     memset(vt, 0, sizeof(*vt));
     if (stmt->type != AST_VARIABLE_DECLARATION && stmt->type != AST_ASSIGNMENT &&
-        stmt->type != AST_TUPLE_DESTRUCTURE && stmt->type != AST_RETURN_STATEMENT) return 0;
+        stmt->type != AST_TUPLE_DESTRUCTURE && stmt->type != AST_RETURN_STATEMENT &&
+        stmt->type != AST_RETURN_FROM) return 0;
     ASTNode** nodes = NULL;
     int count = 0, cap = 0;
     if (statement_value_struct_temps(gen, stmt, &nodes, &count, &cap) == 0) {
@@ -7668,7 +7677,7 @@ static int value_temps_open(CodeGenerator* gen, ASTNode* stmt, ValueTemps* vt) {
 }
 
 static void value_temps_close(CodeGenerator* gen, ASTNode* stmt, ValueTemps* vt) {
-    temps_close(gen, vt, stmt->type != AST_RETURN_STATEMENT);
+    temps_close(gen, vt, stmt->type != AST_RETURN_STATEMENT && stmt->type != AST_RETURN_FROM);
 }
 
 /* #2582: an `if` or loop condition. Its value is a bool, which holds nothing
@@ -8623,7 +8632,7 @@ static void emit_opt_match_arm(CodeGenerator* gen, ASTNode* result) {
     if (result->type == AST_BLOCK) {
         emit_match_arm_block(gen, result);
     } else if (result->type == AST_PRINT_STATEMENT ||
-               result->type == AST_RETURN_STATEMENT ||
+               result->type == AST_RETURN_STATEMENT || result->type == AST_RETURN_FROM ||
                result->type == AST_VARIABLE_DECLARATION) {
         generate_statement(gen, result);
     } else {
@@ -8966,7 +8975,7 @@ static void emit_return_value(CodeGenerator* gen, ASTNode* stmt) {
                        ? gen->current_func_return_type->tuple_types[0] : NULL;
             int wrap_v0 = v0 && v0->kind == TYPE_STRING &&
                           gen->current_function &&
-                          function_def_returns_heap_at(gen, gen->current_function, 0);
+                          function_def_returns_heap_at(gen, returning_function(gen), 0);
             if (wrap_v0) {
                 emit_uniform_heap_return_expr(gen, v);
             } else if (tuple_return_array_at(gen, 0)) {
@@ -8990,7 +8999,7 @@ static void emit_return_value(CodeGenerator* gen, ASTNode* stmt) {
                           !gen->in_main_function &&
                           (gen->current_function->type == AST_FUNCTION_DEFINITION ||
                            gen->current_function->type == AST_BUILDER_FUNCTION) &&
-                          function_def_returns_heap_at(gen, gen->current_function, 1);
+                          function_def_returns_heap_at(gen, returning_function(gen), 1);
             fprintf(gen->output, wrap_v1
                     ? ", ._1 = aether_uniform_heap_str((const char*)(\"\"), 0) }"
                     : ", ._1 = \"\" }");
@@ -9641,10 +9650,13 @@ static ASTNode* g_ctl_deferred = NULL;
 /* #2798: a builder call its statement runs (gen->trailing_stmt_call) runs
  * the builder's block first and evaluates its arguments after it, so the
  * constructs in them run there, from the statement's emitter, after the
- * block: stmt_control_run leaves such a statement alone. */
+ * block: stmt_control_run leaves such a statement alone. One whose call may
+ * leave through a function further out has the call itself to run ahead,
+ * once the block has filled its config. */
 static int stmt_runs_builder(CodeGenerator* gen) {
     ASTNode* call = gen->trailing_stmt_call;
-    return call && call->value && is_builder_func_reg(gen, call->value);
+    return call && call->value && is_builder_func_reg(gen, call->value) &&
+           !(builder_call_configured(call) && call_may_return_from(call));
 }
 
 static void emit_builder_args_prelude(CodeGenerator* gen, ASTNode* call) {
@@ -9741,9 +9753,10 @@ static void stmt_control_run(CodeGenerator* gen, ASTNode* stmt, int temps_open) 
             if (stmt->child_count >= 2) v = stmt->children[stmt->child_count - 1];
             break;
         case AST_RETURN_STATEMENT:
+        case AST_RETURN_FROM:
         case AST_PRINT_STATEMENT:
             /* A value, or values evaluated in order (a multi-value return). */
-            if (stmt->type == AST_RETURN_STATEMENT && stmt->child_count == 1) {
+            if (stmt->type != AST_PRINT_STATEMENT && stmt->child_count == 1) {
                 v = stmt->children[0];
                 break;
             }
@@ -11357,6 +11370,10 @@ static void generate_guarded_body(CodeGenerator* gen, ASTNode* stmt, ASTNode* bo
  * comparisons, casts, a new or rebound local that is not a module global,
  * and `return` of such a value. No call, no store through a field, an
  * element or a pointer. */
+static int is_return(const ASTNode* n) {
+    return n && (n->type == AST_RETURN_STATEMENT || n->type == AST_RETURN_FROM);
+}
+
 static int range_inert(CodeGenerator* gen, ASTNode* n) {
     if (!n) return 1;
     switch (n->type) {
@@ -11395,7 +11412,7 @@ static int return_range(CodeGenerator* gen, ASTNode* stmt, IndexRange* rs, int m
     if (!guard || guard->type != AST_IF_STATEMENT || guard->child_count != 2) return 0;
     ASTNode* then = guard->children[1];
     if (!then || then->type != AST_BLOCK || then->child_count != 1 ||
-        then->children[0]->type != AST_RETURN_STATEMENT || range_aliased(fn)) return 0;
+        !is_return(then->children[0]) || range_aliased(fn)) return 0;
     int saved = gen->range_pointer_paths;
     gen->range_pointer_paths = range_inert(gen, guard->children[0]) && range_inert(gen, stmt);
     int n = range_guard(gen, guard->children[0], 1, rs, max);
@@ -11408,7 +11425,7 @@ static int is_rejecting_guard(ASTNode* s) {
     if (!s || s->type != AST_IF_STATEMENT || s->child_count != 2) return 0;
     ASTNode* then = s->children[1];
     return then && then->type == AST_BLOCK && then->child_count == 1 && then->children[0] &&
-           then->children[0]->type == AST_RETURN_STATEMENT;
+           is_return(then->children[0]);
 }
 
 /* After a rejecting guard at body[at], each disjunct of its condition is
@@ -11935,6 +11952,7 @@ void generate_statement(CodeGenerator* gen, ASTNode* stmt) {
     if (builder_stmt) {
         const char* cfg = emit_builder_prelude(gen, bcall);
         bsaved = builder_cfg_begin(gen, bcall, cfg);
+        if (hoist_ready(gen)) stmt_control_prelude(gen, stmt);
     }
     generate_statement_body(gen, stmt);
     emit_state_binding_keep(gen, stmt);
@@ -11951,6 +11969,85 @@ void generate_statement(CodeGenerator* gen, ASTNode* stmt) {
     if (new_local && is_var_declared(gen, new_local) &&
         destructure_local_unread(gen, new_local))
         print_line(gen, "(void)%s;", new_local);
+}
+
+/* `return E from f`: E, written as f's own return writes it, goes into f's
+ * slot, and this function is left as one that failed. The slot is filled
+ * last, once the defers are done: one that panics leaves it empty, so a
+ * `catch` on the way out finds no return under way. */
+static void emit_return_from(CodeGenerator* gen, ASTNode* stmt) {
+    ASTNode* def = find_function_definition_by_name(gen->program, stmt->value);
+    Type* rt = def ? fn_result_type(gen, def) : NULL;
+    if (!rt || rt->kind != TYPE_TUPLE) return;   /* refused by the checker */
+    const char* ct = get_c_type(rt);
+    print_line(gen, "{");
+    gen->indent_level++;
+    print_indent(gen);
+    gen->return_from_own_type = gen->current_func_return_type;
+    gen->return_from = def;
+    gen->current_func_return_type = rt;
+    order_prelude_begin(gen, stmt->children, stmt->child_count, NULL);
+    if (stmt->child_count > 1) {
+        fprintf(gen->output, "%s _ae_builder_ret = (%s){", ct, ct);
+        for (int j = 0; j < stmt->child_count; j++) {
+            if (j > 0) fprintf(gen->output, ", ");
+            emit_tuple_return_position(gen, stmt->children[j], j);
+        }
+        fprintf(gen->output, "};\n");
+        emit_tuple_array_fills(gen, stmt, "_ae_builder_ret");
+    } else {
+        fprintf(gen->output, "%s _ae_builder_ret = ", ct);
+        emit_return_value(gen, stmt);
+        fprintf(gen->output, ";\n");
+    }
+    gen->current_func_return_type = gen->return_from_own_type;
+    gen->return_from = NULL;
+    gen->return_from_own_type = NULL;
+    DeferExit prev_exit = gen->defer_exit;
+    gen->defer_exit = DEFER_EXIT_ERROR;
+    codegen_force_line(gen, stmt);
+    emit_all_defers(gen);
+    gen->defer_exit = prev_exit;
+    emit_try_pops_for_nonlocal_exit(gen);
+    codegen_force_line(gen, stmt);
+    print_line(gen, "((_AeFrom_%s*)" RETURN_FROM_SLOT "%s)->val = _ae_builder_ret;", stmt->value,
+               stmt->value);
+    print_line(gen, "((_AeFrom_%s*)" RETURN_FROM_SLOT "%s)->set = 1;", stmt->value, stmt->value);
+    emit_from_leave(gen);
+    gen->indent_level--;
+    print_line(gen, "}");
+}
+
+/* In a `catch`: a defer that panicked while its function was being left for
+ * one further out ended that return, as it ends any. Each slot this function
+ * can see is emptied, and what it held given back. */
+static void emit_from_slots_clear(CodeGenerator* gen) {
+    ASTNode* fn = gen->current_function;
+    if (!fn || !fn->value) return;
+    for (int i = -1; i < fn->child_count; i++) {
+        const char* f = NULL;
+        if (i < 0) {
+            if (return_from_is_target(fn->value)) f = fn->value;
+        } else if (fn->children[i] && fn->children[i]->type == AST_PATTERN_VARIABLE &&
+                   fn->children[i]->value &&
+                   strncmp(fn->children[i]->value, RETURN_FROM_SLOT,
+                           sizeof(RETURN_FROM_SLOT) - 1) == 0) {
+            f = fn->children[i]->value + sizeof(RETURN_FROM_SLOT) - 1;
+        }
+        ASTNode* def = f ? find_function_definition_by_name(gen->program, f) : NULL;
+        Type* rt = def ? fn_result_type(gen, def) : NULL;
+        if (!rt) continue;
+        const char* slot = cg_internf("((_AeFrom_%s*)" RETURN_FROM_SLOT "%s)", f, f);
+        print_line(gen, "if (%s->set) {", slot);
+        gen->indent_level++;
+        print_line(gen, "%s->set = 0;", slot);
+        if (own_part_owns(gen, rt)) {
+            print_indent(gen);
+            own_emit_part(gen, rt, cg_internf("%s->val", slot), OWN_DROP);
+        }
+        gen->indent_level--;
+        print_line(gen, "}");
+    }
 }
 
 /* #3570: the C condition that every slice result of the multi-value return
@@ -15302,6 +15399,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                         emit_match_arm_block(gen, result);
                     } else if (result->type == AST_PRINT_STATEMENT
                             || result->type == AST_RETURN_STATEMENT
+                            || result->type == AST_RETURN_FROM
                             || result->type == AST_VARIABLE_DECLARATION) {
                         // Statement-level node (e.g. print, return)
                         generate_statement(gen, result);
@@ -15528,7 +15626,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                 ASTNode* tail_stmt = stmt->children[last];
                 if (tail_stmt) {
                     ASTNodeType t = tail_stmt->type;
-                    if (t == AST_RETURN_STATEMENT ||
+                    if (t == AST_RETURN_STATEMENT || t == AST_RETURN_FROM ||
                         t == AST_BREAK_STATEMENT ||
                         t == AST_CONTINUE_STATEMENT) {
                         needs_break = 0;
@@ -15542,6 +15640,10 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
             break;
         }
             
+        case AST_RETURN_FROM:
+            emit_return_from(gen, stmt);
+            break;
+
         case AST_RETURN_STATEMENT: {
             /* #2845: `return a, b` (or `return (a, b)`) from a function whose
              * result is an optional tuple is the tuple wrapped into it, as
@@ -16252,6 +16354,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
             print_line(gen, "} else {");
             indent(gen);
             print_line(gen, "_aether_ctx_unwind(_aether_try_ctx_%d);", uid);
+            emit_from_slots_clear(gen);
             /* #2956: an interruption (a library call's deadline or cancel)
              * is not this try's to handle: its frame has done its cleanup
              * (the journal drained, the builder contexts above), and the
@@ -16608,7 +16711,8 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                                  * reports as an unused value; -Werror builds
                                  * failed on 0.937. */
                                 (inner->type == AST_FUNCTION_CALL &&
-                                 annotation_has_marker(inner->annotation, "slice_stmt_temp")));
+                                 (annotation_has_marker(inner->annotation, "slice_stmt_temp") ||
+                                  call_may_return_from(inner))));
                             if (discards_value) fprintf(gen->output, "(void)(");
                             generate_expression(gen, inner);
                             if (discards_value) fprintf(gen->output, ")");
@@ -17235,6 +17339,30 @@ ASTNode* push_handover_exit_free(CodeGenerator* gen, const char* own, const char
 
 /* Take defer `carrier` off the stack: it no longer fires on any exit. The
  * entries above it stay; empty ones at the top of the current scope go. */
+/* Operand `e`, evaluated ahead into the temporary `name`, which nothing else
+ * holds until what takes it is written: what an exit before then gives back.
+ * NULL when the operand owns nothing, or its statement holds it already. */
+ASTNode* push_operand_exit_free(CodeGenerator* gen, ASTNode* e, const char* name, int in_temp) {
+    Type* t = e->node_type;
+    /* A slice handed over, but for one its statement holds once it is read
+     * (`slice_stmt_temp`); of slice ownership's own calls, the two that give
+     * a reference. */
+    int slice = type_is_slice(t) && struct_value_handed_over(e) &&
+                !(in_temp && annotation_has_marker(e->annotation, "slice_stmt_temp")) &&
+                !(e->type == AST_FUNCTION_CALL && e->value && !strncmp(e->value, "__slice_", 8) &&
+                  strcmp(e->value, "__slice_copy") && strcmp(e->value, "__slice_take"));
+    /* An array read is held by its statement (generate_expression). */
+    if (!in_temp && array_value_in_struct(e) && is_sized_array_param(t) && own_type_owns(gen, t))
+        push_own_drop_carrier(gen, cg_internf("%s.a", name), t, 0, 0);
+    else if (discarded_string_owned(gen, e))
+        push_scoped_temp_free(gen, name);
+    else if ((slice || discarded_value_owns(gen, e)) && !(in_temp && stmt_struct_temp_of(e)))
+        push_own_drop_carrier(gen, name, t, 0, 0);
+    else
+        return NULL;
+    return gen->defer_stack[gen->defer_count - 1];
+}
+
 void drop_defer(CodeGenerator* gen, ASTNode* carrier) {
     if (!carrier) return;
     for (int d = gen->defer_count - 1; d >= 0; d--) {

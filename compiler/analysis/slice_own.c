@@ -1520,8 +1520,8 @@ static void warn(Ctx* c, Frame* f, ASTNode* at, AetherErrorCode code, const char
  * call's to decide (keeps_arg). */
 static Use child_use(ASTNode* p, int i) {
     switch (p->type) {
-        case AST_VARIABLE_DECLARATION: case AST_RETURN_STATEMENT: case AST_FIELD_INIT:
-        case AST_TUPLE_LITERAL: case AST_ARRAY_LITERAL: case AST_MESSAGE_CONSTRUCTOR:
+        case AST_VARIABLE_DECLARATION: case AST_RETURN_STATEMENT: case AST_RETURN_FROM:
+        case AST_FIELD_INIT: case AST_TUPLE_LITERAL: case AST_ARRAY_LITERAL: case AST_MESSAGE_CONSTRUCTOR:
         case AST_REPLY_STATEMENT: case AST_STRUCT_LITERAL:
             return C_MOVE;
         case AST_ASSIGNMENT:
@@ -1888,6 +1888,7 @@ static void flow(Flow* w, ASTNode* n, State* s, Use use) {
             flow_call(w, n, s);
             return;
         case AST_RETURN_STATEMENT:
+        case AST_RETURN_FROM:
             for (int i = 0; i < n->child_count; i++) flow_value(w, n->children[i], s, C_MOVE);
             s->dead = 1;
             return;
@@ -2793,6 +2794,7 @@ static void rewrite_node(Ctx* c, Frame* f, ASTNode** slot) {
             rewrite_call(c, f, n);
             return;
         case AST_RETURN_STATEMENT:
+        case AST_RETURN_FROM:
             /* A local that owns hands its reference to the caller; one a
              * view of which may be held (a `defer` may still read it) is
              * copied, and released at the exit. */

@@ -444,14 +444,7 @@ unpack(bytes_str: string) -> ptr! {
     }
     defer cursor.free(c)
 
-    let val, err = unpack_inner(c, 0)
-    if err != "" {
-        return null, err
-    }
-    // unpack_inner's success path returns a fresh heap "" in the error
-    // slot; we discard it here (returning our own ok), so release it or
-    // it leaks one byte per unpack call.
-    string.release(err)
+    let val = unpack_inner(c, 0)
     // The input is one value: bytes after it are an error (#2470), where
     // `0102` used to unpack as 1.
     if cursor.remaining(c) > 0 {
@@ -688,26 +681,22 @@ fn pack_val(val: ptr, b: ptr, offset: int) -> int {
 // Read `len` payload bytes from the cursor and adopt the resulting slice
 // buffer as `v`'s owned payload (read_slice returns a freshly-owned
 // AetherBytes, so no copy is needed). Records an empty payload for len==0.
-// Returns an error string ("" on success); on failure the value's payload
-// is left empty and the caller frees the value. `len` is a long so a 32-bit
+// Too few bytes left is unpack's error, `what`. `len` is a long so a 32-bit
 // length is compared whole against what is left, before anything is
 // allocated for it.
-fn read_payload(v: *MsgValue, c: ptr, len: long, what: string) -> string {
-    if len == 0 {
-        v.s_bytes = null
-        v.s_len = 0
-        return ""
-    }
+fn read_payload(v: *MsgValue, c: ptr, len: long, what: string) {
+    v.s_bytes = null
+    v.s_len = 0
+    if len == 0 { return }
     if len > (cursor.remaining(c) as long) {
-        return what
+        return null, what from unpack
     }
     let slice = cursor.read_slice(c, len as int)
     if slice == null {
-        return what
+        return null, what from unpack
     }
     v.s_bytes = slice
     v.s_len = len as int
-    return ""
 }
 
 // Read a 32-bit length or count as the unsigned value it is. read_be_u32
@@ -724,19 +713,16 @@ fn count_fits(c: ptr, count: long, min_size: long) -> bool {
     return count <= (cursor.remaining(c) as long) / min_size
 }
 
-// `depth` counts the values enclosing this one (0 at the root).
-fn unpack_inner(c: ptr, depth: int) -> (ptr, string) {
-    // Single tracked empty-error binding reused for every success return.
-    // A bare `""` literal in the error slot mints a fresh 1-byte heap
-    // string per call that the caller discards — leaking one byte per
-    // decoded value (see std.yaml / std.asn1 for the same pattern).
-    let ok = ""
+// `depth` counts the values enclosing this one (0 at the root). Bad input
+// is unpack's error, whatever the depth: `defer catch` frees what each level
+// had made.
+fn unpack_inner(c: ptr, depth: int) -> ptr {
     if depth > MAX_DEPTH {
-        return null, "nesting deeper than 256"
+        return null, "nesting deeper than 256" from unpack
     }
     let m = cursor.read_u8(c)
     if m < 0 {
-        return null, "EOF"
+        return null, "EOF" from unpack
     }
 
     // 1. Positive FixInt
@@ -744,7 +730,7 @@ fn unpack_inner(c: ptr, depth: int) -> (ptr, string) {
         let v = heap.new(MsgValue)
         v.type_id = TYPE_INT
         v.i_val = m
-        return v as ptr, ok
+        return v as ptr
     }
 
     // 2. FixMap
@@ -754,26 +740,17 @@ fn unpack_inner(c: ptr, depth: int) -> (ptr, string) {
         v.type_id = TYPE_MAP
         v.map_keys = list.new()
         v.map_values = list.new()
+        defer catch free(v)
         let i = 0
         while i < sz {
-            let key, err_k = unpack_inner(c, depth + 1)
-            if err_k != "" {
-                free(v)
-                return null, err_k
-            }
-            string.release(err_k) // success-path heap "" from the child; discard
-            let val, err_v = unpack_inner(c, depth + 1)
-            if err_v != "" {
-                free(key)
-                free(v)
-                return null, err_v
-            }
-            string.release(err_v)
+            let key = unpack_inner(c, depth + 1)
+            defer catch free(key)
+            let value = unpack_inner(c, depth + 1)
             list.add_raw(v.map_keys, key)
-            list.add_raw(v.map_values, val)
+            list.add_raw(v.map_values, value)
             i = i + 1
         }
-        return v as ptr, ok
+        return v as ptr
     }
 
     // 3. FixArray
@@ -782,18 +759,14 @@ fn unpack_inner(c: ptr, depth: int) -> (ptr, string) {
         let v = heap.new(MsgValue)
         v.type_id = TYPE_ARRAY
         v.arr_val = list.new()
+        defer catch free(v)
         let i = 0
         while i < sz {
-            let item, err = unpack_inner(c, depth + 1)
-            if err != "" {
-                free(v)
-                return null, err
-            }
-            string.release(err) // success-path heap "" from the child; discard
+            let item = unpack_inner(c, depth + 1)
             list.add_raw(v.arr_val, item)
             i = i + 1
         }
-        return v as ptr, ok
+        return v as ptr
     }
 
     // 4. FixStr
@@ -801,24 +774,21 @@ fn unpack_inner(c: ptr, depth: int) -> (ptr, string) {
         let len = m & 0x1f
         let v = heap.new(MsgValue)
         v.type_id = TYPE_STR
-        let perr = read_payload(v as *MsgValue, c, len, "EOF reading FixStr data")
-        if perr != "" {
-            heap.free(v)
-            return null, perr
-        }
-        return v as ptr, ok
+        defer catch free(v)
+        read_payload(v as *MsgValue, c, len, "EOF reading FixStr data")
+        return v as ptr
     }
 
     // 5. Nil
     if m == 0xc0 {
         let v = heap.new(MsgValue)
         v.type_id = TYPE_NIL
-        return v as ptr, ok
+        return v as ptr
     }
 
     // Reserved
     if m == 0xc1 {
-        return null, "reserved marker 0xc1 encountered"
+        return null, "reserved marker 0xc1 encountered" from unpack
     }
 
     // 6. False
@@ -826,7 +796,7 @@ fn unpack_inner(c: ptr, depth: int) -> (ptr, string) {
         let v = heap.new(MsgValue)
         v.type_id = TYPE_BOOL
         v.b_val = false
-        return v as ptr, ok
+        return v as ptr
     }
 
     // 7. True
@@ -834,54 +804,45 @@ fn unpack_inner(c: ptr, depth: int) -> (ptr, string) {
         let v = heap.new(MsgValue)
         v.type_id = TYPE_BOOL
         v.b_val = true
-        return v as ptr, ok
+        return v as ptr
     }
 
     // 8. Bin 8
     if m == 0xc4 {
-        if cursor.remaining(c) < 1 { return null, "EOF reading bin 8 length" }
+        if cursor.remaining(c) < 1 { return null, "EOF reading bin 8 length" from unpack }
         let len = cursor.read_u8(c)
         let v = heap.new(MsgValue)
         v.type_id = TYPE_BIN
-        let perr = read_payload(v as *MsgValue, c, len, "EOF reading bin 8 data")
-        if perr != "" {
-            heap.free(v)
-            return null, perr
-        }
-        return v as ptr, ok
+        defer catch free(v)
+        read_payload(v as *MsgValue, c, len, "EOF reading bin 8 data")
+        return v as ptr
     }
 
     // 9. Bin 16
     if m == 0xc5 {
-        if cursor.remaining(c) < 2 { return null, "EOF reading bin 16 length" }
+        if cursor.remaining(c) < 2 { return null, "EOF reading bin 16 length" from unpack }
         let len = cursor.read_be_u16(c)
         let v = heap.new(MsgValue)
         v.type_id = TYPE_BIN
-        let perr = read_payload(v as *MsgValue, c, len, "EOF reading bin 16 data")
-        if perr != "" {
-            heap.free(v)
-            return null, perr
-        }
-        return v as ptr, ok
+        defer catch free(v)
+        read_payload(v as *MsgValue, c, len, "EOF reading bin 16 data")
+        return v as ptr
     }
 
     // 10. Bin 32
     if m == 0xc6 {
-        if cursor.remaining(c) < 4 { return null, "EOF reading bin 32 length" }
+        if cursor.remaining(c) < 4 { return null, "EOF reading bin 32 length" from unpack }
         let len = read_len32(c)
         let v = heap.new(MsgValue)
         v.type_id = TYPE_BIN
-        let perr = read_payload(v as *MsgValue, c, len, "EOF reading bin 32 data")
-        if perr != "" {
-            heap.free(v)
-            return null, perr
-        }
-        return v as ptr, ok
+        defer catch free(v)
+        read_payload(v as *MsgValue, c, len, "EOF reading bin 32 data")
+        return v as ptr
     }
 
     // 11. Ext 8
     if m == 0xc7 {
-        if cursor.remaining(c) < 2 { return null, "EOF reading ext 8 length/type" }
+        if cursor.remaining(c) < 2 { return null, "EOF reading ext 8 length/type" from unpack }
         let len = cursor.read_u8(c)
         let et = cursor.read_u8(c)
         // ext_type is signed i8
@@ -890,17 +851,14 @@ fn unpack_inner(c: ptr, depth: int) -> (ptr, string) {
         let v = heap.new(MsgValue)
         v.type_id = TYPE_EXT
         v.ext_type = ext_type
-        let perr = read_payload(v as *MsgValue, c, len, "EOF reading ext 8 data")
-        if perr != "" {
-            heap.free(v)
-            return null, perr
-        }
-        return v as ptr, ok
+        defer catch free(v)
+        read_payload(v as *MsgValue, c, len, "EOF reading ext 8 data")
+        return v as ptr
     }
 
     // 12. Ext 16
     if m == 0xc8 {
-        if cursor.remaining(c) < 3 { return null, "EOF reading ext 16 length/type" }
+        if cursor.remaining(c) < 3 { return null, "EOF reading ext 16 length/type" from unpack }
         let len = cursor.read_be_u16(c)
         let et = cursor.read_u8(c)
         let ext_type = et
@@ -908,17 +866,14 @@ fn unpack_inner(c: ptr, depth: int) -> (ptr, string) {
         let v = heap.new(MsgValue)
         v.type_id = TYPE_EXT
         v.ext_type = ext_type
-        let perr = read_payload(v as *MsgValue, c, len, "EOF reading ext 16 data")
-        if perr != "" {
-            heap.free(v)
-            return null, perr
-        }
-        return v as ptr, ok
+        defer catch free(v)
+        read_payload(v as *MsgValue, c, len, "EOF reading ext 16 data")
+        return v as ptr
     }
 
     // 13. Ext 32
     if m == 0xc9 {
-        if cursor.remaining(c) < 5 { return null, "EOF reading ext 32 length/type" }
+        if cursor.remaining(c) < 5 { return null, "EOF reading ext 32 length/type" from unpack }
         let len = read_len32(c)
         let et = cursor.read_u8(c)
         let ext_type = et
@@ -926,17 +881,14 @@ fn unpack_inner(c: ptr, depth: int) -> (ptr, string) {
         let v = heap.new(MsgValue)
         v.type_id = TYPE_EXT
         v.ext_type = ext_type
-        let perr = read_payload(v as *MsgValue, c, len, "EOF reading ext 32 data")
-        if perr != "" {
-            heap.free(v)
-            return null, perr
-        }
-        return v as ptr, ok
+        defer catch free(v)
+        read_payload(v as *MsgValue, c, len, "EOF reading ext 32 data")
+        return v as ptr
     }
 
     // 14. Float 32
     if m == 0xca {
-        if cursor.remaining(c) < 4 { return null, "EOF reading float 32" }
+        if cursor.remaining(c) < 4 { return null, "EOF reading float 32" from unpack }
         let raw = cursor.read_be_u32(c)
         // Mask to 32 unsigned bits: read_be_u32 returns an int, and widening
         // an int with bit 31 set to long would sign-extend, corrupting the
@@ -946,43 +898,43 @@ fn unpack_inner(c: ptr, depth: int) -> (ptr, string) {
         let v = heap.new(MsgValue)
         v.type_id = TYPE_FLOAT
         v.f_val = f
-        return v as ptr, ok
+        return v as ptr
     }
 
     // 15. Float 64
     if m == 0xcb {
-        if cursor.remaining(c) < 8 { return null, "EOF reading float 64" }
+        if cursor.remaining(c) < 8 { return null, "EOF reading float 64" from unpack }
         let bits = cursor.read_be_u64(c)
         let f = mem.float_from_bits(bits)
         let v = heap.new(MsgValue)
         v.type_id = TYPE_FLOAT
         v.f_val = f
-        return v as ptr, ok
+        return v as ptr
     }
 
     // 16. U8
     if m == 0xcc {
-        if cursor.remaining(c) < 1 { return null, "EOF reading u8" }
+        if cursor.remaining(c) < 1 { return null, "EOF reading u8" from unpack }
         let i = cursor.read_u8(c)
         let v = heap.new(MsgValue)
         v.type_id = TYPE_INT
         v.i_val = i
-        return v as ptr, ok
+        return v as ptr
     }
 
     // 17. U16
     if m == 0xcd {
-        if cursor.remaining(c) < 2 { return null, "EOF reading u16" }
+        if cursor.remaining(c) < 2 { return null, "EOF reading u16" from unpack }
         let i = cursor.read_be_u16(c)
         let v = heap.new(MsgValue)
         v.type_id = TYPE_INT
         v.i_val = i
-        return v as ptr, ok
+        return v as ptr
     }
 
     // 18. U32
     if m == 0xce {
-        if cursor.remaining(c) < 4 { return null, "EOF reading u32" }
+        if cursor.remaining(c) < 4 { return null, "EOF reading u32" from unpack }
         let i = cursor.read_be_u32(c)
         let val: long = i
         if val < 0 {
@@ -991,12 +943,12 @@ fn unpack_inner(c: ptr, depth: int) -> (ptr, string) {
         let v = heap.new(MsgValue)
         v.type_id = TYPE_INT
         v.i_val = val
-        return v as ptr, ok
+        return v as ptr
     }
 
     // 19. U64
     if m == 0xcf {
-        if cursor.remaining(c) < 8 { return null, "EOF reading u64" }
+        if cursor.remaining(c) < 8 { return null, "EOF reading u64" from unpack }
         let i = cursor.read_be_u64(c)
         let v = heap.new(MsgValue)
         v.type_id = TYPE_INT
@@ -1004,284 +956,234 @@ fn unpack_inner(c: ptr, depth: int) -> (ptr, string) {
         // 2^63 and up read negative as a long: keep the bits and mark them
         // unsigned, rather than refuse a value MessagePack allows (#2510).
         if i < 0 { v.u_big = 1 }
-        return v as ptr, ok
+        return v as ptr
     }
 
     // 20. I8
     if m == 0xd0 {
-        if cursor.remaining(c) < 1 { return null, "EOF reading i8" }
+        if cursor.remaining(c) < 1 { return null, "EOF reading i8" from unpack }
         let i = cursor.read_u8(c)
         if i >= 128 { i = i - 256 }
         let v = heap.new(MsgValue)
         v.type_id = TYPE_INT
         v.i_val = i
-        return v as ptr, ok
+        return v as ptr
     }
 
     // 21. I16
     if m == 0xd1 {
-        if cursor.remaining(c) < 2 { return null, "EOF reading i16" }
+        if cursor.remaining(c) < 2 { return null, "EOF reading i16" from unpack }
         let i = cursor.read_be_u16(c)
         if i >= 32768 { i = i - 65536 }
         let v = heap.new(MsgValue)
         v.type_id = TYPE_INT
         v.i_val = i
-        return v as ptr, ok
+        return v as ptr
     }
 
     // 22. I32
     if m == 0xd2 {
-        if cursor.remaining(c) < 4 { return null, "EOF reading i32" }
+        if cursor.remaining(c) < 4 { return null, "EOF reading i32" from unpack }
         let i = cursor.read_be_u32(c)
         let val: long = i
         if val >= 2147483648 { val = val - 4294967296 }
         let v = heap.new(MsgValue)
         v.type_id = TYPE_INT
         v.i_val = val
-        return v as ptr, ok
+        return v as ptr
     }
 
     // 23. I64
     if m == 0xd3 {
-        if cursor.remaining(c) < 8 { return null, "EOF reading i64" }
+        if cursor.remaining(c) < 8 { return null, "EOF reading i64" from unpack }
         let i = cursor.read_be_u64(c)
         let v = heap.new(MsgValue)
         v.type_id = TYPE_INT
         v.i_val = i
-        return v as ptr, ok
+        return v as ptr
     }
 
     // 24. FixExt 1
     if m == 0xd4 {
-        if cursor.remaining(c) < 2 { return null, "EOF reading fixext 1" }
+        if cursor.remaining(c) < 2 { return null, "EOF reading fixext 1" from unpack }
         let et = cursor.read_u8(c)
         let ext_type = et
         if ext_type >= 128 { ext_type = ext_type - 256 }
         let v = heap.new(MsgValue)
         v.type_id = TYPE_EXT
         v.ext_type = ext_type
-        let perr = read_payload(v as *MsgValue, c, 1, "EOF reading fixext 1 data")
-        if perr != "" {
-            heap.free(v)
-            return null, perr
-        }
-        return v as ptr, ok
+        defer catch free(v)
+        read_payload(v as *MsgValue, c, 1, "EOF reading fixext 1 data")
+        return v as ptr
     }
 
     // 25. FixExt 2
     if m == 0xd5 {
-        if cursor.remaining(c) < 3 { return null, "EOF reading fixext 2" }
+        if cursor.remaining(c) < 3 { return null, "EOF reading fixext 2" from unpack }
         let et = cursor.read_u8(c)
         let ext_type = et
         if ext_type >= 128 { ext_type = ext_type - 256 }
         let v = heap.new(MsgValue)
         v.type_id = TYPE_EXT
         v.ext_type = ext_type
-        let perr = read_payload(v as *MsgValue, c, 2, "EOF reading fixext 2 data")
-        if perr != "" {
-            heap.free(v)
-            return null, perr
-        }
-        return v as ptr, ok
+        defer catch free(v)
+        read_payload(v as *MsgValue, c, 2, "EOF reading fixext 2 data")
+        return v as ptr
     }
 
     // 26. FixExt 4
     if m == 0xd6 {
-        if cursor.remaining(c) < 5 { return null, "EOF reading fixext 4" }
+        if cursor.remaining(c) < 5 { return null, "EOF reading fixext 4" from unpack }
         let et = cursor.read_u8(c)
         let ext_type = et
         if ext_type >= 128 { ext_type = ext_type - 256 }
         let v = heap.new(MsgValue)
         v.type_id = TYPE_EXT
         v.ext_type = ext_type
-        let perr = read_payload(v as *MsgValue, c, 4, "EOF reading fixext 4 data")
-        if perr != "" {
-            heap.free(v)
-            return null, perr
-        }
-        return v as ptr, ok
+        defer catch free(v)
+        read_payload(v as *MsgValue, c, 4, "EOF reading fixext 4 data")
+        return v as ptr
     }
 
     // 27. FixExt 8
     if m == 0xd7 {
-        if cursor.remaining(c) < 9 { return null, "EOF reading fixext 8" }
+        if cursor.remaining(c) < 9 { return null, "EOF reading fixext 8" from unpack }
         let et = cursor.read_u8(c)
         let ext_type = et
         if ext_type >= 128 { ext_type = ext_type - 256 }
         let v = heap.new(MsgValue)
         v.type_id = TYPE_EXT
         v.ext_type = ext_type
-        let perr = read_payload(v as *MsgValue, c, 8, "EOF reading fixext 8 data")
-        if perr != "" {
-            heap.free(v)
-            return null, perr
-        }
-        return v as ptr, ok
+        defer catch free(v)
+        read_payload(v as *MsgValue, c, 8, "EOF reading fixext 8 data")
+        return v as ptr
     }
 
     // 28. FixExt 16
     if m == 0xd8 {
-        if cursor.remaining(c) < 17 { return null, "EOF reading fixext 16" }
+        if cursor.remaining(c) < 17 { return null, "EOF reading fixext 16" from unpack }
         let et = cursor.read_u8(c)
         let ext_type = et
         if ext_type >= 128 { ext_type = ext_type - 256 }
         let v = heap.new(MsgValue)
         v.type_id = TYPE_EXT
         v.ext_type = ext_type
-        let perr = read_payload(v as *MsgValue, c, 16, "EOF reading fixext 16 data")
-        if perr != "" {
-            heap.free(v)
-            return null, perr
-        }
-        return v as ptr, ok
+        defer catch free(v)
+        read_payload(v as *MsgValue, c, 16, "EOF reading fixext 16 data")
+        return v as ptr
     }
 
     // 29. Str 8
     if m == 0xd9 {
-        if cursor.remaining(c) < 1 { return null, "EOF reading str 8 length" }
+        if cursor.remaining(c) < 1 { return null, "EOF reading str 8 length" from unpack }
         let len = cursor.read_u8(c)
         let v = heap.new(MsgValue)
         v.type_id = TYPE_STR
-        let perr = read_payload(v as *MsgValue, c, len, "EOF reading str 8 data")
-        if perr != "" {
-            heap.free(v)
-            return null, perr
-        }
-        return v as ptr, ok
+        defer catch free(v)
+        read_payload(v as *MsgValue, c, len, "EOF reading str 8 data")
+        return v as ptr
     }
 
     // 30. Str 16
     if m == 0xda {
-        if cursor.remaining(c) < 2 { return null, "EOF reading str 16 length" }
+        if cursor.remaining(c) < 2 { return null, "EOF reading str 16 length" from unpack }
         let len = cursor.read_be_u16(c)
         let v = heap.new(MsgValue)
         v.type_id = TYPE_STR
-        let perr = read_payload(v as *MsgValue, c, len, "EOF reading str 16 data")
-        if perr != "" {
-            heap.free(v)
-            return null, perr
-        }
-        return v as ptr, ok
+        defer catch free(v)
+        read_payload(v as *MsgValue, c, len, "EOF reading str 16 data")
+        return v as ptr
     }
 
     // 31. Str 32
     if m == 0xdb {
-        if cursor.remaining(c) < 4 { return null, "EOF reading str 32 length" }
+        if cursor.remaining(c) < 4 { return null, "EOF reading str 32 length" from unpack }
         let len = read_len32(c)
         let v = heap.new(MsgValue)
         v.type_id = TYPE_STR
-        let perr = read_payload(v as *MsgValue, c, len, "EOF reading str 32 data")
-        if perr != "" {
-            heap.free(v)
-            return null, perr
-        }
-        return v as ptr, ok
+        defer catch free(v)
+        read_payload(v as *MsgValue, c, len, "EOF reading str 32 data")
+        return v as ptr
     }
 
     // 32. Array 16
     if m == 0xdc {
-        if cursor.remaining(c) < 2 { return null, "EOF reading array 16 size" }
+        if cursor.remaining(c) < 2 { return null, "EOF reading array 16 size" from unpack }
         let sz = cursor.read_be_u16(c)
-        if !count_fits(c, sz, 1) { return null, "EOF reading array 16 items" }
+        if !count_fits(c, sz, 1) { return null, "EOF reading array 16 items" from unpack }
         let v = heap.new(MsgValue)
         v.type_id = TYPE_ARRAY
         v.arr_val = list.new()
+        defer catch free(v)
         let i = 0
         while i < sz {
-            let item, err = unpack_inner(c, depth + 1)
-            if err != "" {
-                free(v)
-                return null, err
-            }
-            string.release(err) // success-path heap "" from the child; discard
+            let item = unpack_inner(c, depth + 1)
             list.add_raw(v.arr_val, item)
             i = i + 1
         }
-        return v as ptr, ok
+        return v as ptr
     }
 
     // 33. Array 32
     if m == 0xdd {
-        if cursor.remaining(c) < 4 { return null, "EOF reading array 32 size" }
+        if cursor.remaining(c) < 4 { return null, "EOF reading array 32 size" from unpack }
         let sz = read_len32(c)
-        if !count_fits(c, sz, 1) { return null, "EOF reading array 32 items" }
+        if !count_fits(c, sz, 1) { return null, "EOF reading array 32 items" from unpack }
         let v = heap.new(MsgValue)
         v.type_id = TYPE_ARRAY
         v.arr_val = list.new()
+        defer catch free(v)
         let i = 0
         while i < sz {
-            let item, err = unpack_inner(c, depth + 1)
-            if err != "" {
-                free(v)
-                return null, err
-            }
-            string.release(err) // success-path heap "" from the child; discard
+            let item = unpack_inner(c, depth + 1)
             list.add_raw(v.arr_val, item)
             i = i + 1
         }
-        return v as ptr, ok
+        return v as ptr
     }
 
     // 34. Map 16
     if m == 0xde {
-        if cursor.remaining(c) < 2 { return null, "EOF reading map 16 size" }
+        if cursor.remaining(c) < 2 { return null, "EOF reading map 16 size" from unpack }
         let sz = cursor.read_be_u16(c)
-        if !count_fits(c, sz, 2) { return null, "EOF reading map 16 entries" }
+        if !count_fits(c, sz, 2) { return null, "EOF reading map 16 entries" from unpack }
         let v = heap.new(MsgValue)
         v.type_id = TYPE_MAP
         v.map_keys = list.new()
         v.map_values = list.new()
+        defer catch free(v)
         let i = 0
         while i < sz {
-            let key, err_k = unpack_inner(c, depth + 1)
-            if err_k != "" {
-                free(v)
-                return null, err_k
-            }
-            string.release(err_k) // success-path heap "" from the child; discard
-            let val, err_v = unpack_inner(c, depth + 1)
-            if err_v != "" {
-                free(key)
-                free(v)
-                return null, err_v
-            }
-            string.release(err_v)
+            let key = unpack_inner(c, depth + 1)
+            defer catch free(key)
+            let value = unpack_inner(c, depth + 1)
             list.add_raw(v.map_keys, key)
-            list.add_raw(v.map_values, val)
+            list.add_raw(v.map_values, value)
             i = i + 1
         }
-        return v as ptr, ok
+        return v as ptr
     }
 
     // 35. Map 32
     if m == 0xdf {
-        if cursor.remaining(c) < 4 { return null, "EOF reading map 32 size" }
+        if cursor.remaining(c) < 4 { return null, "EOF reading map 32 size" from unpack }
         let sz = read_len32(c)
-        if !count_fits(c, sz, 2) { return null, "EOF reading map 32 entries" }
+        if !count_fits(c, sz, 2) { return null, "EOF reading map 32 entries" from unpack }
         let v = heap.new(MsgValue)
         v.type_id = TYPE_MAP
         v.map_keys = list.new()
         v.map_values = list.new()
+        defer catch free(v)
         let i = 0
         while i < sz {
-            let key, err_k = unpack_inner(c, depth + 1)
-            if err_k != "" {
-                free(v)
-                return null, err_k
-            }
-            string.release(err_k) // success-path heap "" from the child; discard
-            let val, err_v = unpack_inner(c, depth + 1)
-            if err_v != "" {
-                free(key)
-                free(v)
-                return null, err_v
-            }
-            string.release(err_v)
+            let key = unpack_inner(c, depth + 1)
+            defer catch free(key)
+            let value = unpack_inner(c, depth + 1)
             list.add_raw(v.map_keys, key)
-            list.add_raw(v.map_values, val)
+            list.add_raw(v.map_values, value)
             i = i + 1
         }
-        return v as ptr, ok
+        return v as ptr
     }
 
     // 36. Negative FixInt
@@ -1290,8 +1192,8 @@ fn unpack_inner(c: ptr, depth: int) -> (ptr, string) {
         let v = heap.new(MsgValue)
         v.type_id = TYPE_INT
         v.i_val = i
-        return v as ptr, ok
+        return v as ptr
     }
 
-    return null, "unrecognized marker"
+    return null, "unrecognized marker" from unpack
 }

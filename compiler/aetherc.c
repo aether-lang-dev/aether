@@ -26,6 +26,7 @@
 #include "ast.h"
 #include "parser/parser.h"
 #include "analysis/actor_protocol.h"
+#include "analysis/return_from.h"
 #include "analysis/typechecker.h"
 #include "analysis/derive.h"
 #include "analysis/quote.h"
@@ -2023,6 +2024,7 @@ int compile_source(const char* input_path, const char* output_path) {
 
     if (verbose_mode) printf("Type checking successful\n");
     if (check_only_mode && !emit_short_names_mode) typecheck_warn_short_names();
+    if (check_only_mode) return_from_report(program);
 
     // --emit=short-names: the calls `ae fmt --short-names` may shorten
     // (#2976), once the file has checked; no codegen.

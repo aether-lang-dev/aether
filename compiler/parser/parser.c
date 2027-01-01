@@ -5562,6 +5562,36 @@ ASTNode* parse_export_statement(Parser* parser) {
     return export_stmt;
 }
 
+/* The `from f` that may end `return E`: E is then the result of the
+ * innermost active call of `f` (AST_RETURN_FROM). `from` is a word only
+ * here, on the line the values end on, before a function's name and the end
+ * of the statement: two expressions side by side are no statement, so
+ * nothing that parses without it changes, and `from` stays a name. */
+static void parse_return_from(Parser* parser, ASTNode* return_stmt) {
+    Token* from = peek_token(parser);
+    Token* name = peek_ahead(parser, 1);
+    Token* before = peek_ahead(parser, -1);
+    if (!from || from->type != TOKEN_IDENTIFIER || !from->value ||
+        strcmp(from->value, "from") != 0 || !before || before->line != from->line || !name ||
+        name->type != TOKEN_IDENTIFIER || !name->value || name->line != from->line) return;
+    int n = 2;
+    const char* target = aether_intern(name->value);
+    for (;;) {
+        Token* dot = peek_ahead(parser, n);
+        Token* member = peek_ahead(parser, n + 1);
+        if (!dot || dot->type != TOKEN_DOT || !member || member->type != TOKEN_IDENTIFIER ||
+            !member->value) break;
+        target = aether_internf("%s.%s", target, member->value);
+        n += 2;
+    }
+    Token* after = peek_ahead(parser, n);
+    if (after && after->line == from->line && after->type != TOKEN_SEMICOLON &&
+        after->type != TOKEN_RIGHT_BRACE && after->type != TOKEN_EOF) return;
+    while (n-- > 0) advance_token(parser);
+    return_stmt->type = AST_RETURN_FROM;
+    return_stmt->value = strdup(target);
+}
+
 ASTNode* parse_return_statement(Parser* parser) {
     Token* ret_tok = peek_token(parser);
     advance_token(parser); // return
@@ -5630,6 +5660,7 @@ ASTNode* parse_return_statement(Parser* parser) {
             free_ast_node(tup);
         }
 
+        if (value) parse_return_from(parser, return_stmt);
         match_token(parser, TOKEN_SEMICOLON);
     }
 

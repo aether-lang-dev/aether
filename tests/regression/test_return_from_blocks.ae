@@ -1,0 +1,81 @@
+// Calls with a trailing block that `return E from f` may leave through, where
+// the statement runs the block itself: strings and structs given back, taken
+// by a local, a field or nothing, fresh arguments, and what ran before the
+// exit (`trace`). The C uses no GCC extension (the strict C11 sweep), and
+// nothing is left behind (valgrind, the macOS leaks gate).
+import std.map
+import std.string
+struct P { name: string
+    n: int }
+struct Box { s: string }
+var trace = ""
+mark(s: string) -> string { trace = string.concat(trace, s)
+    return string.concat(s, "!") }
+mk(s: string) -> P { return P { name: string.concat(s, "p"), n: 2 } }
+set_opt(_ctx: ptr, k: string, v: string) { map_put(_ctx, k, v) }
+builder bs(a: string, b: string, n: int) -> string {
+    if _builder != null { map_free(_builder) }
+    if n == 1 { return "", string.concat("bs ", a) from top }
+    return string.concat(a, b)
+}
+builder bp(p: P, n: int) -> P {
+    if _builder != null { map_free(_builder) }
+    if n == 2 { return "", string.concat("bp ", p.name) from top }
+    return P { name: string.concat(p.name, "x"), n: n }
+}
+builder bv(a: string, n: int) {
+    if _builder != null { map_free(_builder) }
+    if n == 3 { return "", string.concat("bv ", a) from top }
+}
+ps(a: string, b: string, n: int) -> string {
+    if n == 4 { return "", string.concat("ps ", a) from top }
+    return string.concat(a, b)
+}
+pv(a: string, n: int) { if n == 5 { return "", string.concat("pv ", a) from top } }
+pp(p: P, n: int) -> P { if n == 6 { return "", string.concat("pp ", p.name) from top }
+    return P { name: string.concat(p.name, "y"), n: n } }
+chk(n: int) -> int { if n == 7 { return "", "chk" from top }
+    return n }
+top(n: int) -> (string, string) {
+    defer mark("d")
+    hold = string.concat("h", "old")
+    Box bx = Box { s: string.concat("b", "x") }
+    s = bs(mark("a"), mark("b"), n) { set_opt("k", "v") }
+    s = bs(mark("c"), s, n) { set_opt("k", "v") }
+    bx.s = bs(mark("e"), hold, n) { set_opt("k", "v") }
+    bs(mark("f"), mark("g"), n) { set_opt("k", "v") }
+    hp = mk(mark("h"))
+    q = bp(hp, n) { set_opt("k", "v") }
+    bv(mark("j"), n) { set_opt("k", "v") }
+    t = ps(mark("l"), mark("m"), n) { mark("B1") }
+    bx.s = ps(mark("o"), hold, chk(n)) { mark("B2") }
+    pv(mark("q"), n) { mark("B3") }
+    r = pp(mk("r"), n)
+    if string.length(s) > 0 { for (i = 0; i < 2; i++) { pv(mark("s"), n) { mark("B5") } } }
+    return "${s} ${bx.s} ${q.name} ${t} ${r.name} ${hold}", ""
+}
+main() {
+    got = ""
+    for (n = 0; n < 9; n++) {
+        trace = ""
+        a, e = top(n)
+        got = string.concat(got, "${n}: ${a} | ${e} | ${trace}\n")
+    }
+    want = <<WANT
+0: c!a!b! o!hold h!px l!m! rpy hold |  | abcefghjlmB1oqB3sB5sB5d
+1:  | bs a! | abd
+2:  | bp h!p | abcefghd
+3:  | bv j! | abcefghjd
+4:  | ps l! | abcefghjlmd
+5:  | pv q! | abcefghjlmB1oqd
+6:  | pp rp | abcefghjlmB1oqB3d
+7:  | chk | abcefghjlmB1od
+8: c!a!b! o!hold h!px l!m! rpy hold |  | abcefghjlmB1oqB3sB5sB5d
+WANT
+    if string.trim(got) != string.trim(want) {
+        println("FAIL, got:")
+        println(got)
+        exit(1)
+    }
+    println("OK")
+}

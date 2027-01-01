@@ -3627,6 +3627,13 @@ static void rename_intra_module_refs(ASTNode* node, const char* prefix,
         }
     }
 
+    /* `return E from f` names a function of its own module. */
+    if (node->type == AST_RETURN_FROM && node->value && names_has(funcs, node->value)) {
+        char* prefixed = merged_function_name_ns(prefix, node->value);
+        free(node->value);
+        node->value = prefixed;
+    }
+
     /* #937: a bare-name WRITE to a module-level `var` (`counter = n`) is
      * parsed as an AST_VARIABLE_DECLARATION / AST_ASSIGNMENT whose target
      * name is in node->value (not a child AST_IDENTIFIER), so the identifier
@@ -4681,6 +4688,7 @@ static AetherModule** g_ss_reach = NULL;
 static int g_ss_reach_count = 0, g_ss_reach_cap = 0;
 
 void module_set_emit_lib(int on) { g_ss_emit_lib = on ? 1 : 0; }
+int module_emits_lib(void) { return g_ss_emit_lib; }
 
 static void ss_reset(void) {
     free(g_ss);
@@ -6688,6 +6696,9 @@ static void prune_collect_calls_in(ASTNode* node, NameSet* seen, NameStack* work
                 prune_seed_ufcs_method(node->source_name, seen, worklist);
         }
     }
+    /* `return E from f`: f is checked, whether or not anything calls it. */
+    if (node->type == AST_RETURN_FROM && node->value && nameset_add(seen, node->value))
+        namestack_push(worklist, node->value);
     // Bare identifiers can name a function passed as a callback, taken
     // by address, or stored in a variable for later dispatch. Adding
     // every identifier name is a sound over-approximation: non-function

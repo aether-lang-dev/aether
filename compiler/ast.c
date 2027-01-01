@@ -1818,6 +1818,7 @@ ASTNode* match_arm_value(ASTNode* body) {
     switch (body->type) {
         case AST_PRINT_STATEMENT:
         case AST_RETURN_STATEMENT:
+        case AST_RETURN_FROM:
         case AST_VARIABLE_DECLARATION:
         case AST_ASSIGNMENT:
         case AST_EXPRESSION_STATEMENT:
@@ -1948,6 +1949,7 @@ const char* ast_node_type_to_string(ASTNodeType type) {
         case AST_SWITCH_STATEMENT: return "SWITCH_STATEMENT";
         case AST_CASE_STATEMENT: return "CASE_STATEMENT";
         case AST_RETURN_STATEMENT: return "RETURN_STATEMENT";
+        case AST_RETURN_FROM: return "RETURN_FROM";
         case AST_BREAK_STATEMENT: return "BREAK_STATEMENT";
         case AST_CONTINUE_STATEMENT: return "CONTINUE_STATEMENT";
         case AST_EXPRESSION_STATEMENT: return "EXPRESSION_STATEMENT";
