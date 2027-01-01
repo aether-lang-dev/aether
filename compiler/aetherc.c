@@ -81,8 +81,8 @@ static double phase_clock_ms(void) {
 /* Ends the phase running since the last mark; a NULL name only starts one. */
 static void phase_mark(const char* name) {
     if (!time_phases) return;
+    double cpu = phase_cpu_ms();   /* first: its first call takes some ms on Windows */
     double now = phase_clock_ms();
-    double cpu = phase_cpu_ms();
     if (name)
         fprintf(stderr, "phase %s %.3f %.3f\n", name, now - phase_started_ms,
                 cpu - phase_started_cpu_ms);
@@ -324,7 +324,6 @@ static bool emit_aea_mode = false;
 
 #ifdef _WIN32
     #include <windows.h>
-    #include <intrin.h>  // __rdtsc, for phase_cpu_ms
     #include <io.h>
     #define access _access
     #define F_OK 0
@@ -334,37 +333,50 @@ static bool emit_aea_mode = false;
     #define PATH_SEP '/'
 #endif
 
+#ifdef _WIN32
+/* How many cycles of QueryThreadCycleTime make a ms, or 0 when it cannot be
+ * told. Windows gives no rate for them, so it is measured: this thread spins
+ * for 2 ms of the monotonic clock, five times, and the most cycles one spin
+ * ran is the rate, for a spin that lost its processor ran fewer. Two spins
+ * have to agree on it. The time stamp counter is not read: on a virtual
+ * machine it can differ from one processor to the next, and two readings of
+ * it across a move gave a phase no time at all. */
+static double phase_cycles_per_ms(void) {
+    double best = 0, second = 0;
+    for (int spin = 0; spin < 5; spin++) {
+        ULONG64 from, to;
+        double start = phase_clock_ms(), now;
+        if (!QueryThreadCycleTime(GetCurrentThread(), &from)) return 0;
+        do now = phase_clock_ms(); while (now - start < 2.0);
+        if (!QueryThreadCycleTime(GetCurrentThread(), &to)) return 0;
+        double rate = (double)(to - from) / (now - start);
+        if (rate > best) {
+            second = best;
+            best = rate;
+        } else if (rate > second) {
+            second = rate;
+        }
+    }
+    return second > best * 0.95 ? best : 0;
+}
+#endif
+
 /* The process's CPU time in ms, for --time-phases. POSIX's clock() counts it
  * in microseconds. Windows' clock() is the wall clock, and GetProcessTimes
  * charges CPU time a clock tick (about 15.6 ms) at a time, so a phase of one
- * tick or two reads as anything from none to three: what made a linear check
- * look worse than it is. On x86 the cycles the process ran
- * (QueryProcessCycleTime) are exact, and count at the rate of the time stamp
- * counter, which is measured against the monotonic clock since the first
- * call. Each call adds the cycles since the last one, so the first, which
- * has no rate yet, returns 0; only differences mean anything. */
+ * tick or two reads as anything from none to three. The cycles the process
+ * ran are exact, so they are used where their rate can be told; which of the
+ * two is settled at the first call, for the whole compile. */
 static double phase_cpu_ms(void) {
 #ifdef _WIN32
-#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
-    static bool started = false;
-    static ULONG64 first_tsc, last_cycles;
-    static double first_ms, total_ms;
+    static double cycles_per_ms = -1;
     ULONG64 cycles;
-    if (QueryProcessCycleTime(GetCurrentProcess(), &cycles)) {
-        ULONG64 tsc = __rdtsc();
-        double ms = phase_clock_ms();
-        if (!started) {
-            started = true;
-            first_tsc = tsc;
-            first_ms = ms;
-        } else if (tsc > first_tsc && ms > first_ms) {
-            total_ms += (double)(cycles - last_cycles) * (ms - first_ms) /
-                        (double)(tsc - first_tsc);
-        }
-        last_cycles = cycles;
-        return total_ms;
-    }
-#endif
+    if (cycles_per_ms < 0)
+        cycles_per_ms = QueryProcessCycleTime(GetCurrentProcess(), &cycles)
+                            ? phase_cycles_per_ms() : 0;
+    if (cycles_per_ms > 0)
+        return QueryProcessCycleTime(GetCurrentProcess(), &cycles)
+                   ? (double)cycles / cycles_per_ms : 0;
     FILETIME created, exited, kernel, user;
     if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return 0;
     ULARGE_INTEGER k, u;
