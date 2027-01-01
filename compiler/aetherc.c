@@ -336,28 +336,33 @@ static bool emit_aea_mode = false;
 #ifdef _WIN32
 /* How many cycles of QueryThreadCycleTime make a ms, or 0 when it cannot be
  * told. Windows gives no rate for them, so it is measured: this thread spins
- * for 2 ms of the monotonic clock, five times, and the most cycles one spin
- * ran is the rate, for a spin that lost its processor ran fewer. Two spins
- * have to agree on it. The time stamp counter is not read: on a virtual
+ * for 1 ms of the monotonic clock, fifteen times, and the most cycles one
+ * spin ran is the rate, for a spin that lost its processor ran fewer (a
+ * virtual machine's host takes it unseen). Three spins have to agree on it,
+ * within 5%. The time stamp counter is not read: on a virtual
  * machine it can differ from one processor to the next, and two readings of
  * it across a move gave a phase no time at all. */
 static double phase_cycles_per_ms(void) {
-    double best = 0, second = 0;
-    for (int spin = 0; spin < 5; spin++) {
+    double best = 0, second = 0, third = 0;
+    for (int spin = 0; spin < 15; spin++) {
         ULONG64 from, to;
         double start = phase_clock_ms(), now;
         if (!QueryThreadCycleTime(GetCurrentThread(), &from)) return 0;
-        do now = phase_clock_ms(); while (now - start < 2.0);
+        do now = phase_clock_ms(); while (now - start < 1.0);
         if (!QueryThreadCycleTime(GetCurrentThread(), &to)) return 0;
         double rate = (double)(to - from) / (now - start);
         if (rate > best) {
+            third = second;
             second = best;
             best = rate;
         } else if (rate > second) {
+            third = second;
             second = rate;
+        } else if (rate > third) {
+            third = rate;
         }
     }
-    return second > best * 0.95 ? best : 0;
+    return third > best * 0.95 ? best : 0;
 }
 #endif
 
