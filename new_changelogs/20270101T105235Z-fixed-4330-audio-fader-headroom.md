@@ -1,1 +1,0 @@
-- **`std.audio.fade_ms` preserves floating-point headroom after a fade (#4330).** A boosted source routed through a quieter group could distort as soon as its fade stopped moving. Held gains now preserve the same headroom as the ramp.
