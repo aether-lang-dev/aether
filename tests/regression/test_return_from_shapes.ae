@@ -1,0 +1,106 @@
+// `return E from f` from every kind of operand, inside match arms, trailing
+// blocks and loops, and with a struct or a `!` in E.
+import std.string
+
+var got = ""
+
+line(s: string) {
+    got = string.concat(got, string.concat(s, "\n"))
+}
+
+struct Box { s: string n: int }
+b(n: int) -> Box { return Box { s: string.from_int(n), n: n } }
+
+// slices and arrays and optionals
+a(n: int) -> (int, string) { return two(sl(n), ar(n), op(n), bx(n), hi(n)), "" }
+two(s: int[], r: string[2], o: string?, x: Box, b: int) -> int { return s.len + b + x.n }
+sl(n: int) -> int[] { if n == 5 { return 0, "sl" from a }
+    s = make([]int, 3)
+    return s }
+ar(n: int) -> string[2] { if n == 4 { return 0, "ar" from a }
+    return [string.from_int(n), string.from_int(n)] }
+op(n: int) -> string? { if n == 3 { return 0, "op" from a }
+    return string.from_int(n) }
+bx(n: int) -> Box { if n == 2 { return 0, "bx" from a }
+    return b(n) }
+hi(n: int) -> int { if n == 1 { return 0, string.concat("h", "i") from a }
+    return n }
+
+// target gives a struct beside its error, with a string in it
+c(n: int) -> (Box, string) { x = cc(n)
+    return x, "" }
+cc(n: int) -> Box { k = b(n)
+    if n == 1 { return k, "k" from c }
+    return b(7) }
+
+// match and if as E's parts, and in a match arm
+d(n: int) -> (string, string) { return dd(n), "" }
+dd(n: int) -> string {
+    match (n) {
+        1 -> { return "", "one" from d }
+        2 -> { return "", if n > 1 { string.concat("tw", "o") } else { "x" } from d }
+        _ -> {}
+    }
+    s = match (n) { 3 -> d3() 4 -> "four" _ -> "many" }
+    return s
+}
+d3() -> string { return "", "three" from d }
+
+// through a trailing block that is the function's own
+e(n: int) -> (int, string) {
+    t = 0
+    with_it(n) {
+        t = t + e1(n)
+    }
+    return t, ""
+}
+with_it(n: int) { _t = n }
+e1(n: int) -> int { if n == 1 { return 0, "in a block" from e }
+    return n }
+
+// for-in, for, do/while, nested
+f(n: int) -> (int, string) {
+    t = 0
+    for (i = f1(n, 0); i < f1(n, 5); i = i + f1(n, 1)) {
+        defer t = t + 1
+        for x in [1, 2] { t = t + f1(n, x) }
+    }
+    return t, ""
+}
+f1(n: int, k: int) -> int { if n == k && n > 0 { return k, "f1 ${k}" from f }
+    return k }
+
+// E itself may hold a `!` of the function it is in
+g(n: int) -> (string, string) { v, er = g1(n)
+    if er != "" { return v, string.concat("g1: ", er) }
+    return v, "" }
+g1(n: int) -> string! { return g2(n)!, "from g1" from g }
+g2(n: int) -> string! { if n == 1 { return "", "g2" }
+    return string.concat("v", "2") }
+
+main() {
+    for (n = 0; n < 7; n++) {
+        a1, a2 = a(n)
+        c1, c2 = c(n)
+        d1, d2 = d(n)
+        e1_, e2 = e(n)
+        f1_, f2 = f(n)
+        g1_, g2_ = g(n)
+        line("${n}: ${a1} ${a2} | ${c1.s} ${c2} | ${d1} ${d2} | ${e1_} ${e2} | ${f1_} ${f2} | ${g1_} ${g2_}")
+    }
+    want = <<WANT
+0: 3  | 7  | many  | 0  | 20  | v2 from g1
+1: 0 hi | 1 k |  one | 0 in a block | 1 f1 1 |  g1: g2
+2: 0 bx | 7  |  two | 2  | 2 f1 2 | v2 from g1
+3: 0 op | 7  |  three | 3  | 20  | v2 from g1
+4: 0 ar | 7  | four  | 4  | 20  | v2 from g1
+5: 0 sl | 7  | many  | 5  | 5 f1 5 | v2 from g1
+6: 15  | 7  | many  | 6  | 20  | v2 from g1
+WANT
+    if string.trim(got) != string.trim(want) {
+        println("FAIL, got:")
+        println(got)
+        exit(1)
+    }
+    println("OK")
+}

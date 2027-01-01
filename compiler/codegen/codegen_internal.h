@@ -301,6 +301,7 @@ const char* emit_string_field_handover_ahead(CodeGenerator* gen, ASTNode* e, int
                                              TempSeq* s, const char* value);
 ASTNode* push_handover_exit_free(CodeGenerator* gen, const char* own, const char* value);
 void drop_defer(CodeGenerator* gen, ASTNode* carrier);
+ASTNode* push_operand_exit_free(CodeGenerator* gen, ASTNode* e, const char* name, int in_temp);
 void emit_string_field_free(CodeGenerator* gen, ASTNode* e);
 /* #2618: the same for an element of an array that owns its elements, when
  * string_element_free_kind says it is one. */
@@ -818,6 +819,13 @@ const char* sandbox_trust_wrapper_name(ASTNode* def, int site);
    declaration". #1366 */
 int fn_has_internal_linkage(ASTNode* func);
 int lib_fn_is_local(CodeGenerator* gen, ASTNode* fn);
+/* `return E from f`: after call `call`, which may have left through a
+ * function further out, this function's exit if it did. */
+void emit_from_checks(CodeGenerator* gen, ASTNode* call);
+/* Is `call` one of those? */
+int call_may_return_from(const ASTNode* call);
+/* This function's `return` once it is left so: its caller reads the slot. */
+void emit_from_leave(CodeGenerator* gen);
 /* #3849: an `@inline` function, emitted `static AETHER_ALWAYS_INLINE`
    wherever it is declared or defined. One that keeps an external symbol
    (fn_inline_split: a program's own function, a @c_callback, a library
