@@ -274,7 +274,7 @@ fn category_of(lang: string, region: string, i: long, v: int, f: long, t: long) 
         return by_hundreds(f)
     }
 
-    if string_equals(lang, "ar") == 1 { return plural_ar(i, whole) }
+    if among(" ar ars ", lang) { return plural_ar(i, whole) }
     if string_equals(lang, "be") == 1 { return plural_be(i, whole) }
     if string_equals(lang, "br") == 1 { return plural_br(i, whole) }
     if string_equals(lang, "cy") == 1 { return plural_cy(i, whole) }

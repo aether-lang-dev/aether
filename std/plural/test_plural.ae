@@ -70,6 +70,7 @@ main() {
     print("PASS: ru rules\n")
 
     // 4. Arabic (ar) Tests
+    assert_forms("ars", [0, 1, 2, 3, 11, 100], "zero one two few many other") // Najdi Arabic, by its own code
     assert_category("ar", 0, "zero")
     assert_category_decimal("ar", 0.0, 0, 1, 0, 0, 0, "zero")
     assert_category("ar", 1, "one")
