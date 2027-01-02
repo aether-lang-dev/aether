@@ -1,0 +1,105 @@
+// A trailing block on a plain function runs after the call, whatever the
+// call returns. One returning a struct, a tuple, an optional, a sum, an
+// array, a slice or a closure did not compile (the value was cast to the
+// block's context pointer), and the block of a call stored in a string field
+// or in an actor's state was left out without a word.
+import std.string
+
+extern exit(code: int)
+
+struct R { n: int, s: string }
+struct Q { q: int }
+type Either = R | Q
+struct Box { r: R, s: string, a: string[2], n: int }
+message Go { q: int }
+
+var ran = 0
+var in_actor = 0
+
+mark() { ran += 1 }
+ctx_of(_ctx: ptr) -> bool { return _ctx != null }
+
+mk(n: int) -> R { return R { n: n, s: string.concat("s", "${n}") } }
+tp(n: int) -> (int, string) { return n, string.concat("t", "${n}") }
+op(n: int) -> R? {
+    if n > 5 { return none }
+    return mk(n)
+}
+ar(n: int) -> string[2] { return [string.concat("x", "${n}"), "y"] }
+cl(n: int) -> fn { return | k: int | -> k + n }
+st(n: int) -> string { return string.concat("str", "${n}") }
+fl(n: int) -> float { return 1.5 }
+sl(n: int) -> int[] {
+    int[] xs = []
+    xs.push(n)
+    return xs
+}
+sm(n: int) -> Either { return mk(n) }
+nt(n: int) -> int { return n }
+
+actor A {
+    state n = 0
+    state s = ""
+    receive {
+        Go(q) -> {
+            n = nt(4) { if ctx_of() { in_actor += 1 } }
+            s = st(q) { if ctx_of() { in_actor += 1 } }
+            if n != 4 || s != "str1" { in_actor = 100 }
+        }
+    }
+}
+
+check(ok: bool, what: string) {
+    if !ok {
+        println("FAIL: ${what}")
+        exit(1)
+    }
+}
+
+main() {
+    r = mk(3) { mark() }
+    check(r.s == "s3", "a struct declared")
+    r = mk(4) { mark() }
+    check(r.s == "s4", "a struct assigned")
+    mk(6) { mark() }
+    _ = mk(7) { mark() }
+    x, y = tp(8) { mark() }
+    check(x == 8 && y == "t8", "a tuple")
+    tp(9) { mark() }
+    o = op(1) { mark() }
+    check(o != none, "an optional")
+    a = ar(3) { mark() }
+    check(a[0] == "x3", "an array")
+    f = cl(4) { mark() }
+    check(call(f, 3) == 7, "a closure")
+    s = st(1) { mark() }
+    check(s == "str1", "a string")
+    st(2) { mark() }
+    _ = fl(4) { mark() }
+    z = sl(5) { mark() }
+    check(z.len == 1, "a slice")
+    w = sm(6) { mark() }
+    n = match w {
+        R -> w.n
+        Q -> 100 + w.q
+    }
+    check(n == 6, "a sum")
+    check("${mk(9) { mark() }.n}" == "9", "in an interpolation")
+    check(ran == 15, "15 blocks, ${ran} ran")
+
+    ran = 0
+    b = Box {}
+    b.r = mk(5) { mark() }
+    b.r.n = nt(6) { mark() }
+    b.a = ar(6) { mark() }
+    b.n = nt(7) { if ctx_of() { mark() } }
+    b.s = st(5) { if ctx_of() { mark() } }
+    check(b.r.s == "s5" && b.r.n == 6 && b.a[0] == "x6" && b.n == 7 && b.s == "str5", "fields")
+    check(ran == 5, "5 blocks of field stores, ${ran} ran")
+
+    act = spawn(A())
+    act ! Go { q: 1 }
+    wait_for_idle()
+    check(in_actor == 2, "the blocks of an actor's state, ${in_actor}")
+    println("PASS: trailing_block_any_value")
+}

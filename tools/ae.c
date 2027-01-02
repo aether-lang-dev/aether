@@ -434,6 +434,7 @@ static bool g_trace = false;
 // Grown as needed (#2543): a 4 KB buffer dropped the libraries past it.
 static char* g_binimport_link = NULL;
 static const char* binimport_link(void) { return g_binimport_link ? g_binimport_link : ""; }
+const char* ae_import_link_flags(void) { return binimport_link(); }
 
 // Extra link flags accumulated by the host-bridge import prepass: when
 // a program `import`s `contrib.host.<lang>`, the bridge's static lib
@@ -584,7 +585,6 @@ static const char* const k_ae_import_duties[] = {
 
 #define AE_CATALOG_MINOR_KNOWN 18
 
-#if !defined(_WIN32) && !defined(__APPLE__)
 /* An unsigned field of n bytes of an ELF file, in its byte order. */
 static uint64_t ae_elf_field(const unsigned char* p, int n, int big) {
     uint64_t v = 0;
@@ -592,64 +592,96 @@ static uint64_t ae_elf_field(const unsigned char* p, int n, int big) {
     return v;
 }
 
-/* #3481: 1 when the ELF library at `path` binds the definitions it holds to
- * itself (DT_SYMBOLIC, or DF_SYMBOLIC in DT_FLAGS: linked -Bsymbolic, as
- * `ae` links a library with a runtime of its own since #3481), 0 when it
- * does not, -1 when it cannot be read. One that does not binds the runtime
- * it carries to the program's when the program exports one (an `ae build`
- * program is linked -rdynamic), and so runs on the program's runtime. Read
- * from the file's headers and dynamic segment. */
-static int ae_elf_binds_own(const char* path) {
+/* `n` bytes at `at`, or 0. An offset past LONG_MAX is refused. */
+static int ae_file_read_at(FILE* f, uint64_t at, void* out, size_t n) {
+    return at <= (uint64_t)LONG_MAX && fseek(f, (long)at, SEEK_SET) == 0 && fread(out, 1, n, f) == n;
+}
+
+/* What the dynamic segment of an ELF library says of it: whether it binds
+ * the definitions it holds to itself, and its own name. */
+typedef struct {
+    int binds_own;     /* DT_SYMBOLIC, or DF_SYMBOLIC in DT_FLAGS */
+    char soname[512];  /* DT_SONAME, "" when it has none */
+} AeElfDynamic;
+
+/* Read from the headers and dynamic segment of the file at `path`, for any
+ * machine and on any host. 0 when it is no ELF library or cannot be read. */
+static int ae_elf_dynamic(const char* path, AeElfDynamic* out) {
+    memset(out, 0, sizeof(*out));
     FILE* f = fopen(path, "rb");
-    if (!f) return -1;
+    if (!f) return 0;
     unsigned char eh[64];
-    int r = -1;
+    int ok = 0;
     size_t got = fread(eh, 1, sizeof(eh), f);
     int is64 = got > 4 && eh[4] == 2;
     /* The whole header of its class, and a byte order it names. */
     if (got >= (size_t)(is64 ? 64 : 52) && memcmp(eh, "\x7f" "ELF", 4) == 0 &&
         (eh[4] == 1 || eh[4] == 2) && (eh[5] == 1 || eh[5] == 2)) {
         int big = eh[5] == 2;
-        uint64_t phoff = is64 ? ae_elf_field(eh + 32, 8, big) : ae_elf_field(eh + 28, 4, big);
+        int word = is64 ? 8 : 4;
+        uint64_t phoff = ae_elf_field(eh + (is64 ? 32 : 28), word, big);
         int phentsize = (int)ae_elf_field(eh + (is64 ? 54 : 42), 2, big);
         int phnum = (int)ae_elf_field(eh + (is64 ? 56 : 44), 2, big);
+        size_t phsize = is64 ? 56 : 32;
         unsigned char ph[56];
-        /* PN_XNUM (0xffff) keeps the real count elsewhere: not read here. An
-         * offset past LONG_MAX is refused up front, so the sum below (under
-         * 2^32 past it) cannot wrap. */
-        for (int i = 0; i < phnum && phnum != 0xffff && phentsize >= (is64 ? 56 : 32) &&
-                        phoff <= (uint64_t)LONG_MAX && r < 0; i++) {
-            uint64_t at = phoff + (uint64_t)i * (uint64_t)phentsize;
-            if (at > (uint64_t)LONG_MAX || fseek(f, (long)at, SEEK_SET) != 0 ||
-                fread(ph, 1, is64 ? 56 : 32, f) != (size_t)(is64 ? 56 : 32))
-                break;
+        /* PN_XNUM (0xffff) keeps the real count elsewhere: not read here. */
+        if (phnum == 0xffff || phentsize < (int)phsize || phoff > (uint64_t)LONG_MAX) phnum = 0;
+        unsigned char* dyn = NULL;
+        uint64_t size = 0;
+        for (int i = 0; i < phnum && !dyn; i++) {
+            if (!ae_file_read_at(f, phoff + (uint64_t)i * (uint64_t)phentsize, ph, phsize)) break;
             if (ae_elf_field(ph, 4, big) != 2) continue;   /* PT_DYNAMIC */
-            uint64_t off = is64 ? ae_elf_field(ph + 8, 8, big) : ae_elf_field(ph + 4, 4, big);
-            uint64_t size = is64 ? ae_elf_field(ph + 32, 8, big) : ae_elf_field(ph + 16, 4, big);
-            int ent = is64 ? 16 : 8;
+            uint64_t off = ae_elf_field(ph + (is64 ? 8 : 4), word, big);
+            size = ae_elf_field(ph + (is64 ? 32 : 16), word, big);
             /* An empty dynamic segment says nothing: left unknown. */
-            if (size < (uint64_t)ent || size > (1u << 20) || off > (uint64_t)LONG_MAX ||
-                fseek(f, (long)off, SEEK_SET) != 0)
-                break;
-            unsigned char* dyn = (unsigned char*)malloc(size);
+            if (size < (uint64_t)(2 * word) || size > (1u << 20)) break;
+            dyn = (unsigned char*)malloc((size_t)size);
             if (!dyn) break;
-            if (fread(dyn, 1, size, f) == size) {
-                r = 0;
-                for (uint64_t k = 0; k + (uint64_t)ent <= size; k += (uint64_t)ent) {
-                    uint64_t tag = ae_elf_field(dyn + k, ent / 2, big);
-                    uint64_t val = ae_elf_field(dyn + k + ent / 2, ent / 2, big);
-                    if (tag == 0) break;                            /* DT_NULL */
-                    if (tag == 16) r = 1;                           /* DT_SYMBOLIC */
-                    if (tag == 30 && (val & 0x2)) r = 1;            /* DT_FLAGS, DF_SYMBOLIC */
-                }
+            ok = ae_file_read_at(f, off, dyn, (size_t)size);
+        }
+        uint64_t strtab = 0, soname = 0;
+        int named = 0;
+        for (uint64_t k = 0; ok && k + (uint64_t)(2 * word) <= size; k += (uint64_t)(2 * word)) {
+            uint64_t tag = ae_elf_field(dyn + k, word, big);
+            uint64_t val = ae_elf_field(dyn + k + word, word, big);
+            if (tag == 0) break;                                  /* DT_NULL */
+            if (tag == 16) out->binds_own = 1;                    /* DT_SYMBOLIC */
+            if (tag == 30 && (val & 0x2)) out->binds_own = 1;     /* DT_FLAGS, DF_SYMBOLIC */
+            if (tag == 5) strtab = val;                           /* DT_STRTAB */
+            if (tag == 14) { soname = val; named = 1; }           /* DT_SONAME */
+        }
+        free(dyn);
+        /* The string table is given by its address: the segment that loads it
+         * says where that is in the file. */
+        for (int i = 0; ok && named && i < phnum; i++) {
+            if (!ae_file_read_at(f, phoff + (uint64_t)i * (uint64_t)phentsize, ph, phsize)) break;
+            if (ae_elf_field(ph, 4, big) != 1) continue;   /* PT_LOAD */
+            uint64_t off = ae_elf_field(ph + (is64 ? 8 : 4), word, big);
+            uint64_t addr = ae_elf_field(ph + (is64 ? 16 : 8), word, big);
+            uint64_t filesz = ae_elf_field(ph + (is64 ? 32 : 16), word, big);
+            if (strtab < addr || strtab - addr >= filesz || soname >= filesz) continue;
+            uint64_t at = off + (strtab - addr) + soname;
+            if (at <= (uint64_t)LONG_MAX && fseek(f, (long)at, SEEK_SET) == 0) {
+                size_t n = fread(out->soname, 1, sizeof(out->soname) - 1, f);
+                out->soname[n] = '\0';
             }
-            free(dyn);
+            break;
         }
     }
     fclose(f);
-    return r;
+    return ok;
 }
-#endif
+
+/* #3481: 1 when the ELF library at `path` binds the definitions it holds to
+ * itself (linked -Bsymbolic, as `ae` links a library with a runtime of its
+ * own since #3481), 0 when it does not, -1 when it is no ELF library or
+ * cannot be read. One that does not binds the runtime it carries to the
+ * program's when the program exports one (an `ae build` program is linked
+ * -rdynamic), and so runs on the program's runtime. */
+static int ae_elf_binds_own(const char* path) {
+    AeElfDynamic d;
+    return ae_elf_dynamic(path, &d) ? d.binds_own : -1;
+}
 
 /* A library's catalog against this importer (#2957): 0 when it can be used;
  * otherwise each reason on stderr, naming what is missing, both versions and
@@ -696,7 +728,6 @@ static int ae_lib_check_compat(const _AeLibInfoMeta* m, const char* so_path) {
                 so_path, m->runtime_abi ? m->runtime_abi : "(none)", AETHER_RUNTIME_ABI_ID);
         refused = 1;
     }
-#if !defined(_WIN32) && !defined(__APPLE__)
     /* #3481: a library with a runtime of its own, linked before `ae` bound
      * one to itself on ELF, binds to the program's (an `ae build` program
      * exports its runtime) and so runs on a runtime of another version than
@@ -711,7 +742,6 @@ static int ae_lib_check_compat(const _AeLibInfoMeta* m, const char* so_path) {
                 so_path, m->runtime_abi, built_by, AETHER_RUNTIME_ABI_ID);
         refused = 1;
     }
-#endif
     return refused ? -1 : 0;
 }
 
@@ -5927,6 +5957,36 @@ static const char* win_avx_stack_flags(const char* cc, const char* user_cflags) 
 // Returns empty string if not found or no aether.toml
 bool ae_build_size_mode(void) { return g_size; }
 
+/* The file name a library is given once it is linked, where that is not
+ * the name it is linked under (`ae build --namespace`); NULL otherwise. */
+static const char* g_lib_file_name = NULL;
+
+/* The flag that names an ELF library by its file name, ending in a space.
+ * Without a name of its own, a program linked against the library by path
+ * records that path, and does not start once the library is anywhere else,
+ * whatever LD_LIBRARY_PATH says. Nothing for a name a flag cannot carry (a
+ * comma ends one), nor on Windows, whose DLLs are named otherwise. */
+static const char* ae_soname_flag(const char* out_file) {
+#ifdef _WIN32
+    (void)out_file;
+    return "";
+#else
+    static char* flag = NULL;
+    const char* name = ae_library_soname(out_file);
+    if (!name) return "";
+    free(flag);
+    flag = ae_path_printf("\"-Wl,-soname,%s\" ", name);
+    return flag;
+#endif
+}
+
+const char* ae_library_soname(const char* out_file) {
+    const char* name = g_lib_file_name ? g_lib_file_name : out_file;
+    for (const char* p = name; *p; p++)
+        if (*p == '/' || *p == '\\') name = p + 1;
+    return *name && !strpbrk(name, ",\"$`") ? name : NULL;
+}
+
 /* --stack-check's own C flag. The C compiler makes a loop of a recursion
  * whose call comes last (`return f(n + 1)`, `return 1 + f(n + 1)`, two
  * functions that call each other), and one without end then never uses up
@@ -8450,10 +8510,14 @@ void build_gcc_cmd(char* cmd, size_t size,
      * exports them, for a C host. A --shared-runtime library defines no
      * runtime of its own, and keeps binding to the one it shares. */
 #if !defined(__APPLE__)
-    const char* emit_lib_flags = (g_emit_lib && !g_emit_exe)
-        ? (g_shared_runtime ? "-fPIC -shared -DAETHER_NO_LIB_MAIN "
-                            : "-fPIC -shared -Wl,-Bsymbolic -DAETHER_NO_LIB_MAIN ")
-        : "";
+    const char* emit_lib_flags = "";
+    if (g_emit_lib && !g_emit_exe) {
+        static char* named = NULL;
+        free(named);
+        named = ae_path_printf("-fPIC -shared %s%s-DAETHER_NO_LIB_MAIN ",
+                               g_shared_runtime ? "" : "-Wl,-Bsymbolic ", ae_soname_flag(out_file));
+        emit_lib_flags = named;
+    }
 #else
     const char* emit_lib_flags = (g_emit_lib && !g_emit_exe) ? "-fPIC -shared -DAETHER_NO_LIB_MAIN " : "";
 #endif
@@ -8969,6 +9033,239 @@ static void* ae_lib_open(const char* path) {
     return h;
 }
 
+/* The cross target this build is for (zig's spelling), or NULL. */
+static const char* ae_import_target(void) {
+    return g_build_target ? cross_target_to_zig(g_build_target) : NULL;
+}
+
+typedef const _AeLibInfoMeta* (*ae_meta_fn_t)(void);
+
+/* A library's catalog, opened to read: through the loaded library, or from
+ * the plain copy in its file (emit_lib_plain_catalog in codegen.c), which a
+ * library for another machine can be read by. */
+typedef struct {
+    void* lib;            /* loaded, or NULL */
+    char* file;           /* the file's bytes, which the strings point into */
+    void** blocks;        /* the tables made for it */
+    int block_count;
+    const char* p;        /* the next field, and the end of the bytes */
+    const char* end;
+    int bad;              /* a field missing or not the number it must be */
+} AeCatalog;
+
+static const char* ae_cat_str(AeCatalog* c) {
+    const char* s = c->p;
+    const char* e = c->bad || s >= c->end ? NULL : memchr(s, '\0', (size_t)(c->end - s));
+    if (!e) { c->bad = 1; return ""; }
+    c->p = e + 1;
+    return s[0] == '\001' && !s[1] ? NULL : s;
+}
+
+static int ae_cat_int(AeCatalog* c) {
+    const char* s = ae_cat_str(c);
+    char* e = NULL;
+    long v = s && s[0] ? strtol(s, &e, 10) : -1;
+    if (!e || *e || v < 0 || v > INT_MAX) { c->bad = 1; return 0; }
+    return (int)v;
+}
+
+/* A count of records; each takes at least a byte, so one past the rest of
+ * the file is refused before a table is made for it. */
+static int ae_cat_count(AeCatalog* c) {
+    int n = ae_cat_int(c);
+    if (!c->bad && n > c->end - c->p) c->bad = 1;
+    return c->bad ? 0 : n;
+}
+
+static void* ae_cat_table(AeCatalog* c, int n, size_t each) {
+    void* t = calloc((size_t)n + 1, each);
+    void** grown = realloc(c->blocks, sizeof(void*) * (size_t)(c->block_count + 1));
+    if (!t || !grown) { fprintf(stderr, "Error: out of memory.\n"); exit(1); }
+    c->blocks = grown;
+    c->blocks[c->block_count++] = t;
+    return t;
+}
+
+static const char* const* ae_cat_strings(AeCatalog* c, int n) {
+    const char** t = ae_cat_table(c, n, sizeof(char*));
+    for (int i = 0; i < n && !c->bad; i++) t[i] = ae_cat_str(c);
+    return t;
+}
+
+/* The catalog whose fields follow the marker, in emit_lib_plain_catalog's
+ * order. NULL when they are not one. */
+static const _AeLibInfoMeta* ae_cat_fields(AeCatalog* c, int elf) {
+    _AeLibInfoMeta* m = ae_cat_table(c, 1, sizeof(*m));
+    m->schema_version = ae_cat_str(c);
+    m->aether_version = ae_cat_str(c);
+    m->primary_source = ae_cat_str(c);
+    m->function_count = ae_cat_count(c);
+    _AeLibInfoFn* fns = ae_cat_table(c, m->function_count, sizeof(*fns));
+    for (int i = 0; i < m->function_count && !c->bad; i++) {
+        fns[i].aether_name = ae_cat_str(c);
+        fns[i].c_symbol = ae_cat_str(c);
+        fns[i].signature = ae_cat_str(c);
+        fns[i].source_file = ae_cat_str(c);
+        fns[i].source_line = ae_cat_int(c);
+    }
+    m->functions = fns;
+    m->closure_count = ae_cat_count(c);
+    _AeLibInfoClosure* clos = ae_cat_table(c, m->closure_count, sizeof(*clos));
+    for (int i = 0; i < m->closure_count && !c->bad; i++) {
+        clos[i].name = ae_cat_str(c);
+        clos[i].role = ae_cat_str(c);
+        clos[i].enclosing_export = ae_cat_str(c);
+        clos[i].signature = ae_cat_str(c);
+        clos[i].capture_count = ae_cat_count(c);
+        _AeLibInfoCap* caps = ae_cat_table(c, clos[i].capture_count, sizeof(*caps));
+        for (int k = 0; k < clos[i].capture_count && !c->bad; k++) {
+            caps[k].name = ae_cat_str(c);
+            caps[k].type = ae_cat_str(c);
+        }
+        clos[i].captures = caps;
+        clos[i].source_file = ae_cat_str(c);
+        clos[i].source_line = ae_cat_int(c);
+    }
+    m->closures = clos;
+    m->constant_count = ae_cat_count(c);
+    _AeLibInfoConst* consts = ae_cat_table(c, m->constant_count, sizeof(*consts));
+    for (int i = 0; i < m->constant_count && !c->bad; i++) {
+        consts[i].name = ae_cat_str(c);
+        consts[i].type = ae_cat_str(c);
+        consts[i].value = ae_cat_str(c);
+    }
+    m->constants = consts;
+    m->struct_count = ae_cat_count(c);
+    _AeLibInfoStruct* structs = ae_cat_table(c, m->struct_count, sizeof(*structs));
+    for (int i = 0; i < m->struct_count && !c->bad; i++) {
+        structs[i].name = ae_cat_str(c);
+        structs[i].kind = ae_cat_str(c);
+        structs[i].field_count = ae_cat_count(c);
+        _AeLibInfoField* fields = ae_cat_table(c, structs[i].field_count, sizeof(*fields));
+        for (int k = 0; k < structs[i].field_count && !c->bad; k++) {
+            fields[k].name = ae_cat_str(c);
+            fields[k].type = ae_cat_str(c);
+            fields[k].flags = ae_cat_str(c);
+        }
+        structs[i].fields = fields;
+        structs[i].source_file = ae_cat_str(c);
+        structs[i].source_line = ae_cat_int(c);
+    }
+    m->structs = structs;
+    if (ae_cat_int(c)) m->source_signatures = ae_cat_strings(c, m->function_count);
+    if (ae_cat_int(c)) {   /* a package library: each record's module */
+        m->function_modules = ae_cat_strings(c, m->function_count);
+        m->constant_modules = ae_cat_strings(c, m->constant_count);
+        m->closure_modules = ae_cat_strings(c, m->closure_count);
+    }
+    m->runtime = ae_cat_str(c);
+    m->actors = ae_cat_int(c);
+    if (ae_cat_int(c)) {
+        unsigned char* unused = ae_cat_table(c, m->closure_count, 1);
+        for (int i = 0; i < m->closure_count && !c->bad; i++) unused[i] = ae_cat_int(c) != 0;
+        m->closure_config_unused = unused;
+    }
+    m->string_release = ae_cat_str(c);
+    m->outcome = ae_cat_str(c);
+    m->host_abi = ae_cat_int(c);
+    m->runtime_abi = ae_cat_str(c);
+    m->requires = ae_cat_str(c);
+    if (ae_cat_int(c) && elf && m->requires) {   /* a duty of an ELF library's importer */
+        size_t n = strlen(m->requires) + sizeof(",own_runtime");
+        char* r = ae_cat_table(c, (int)n, 1);
+        snprintf(r, n, "%s,own_runtime", m->requires);
+        m->requires = r;
+    }
+    if (ae_cat_int(c)) {
+        const char** mods = ae_cat_table(c, m->struct_count, sizeof(char*));
+        const char** names = ae_cat_table(c, m->struct_count, sizeof(char*));
+        for (int i = 0; i < m->struct_count && !c->bad; i++) {
+            mods[i] = ae_cat_str(c);
+            names[i] = ae_cat_str(c);
+        }
+        m->struct_modules = mods;
+        m->struct_names = names;
+    }
+    if (ae_cat_int(c)) m->closure_factories = ae_cat_strings(c, m->closure_count);
+    m->distinct_count = ae_cat_count(c);
+    const char** dt[3];
+    for (int k = 0; k < 3; k++) dt[k] = ae_cat_table(c, m->distinct_count, sizeof(char*));
+    for (int i = 0; i < m->distinct_count && !c->bad; i++)
+        for (int k = 0; k < 3; k++) dt[k][i] = ae_cat_str(c);
+    m->distinct_names = dt[0];
+    m->distinct_bases = dt[1];
+    m->distinct_modules = dt[2];
+    m->embedded_count = ae_cat_count(c);
+    m->embedded_modules = ae_cat_strings(c, m->embedded_count);
+    if (ae_cat_int(c)) m->quote_trees = ae_cat_strings(c, m->function_count);
+    m->enum_count = ae_cat_count(c);
+    const char** en[4];
+    for (int k = 0; k < 4; k++) en[k] = ae_cat_table(c, m->enum_count, sizeof(char*));
+    for (int i = 0; i < m->enum_count && !c->bad; i++)
+        for (int k = 0; k < 4; k++) en[k][i] = ae_cat_str(c);
+    m->enum_names = en[0];
+    m->enum_modules = en[1];
+    m->enum_source_names = en[2];
+    m->enum_members = en[3];
+    const char* last = ae_cat_str(c);
+    return !c->bad && last && strcmp(last, "END") == 0 ? m : NULL;
+}
+
+static void ae_catalog_close(AeCatalog* c) {
+    if (c->lib) ae_lib_close(c->lib);
+    for (int i = 0; i < c->block_count; i++) free(c->blocks[i]);
+    free(c->blocks);
+    free(c->file);
+    memset(c, 0, sizeof(*c));
+}
+
+/* The catalog in the file at `path`, without loading it; NULL when it has
+ * none (a library older than the plain copy). */
+static const _AeLibInfoMeta* ae_catalog_read(const char* path, AeCatalog* c) {
+    static const char mark[] = "AETHER-LIB-CATALOG\0" "1";   /* and its NUL */
+    memset(c, 0, sizeof(*c));
+    FILE* f = fopen(path, "rb");
+    if (!f) return NULL;
+    long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+    if (size > 0 && fseek(f, 0, SEEK_SET) == 0) c->file = malloc((size_t)size);
+    size_t got = c->file ? fread(c->file, 1, (size_t)size, f) : 0;
+    fclose(f);
+    int elf = got > 4 && memcmp(c->file, "\x7f" "ELF", 4) == 0;
+    c->end = c->file + got;
+    for (const char* at = c->file; at && (size_t)(c->end - at) >= sizeof(mark); at++) {
+        at = memchr(at, mark[0], (size_t)(c->end - at) - sizeof(mark) + 1);
+        if (!at) break;
+        if (memcmp(at, mark, sizeof(mark)) != 0) continue;
+        c->p = at + sizeof(mark);
+        c->bad = 0;
+        const _AeLibInfoMeta* m = ae_cat_fields(c, elf);
+        if (m) return m;
+    }
+    ae_catalog_close(c);
+    return NULL;
+}
+
+/* The catalog of the library at `path`; NULL when it cannot be had. For a
+ * cross build it is read from the file, and a library without the plain copy
+ * is loaded, which one this machine can run allows. Otherwise it is asked of
+ * the loaded library, `why` saying what kept it from loading. */
+static const _AeLibInfoMeta* ae_catalog_open(const char* path, AeCatalog* c, int why) {
+    memset(c, 0, sizeof(*c));
+    if (ae_import_target()) {
+        const _AeLibInfoMeta* m = ae_catalog_read(path, c);
+        if (m) return m;
+    }
+    c->lib = ae_lib_open(path);
+    if (!c->lib) {
+        if (why) ae_lib_why(path);
+        return NULL;
+    }
+    ae_meta_fn_t mf = (ae_meta_fn_t)ae_lib_sym(c->lib, "aether_lib_meta");
+    const _AeLibInfoMeta* m = mf ? mf() : NULL;
+    if (!m) ae_catalog_close(c);
+    return m;
+}
+
 /* The directories of the binary libraries this build links, for staging
  * the DLLs next to a Windows output and for `ae run`'s PATH. ';'-joined,
  * grown as needed; NULL when there are none. */
@@ -9357,7 +9654,6 @@ static size_t ae_split_signature_cap(const char* sig) {
     return (sig ? strlen(sig) : 0) * 4 + 64;
 }
 
-typedef const _AeLibInfoMeta* (*ae_meta_fn_t)(void);
 
 /* Schema 1.12: a package library names each struct of its modules by the
  * module's path (ae3d_core__Model) and records the module and source name
@@ -9471,10 +9767,8 @@ static void ae_note_embedded(const char* module, const char* so_path);   /* #409
 
 /* Does the catalog of `so_path` list `module` (schema >= 1.4)? */
 static int ae_lib_provides_module(const char* so_path, const char* module) {
-    void* h = ae_lib_open(so_path);
-    if (!h) return 0;
-    ae_meta_fn_t mf = (ae_meta_fn_t)ae_lib_sym(h, "aether_lib_meta");
-    const _AeLibInfoMeta* m = mf ? mf() : NULL;
+    AeCatalog cat;
+    const _AeLibInfoMeta* m = ae_catalog_open(so_path, &cat, 0);
     int found = 0;
     if (m && ae_lib_meta_minor(m) >= 4) {
         for (int i = 0; !found && m->function_modules && i < m->function_count; i++)
@@ -9490,7 +9784,7 @@ static int ae_lib_provides_module(const char* so_path, const char* module) {
         for (int i = 0; !found && i < m->struct_count; i++)
             found = m->struct_modules[i] && strcmp(m->struct_modules[i], module) == 0;
     }
-    ae_lib_close(h);
+    ae_catalog_close(&cat);
     return found;
 }
 
@@ -9623,20 +9917,25 @@ static int ae_sig_names_word(const char* sig, const char* word) {
 }
 
 static int ae_generate_binimport_stub(const char* so_path, const char* module, FILE* out) {
-    void* h = ae_lib_open(so_path);
-    /* Said, or the import fails as "no module of that name" with the
-     * library right there: one whose dependencies the loader cannot find
-     * (an older release's shared runtime, linked to a system libfyaml). */
-    if (!h) { ae_lib_why(so_path); return -1; }
-    ae_meta_fn_t mf = (ae_meta_fn_t)ae_lib_sym(h, "aether_lib_meta");
-    if (!mf) { ae_lib_close(h); return -1; }
-    const _AeLibInfoMeta* m = mf();
-    if (!m) { ae_lib_close(h); return -1; }
+    const char* target = ae_import_target();
+    AeCatalog cat;
+    /* Why it does not load is said, or the import fails as "no module of
+     * that name" with the library right there: one whose dependencies the
+     * loader cannot find (an older release's shared runtime, linked to a
+     * system libfyaml). */
+    const _AeLibInfoMeta* m = ae_catalog_open(so_path, &cat, !target);
+    if (!m) {
+        if (!target) return -1;
+        fprintf(stderr, "Error: %s has no interface ae can read without loading it, which an import\n"
+                        "       into a build for %s needs. Rebuild the library with this Aether.\n",
+                so_path, g_build_target);
+        return 2;
+    }
     /* #2957: refused before anything of it is used or declared. A refusal
      * returns 2, and the caller ends the build once the stub it was writing
      * is closed and removed (#3485: exiting here left the file open, so
      * Windows could not remove its directory). */
-    if (ae_lib_check_compat(m, so_path) != 0) { ae_lib_close(h); return 2; }
+    if (ae_lib_check_compat(m, so_path) != 0) { ae_catalog_close(&cat); return 2; }
     if (ae_lib_meta_minor(m) >= 15 && m->embedded_modules) {
         for (int i = 0; i < m->embedded_count; i++)
             if (m->embedded_modules[i]) ae_note_embedded(m->embedded_modules[i], so_path);
@@ -9671,7 +9970,7 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
     char* ret = malloc(sig_cap);
     if (!params || !args || !ret) {
         free(params); free(args); free(ret);
-        ae_lib_close(h);
+        ae_catalog_close(&cat);
         return -1;
     }
     /* #4102 (schema >= 1.14): an export taking std.quote's Tree, which a
@@ -9723,6 +10022,13 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
 
     /* #2297: a library linked against the shared runtime (schema >= 1.5)
      * makes the program link it too: they must run on one runtime. */
+    if (target && minor >= 5 && m->runtime && strcmp(m->runtime, "shared") == 0) {
+        fprintf(stderr, "Error: %s links the shared runtime, which a build for %s has none of.\n"
+                        "       Build the library without --shared-runtime.\n", so_path, g_build_target);
+        free(params); free(args); free(ret);
+        ae_catalog_close(&cat);
+        return 2;
+    }
     if (minor >= 5 && m->runtime && strcmp(m->runtime, "shared") == 0) {
         g_binimport_shared_rt++;
         if (!g_shared_runtime && tc.verbose)
@@ -9832,12 +10138,12 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
     if (!module && minor >= 10 && m->outcome && m->outcome[0] &&
         ae_refuse_package_as_module(m, so_path)) {
         free(params); free(args); free(ret);
-        ae_lib_close(h);
+        ae_catalog_close(&cat);
         return 2;
     }
     if (!shared_rt && ae_refuse_split_ownership(m, minor, module, so_path)) {
         free(params); free(args); free(ret);
-        ae_lib_close(h);
+        ae_catalog_close(&cat);
         return 2;
     }
     int strings_handed = minor >= 9 && m->string_release && m->string_release[0];
@@ -10076,7 +10382,7 @@ static int ae_generate_binimport_stub(const char* so_path, const char* module, F
     s_aeo_check = 0;
 
     free(params); free(args); free(ret);
-    ae_lib_close(h);  // m points into the library; everything was emitted above.
+    ae_catalog_close(&cat);  // m points into the library; everything was emitted above.
     return 0;
 }
 
@@ -10116,16 +10422,23 @@ static char* ae_source_module_path(const char* mod) {
 // accept it regardless. macOS-native `.dylib` is tried first there.
 // Returns the resolved path in a string the caller frees, NULL when there
 // is none; whole, as ae_source_module_path's (#2543).
+//
+// A cross build looks for the target's: a program for Linux built on a Mac
+// links the .so, whichever of the two is there.
 static char* ae_find_binimport_so(const char* mod) {
     const char* exts[] = {
 #if defined(_WIN32)
-        ".dll"
+        ".dll", NULL
 #elif defined(__APPLE__)
         ".dylib", ".so"
 #else
         ".so", ".dylib"
 #endif
     };
+    if (ae_import_target()) {
+        exts[0] = shared_lib_ext_for(g_build_target);
+        exts[1] = NULL;
+    }
     const char* dirs[2 + AETHER_LIB_DIRS_MAX];
     int nd = 0;
     dirs[nd++] = ".";
@@ -10135,7 +10448,7 @@ static char* ae_find_binimport_so(const char* mod) {
         dirs[nd++] = chain[i];
     }
     for (int d = 0; d < nd; d++) {
-        for (size_t e = 0; e < sizeof(exts)/sizeof(exts[0]); e++) {
+        for (size_t e = 0; e < sizeof(exts)/sizeof(exts[0]) && exts[e]; e++) {
             char* p = ae_path_printf("%s/lib%s%s", dirs[d], mod, exts[e]);
             if (path_exists(p)) return p;
             free(p);
@@ -10453,6 +10766,51 @@ static int ae_emit_binimport_stub(const char* mod, const char* so_path,
         if (tc.verbose) {
             fprintf(stderr, "ae: binary import '%s' -> %s (stub %s)\n", mod, abs_so, stub_path);
         }
+        free(abs_so);
+        free(dir);
+        return 0;
+    }
+    /* A program records the name the library gives itself, and looks for a
+     * file of that name. */
+    AeElfDynamic elf;
+    if (ae_elf_dynamic(abs_so, &elf) && elf.soname[0]) {
+        char* own = ae_path_printf("%s/%s", dir, elf.soname);
+        if (!path_exists(own))
+            fprintf(stderr, "Warning: %s names itself %s, so the program will look for a file of that\n"
+                            "         name. Build it with `-o` the name it is used under, or keep a copy\n"
+                            "         named %s beside it.\n", abs_so, elf.soname, elf.soname);
+        free(own);
+    }
+    if (ae_import_target()) {
+        /* This machine's directories mean nothing on the target: the program
+         * looks beside itself. A Windows one does so unasked. */
+        const char* ext = shared_lib_ext_for(g_build_target);
+        const char* beside = strcmp(ext, ".dll") == 0 ? ""
+                           : strcmp(ext, ".dylib") == 0 ? " -Wl,-rpath,@loader_path"
+                                                        : " -Wl,-rpath,$ORIGIN";
+        /* zig links a DLL by its import library, <stem>.lib, which a cross
+         * build of the library writes beside it. */
+        char* input = ae_path_printf("%s", abs_so);
+        if (!beside[0]) {
+            size_t stem = strlen(input) - strlen(ext);
+            memcpy(input + stem, ".lib", sizeof(".lib"));
+            if (!path_exists(input)) {
+                fprintf(stderr, "Error: %s has no import library beside it (%s), which a build for %s\n"
+                                "       links. `ae build --target=%s --emit=lib` writes both.\n",
+                        abs_so, input, g_build_target, g_build_target);
+                free(input);
+                free(abs_so);
+                free(dir);
+                g_binimport_refused = true;
+                return -1;
+            }
+        }
+        if (!strstr(binimport_link(), input))
+            ae_path_appendf(&g_binimport_link, " \"%s\"%s", input,
+                            strstr(binimport_link(), " -Wl,-rpath,") ? "" : beside);
+        free(input);
+        if (tc.verbose)
+            fprintf(stderr, "ae: binary import '%s' -> %s (stub %s)\n", mod, abs_so, stub_path);
         free(abs_so);
         free(dir);
         return 0;
@@ -13801,7 +14159,9 @@ static int build_namespace_with(const char* tmpdir, const char* dir, const char*
     sub_argv[sub_argc++] = (char*)"-o";
     sub_argv[sub_argc++] = out_no_ext;
 
+    g_lib_file_name = out_path;
     int rc = cmd_build(sub_argc, sub_argv);
+    g_lib_file_name = NULL;
     if (rc == 0) {
         /* cmd_build with -o uses the value literally with EXE_EXT (empty
          * on POSIX), so the actual file at this point is `out_no_ext`
@@ -13817,7 +14177,7 @@ static int build_namespace_with(const char* tmpdir, const char* dir, const char*
         }
 #ifdef __APPLE__
         /* macOS clang bakes the `-o` value into the dylib's install_name
-         * at link time (Linux ld does not record a SONAME unless asked).
+         * at link time (on Linux the soname is g_lib_file_name).
          * Because we pass `-o out_no_ext` to get the base name right and
          * rename afterwards, the library now has install_name equal to
          * the extension-less interim path. Any consumer statically linked
@@ -14616,6 +14976,13 @@ static int cmd_build(int argc, char** argv) {
         return 1;
     }
 
+    // Binary-import prepass: synthesize interface stubs for any
+    // `import foo` resolving to a precompiled libfoo.so, link it in. Before
+    // the cache check (#2297): the libraries it finds, and whether one of
+    // them links the shared runtime, are part of the cache key; and before
+    // the cross pre-flight, which reads the program's imports.
+    if (!prepare_binary_imports(file)) return 1;
+
     // Pre-flight for cross builds: zig provides the backend compiler +
     // target libc/linker, and the program must be dependency-free (PR 1).
     if (is_cross) {
@@ -14774,12 +15141,6 @@ static int cmd_build(int argc, char** argv) {
      * beside it, so a cached coverage binary reused from another directory
      * silently deposits its results back where it was first compiled, leaving
      * the caller with a binary that ran and no data next to it. */
-    // Binary-import prepass: synthesize interface stubs for any
-    // `import foo` resolving to a precompiled libfoo.so, link it in. Before
-    // the cache check (#2297): the libraries it finds, and whether one of
-    // them links the shared runtime, are part of the cache key.
-    if (!prepare_binary_imports(file)) return 1;
-
     bool cache_eligible = !is_wasm && !is_cross && g_emit_exe && !g_emit_lib &&
                           !g_coverage && !g_bce_lines && !g_contract_lines;
     /* A build before this one in the same command that failed left these. */
@@ -16045,6 +16406,21 @@ static int ae_try_binary_package(const char* package, const char* tag,
                             "linked against it may not load it.\n", lib_dest, id);
         free(id);
         macos_prepare_binary(lib_dest);
+    }
+#endif
+#ifndef _WIN32
+    /* An ELF library carries its own name as well, its soname, and a program
+     * linked against it looks for a file of that name: the one it was built
+     * under is there too. */
+    AeElfDynamic elf;
+    if (ae_elf_dynamic(lib_dest, &elf) && elf.soname[0] && !strchr(elf.soname, '/')) {
+        char* own = ae_path_printf("%s/%s", pkg_dir, elf.soname);
+        char* file = ae_path_printf("%s%s", stem, ext);
+        if (strcmp(elf.soname, file) != 0 && !path_exists(own) && symlink(file, own) != 0)
+            fprintf(stderr, "Warning: could not make %s; a program linked against the package "
+                            "may not find it.\n", own);
+        free(file);
+        free(own);
     }
 #endif
     /* A cache hit must not turn --target musl into success with previously
@@ -17661,32 +18037,38 @@ static int cmd_lib_info(int argc, char** argv) {
     /* Mapped only to read the catalog (ae_lib_open): RTLD_LAZY|RTLD_LOCAL
      * on POSIX, so a missing runtime dependency still lets lib-info dump
      * what is there; on Windows without running the DLL's init code or
-     * loading its imports (#2297). */
+     * loading its imports (#2297). One that does not load, built for another
+     * machine, is read from its file. */
+    AeCatalog cat;
+    const _AeLibInfoMeta* m = NULL;
     void* h = ae_lib_open(path);
-    if (!h) {
+    if (h) {
+        ae_meta_fn_t meta_fn = (ae_meta_fn_t)ae_lib_sym(h, "aether_lib_meta");
+        m = meta_fn ? meta_fn() : NULL;
+        memset(&cat, 0, sizeof(cat));
+        cat.lib = h;
+        if (!m) {
+            fprintf(stderr,
+                "ae lib-info: artifact has no `aether_lib_meta` export.\n"
+                "Was it built with `--emit=lib`?\n");
+            ae_catalog_close(&cat);
+            return 1;
+        }
+    } else {
 #ifdef _WIN32
-        fprintf(stderr, "ae lib-info: cannot load %s (Windows error %lu)\n",
-                path, (unsigned long)GetLastError());
+        unsigned long why = (unsigned long)GetLastError();
 #else
-        fprintf(stderr, "ae lib-info: dlopen failed: %s\n", dlerror());
+        const char* err = dlerror();
+        char* why = ae_path_printf("%s", err ? err : "(no reason given)");
 #endif
-        return 1;
-    }
-
-    typedef const _AeLibInfoMeta* (*meta_fn_t)(void);
-    meta_fn_t meta_fn = (meta_fn_t)ae_lib_sym(h, "aether_lib_meta");
-    if (!meta_fn) {
-        fprintf(stderr,
-            "ae lib-info: artifact has no `aether_lib_meta` export.\n"
-            "Was it built with `--emit=lib`?\n");
-        ae_lib_close(h);
-        return 1;
-    }
-    const _AeLibInfoMeta* m = meta_fn();
-    if (!m) {
-        fprintf(stderr, "ae lib-info: aether_lib_meta() returned NULL\n");
-        ae_lib_close(h);
-        return 1;
+        m = ae_catalog_read(path, &cat);
+#ifdef _WIN32
+        if (!m) fprintf(stderr, "ae lib-info: cannot load %s (Windows error %lu)\n", path, why);
+#else
+        if (!m) fprintf(stderr, "ae lib-info: dlopen failed: %s\n", why);
+        free(why);
+#endif
+        if (!m) return 1;
     }
 
     printf("Aether Library: %s\n", path);
@@ -17868,7 +18250,7 @@ static int cmd_lib_info(int argc, char** argv) {
             printf("  - %s\n", m->embedded_modules[i] ? m->embedded_modules[i] : "?");
     }
 
-    ae_lib_close(h);
+    ae_catalog_close(&cat);
     return 0;
 }
 

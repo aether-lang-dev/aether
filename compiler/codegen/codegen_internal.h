@@ -97,7 +97,9 @@ int ctl_linearize_value(CodeGenerator* gen, ASTNode* e, int discarded);
 int ctl_linearize_list(CodeGenerator* gen, ASTNode** ops, int n);
 /* The arguments of a builder call, evaluated after its block, left to
  * right, ahead of the call. */
-void ctl_builder_args(CodeGenerator* gen, ASTNode* call);
+void ctl_builder_args(CodeGenerator* gen, ASTNode* call, const char* cfg);
+const char* builder_config_release(CodeGenerator* gen, const char* builder_name);
+ASTNode* push_builder_config_hold(CodeGenerator* gen, ASTNode* call, const char* cfg);
 /* A builder call whose block has run, as `fn(args..., cfg)` through the
  * ordinary call emitter; and whether `call` is the one being emitted so. */
 void emit_builder_call(CodeGenerator* gen, ASTNode* call, const char* cfg);
@@ -622,6 +624,9 @@ void emit_builder_block_body(CodeGenerator* gen, ASTNode* body, const char* cfg_
 /* The block of a call's trailing DSL closure: not a closure the function
  * takes as a `fn` parameter. NULL when the call has none (codegen_expr.c). */
 ASTNode* trailing_dsl_block(CodeGenerator* gen, ASTNode* call);
+/* Can the value of `call`, a plain function's with a trailing block, be the
+ * block's context? */
+int call_value_is_context(CodeGenerator* gen, ASTNode* call);
 
 /* Bare-fn → fn-typed-slot adapter registry (ASK 3). At every bare-fn
  * wrap site we call register_bare_fn_adapter(name); at file

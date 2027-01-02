@@ -1,0 +1,67 @@
+// `return pair(s)` from a `-> string[2]!` function: C cannot initialise an
+// array from another, so the array was written as its own first element, and
+// the C compiler refused it. Every way such a result is returned.
+import std.string
+
+extern exit(code: int)
+
+struct H { v: string[2] }
+
+pair(s: string) -> string[2] { return [string.concat("a", s), string.concat("b", s)] }
+nums(n: int) -> int[3] { return [n, n + 1, n + 2] }
+
+called(s: string) -> string[2]! {
+    if string.length(s) == 0 { return ["", ""], "empty" }
+    return pair(s)
+}
+literal(s: string) -> string[2]! { return [s, s] }
+named(s: string) -> string[2]! {
+    string[2] xs = pair(s)
+    xs[0] = "z"
+    return xs
+}
+field(b: H) -> string[2]! { return b.v }
+ints(n: int) -> int[3]! {
+    if n < 0 { return [0, 0, 0], "negative" }
+    return nums(n)
+}
+ensured(n: int) -> int[3]! ensures result[0] >= 0 { return nums(n) }
+either(s: string, n: int) -> string[2]! {
+    t = string.concat(s, "t")
+    defer string.length(t)
+    return if n > 0 { pair(t) } else { [t, s] }
+}
+
+check(got: string, want: string) {
+    if got != want {
+        println("FAIL: got ${got}, not ${want}")
+        exit(1)
+    }
+}
+
+main() {
+    w = string.concat("q", "r")
+    a, e = called(w)
+    check("${a[0]} ${a[1]} [${e}]", "aqr bqr []")
+    _, e2 = called("")
+    check(e2, "empty")
+    c, _ = literal(w)
+    check("${c[0]} ${c[1]}", "qr qr")
+    d, _ = named(w)
+    check("${d[0]} ${d[1]}", "z bqr")
+    b = H { v: pair("s") }
+    f, _ = field(b)
+    check("${f[0]} ${f[1]} ${b.v[1]}", "as bs bs")
+    i, _ = ints(4)
+    check("${i[0]} ${i[2]}", "4 6")
+    _, e3 = ints(-1)
+    check(e3, "negative")
+    j, _ = ensured(2)
+    check("${j[1]}", "3")
+    g, _ = either(w, 1)
+    check("${g[0]} ${g[1]}", "aqrt bqrt")
+    h, _ = either(w, 0)
+    check("${h[0]} ${h[1]}", "qrt qr")
+    check(w, "qr")
+    println("PASS: fallible_array_result")
+}

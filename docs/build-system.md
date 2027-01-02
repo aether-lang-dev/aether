@@ -1155,7 +1155,9 @@ the `zig cc` backend below.
 of the generated C and `$AETHER_LDFLAGS_EXTRA` to the link, after
 `aether.toml`'s `[build] cflags` and `link_flags`, so a one-off build can add
 flags without editing the manifest. They are part of the build cache's key, as
-the manifest's flags are. A sanitizer run is the usual use:
+the manifest's flags are. With `--target` they reach the target's compiles and
+link as well, where the manifest's `link_flags`, which name this machine's
+libraries, do not. A sanitizer run is the usual use:
 
 ```bash
 AETHER_CFLAGS_EXTRA="-fsanitize=address -g" AETHER_LDFLAGS_EXTRA="-fsanitize=address" \
@@ -1294,7 +1296,7 @@ an executable link is the whole increment.
 
 | target | artifact | extra link flags |
 |---|---|---|
-| `*-linux`, other ELF | `.so` | `-shared -fPIC -Wl,-Bsymbolic` (the library keeps the runtime it carries, #3481) |
+| `*-linux`, other ELF | `.so` | `-shared -fPIC -Wl,-Bsymbolic` (the library keeps the runtime it carries, #3481) `-Wl,-soname,<leaf>` |
 | `*-windows` | `.dll` | `-shared -fPIC -Wl,--export-all-symbols` |
 | `*-macos`, `*-ios` | `.dylib` | `-dynamiclib -install_name @rpath/<leaf>` |
 | `wasm32-*` | `.wasm` | `--no-entry --gc-sections` + `--export=` per symbol |
@@ -1310,8 +1312,29 @@ another, as `AETHER_IOS_MIN` does for iOS:
 AETHER_MACOS_MIN=14.0 ae build --target=aarch64-macos --emit=lib mylib.ae -o libmylib.dylib
 ```
 
-An ELF `.so` gets no `DT_SONAME`, as on the native path: a consumer linking
-`-lmylib` records `libmylib.so`.
+An ELF `.so` names itself by its file name (`DT_SONAME`), on the native path
+too: a program linked against `/work/out/libmylib.so` records `libmylib.so`, and
+finds it wherever the loader looks. Before, it recorded the full path and did
+not start once the library was anywhere else. So give the library the name it
+is used under with `-o`: renamed afterwards, it is still looked for by the name
+it was built with, which `ae build` warns of when a program imports it.
+
+**A program that imports a compiled library** builds for a target as it does
+for this machine, given the library built for that target:
+
+```bash
+ae build --target=aarch64-linux --emit=lib engine.ae -o arm/libengine.so
+ae build --target=aarch64-linux app.ae --lib arm -o arm/app
+```
+
+`ae` reads the library's interface from its file, without loading it, so the
+library has to be one built by an Aether that writes the readable copy (0.1063.0
+or newer); an older one is refused with a message to rebuild it. The program
+looks for the library beside itself (`$ORIGIN`, `@loader_path` on macOS). For
+Windows the build links the import library `--emit=lib` writes beside the DLL
+(`libengine.lib`), and the DLL goes next to the `.exe`. A
+`--shared-runtime` library cannot be imported this way: a target has no shared
+runtime.
 
 Windows needs `--export-all-symbols` for the reason the native path documents
 (#993): GCC's auto-export heuristic switches off as soon as any symbol carries

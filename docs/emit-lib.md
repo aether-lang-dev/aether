@@ -1618,6 +1618,11 @@ The `c_symbol:` line is suppressed when the symbol equals `aether_<name>`
 `@c_callback`-marked functions whose Aether name *is* the C symbol show
 no `c_symbol:` line either; they are their own export.
 
+A library this machine cannot load, one built with `--target` for another, is
+read from its file: every library also holds its catalog as text, which `ae`
+finds without loading it. The text is `ae`'s own, and its form may change
+between releases; a host reads `aether_lib_meta`.
+
 On Windows `ae lib-info` maps the DLL without running its initialisation
 code and reads the same catalog; any host reaches it with `LoadLibrary` +
 `GetProcAddress("aether_lib_meta")`. A DLL that `ae` links exports the

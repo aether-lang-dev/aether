@@ -177,6 +177,11 @@ const char* get_cflags(void);
  * -Oz -g0 and link-time stripping. `zig cc` emits DWARF by default even at
  * -O2, so without -g0 a cross artifact is overwhelmingly debug info. */
 bool ae_build_size_mode(void);
+/* The imported libraries of this build, as link arguments; "" for none. */
+const char* ae_import_link_flags(void);
+/* The soname of an ELF library linked as `out_file`, or NULL for a file name
+ * a linker flag cannot carry. */
+const char* ae_library_soname(const char* out_file);
 const char* ae_stack_check_cflags(void);   /* " -f...", or "" without --stack-check */
 
 /* `ae checksec` (#1646): report the hardening a linked artifact carries.

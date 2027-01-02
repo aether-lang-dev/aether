@@ -1,0 +1,6 @@
+import al(*)
+
+main() {
+    SIZE = 7
+    println("${SIZE} ${mk(3).n}")
+}

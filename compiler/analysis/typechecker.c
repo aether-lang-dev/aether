@@ -21039,6 +21039,23 @@ static void check_address_cast(ASTNode* cast, SymbolTable* table) {
         type_error(msg, cast->line, cast->column);
 }
 
+/* A member read from an array: `.len`, its one member (a slice's and a
+ * fixed-size array's alike, #1286), or a name to refuse (#3092: `arr.length`
+ * reached the C as a member of a pointer or an array). A `for x in xs`
+ * loop's own length is a long (#3843, the parser's `len64`). */
+static int typecheck_array_member(ASTNode* expr) {
+    if (strcmp(expr->value, "len") == 0) {
+        set_node_type(expr, create_type(annotation_has_marker(expr->annotation, "len64")
+                                            ? TYPE_INT64 : TYPE_INT));
+        return 1;
+    }
+    type_error(aether_internf(
+                   "'%s' is not a member of an array: an array's length is `.len`, its only member",
+                   expr->value),
+               expr->line, expr->column);
+    return 0;
+}
+
 int typecheck_expression(ASTNode* expr, SymbolTable* table) {
     if (!expr) return 0;
     if (expr->default_arg && expr != g_tc_default_in_scope) {
@@ -22654,27 +22671,11 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                 int checked = expr->children[0]->type == AST_MATCH_STATEMENT;
                 if (checked) typecheck_expression(expr->children[0], table);
                 Type* lt = infer_type(expr->children[0], table);
-                if (lt && lt->kind == TYPE_ARRAY && strcmp(expr->value, "len") == 0) {
-                    /* #1286 `s.len`; a `for x in xs` loop's own length is a
-                     * long (#3843, the parser's `len64`). */
-                    free_type(lt);
-                    if (!checked) typecheck_expression(expr->children[0], table);
-                    set_node_type(expr, create_type(annotation_has_marker(expr->annotation, "len64")
-                                                        ? TYPE_INT64 : TYPE_INT));
-                    return 1;
-                }
                 if (lt && lt->kind == TYPE_ARRAY) {
-                    /* #3092: `.len` is an array's one member (a slice's and a
-                     * fixed-size array's alike), so any other name is a
-                     * mistake to name here; left alone it reached the C as a
-                     * member of a pointer or an array (`arr.length`). */
-                    const char* msg = "";
-                    msg = aether_internf(
-                             "'%s' is not a member of an array: an array's length is `.len`, its only member",
-                             expr->value);
                     free_type(lt);
-                    type_error(msg, expr->line, expr->column);
-                    return 0;
+                    if (!checked && strcmp(expr->value, "len") == 0)
+                        typecheck_expression(expr->children[0], table);
+                    return typecheck_array_member(expr);
                 }
                 if (lt && is_lane_type(lt->kind)) {
                     int idx = lane_accessor_index(lt->kind, expr->value);
@@ -22839,6 +22840,14 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
                 typecheck_expression(base, table);
 
                 Type* base_type = infer_type(base, table);
+
+                /* An element's array field (`p.ts[0].ls.len`, p a pointer):
+                 * an index has its type only once it is checked, so the
+                 * object was not known to be an array above. */
+                if (base_type && base_type->kind == TYPE_ARRAY && expr->value) {
+                    free_type(base_type);
+                    return typecheck_array_member(expr);
+                }
 
                 if (base_type && base_type->kind == TYPE_DURATION) {
                     if (expr->value && strcmp(expr->value, "ns") == 0) {

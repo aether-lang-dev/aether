@@ -1,0 +1,21 @@
+// A struct and an enum imported under another name, and the program's own
+// struct of the first name beside them.
+import al(Job as Work, Kind as K, mk as build)
+
+struct Job { s: string }
+struct Box { j: *Work, w: Work, k: K }
+
+twice(w: Work) -> Work { return Work { n: w.n * 2 } }
+
+main() {
+    b = heap.new(Box)
+    b.j = heap.new(Work)
+    b.j.n = 4
+    b.w = twice(build(5))
+    b.k = K.B
+    own = Job { s: "mine" }
+    lit = Work { n: 7 }
+    println("${b.j.n} ${b.w.n} ${own.s} ${b.k == K.B} ${lit.n}")
+    heap.free(b.j)
+    heap.free(b)
+}

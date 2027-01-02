@@ -351,6 +351,11 @@ typedef struct {
     const char* const*        enum_source_names; /* schema >= 1.18          */
     const char* const*        enum_members;      /* schema >= 1.18: "A = 0,
                                                     B = 1"                  */
+    const void*               plain;             /* this catalog as text, which
+                                                    `ae` finds in the file of a
+                                                    library it cannot load; no
+                                                    reader of this struct uses
+                                                    it                      */
 } AetherLibMeta;
 
 /* The single entry point. Every `--emit=lib` artifact exports this

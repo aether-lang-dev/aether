@@ -1,0 +1,6 @@
+import rich
+
+main() {
+    b = rich.mk(3, 4)
+    println("${rich.greet("bob")} ${rich.area(b)} ${rich.LIMIT} ${rich.pick(rich.Color.Green)}")
+}

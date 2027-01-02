@@ -1,0 +1,16 @@
+exports(Job, Kind, mk, SIZE, hits, hit)
+
+const SIZE = 1
+
+var hits = 0
+
+struct Job { n: int }
+
+enum Kind { A, B }
+
+mk(n: int) -> Job { return Job { n: n } }
+
+hit() -> int {
+    hits += 1
+    return hits
+}

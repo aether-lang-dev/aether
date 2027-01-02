@@ -1,0 +1,30 @@
+// A local of an imported constant's name is the function's own once it is
+// assigned, the constant until then, and the constant everywhere else. An
+// imported variable assigned is the module's.
+import al(SIZE, hits as h, hit)
+
+reads() -> int { return SIZE }
+
+later() -> int {
+    was = SIZE
+    SIZE = 20
+    return was + SIZE
+}
+
+in_closure() -> int {
+    f = || {
+        SIZE = 300
+        return SIZE
+    }
+    return call(f) + SIZE
+}
+
+main() {
+    SIZE = 7
+    println("${SIZE} ${reads()} ${later()} ${in_closure()}")
+    h = 40
+    println("${hit()} ${h}")
+    h += 5
+    SIZE += 1
+    println("${hit()} ${h} ${SIZE} ${reads()}")
+}
