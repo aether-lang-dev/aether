@@ -14,6 +14,40 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1061.0]
+
+### Added
+
+- **`std.unicode` has `upper`.** It is Unicode's full uppercase mapping, so a
+  letter whose capital is two or three letters gets them: `"straße"` becomes
+  `"STRASSE"` and `"ﬁn"` becomes `"FIN"`. `string.to_upper` changes only A to Z.
+  No locale: a Turkish `i` becomes `I`.
+
+- **`contrib.sqlite` has transactions that nest, and a busy timeout.**
+  `begin`, `commit` and `rollback` each end or start the innermost one: a
+  `begin` inside a transaction is a savepoint, so a function that uses them can
+  be called from inside another's transaction. `busy_timeout(db, ms)` waits for
+  another connection's lock instead of failing at once, and `in_transaction(db)`
+  says whether one is open.
+
+### Fixed
+
+- **A function named like anything in the C headers compiles.**
+  `daylight(x: int)` met `<time.h>`'s variable ("redeclared as different kind
+  of symbol"), as did `timezone`, `optarg`, `nice`, `likely` and `stdin`; others
+  failed on one platform only, such as `mergesort` and `encrypt` on macOS and
+  `strrev` on Windows. Every such name from the glibc, macOS, FreeBSD and
+  MinGW-w64 headers is now emitted with the `ae_` prefix that `index` and
+  `remove` already had, on every platform. A `--emit=lib` library still exports
+  the function as `aether_<name>`.
+
+- **E0900 no longer refuses a closure that stores its own parameter when there
+  is nothing to slice.** `return H { ask: |done: @keep fn| { w.tell = done } }`
+  was "returns a slice of its own storage": a closure that is passed on may be
+  called from anywhere, so the check took `done` for a view of the function's
+  storage, in a function with no array at all. It now does so only when the
+  function, or a closure in it, has an array a slice could view.
+
 ## [0.1060.0]
 
 ### Added
