@@ -57,7 +57,7 @@ check(label: string, ok: bool) -> int {
 }
 
 // Well inside the 5 s timeout; the time is printed only when it is not.
-at_once(label: string, ms: int) -> int {
+at_once(label: string, ms: long) -> int {
     if ms >= 2000 {
         println("  FAIL ${label}: took ${ms} ms")
         return 1

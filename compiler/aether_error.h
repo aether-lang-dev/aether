@@ -53,6 +53,7 @@ typedef enum {
     AETHER_WARN_ARM_NO_VALUE_CODE = 1013,  // an arm that gives the name its `match` first binds none
     AETHER_WARN_LOST_PUSH = 1014,        // a push into a struct parameter's slice that nothing sees
     AETHER_WARN_CLOSURE_AS_PTR = 1015,   // a closure given to a `ptr` parameter never read as one
+    AETHER_WARN_LONG_INTO_INT = 1016,    // a 64-bit value given to an `int` parameter
 } AetherErrorCode;
 
 // Error reporting with source context

@@ -139,7 +139,7 @@ keccak_f(c: *Sha3Ctx) {
                 src = x + 5 * y
                 lane = c.s[src]
                 n = RHO[src]
-                rotated = bits.rotl64(lane, n)
+                rotated = bits.rotl64(lane, n as int)
                 nx = y
                 ny = (2 * x + 3 * y) % 5
                 dst = nx + 5 * ny

@@ -14,8 +14,8 @@ check(cond: int, label: string) {
     spec.assert_eq(cond, 1, label)
 }
 
-check_eq(got: int, want: int, label: string) {
-    spec.assert_eq(got, want, label)
+check_eq(got: long, want: long, label: string) {
+    spec.assert_eq_long(got, want, label)
 }
 
 // A failed call must leave a non-empty explanation behind, or a caller has

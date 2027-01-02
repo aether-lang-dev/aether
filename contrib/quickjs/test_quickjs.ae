@@ -339,7 +339,7 @@ main() {
             spec.assert_true(quickjs.deadline_ns(q) != 0, "which stays set")
             quickjs.clear_deadline(q)
             quickjs.clear_interrupted(q)
-            spec.assert_eq(quickjs.deadline_ns(q), 0, "until cleared")
+            spec.assert_eq_long(quickjs.deadline_ns(q), 0, "until cleared")
             spec.assert_str_eq(eval_string(q, "'runs'"), "runs", "after which entries run")
         }
         spec.it("a find the deadline stopped between two elements leaves its array whole") callback {
@@ -443,7 +443,7 @@ main() {
         }
         spec.it("a fresh runtime has no deadline, no cells and no reason") callback {
             r = quickjs.runtime(0, 0)
-            spec.assert_eq(quickjs.deadline_ns(r), 0, "no deadline")
+            spec.assert_eq_long(quickjs.deadline_ns(r), 0, "no deadline")
             spec.assert_eq(quickjs.interrupted(r), quickjs.INTERRUPTED_NONE, "no reason")
             h, err = quickjs.eval(r, "let n = 0; for (let i = 0; i < 1e6; i++) n += i; n", "n.js")
             spec.assert_str_eq(err, "", "runs to the end")

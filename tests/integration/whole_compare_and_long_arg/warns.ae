@@ -1,0 +1,28 @@
+import std.bits
+import std.bytes
+
+f(n: int) -> int { return n }
+g(n: long) -> long { return n }
+
+main() {
+    long big = 5000000007
+    uint64 word = 7
+    cell = ref(3)
+    b = bytes.new(8)
+    f(big)
+    f(big + 1)
+    f(word)
+    // None of these loses anything, or says so itself.
+    f(big as int)
+    f(big & 0xFF)
+    f((big >> 4) & 15)
+    f(((big & 15) * 17) + 48)
+    f(big % 10)
+    f(7)
+    f(ref_get(cell))
+    g(big)
+    bytes.set(b, 0, big)
+    println(bits.rotr32(big, 3))
+    bytes.free(b)
+    ref_free(cell)
+}

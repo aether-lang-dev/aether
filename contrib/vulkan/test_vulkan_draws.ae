@@ -667,9 +667,9 @@ main() {
                 vulkan.state_destroy(st)
                 spec.assert_true(p != null, "cull mode ${modes[m]} (${vulkan.last_error()})")
                 _ = vulkan.draw(t, p, 0.0, 0.0, 0.0, 1.0)
-                spec.assert_eq(vulkan.pixel(t, 1, 6), left[m],
+                spec.assert_eq_long(vulkan.pixel(t, 1, 6), left[m],
                     "cull mode ${modes[m]}: the counter-clockwise triangle (${vulkan.pixel(t, 1, 6)})")
-                spec.assert_eq(vulkan.pixel(t, 5, 6), right[m],
+                spec.assert_eq_long(vulkan.pixel(t, 5, 6), right[m],
                     "cull mode ${modes[m]}: the clockwise one (${vulkan.pixel(t, 5, 6)})")
                 vulkan.pipeline_destroy(p)
                 m = m + 1
@@ -688,7 +688,7 @@ main() {
 
             p = vulkan.pipeline_create_ex(dev, t, dvs, dvl, dfs, dfl, lay, 0, null)
             _ = vulkan.draw(t, p, 0.0, 0.0, 0.0, 1.0)
-            spec.assert_eq(vulkan.pixel(t, 4, 4), RED, "by default the nearer red wins")
+            spec.assert_eq_long(vulkan.pixel(t, 4, 4), RED, "by default the nearer red wins")
             vulkan.pipeline_destroy(p)
 
             // Not writing, the red leaves the cleared far plane for the green
@@ -698,14 +698,14 @@ main() {
             p = vulkan.pipeline_create_state(dev, t, dvs, dvl, dfs, dfl, lay, 0, null, st)
             spec.assert_true(p != null, "a depth state (${vulkan.last_error()})")
             _ = vulkan.draw(t, p, 0.0, 0.0, 0.0, 1.0)
-            spec.assert_eq(vulkan.pixel(t, 4, 4), GREEN, "without writes the green passes too")
+            spec.assert_eq_long(vulkan.pixel(t, 4, 4), GREEN, "without writes the green passes too")
             vulkan.pipeline_destroy(p)
 
             // GREATER against the cleared 1.0 passes nothing.
             _ = vulkan.state_depth(st, vulkan.COMPARE_GREATER, 1)
             p = vulkan.pipeline_create_state(dev, t, dvs, dvl, dfs, dfl, lay, 0, null, st)
             _ = vulkan.draw(t, p, 0.0, 0.0, 1.0, 1.0)
-            spec.assert_eq(vulkan.pixel(t, 4, 4), BLUE, "nothing is beyond the far plane")
+            spec.assert_eq_long(vulkan.pixel(t, 4, 4), BLUE, "nothing is beyond the far plane")
             vulkan.pipeline_destroy(p)
 
             // LESS_EQUAL lets an equal depth through: the green at 0.5 too.
@@ -713,7 +713,7 @@ main() {
             _ = vulkan.state_depth(st, vulkan.COMPARE_LESS_EQUAL, 1)
             p = vulkan.pipeline_create_state(dev, t, dvs, dvl, dfs, dfl, lay, 0, null, st)
             _ = vulkan.draw(t, p, 0.0, 0.0, 0.0, 1.0)
-            spec.assert_eq(vulkan.pixel(t, 4, 4), GREEN, "an equal depth passes LESS_EQUAL")
+            spec.assert_eq_long(vulkan.pixel(t, 4, 4), GREEN, "an equal depth passes LESS_EQUAL")
             vulkan.pipeline_destroy(p)
 
             vulkan.state_destroy(st)
@@ -758,8 +758,8 @@ main() {
             // Both at the state's reference, 0: the red marks the left half,
             // and the green passes only where nothing is marked.
             _ = vulkan.draw(t, p, 0.0, 0.0, 1.0, 1.0)
-            spec.assert_eq(vulkan.pixel(t, 1, 4), RED, "left: the red that marked it (${vulkan.pixel(t, 1, 4)})")
-            spec.assert_eq(vulkan.pixel(t, 6, 4), GREEN, "right: green where unmarked (${vulkan.pixel(t, 6, 4)})")
+            spec.assert_eq_long(vulkan.pixel(t, 1, 4), RED, "left: the red that marked it (${vulkan.pixel(t, 1, 4)})")
+            spec.assert_eq_long(vulkan.pixel(t, 6, 4), GREEN, "right: green where unmarked (${vulkan.pixel(t, 6, 4)})")
 
             // The green at reference 1 passes only inside the mask.
             spec.assert_eq(vulkan.batch_set_stencil_ref(t, 2, 1), vulkan.ERR_ARG, "no draw 2")
@@ -770,15 +770,15 @@ main() {
                 // Twice: the stencil clears with every frame, so the second
                 // frame masks exactly as the first.
                 _ = vulkan.draw(t, p, 0.0, 0.0, 1.0, 1.0)
-                spec.assert_eq(vulkan.pixel(t, 1, 4), GREEN,
+                spec.assert_eq_long(vulkan.pixel(t, 1, 4), GREEN,
                     "frame ${k}, left: green inside the mask (${vulkan.pixel(t, 1, 4)})")
-                spec.assert_eq(vulkan.pixel(t, 6, 4), BLUE,
+                spec.assert_eq_long(vulkan.pixel(t, 6, 4), BLUE,
                     "frame ${k}, right: the clear outside it (${vulkan.pixel(t, 6, 4)})")
                 k = k + 1
             }
             _ = vulkan.batch_set_stencil_ref(t, 1, -1)
             _ = vulkan.draw(t, p, 0.0, 0.0, 1.0, 1.0)
-            spec.assert_eq(vulkan.pixel(t, 6, 4), GREEN, "-1 goes back to the state's reference")
+            spec.assert_eq_long(vulkan.pixel(t, 6, 4), GREEN, "-1 goes back to the state's reference")
 
             vulkan.pipeline_destroy(p)
             vulkan.target_destroy(t)
@@ -825,9 +825,9 @@ main() {
             k = 0
             while k < 2 {
                 _ = vulkan.draw(t, pm, 0.0, 0.0, 1.0, 1.0)
-                spec.assert_eq(vulkan.pixel(t, 1, 4), BLUE,
+                spec.assert_eq_long(vulkan.pixel(t, 1, 4), BLUE,
                     "frame ${k}, left: marked, and left the clear (${vulkan.pixel(t, 1, 4)})")
-                spec.assert_eq(vulkan.pixel(t, 6, 4), GREEN,
+                spec.assert_eq_long(vulkan.pixel(t, 6, 4), GREEN,
                     "frame ${k}, right: filled (${vulkan.pixel(t, 6, 4)})")
                 k = k + 1
             }
@@ -839,13 +839,13 @@ main() {
             pf = vulkan.pipeline_create_state(dev, t, dvs, dvl, dfs, dfl, lay, 0, null, fill)
             _ = vulkan.batch_set_pipeline(t, 1, pf)
             _ = vulkan.draw(t, pm, 0.0, 0.0, 1.0, 1.0)
-            spec.assert_eq(vulkan.pixel(t, 1, 4), GREEN, "EQUAL now: the green inside the mark")
-            spec.assert_eq(vulkan.pixel(t, 6, 4), BLUE, "and not outside it")
+            spec.assert_eq_long(vulkan.pixel(t, 1, 4), GREEN, "EQUAL now: the green inside the mark")
+            spec.assert_eq_long(vulkan.pixel(t, 6, 4), BLUE, "and not outside it")
 
             // null goes back to the frame's pipeline, which writes no colour.
             _ = vulkan.batch_set_pipeline(t, 1, null)
             _ = vulkan.draw(t, pm, 0.0, 0.0, 1.0, 1.0)
-            spec.assert_eq(vulkan.pixel(t, 6, 4), BLUE, "both draws with the marking pipeline")
+            spec.assert_eq_long(vulkan.pixel(t, 6, 4), BLUE, "both draws with the marking pipeline")
 
             vulkan.pipeline_destroy(po)
             vulkan.target_destroy(other)
@@ -873,7 +873,7 @@ main() {
             // Only green and alpha are written over the blue clear: the red
             // never lands, the green does, and the blue stays.
             _ = vulkan.draw(t, p, 0.0, 0.0, 1.0, 1.0)
-            spec.assert_eq(vulkan.pixel(t, 4, 4), 16777215, "cyan: green written, red masked, blue kept (${vulkan.pixel(t, 4, 4)})")
+            spec.assert_eq_long(vulkan.pixel(t, 4, 4), 16777215, "cyan: green written, red masked, blue kept (${vulkan.pixel(t, 4, 4)})")
             vulkan.pipeline_destroy(p)
             vulkan.state_destroy(st)
             vulkan.target_destroy(t)
@@ -895,8 +895,8 @@ main() {
             _ = vulkan.verts_set(t, 0, -1.0, flip_y(0.125), 1.0, 0.0, 0.0)
             _ = vulkan.verts_set(t, 1, 1.0, flip_y(0.125), 1.0, 0.0, 0.0)
             spec.assert_eq(vulkan.draw(t, lp, 0.0, 0.0, 0.0, 1.0), vulkan.OK, "a line (${vulkan.last_error()})")
-            spec.assert_eq(vulkan.pixel(t, 3, 4), RED, "the line's pixel")
-            spec.assert_eq(vulkan.pixel(t, 3, 2), BLACK, "and none above it")
+            spec.assert_eq_long(vulkan.pixel(t, 3, 4), RED, "the line's pixel")
+            spec.assert_eq_long(vulkan.pixel(t, 3, 2), BLACK, "and none above it")
 
             // A line strip along row 1, through a middle vertex.
             sp = topology_pipeline(dev, t, tvs, tvl, tfs, tfl, vulkan.TOPOLOGY_LINE_STRIP)
@@ -905,9 +905,9 @@ main() {
             _ = vulkan.verts_set(t, 1, 0.0, flip_y(-0.625), 0.0, 1.0, 0.0)
             _ = vulkan.verts_set(t, 2, 1.0, flip_y(-0.625), 0.0, 1.0, 0.0)
             _ = vulkan.draw(t, sp, 0.0, 0.0, 0.0, 1.0)
-            spec.assert_eq(vulkan.pixel(t, 1, 1), GREEN, "the strip's first segment")
-            spec.assert_eq(vulkan.pixel(t, 6, 1), GREEN, "and its second")
-            spec.assert_eq(vulkan.pixel(t, 6, 5), BLACK, "and nothing else")
+            spec.assert_eq_long(vulkan.pixel(t, 1, 1), GREEN, "the strip's first segment")
+            spec.assert_eq_long(vulkan.pixel(t, 6, 1), GREEN, "and its second")
+            spec.assert_eq_long(vulkan.pixel(t, 6, 5), BLACK, "and nothing else")
 
             // One point at the centre of pixel 2, 6.
             pp = topology_pipeline(dev, t, nvs, nvl, tfs, tfl, vulkan.TOPOLOGY_POINTS)
@@ -915,9 +915,9 @@ main() {
             _ = vulkan.verts_reserve(t, 1)
             _ = vulkan.verts_set(t, 0, -0.375, flip_y(0.625), 0.0, 0.0, 1.0)
             _ = vulkan.draw(t, pp, 0.0, 0.0, 0.0, 1.0)
-            spec.assert_eq(vulkan.pixel(t, 2, 6), BLUE, "the point's pixel")
-            spec.assert_eq(vulkan.pixel(t, 3, 6), BLACK, "not its right neighbour")
-            spec.assert_eq(vulkan.pixel(t, 2, 5), BLACK, "nor the one above")
+            spec.assert_eq_long(vulkan.pixel(t, 2, 6), BLUE, "the point's pixel")
+            spec.assert_eq_long(vulkan.pixel(t, 3, 6), BLACK, "not its right neighbour")
+            spec.assert_eq_long(vulkan.pixel(t, 2, 5), BLACK, "nor the one above")
 
             // A triangle strip of four vertices: the left half.
             tp = topology_pipeline(dev, t, tvs, tvl, tfs, tfl, vulkan.TOPOLOGY_TRIANGLE_STRIP)
@@ -927,9 +927,9 @@ main() {
             _ = vulkan.verts_set(t, 2, 0.0, flip_y(-1.0), 1.0, 1.0, 1.0)
             _ = vulkan.verts_set(t, 3, 0.0, flip_y(1.0), 1.0, 1.0, 1.0)
             _ = vulkan.draw(t, tp, 0.0, 0.0, 0.0, 1.0)
-            spec.assert_eq(vulkan.pixel(t, 1, 1), WHITE, "the strip's top left")
-            spec.assert_eq(vulkan.pixel(t, 2, 6), WHITE, "and its bottom")
-            spec.assert_eq(vulkan.pixel(t, 6, 4), BLACK, "and not the right half")
+            spec.assert_eq_long(vulkan.pixel(t, 1, 1), WHITE, "the strip's top left")
+            spec.assert_eq_long(vulkan.pixel(t, 2, 6), WHITE, "and its bottom")
+            spec.assert_eq_long(vulkan.pixel(t, 6, 4), BLACK, "and not the right half")
 
             vulkan.pipeline_destroy(tp)
             vulkan.pipeline_destroy(pp)
@@ -947,12 +947,12 @@ main() {
             spec.assert_eq(vulkan.batch_set_scissor(t, 0, 0, 0, 4, 8), vulkan.OK, "the red's scissor")
             spec.assert_eq(vulkan.batch_set_scissor(t, 1, 4, 0, 4, 8), vulkan.OK, "the green's scissor")
             spec.assert_eq(vulkan.draw(t, p, 0.0, 0.0, 0.0, 1.0), vulkan.OK, "drawn (${vulkan.last_error()})")
-            spec.assert_eq(vulkan.pixel(t, 1, 4), RED, "red on the left")
-            spec.assert_eq(vulkan.pixel(t, 6, 4), GREEN, "green on the right")
+            spec.assert_eq_long(vulkan.pixel(t, 1, 4), RED, "red on the left")
+            spec.assert_eq_long(vulkan.pixel(t, 6, 4), GREEN, "green on the right")
 
             spec.assert_eq(vulkan.batch_set_scissor(t, 1, 0, 0, 0, 0), vulkan.OK, "the green's scissor cleared")
             _ = vulkan.draw(t, p, 0.0, 0.0, 0.0, 1.0)
-            spec.assert_eq(vulkan.pixel(t, 1, 4), GREEN, "green over everything again")
+            spec.assert_eq_long(vulkan.pixel(t, 1, 4), GREEN, "green over everything again")
 
             spec.assert_eq(vulkan.batch_set_scissor(t, 0, 6, 0, 4, 8), vulkan.OK, "a scissor past the edge")
             spec.assert_eq(vulkan.draw(t, p, 0.0, 0.0, 0.0, 1.0), vulkan.ERR_ARG, "is refused when drawn")
@@ -965,9 +965,9 @@ main() {
             _ = vulkan.batch_add(t, null, 0, 6)
             spec.assert_eq(vulkan.batch_set_viewport(t, 0, 4.0, 4.0, 4.0, 4.0, 0.0, 1.0), vulkan.OK, "a viewport")
             spec.assert_eq(vulkan.draw(t, p, 0.0, 0.0, 0.0, 1.0), vulkan.OK, "drawn (${vulkan.last_error()})")
-            spec.assert_eq(vulkan.pixel(t, 6, 6), RED, "the quad fills the bottom right quarter")
-            spec.assert_eq(vulkan.pixel(t, 2, 2), BLACK, "and only that quarter")
-            spec.assert_eq(vulkan.pixel(t, 6, 2), BLACK, "not the top right")
+            spec.assert_eq_long(vulkan.pixel(t, 6, 6), RED, "the quad fills the bottom right quarter")
+            spec.assert_eq_long(vulkan.pixel(t, 2, 2), BLACK, "and only that quarter")
+            spec.assert_eq_long(vulkan.pixel(t, 6, 2), BLACK, "not the top right")
 
             vulkan.pipeline_destroy(p)
             vulkan.target_destroy(t)
@@ -995,7 +995,7 @@ main() {
                 spec.assert_true(ms > 0.0, "and it took time (${ms} ms)")
             }
             spec.assert_true(ms < 5000.0, "less than the draw's timeout (${ms} ms)")
-            spec.assert_eq(vulkan.pixel(t, 32, 32), RED, "and drew")
+            spec.assert_eq_long(vulkan.pixel(t, 32, 32), RED, "and drew")
 
             // Three frames in flight, waited for together: the time is the
             // newest frame's, whichever slot it sits in.

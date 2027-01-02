@@ -61,7 +61,7 @@ main() {
             // A second server on the taken port. Only with a port to take: on
             // port 0 the bind would succeed and tw_start would serve forever.
             if bound_port > 0 {
-                second_srv = tinyweb.web_server_host("127.0.0.1", bound_port)
+                second_srv = tinyweb.web_server_host("127.0.0.1", bound_port as int)
                 bind_err = tinyweb.tw_start(second_srv)
                 want_prefix = "cannot bind 127.0.0.1:${bound_port}: "
                 spec.assert_eq(string.starts_with(bind_err, want_prefix), 1, "bind error starts with '${want_prefix}' (got '${bind_err}')")

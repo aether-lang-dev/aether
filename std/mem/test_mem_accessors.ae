@@ -140,7 +140,7 @@ main() {
             spec.assert_eq(mem.get_uint8(b, 1), 86, "byte 1 is 0x56")
             spec.assert_eq(mem.get_uint8(b, 2), 52, "byte 2 is 0x34")
             spec.assert_eq(mem.get_uint8(b, 3), 18, "byte 3 is 0x12")
-            spec.assert_eq(mem.get_u32_le(b, 0), 305419896, "round trip")
+            spec.assert_eq(mem.get_u32_le(b, 0) as int, 305419896, "round trip")
         }
 
         spec.it("writes u32 big-endian high byte first") callback {
@@ -148,7 +148,7 @@ main() {
             mem.set_u32_be(b, 0, 305419896)
             spec.assert_eq(mem.get_uint8(b, 0), 18, "byte 0 is 0x12")
             spec.assert_eq(mem.get_uint8(b, 3), 120, "byte 3 is 0x78")
-            spec.assert_eq(mem.get_u32_be(b, 0), 305419896, "round trip")
+            spec.assert_eq(mem.get_u32_be(b, 0) as int, 305419896, "round trip")
         }
 
         spec.it("reads the same bytes byte-reversed across the two orders") callback {
@@ -226,7 +226,7 @@ main() {
         }
 
         spec.it("round-trips zero through the bit pattern") callback {
-            spec.assert_eq(mem.bits_of_float(0.0), 0, "0.0 is all zero bits")
+            spec.assert_eq_long(mem.bits_of_float(0.0), 0, "0.0 is all zero bits")
             spec.assert_true(mem.float_from_bits(0) == 0.0, "and back")
         }
     }

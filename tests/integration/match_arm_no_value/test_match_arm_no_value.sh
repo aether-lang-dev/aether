@@ -2,8 +2,8 @@
 # W1013: an arm that gives no value to the name its `match` first binds, or to
 # the function that returns the `match` (#4306).
 #
-# An `if` statement at the end of an arm's block gives none, whatever its
-# branches hold, and nothing said so: the name read what the stack had. It
+# An `if` statement at the end of an arm's block gives none when a branch ends
+# in a statement, and nothing said so: the name read what the stack had. It
 # starts at its type's zero value now, the program still compiles, and the arm
 # is warned about. A name bound before keeps its value, an arm that leaves
 # needs none, and a `match` used in place is refused as before.
@@ -35,7 +35,7 @@ given(n: int) -> int {
 main() {
     for x in 0..3 {
         let w: int = match x {
-            2 -> { if x == 2 { 1 } else { 2 } }
+            2 -> { if x == 2 { 1 } else { shared = 3 } }
             _ -> { x + 7 }
         }
         println("w ${w}")

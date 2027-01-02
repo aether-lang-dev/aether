@@ -2197,7 +2197,7 @@ append_limb_padded(sb: ptr, v: long) {
     shift = 28
     while shift >= 0 {
         d = bits.lsr64(v, shift) & 0xF
-        strbuilder.append_byte(sb, hex_digit(d))
+        strbuilder.append_byte(sb, hex_digit(d as int))
         shift = shift - 4
     }
 }
@@ -2217,7 +2217,7 @@ append_limb_nolead(sb: ptr, v: long) {
     }
     while shift >= 0 {
         d = bits.lsr64(v, shift) & 0xF
-        strbuilder.append_byte(sb, hex_digit(d))
+        strbuilder.append_byte(sb, hex_digit(d as int))
         shift = shift - 4
     }
 }

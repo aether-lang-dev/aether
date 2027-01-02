@@ -146,7 +146,7 @@ bare(piece: string) -> int {
     return hits
 }
 
-fn grows(label: string, grown: int) -> int {
+fn grows(label: string, grown: long) -> int {
     if grown != 0 {
         println("FAIL: 100 calls of ${label} grew the heap by ${grown} bytes")
         return 1

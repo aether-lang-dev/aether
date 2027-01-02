@@ -7419,6 +7419,78 @@ static void warn_lost_pushes(ASTNode* fn, ASTNode* body) {
     }
 }
 
+/* The most integer expression `e` can be, when it shows that it is between 0
+ * and some bound below 2^32 (`v & 0xFF`, `n % 10`, sums, products and shifts
+ * of such), else -1. */
+static int64_t small_value_bound(ASTNode* e) {
+    const int64_t top = 0xFFFFFFFFLL;
+    int64_t v = 0;
+    if (!e) return -1;
+    if (contract_eval_int64(e, g_typecheck_program, &v)) return v >= 0 && v <= top ? v : -1;
+    if (e->node_type && e->node_type->kind == TYPE_BYTE) return 255;
+    if (e->type != AST_BINARY_EXPRESSION || !e->value || e->child_count < 2) return -1;
+    int64_t a = small_value_bound(e->children[0]), b = small_value_bound(e->children[1]);
+    const char* op = e->value;
+    int64_t most = -1;
+    if (strcmp(op, "&") == 0) return a < 0 ? b : b < 0 ? a : a < b ? a : b;
+    if (a < 0 || b < 0) return -1;
+    if (strcmp(op, "%") == 0) return a;
+    if (strcmp(op, ">>") == 0 || strcmp(op, "/") == 0) return a;
+    if (strcmp(op, "+") == 0 || strcmp(op, "|") == 0 || strcmp(op, "^") == 0) most = a + b;
+    else if (strcmp(op, "*") == 0) most = a == 0 || b <= top / a ? a * b : -1;
+    else if (strcmp(op, "<<") == 0) most = b < 32 ? a << b : -1;
+    return most <= top ? most : -1;
+}
+
+/* A function that works on the low bits of what it is given, by its name:
+ * `bits.rotr32`, `bytes.set` and its kin, a byte appended or stored. */
+static int takes_low_bits(const char* callee) {
+    static const char* const names[] = {
+        "bytes.set", "bytes.set_le16", "bytes.set_be16", "bytes.set_le32", "bytes.set_be32",
+        "mem.set_byte", "strbuilder.append_byte"
+    };
+    if (!callee) return 0;
+    size_t len = strlen(callee);
+    if (strncmp(callee, "bits.", 5) == 0 && len > 7 && strcmp(callee + len - 2, "32") == 0)
+        return 1;
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (strcmp(callee, names[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+/* [W1016]: a 64-bit value given to an `int` parameter loses its high 32 bits
+ * at the call, where nothing says so. Not said of a value that shows it fits
+ * in 32 bits, of a function that takes the low bits, nor of a `ref_get`,
+ * which reads every cell as a long whatever was put there. */
+static void warn_long_into_int(ASTNode* call, ASTNode* arg, Type* from, Type* to, int index,
+                               const char* param) {
+    if (!arg || !from || !to || to->kind != TYPE_INT || from->distinct_name ||
+        (from->kind != TYPE_INT64 && from->kind != TYPE_UINT64)) return;
+    int64_t v = 0;
+    if (contract_eval_int64(arg, g_typecheck_program, &v) && v >= INT32_MIN && v <= INT32_MAX)
+        return;
+    if (small_value_bound(arg) >= 0 || takes_low_bits(call->value)) return;
+    if (arg->type == AST_BINARY_EXPRESSION && arg->value && strcmp(arg->value, "%") == 0 &&
+        arg->child_count == 2 && contract_eval_int64(arg->children[1], g_typecheck_program, &v) &&
+        v >= -(int64_t)INT32_MAX && v <= INT32_MAX) return;
+    if (arg->type == AST_FUNCTION_CALL && arg->value && strcmp(arg->value, "ref_get") == 0)
+        return;
+    AetherError w = {
+        .filename = arg->source_file ? arg->source_file : g_tc_file, .source_code = NULL,
+        .line = arg->line ? arg->line : call->line,
+        .column = arg->line ? arg->column : call->column,
+        .message = aether_internf("argument %d ('%s') of '%s' is an int: a %s given to it keeps "
+                                  "only its low 32 bits", index, param ? param : "?",
+                                  call->value ? call->value : "?", type_spelled(from)),
+        .suggestion = "declare the parameter `long`, or write `... as int` where the value is "
+                      "known to fit",
+        .context = NULL, .code = AETHER_WARN_LONG_INTO_INT
+    };
+    aether_warning_report(&w);
+    warning_count++;
+}
+
 /* [W1015]: a closure given to a `ptr` parameter goes as a box, which
  * `unbox_closure` opens. A function that takes some other pointer there took
  * the box for it and read whatever it holds. Warned of when the function is
@@ -9654,6 +9726,190 @@ int typecheck_program(ASTNode* program) {
     return r;
 }
 
+/* ---- An `if` that ends a value `match`'s arm ----
+ *
+ * `"a" -> { m = n + 1  if m > 3 { 7 } else { m } }` gives the arm's value, as
+ * the same `if` does as the whole arm, when each of its branches ends in a
+ * value (or leaves). It was a statement there, so the match gave its type's
+ * zero value (#4306's W1013), or left a name bound before as it was. It
+ * becomes the if-expression it reads as, or, where a branch holds statements
+ * of its own, which an if-expression has no room for, the value match of two
+ * arms that says the same. Done ahead of inference, so it and every pass
+ * after it see the one tree. */
+enum { ARM_GIVES_NOTHING = 0, ARM_GIVES_EXPR, ARM_GIVES_BLOCK, ARM_LEAVES };
+
+/* Does `node` return a value somewhere, its closures aside? */
+static int arm_if_returns_value(const ASTNode* node) {
+    if (!node || node->type == AST_CLOSURE) return 0;
+    if (node->type == AST_RETURN_STATEMENT) return node->child_count > 0 && node->children[0];
+    for (int i = 0; i < node->child_count; i++)
+        if (arm_if_returns_value(node->children[i])) return 1;
+    return 0;
+}
+
+/* Is `call` known to give a value? One that names no function in scope (a
+ * method, a closure's) is not: its `if` stays a statement. */
+static int arm_if_call_gives(SymbolTable* table, const ASTNode* call) {
+    Symbol* sym = call->value ? lookup_qualified_symbol(table, call->value) : NULL;
+    if (!sym || !sym->is_function) return 0;
+    if (sym->type && sym->type->kind == TYPE_VOID) return 0;
+    if (sym->type && sym->type->kind != TYPE_UNKNOWN) return 1;
+    return sym->node && sym->node->type != AST_EXTERN_FUNCTION && arm_if_returns_value(sym->node);
+}
+
+static int arm_if_body_gives(SymbolTable* table, ASTNode* body) {
+    if (!body) return ARM_GIVES_NOTHING;
+    int alone = 1;
+    ASTNode* last = body;
+    if (body->type == AST_BLOCK) {
+        if (body->child_count == 0) return ARM_GIVES_NOTHING;
+        last = body->children[body->child_count - 1];
+        alone = body->child_count == 1;
+    }
+    if (!last) return ARM_GIVES_NOTHING;
+    switch (last->type) {
+        case AST_RETURN_STATEMENT: case AST_RETURN_FROM:
+        case AST_BREAK_STATEMENT: case AST_CONTINUE_STATEMENT:
+            return ARM_LEAVES;
+        case AST_EXPRESSION_STATEMENT: {
+            ASTNode* e = last->child_count > 0 ? last->children[0] : NULL;
+            if (!e || (e->type == AST_BINARY_EXPRESSION && e->value &&
+                       strcmp(e->value, "=") == 0)) return ARM_GIVES_NOTHING;
+            if (e->type == AST_FUNCTION_CALL) {
+                if (e->value && (strcmp(e->value, "panic") == 0 || strcmp(e->value, "exit") == 0))
+                    return ARM_LEAVES;
+                if (!arm_if_call_gives(table, e)) return ARM_GIVES_NOTHING;
+            } else if (e->type == AST_SEND_FIRE_FORGET || e->type == AST_COMPOUND_ASSIGNMENT ||
+                       e->type == AST_ASSIGNMENT) {
+                return ARM_GIVES_NOTHING;
+            }
+            return alone ? ARM_GIVES_EXPR : ARM_GIVES_BLOCK;
+        }
+        case AST_IF_STATEMENT: {
+            if (last->child_count != 3) return ARM_GIVES_NOTHING;
+            int t = arm_if_body_gives(table, last->children[1]);
+            int f = arm_if_body_gives(table, last->children[2]);
+            if (!t || !f) return ARM_GIVES_NOTHING;
+            if (t == ARM_LEAVES && f == ARM_LEAVES) return ARM_LEAVES;
+            return alone && t == ARM_GIVES_EXPR && f == ARM_GIVES_EXPR ? ARM_GIVES_EXPR
+                                                                       : ARM_GIVES_BLOCK;
+        }
+        case AST_MATCH_STATEMENT: {
+            int gives = 0;
+            for (int i = 1; i < last->child_count; i++) {
+                ASTNode* arm = last->children[i];
+                if (!arm || arm->type != AST_MATCH_ARM || arm->child_count < 2) continue;
+                ASTNode* b = arm->children[1];
+                int g;
+                if (b->type == AST_BLOCK) g = arm_if_body_gives(table, b);
+                else if (b->type == AST_FUNCTION_CALL) g = arm_if_call_gives(table, b);
+                else g = tc_arm_value(b) != NULL;
+                if (!g) return ARM_GIVES_NOTHING;
+                if (g != ARM_LEAVES) gives = 1;
+            }
+            return gives ? ARM_GIVES_BLOCK : ARM_GIVES_NOTHING;
+        }
+        default:
+            return ARM_GIVES_NOTHING;
+    }
+}
+
+/* Take child `i` out of `n`, which is freed without it. */
+static ASTNode* arm_if_take(ASTNode* n, int i) {
+    ASTNode* c = n->children[i];
+    n->children[i] = NULL;
+    return c;
+}
+
+/* The expression of a branch that is one (ARM_GIVES_EXPR), taken out. */
+static ASTNode* arm_if_expression(ASTNode* stmt);
+static ASTNode* arm_if_branch_expression(ASTNode* body) {
+    ASTNode* last = body->type == AST_BLOCK ? body->children[0] : body;
+    if (last->type == AST_IF_STATEMENT) return arm_if_expression(last);
+    return arm_if_take(last, 0);
+}
+
+static ASTNode* arm_if_expression(ASTNode* stmt) {
+    ASTNode* e = create_ast_node(AST_IF_EXPRESSION, NULL, stmt->line, stmt->column);
+    e->node_type = create_type(TYPE_UNKNOWN);
+    add_child(e, arm_if_take(stmt, 0));
+    add_child(e, arm_if_branch_expression(stmt->children[1]));
+    add_child(e, arm_if_branch_expression(stmt->children[2]));
+    return e;
+}
+
+static ASTNode* arm_if_bool(const char* text, const ASTNode* at) {
+    ASTNode* b = create_ast_node(AST_LITERAL, text, at->line, at->column);
+    b->node_type = create_type(TYPE_BOOL);
+    return b;
+}
+
+static ASTNode* arm_if_match(ASTNode* stmt) {
+    /* The condition is tested as an `if` tests it, whatever its type. */
+    ASTNode* test = create_ast_node(AST_IF_EXPRESSION, NULL, stmt->line, stmt->column);
+    test->node_type = create_type(TYPE_UNKNOWN);
+    add_child(test, arm_if_take(stmt, 0));
+    add_child(test, arm_if_bool("true", stmt));
+    add_child(test, arm_if_bool("false", stmt));
+    ASTNode* m = create_ast_node(AST_MATCH_STATEMENT, NULL, stmt->line, stmt->column);
+    add_child(m, test);
+    for (int i = 1; i <= 2; i++) {
+        ASTNode* arm = create_ast_node(AST_MATCH_ARM, NULL, stmt->line, stmt->column);
+        ASTNode* body = arm_if_take(stmt, i);
+        if (body->type != AST_BLOCK) {
+            ASTNode* block = create_ast_node(AST_BLOCK, NULL, body->line, body->column);
+            add_child(block, body);
+            body = block;
+        }
+        add_child(arm, arm_if_bool(i == 1 ? "true" : "false", stmt));
+        add_child(arm, body);
+        add_child(m, arm);
+    }
+    return m;
+}
+
+static void arm_ifs_of_match(SymbolTable* table, ASTNode* m) {
+    for (int i = 1; i < m->child_count; i++) {
+        ASTNode* arm = m->children[i];
+        if (!arm || arm->type != AST_MATCH_ARM || arm->child_count < 2) continue;
+        ASTNode* body = arm->children[1];
+        if (!body || body->type != AST_BLOCK || body->child_count == 0) continue;
+        ASTNode** last = &body->children[body->child_count - 1];
+        if (*last && (*last)->type == AST_IF_STATEMENT) {
+            ASTNode* was = *last;
+            /* The `if` by itself: what the block does before it is its own. */
+            int gives = arm_if_body_gives(table, was);
+            if (gives == ARM_GIVES_EXPR) {
+                *last = create_ast_node(AST_EXPRESSION_STATEMENT, NULL, was->line, was->column);
+                add_child(*last, arm_if_expression(was));
+                free_ast_node(was);
+            } else if (gives == ARM_GIVES_BLOCK) {
+                *last = arm_if_match(was);
+                free_ast_node(was);
+            }
+        }
+        if (*last && (*last)->type == AST_MATCH_STATEMENT) arm_ifs_of_match(table, *last);
+    }
+}
+
+static void arm_ifs_give_values(SymbolTable* table, ASTNode* node) {
+    if (!node) return;
+    switch (node->type) {
+        case AST_VARIABLE_DECLARATION: case AST_CONST_DECLARATION: case AST_ASSIGNMENT:
+        case AST_COMPOUND_ASSIGNMENT: case AST_RETURN_STATEMENT: case AST_RETURN_FROM:
+        case AST_BINARY_EXPRESSION: case AST_UNARY_EXPRESSION: case AST_FUNCTION_CALL:
+        case AST_IF_EXPRESSION: case AST_STRING_INTERP: case AST_PRINT_STATEMENT:
+        case AST_ARRAY_LITERAL: case AST_STRUCT_LITERAL:
+            for (int i = 0; i < node->child_count; i++)
+                if (node->children[i] && node->children[i]->type == AST_MATCH_STATEMENT)
+                    arm_ifs_of_match(table, node->children[i]);
+            break;
+        default:
+            break;
+    }
+    for (int i = 0; i < node->child_count; i++) arm_ifs_give_values(table, node->children[i]);
+}
+
 static int typecheck_program_checked(ASTNode* program) {
     note_program_globals(program);
     if (!program || program->type != AST_PROGRAM) return 0;
@@ -10448,6 +10704,8 @@ static int typecheck_program_checked(ASTNode* program) {
         }
         free((void*)glob_names);
     }
+
+    arm_ifs_give_values(global_table, program);
 
     // NEW: Run type inference before type checking
     if (!infer_all_types(program, global_table)) {
@@ -23677,6 +23935,45 @@ static int refuse_constant_division_by_zero(ASTNode* expr, SymbolTable* table) {
     return 1;
 }
 
+/* A value of several parts has no `==`: two fixed-size arrays compared the
+ * addresses C makes of them, so equal ones were never equal, and two slices,
+ * structs, tuples or sums stopped in the C compiler. `expr` compares a value
+ * of type `l` with one of type `r` (what an optional holds, for one). Returns
+ * 1, with the error given, when either is such a value. A pointer beside an
+ * array is C's comparison of addresses, and stays. */
+static int whole_value_kind(const Type* t) {
+    return t && (t->kind == TYPE_ARRAY || t->kind == TYPE_STRUCT || t->kind == TYPE_TUPLE ||
+                 t->kind == TYPE_SUM);
+}
+
+static int reject_whole_value_equality(ASTNode* expr, Type* l, Type* r) {
+    if (!l || !r || l->kind == TYPE_UNKNOWN || r->kind == TYPE_UNKNOWN) return 0;
+    if (!whole_value_kind(l) && !whole_value_kind(r)) return 0;
+    if (l->kind != r->kind && (l->kind == TYPE_ARRAY || r->kind == TYPE_ARRAY) &&
+        !(whole_value_kind(l) && whole_value_kind(r))) return 0;
+    const char* op = expr->value ? expr->value : "==";
+    const Type* t = whole_value_kind(l) ? l : r;
+    const char* hint;
+    if (t->kind == TYPE_ARRAY)
+        hint = "compare the lengths, then the elements in a loop";
+    else if (t->kind == TYPE_STRUCT) {
+        const char* name = ast_struct_display_name(t->struct_name);
+        hint = aether_internf("compare the fields, or write `@derive(eq)` above `struct %s` and "
+                              "call `%s_eq(a, b)`, which gives 1 when every field is equal",
+                              name, name);
+    } else if (t->kind == TYPE_TUPLE)
+        hint = "compare its values one by one";
+    else
+        hint = "`match` on one, and compare the fields in the arms";
+    type_error_hint(aether_internf("'%s' compares '%s' with '%s': whole %s are not compared",
+                                   op, type_spelled(l), type_spelled(r),
+                                   t->kind == TYPE_ARRAY ? "arrays and slices"
+                                   : t->kind == TYPE_STRUCT ? "structs"
+                                   : t->kind == TYPE_TUPLE ? "tuples" : "sums"),
+                    hint, expr->line, expr->column);
+    return 1;
+}
+
 int typecheck_binary_expression(ASTNode* expr, SymbolTable* table) {
     if (!expr || expr->type != AST_BINARY_EXPRESSION || expr->child_count < 2) return 0;
     
@@ -23922,6 +24219,14 @@ int typecheck_binary_expression(ASTNode* expr, SymbolTable* table) {
                     return 0;
                 }
             }
+            if (!l_none && !r_none &&
+                reject_whole_value_equality(expr, l_opt ? left_type->element_type : left_type,
+                                            r_opt ? right_type->element_type : right_type)) {
+                free_type(left_type);
+                free_type(right_type);
+                set_node_type(expr, create_type(TYPE_BOOL));
+                return 0;
+            }
             if (r_none && l_opt && (!right->node_type ||
                 right->node_type->kind != TYPE_OPTIONAL || !right->node_type->element_type)) {
                 if (right->node_type) free_type(right->node_type);
@@ -23937,6 +24242,14 @@ int typecheck_binary_expression(ASTNode* expr, SymbolTable* table) {
             set_node_type(expr, create_type(TYPE_BOOL));
             return 1;
         }
+    }
+
+    if ((operator == TOKEN_EQUALS || operator == TOKEN_NOT_EQUALS) &&
+        reject_whole_value_equality(expr, left_type, right_type)) {
+        free_type(left_type);
+        free_type(right_type);
+        set_node_type(expr, create_type(TYPE_BOOL));
+        return 0;
     }
 
     // Reject `string + string` at typecheck rather than emitting
@@ -27830,6 +28143,9 @@ static int typecheck_function_call_inner(ASTNode* call, SymbolTable* table) {
                                            arg_slot + 1, param->value,
                                            symbol->node->type == AST_EXTERN_FUNCTION,
                                            written_null, written_named);
+            if (error_count == errors_before)
+                warn_long_into_int(call, call->children[arg_slot], written, param_type,
+                                   arg_slot + 1, param->value);
             if (written) free_type(written);
 
             if (!param_type || param_type->kind != TYPE_DURATION) continue;
