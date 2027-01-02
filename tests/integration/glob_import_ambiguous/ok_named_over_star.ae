@@ -1,0 +1,7 @@
+// In a module and in a program, whichever import is written first.
+import star_first
+import name_first
+import one(*)
+import two(who)
+
+main() { println("${star_first.star_first()} / ${name_first.name_first()} / ${who()}") }

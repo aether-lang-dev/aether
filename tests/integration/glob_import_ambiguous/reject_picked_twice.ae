@@ -1,0 +1,3 @@
+import one(who)
+import two(who)
+main() { println(who()) }

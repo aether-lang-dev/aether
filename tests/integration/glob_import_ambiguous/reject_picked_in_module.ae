@@ -1,0 +1,2 @@
+import picks_both
+main() { println(picks_both.name()) }

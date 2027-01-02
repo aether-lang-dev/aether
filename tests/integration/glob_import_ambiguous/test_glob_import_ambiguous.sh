@@ -4,6 +4,12 @@
 # so swapping the two lines changed what the program did. The use is an error
 # that names both modules. A name nothing uses, or one that a selective
 # import, the file itself or a local says, is not ambiguous.
+#
+# In a module a star written ahead of a selective import took the name from
+# it, so the other module's function ran: the import that says the name wins,
+# as in a program. Two selective imports of one name are the same error as
+# two stars; the first was taken in silence. One declaration reached through
+# both is no clash.
 # Pruned from the generic .ae runner (these are expected-to-fail sources).
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -45,6 +51,13 @@ rejects reject_std "'length' is ambiguous here" 'string.length or bytes.length'
 runs ok_told_apart "11 22 one two 2 5 me 9
 one"
 runs ok_named "two 3"
+runs ok_named_over_star "two 2 22 / two 1 11 / two"
+rejects reject_picked_twice "'who' is ambiguous here" 'import one (who)' 'import two (who)' \
+    'one.who or two.who' 'import two (who as two_who)'
+rejects reject_picked_alias "'w' is ambiguous here" 'import one (SIZE as w)' 'import two (only_two as w)' \
+    'one.SIZE or two.only_two'
+rejects reject_picked_in_module "'who' is ambiguous here" 'picks_both'
+runs ok_picked_twice "one two 1 2"
 
-echo "  [PASS] glob_import_ambiguous: a bare name two glob imports bring in is an error that names both"
+echo "  [PASS] glob_import_ambiguous: a bare name two imports bring in is an error that names both"
 exit 0

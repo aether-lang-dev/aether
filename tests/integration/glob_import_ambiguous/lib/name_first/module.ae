@@ -1,0 +1,4 @@
+import two(who)
+import one(*)
+exports(name_first)
+name_first() -> string { return "${who()} ${SIZE} ${only_one()}" }

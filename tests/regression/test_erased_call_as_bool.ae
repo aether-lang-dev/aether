@@ -1,0 +1,34 @@
+// `call(f) as bool`, where `f` is a bare `fn`, was refused as a cast of an int
+// to a bool, though `let b: bool = call(f)` and `call(f) as string` gave the
+// call the type they name. The cast gives it too, also through the branches
+// of an `if`.
+
+extern exit(code: int)
+
+struct Holder { ok: fn }
+
+check(got: bool, want: bool, what: string) {
+    if got != want {
+        println("FAIL: ${what}")
+        exit(1)
+    }
+}
+
+yes() -> bool { return true }
+
+run(f: fn) -> bool { return call(f) as bool }
+pick(a: fn, b: fn, first: bool) -> bool { return (if first { call(a) } else { call(b) }) as bool }
+
+main() {
+    n = 3
+    big = || { return n > 2 }
+    small = || { return n > 5 }
+    check(run(yes), true, "a named function")
+    check(run(big), true, "a closure that gives true")
+    check(run(small), false, "a closure that gives false")
+    check(pick(big, small, true), true, "the first branch")
+    check(pick(big, small, false), false, "the second branch")
+    h = Holder { ok: small }
+    check(call(h.ok) as bool, false, "a struct's field")
+    println("ok")
+}

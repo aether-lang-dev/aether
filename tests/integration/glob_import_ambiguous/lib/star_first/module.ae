@@ -1,0 +1,6 @@
+// The name picked by name wins over the star written ahead of it, alias and
+// constant too.
+import one(*)
+import two(who, SIZE, only_two as only_one)
+exports(star_first)
+star_first() -> string { return "${who()} ${SIZE} ${only_one()}" }

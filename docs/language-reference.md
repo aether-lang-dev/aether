@@ -4631,8 +4631,23 @@ main() { println(who()) }
 
 Write `one.who()`, or import the one you mean by its name (`import one
 (who)`): a selective import, the file's own definition and a local each win
-over the globs. A name both modules have that the file never uses is no
-error. (The first import used to win, silently.)
+over the globs, whichever import is written first. A name both modules have
+that the file never uses is no error. (The first import used to win,
+silently.)
+
+Two selective imports of one name are the same error, where the name is used:
+
+```aether,fragment
+import one (who)
+import two (who)
+
+main() { println(who()) }
+// 'who' is ambiguous here: `import one (who)` and `import two (who)` both bring one in
+```
+
+Write `one.who()`, or give one of them another name: `import two (who as
+two_who)`. Two imports that reach one declaration, such as a module's and
+another's that exports it again, are no clash.
 
 Use the glob form when you'd otherwise list 20+ symbols just to use
 the module without the namespace prefix. Bare `import std.math` (no
@@ -6344,6 +6359,62 @@ main() {
 An `if` statement gives no value, whatever its branches hold. As the arm itself
 it is an expression and does: `2 -> if x == 2 { 1 } else { 5 }`. Or end the arm
 with a value, or leave with `return`, `break` or `continue`.
+
+### A Push Nothing Sees [W1014]
+
+A struct parameter is the function's own copy of the caller's struct. A push
+into a slice the struct holds grows the copy's slice, and the caller's keeps
+its length. That is of use while the function goes on with its copy
+(`return l` hands the grown one back). When nothing reads the copy after the
+push, the push does nothing, and is warned about:
+
+```aether,run
+struct Lane { xs: int[] }
+
+add(l: Lane) {
+    l.xs.push(1)
+    // warning[W1014]: this push is lost: 'l' is the function's own copy of the
+    // caller's struct, and nothing reads it afterwards
+}
+
+main() {
+    int[] none_yet = []
+    l = Lane { xs: none_yet }
+    add(l)
+    println("${l.xs.len}")
+}
+```
+```output
+0
+```
+
+Take a pointer to the struct (`l: *Lane`), or return the changed one.
+
+### A Closure Given as a `ptr` [W1015]
+
+A closure given to a `ptr` parameter goes as a box, which the function opens
+with `unbox_closure`. A function that takes some other pointer there reads the
+box as whatever it expected. A call is warned about when the function it names
+is seen never to open the box: it does not use the parameter, or only compares
+it, casts it to another pointer type, or passes it to a function of which the
+same is true:
+
+```aether,run
+reg(c: ptr) { if c == null { println("nothing") } else { println("took it") } }
+
+main() {
+    reg(|| { println("x") })
+    // warning[W1015]: a closure is given to 'c', a `ptr` that 'reg' does not
+    // read as a closure
+}
+```
+```output
+took it
+```
+
+Pass the pointer the function is for. A function that is to take a closure
+declares the parameter `fn`, or opens it with `unbox_closure`. What goes to a C
+function, or is kept or captured, may be opened there and is not warned about.
 
 ## Match Expressions
 

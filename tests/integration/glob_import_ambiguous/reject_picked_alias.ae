@@ -1,0 +1,3 @@
+import one(SIZE as w)
+import two(only_two as w)
+main() { println(w()) }
