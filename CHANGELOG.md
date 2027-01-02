@@ -14,6 +14,12 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1063.0]
+
+### Added
+
+- **Glide a sound's playback rate with `std.audio.pitch_ms` (#4344).** With `RESAMPLER_SINC`, a passing source can change pitch smoothly between position updates. A move can start from the middle of the previous one and follows the output clock across variable render sizes.
+
 ## [0.1062.0]
 
 ### Added

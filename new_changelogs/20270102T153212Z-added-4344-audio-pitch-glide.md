@@ -1,1 +1,0 @@
-- **Glide a sound's playback rate with `std.audio.pitch_ms` (#4344).** With `RESAMPLER_SINC`, a passing source can change pitch smoothly between position updates. A move can start from the middle of the previous one and follows the output clock across variable render sizes.
