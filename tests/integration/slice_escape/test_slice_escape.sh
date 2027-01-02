@@ -1328,6 +1328,7 @@ main() {
     g = h2.ask
     call(g, |k: int| { println("nested ${k}") })
     call(w.tell, 8)
+    heap.free(w)
 }
 AE
 out=$(cd "$TMP" && AETHER_HOME="$ROOT" "$AE" run passed_on_no_storage.ae 2>&1)
