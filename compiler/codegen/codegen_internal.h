@@ -981,6 +981,12 @@ typedef struct {
     StrMap import_externs;
     StrMap c_callbacks;        /* name -> const char* C symbol */
     StrMap clause_scopes;      /* `__clause_<ptr>` -> its clause (#2644, fn_scope_name) */
+    /* The closures and receive arms by their scope names (`__closure_<ptr>`,
+     * `__recv_arm_<ptr>`), and by the same names the function, `main`, arm
+     * or hoisted closure each sits in (codegen_expr.c, scope_index). */
+    StrMap scope_nodes;
+    StrMap scope_outers;
+    int scopes_built;
     StrMap def_children;       /* `<ptr>` of a definition's child (its body, a
                                 * parameter) -> the definition (#2897) */
     StrMap def_sets;           /* `<ptr>` of a definition -> the DefClauses it

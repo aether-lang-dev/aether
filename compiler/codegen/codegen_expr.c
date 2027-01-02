@@ -3392,25 +3392,6 @@ Type* message_field_type(ASTNode* program, const char* msg, const char* field) {
     return NULL;
 }
 
-// Find a receive arm anywhere in the program whose synthetic name
-// (format `__recv_arm_<pointer>`) matches `func_name`. Returns NULL if
-// not found. Used so that actor message handlers — which are effectively
-// mini-functions for closure-promotion purposes — can be looked up the
-// same way as top-level functions.
-static ASTNode* find_receive_arm_by_name(ASTNode* node, const char* func_name) {
-    if (!node || !func_name) return NULL;
-    if (is_receive_arm_scope(node)) {
-        char arm_name[256];
-        snprintf(arm_name, sizeof(arm_name), "__recv_arm_%p", (void*)node);
-        if (strcmp(arm_name, func_name) == 0) return node;
-    }
-    for (int i = 0; i < node->child_count; i++) {
-        ASTNode* found = find_receive_arm_by_name(node->children[i], func_name);
-        if (found) return found;
-    }
-    return NULL;
-}
-
 // A hoisted closure is its own lexical scope: its params and body locals
 // become real C params/locals of `_closure_fn_<id>`, and a closure created
 // inside its body captures from THAT C frame, not from the enclosing
@@ -3422,21 +3403,6 @@ static ASTNode* find_receive_arm_by_name(ASTNode* node, const char* func_name) {
 // emitted C referenced undeclared names.
 static void closure_scope_name(ASTNode* closure, char* buf, size_t n) {
     snprintf(buf, n, "__closure_%p", (void*)closure);
-}
-
-// Find the AST_CLOSURE whose synthetic scope name matches `func_name`.
-static ASTNode* find_closure_by_name(ASTNode* node, const char* func_name) {
-    if (!node || !func_name) return NULL;
-    if (node->type == AST_CLOSURE) {
-        char nm[64];
-        closure_scope_name(node, nm, sizeof(nm));
-        if (strcmp(nm, func_name) == 0) return node;
-    }
-    for (int i = 0; i < node->child_count; i++) {
-        ASTNode* found = find_closure_by_name(node->children[i], func_name);
-        if (found) return found;
-    }
-    return NULL;
 }
 
 // The body of a closure/receive-arm is its last AST_BLOCK child.
@@ -3457,12 +3423,82 @@ static int is_hoisted_closure(ASTNode* node) {
            !(node->value && strcmp(node->value, "trailing") == 0);
 }
 
-// Walk down from `node` (carrying the scope name in force there) to find
-// `target`, and return target's ENCLOSING scope name, interned, or NULL when
-// there is none. The scope name uses the same vocabulary as `parent_func`
-// everywhere else: a function name, "main", `__recv_arm_<ptr>`, or
-// `__closure_<ptr>`. A function name has no length bound, so it is never
-// copied into a fixed buffer (#2539).
+/* ---- The scopes of closures and receive arms ------------------------------
+ *
+ * The capture analyses ask which closure a scope name means and which scope
+ * a closure sits in, for each capture at each level of nesting. Each answer
+ * was a walk of the whole program, so codegen grew as closures times program
+ * size (12 of 16 s on an application with some hundreds of closures). One
+ * walk answers both, in the program's index. discover_closures starts it
+ * afresh, the passes ahead of it having reshaped the tree; a name it lacks
+ * is looked for in the tree once more. */
+static void scope_index_add(ProgramIndex* ix, ASTNode* node, ASTNode* scope) {
+    if (!node) return;
+    char name[64];   /* `__recv_arm_<ptr>` / `__closure_<ptr>`: bounded */
+    name[0] = '\0';
+    if (node->type == AST_CLOSURE) closure_scope_name(node, name, sizeof(name));
+    else if (is_receive_arm_scope(node))
+        snprintf(name, sizeof(name), "__recv_arm_%p", (void*)node);
+    if (name[0] && !strmap_has(&ix->scope_nodes, name)) {
+        strmap_put(&ix->scope_nodes, name, node);
+        strmap_put(&ix->scope_outers, name, scope);
+    }
+    if (((node->type == AST_FUNCTION_DEFINITION || node->type == AST_BUILDER_FUNCTION) &&
+         node->value) ||
+        node->type == AST_MAIN_FUNCTION || is_receive_arm_scope(node) || is_hoisted_closure(node))
+        scope = node;
+    for (int i = 0; i < node->child_count; i++) scope_index_add(ix, node->children[i], scope);
+}
+
+static void scope_index_build(ASTNode* program) {
+    ProgramIndex* ix = program_index(program);
+    if (!ix) return;
+    strmap_free(&ix->scope_nodes);
+    strmap_free(&ix->scope_outers);
+    scope_index_add(ix, program, NULL);
+    ix->scopes_built = 1;
+}
+
+/* The closure or receive arm whose scope name is `name`, or NULL. */
+static ASTNode* scope_index_node(ASTNode* program, const char* name) {
+    ProgramIndex* ix = program_index(program);
+    if (!ix || !name) return NULL;
+    ASTNode* node = ix->scopes_built ? strmap_get(&ix->scope_nodes, name) : NULL;
+    if (node) return node;
+    scope_index_build(program);
+    return strmap_get(&ix->scope_nodes, name);
+}
+
+static ASTNode* find_closure_by_name(ASTNode* program, const char* name) {
+    return name && strncmp(name, "__closure_", 10) == 0 ? scope_index_node(program, name) : NULL;
+}
+
+/* An actor's message handler is a mini-function to the closure analyses,
+ * named `__recv_arm_<ptr>`. */
+static ASTNode* find_receive_arm_by_name(ASTNode* program, const char* name) {
+    return name && strncmp(name, "__recv_arm_", 11) == 0 ? scope_index_node(program, name) : NULL;
+}
+
+/* The name of the scope `closure` sits in, interned, in the vocabulary of
+ * `parent_func` everywhere else: a function's name (fn_scope_name, a
+ * clause's its own, #2644), "main", `__recv_arm_<ptr>` or `__closure_<ptr>`.
+ * NULL when there is none. */
+static const char* find_enclosing_scope_name(ASTNode* program, ASTNode* closure) {
+    char name[64];
+    closure_scope_name(closure, name, sizeof(name));
+    if (!scope_index_node(program, name)) return NULL;
+    ASTNode* scope = strmap_get(&program_index(program)->scope_outers, name);
+    if (!scope) return NULL;
+    if (scope->type == AST_MAIN_FUNCTION) return cg_intern("main");
+    if (scope->type == AST_FUNCTION_DEFINITION || scope->type == AST_BUILDER_FUNCTION)
+        return fn_scope_name(program, scope);
+    if (is_hoisted_closure(scope)) {
+        closure_scope_name(scope, name, sizeof(name));
+        return cg_intern(name);
+    }
+    return cg_internf("__recv_arm_%p", (void*)scope);
+}
+
 /* #2130: the fn-pointer registry is per C function, and a closure body
  * is emitted in its own pass, after every function. Rebuild the registry
  * a closure's body sees from the scopes it sits in: every fn-typed
@@ -3472,9 +3508,6 @@ static int is_hoisted_closure(ASTNode* node) {
  * type. Walks the whole body of each level (a name is one variable per
  * function; a nested closure's own parameters would only shadow, and
  * are registered again when that closure's body is emitted). */
-static const char* find_enclosing_scope_name(ASTNode* node, const char* scope,
-                                             ASTNode* target);
-
 static void register_fnptr_decls_in(CodeGenerator* gen, ASTNode* n) {
     if (!n) return;
     if ((n->type == AST_VARIABLE_DECLARATION || n->type == AST_PATTERN_VARIABLE ||
@@ -3530,13 +3563,9 @@ static void restore_fnptr_scope_for_closure(CodeGenerator* gen, const char* pare
         if (!owner) break;
         register_fnptr_decls_in(gen, owner);
         if (strncmp(cur, "__closure_", 10) != 0) break;   /* reached the function */
-        cur = find_enclosing_scope_name(gen->program, NULL, owner);
+        cur = find_enclosing_scope_name(gen->program, owner);
     }
 }
-
-static const char* find_enclosing_scope_name_in(ASTNode* program, ASTNode* node,
-                                                const char* scope, ASTNode* scope_fn,
-                                                ASTNode* target);
 
 /* #2755: the scope that declares the promoted variable `name` seen from
  * `scope` (a scope name, as parent_func spells one): a closure that
@@ -3571,49 +3600,6 @@ ASTNode* promoted_cell_declaring_scope(CodeGenerator* gen, const char* scope, co
             return gen->closures[ci].closure_node;
         }
         scope = gen->closures[ci].parent_func;
-    }
-    return NULL;
-}
-
-/* `program` is the root the walk starts from. */
-static const char* find_enclosing_scope_name(ASTNode* program, const char* scope,
-                                             ASTNode* target) {
-    return find_enclosing_scope_name_in(program, program, scope, NULL, target);
-}
-
-/* `scope_fn`, when set, is the function definition whose scope the walk is
- * in: its name is made (fn_scope_name, a clause's its own, #2644) only for
- * the scope the target turns out to be in. */
-static const char* find_enclosing_scope_name_in(ASTNode* program, ASTNode* node,
-                                                const char* scope, ASTNode* scope_fn,
-                                                ASTNode* target) {
-    if (!node) return NULL;
-    char here[64];   /* `__recv_arm_<ptr>` / `__closure_<ptr>`: bounded */
-    const char* child_scope = scope;
-    ASTNode* child_fn = scope_fn;
-    if (node->type == AST_FUNCTION_DEFINITION || node->type == AST_BUILDER_FUNCTION) {
-        if (node->value) child_fn = node;
-    } else if (node->type == AST_MAIN_FUNCTION) {
-        child_scope = "main";
-        child_fn = NULL;
-    } else if (is_receive_arm_scope(node)) {
-        snprintf(here, sizeof(here), "__recv_arm_%p", (void*)node);
-        child_scope = here;
-        child_fn = NULL;
-    } else if (is_hoisted_closure(node)) {
-        closure_scope_name(node, here, sizeof(here));
-        child_scope = here;
-        child_fn = NULL;
-    }
-    for (int i = 0; i < node->child_count; i++) {
-        ASTNode* c = node->children[i];
-        if (c == target) {
-            if (child_fn) return fn_scope_name(program, child_fn);
-            /* Interned: `here` dies with this frame. */
-            return child_scope ? cg_intern(child_scope) : NULL;
-        }
-        const char* found = find_enclosing_scope_name_in(program, c, child_scope, child_fn, target);
-        if (found) return found;
     }
     return NULL;
 }
@@ -3749,7 +3735,7 @@ static int enclosing_decl_line(ASTNode* program, const char* func_name,
         if (is_closure_param(c, var_name)) return 0;
         int here = visible_decl_line(last_block_child(c), var_name, viewer);
         if (here != INT_MAX) return here;
-        const char* outer = find_enclosing_scope_name(program, NULL, c);
+        const char* outer = find_enclosing_scope_name(program, c);
         if (outer) return enclosing_decl_line(program, outer, var_name, c);
         return INT_MAX;
     }
@@ -3865,7 +3851,7 @@ static int is_declared_in_function(ASTNode* program, const char* func_name, cons
         // name;`), so an inner closure can and must re-capture it. Chain up
         // to the outer closure's own scope: this is what makes a capture
         // transit an arbitrarily deep closure nest, one env hop per level.
-        const char* outer = find_enclosing_scope_name(program, NULL, c);
+        const char* outer = find_enclosing_scope_name(program, c);
         if (outer) return is_declared_in_function(program, outer, var_name);
         return 0;
     }
@@ -4663,7 +4649,7 @@ static void promote_up_from(CodeGenerator* gen, const char* start_scope, const c
         if (is_closure_param(c, cap)) return;
         if (subtree_declares(last_block_child(c), cap)) return;
         // Otherwise the name is this closure's own capture: keep climbing.
-        scope = find_enclosing_scope_name(gen->program, NULL, c);
+        scope = find_enclosing_scope_name(gen->program, c);
         if (!scope) return;
     }
 }
@@ -4868,6 +4854,7 @@ static void quote_promote_captures(CodeGenerator* gen) {
 
 // Public entry point — starts at program root with no enclosing function.
 void discover_closures(CodeGenerator* gen, ASTNode* node) {
+    scope_index_build(gen->program);
     discover_closures_scoped(gen, node, NULL);
     // Second pass: now that closure_var_map is fully populated, propagate
     // return types back onto call() expressions the typechecker left as int.
@@ -5183,7 +5170,7 @@ static Type* lookup_var_type(CodeGenerator* gen, const char* var_name, const cha
             }
             Type* t = decl_type_in_scope(last_block_child(c), var_name);
             if (t) return t;
-            const char* outer = find_enclosing_scope_name(gen->program, NULL, c);
+            const char* outer = find_enclosing_scope_name(gen->program, c);
             if (outer) return lookup_var_type(gen, var_name, outer);
         }
         return NULL;
