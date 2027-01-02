@@ -69,6 +69,7 @@ int aether_audio_set_pan(void* s, double p) { (void)s; (void)p; return 0; }
 int aether_audio_pan_ms(void* s, double p, int64_t ms) { (void)s; (void)p; (void)ms; return 0; }
 double aether_audio_get_pan(void* s) { (void)s; return 0.0; }
 int aether_audio_set_pitch(void* s, double r) { (void)s; (void)r; return 0; }
+int aether_audio_pitch_ms(void* s, double r, int64_t ms) { (void)s; (void)r; (void)ms; return 0; }
 double aether_audio_get_pitch(void* s) { (void)s; return 1.0; }
 int aether_audio_set_looping(void* s, int on) { (void)s; (void)on; return 0; }
 int aether_audio_is_looping(void* s) { (void)s; return 0; }
@@ -563,6 +564,15 @@ static void sinc_table_make(void) {
     aether_once_done(&g_sinc_table_once);
 }
 
+#define FX_DIRTY           4      /* in the triple buffer's index: a new set */
+
+/* A pitch or pan move. A jump (an immediate setter) then a glide before
+ * the next mix must leave the start of the glide in the publication. */
+typedef struct {
+    float     jump, to;
+    ma_uint32 jumps, frames;
+} GlideSet;
+
 typedef struct {
     ma_uint32 channels;
     ma_uint32 rate_in, rate_out;   /* source frames per output frame: rate_in / rate_out */
@@ -570,6 +580,15 @@ typedef struct {
     ma_uint64 t_frac;              /* ... plus t_frac / rate_out */
     ma_uint32 count;               /* frames in the history */
     float* hist;                   /* channel c's frame i at hist[c * SINC_CAP + i] */
+    /* Pitch moves (#4344). Until the first glide the engine node sets
+     * the rate as usual. From then on the resampler owns the motion. */
+    float base;                    /* source rate / engine rate */
+    _Atomic float target, current;
+    GlideSet want, slot[3];
+    int back, front;
+    atomic_int mid;
+    ma_uint32 jumps, left;
+    double to, step;
 } SincResampler;
 
 static size_t sinc_heap_size(ma_uint32 channels) {
@@ -603,6 +622,16 @@ static ma_result sinc_on_init(void* ud, const ma_resampler_config* cfg, void* he
     r->channels = cfg->channels;
     r->rate_in = cfg->sampleRateIn;
     r->rate_out = cfg->sampleRateOut;
+    r->base = (float)r->rate_in / (float)r->rate_out;
+    atomic_init(&r->target, 0.0f);
+    atomic_init(&r->current, 0.0f);
+    r->back = 0;
+    r->front = 1;
+    atomic_init(&r->mid, 2);
+    r->want = (GlideSet){0};
+    r->jumps = r->left = 0;
+    r->to = 1.0;
+    r->step = 0.0;
     r->hist = (float*)(r + 1);
     sinc_on_reset(ud, (ma_resampling_backend*)r);
     *out = (ma_resampling_backend*)r;
@@ -635,6 +664,30 @@ static ma_result sinc_on_set_rate(void* ud, ma_resampling_backend* b, ma_uint32 
     r->rate_in = in;
     r->rate_out = out;
     return MA_SUCCESS;
+}
+
+/* Same rounding as ma_resampler_set_rate_ratio, including the coarser
+ * denominator above 4294. Carry the phase even across a change of scale. */
+static void sinc_pitch_rate(SincResampler* r) {
+    float ratio = r->base * (float)(r->to - r->step * r->left);
+    ma_uint32 d = ratio < 4294.0f ? 1000000 : 1000;
+    ma_uint32 n = (ma_uint32)((double)ratio * d + 0.5);
+    if (r->rate_out == d) r->rate_in = n;
+    else sinc_on_set_rate(NULL, (ma_resampling_backend*)r, n, d);
+}
+
+static void sinc_pitch_take(SincResampler* r) {
+    if (!(atomic_load_explicit(&r->mid, memory_order_relaxed) & FX_DIRTY)) return;
+    r->front = atomic_exchange_explicit(&r->mid, r->front, memory_order_acq_rel) & 3;
+    const GlideSet* t = &r->slot[r->front];
+    if (t->jumps == r->jumps && t->to == r->to) return;  /* repeated target */
+    double from = t->jumps != r->jumps ? t->jump : r->to - r->step * r->left;
+    r->jumps = t->jumps;
+    r->to = t->to;
+    r->left = from == r->to ? 0 : t->frames;
+    r->step = r->left ? (r->to - from) / r->left : 0.0;
+    if (!r->left) atomic_store(&r->current, (float)r->to);
+    sinc_pitch_rate(r);
 }
 
 /* Drop history that no kernel reaches: everything over SINC_WMAX behind t. */
@@ -841,9 +894,11 @@ static ma_result sinc_on_process(void* ud, ma_resampling_backend* b, const void*
     float* out = (float*)out_;
     ma_uint64 cap_in = *n_in, cap_out = *n_out, used = 0, made = 0;
     ma_uint32 ch = r->channels;
+    sinc_pitch_take(r);
+    ma_uint32 moving = r->left;
     ma_uint32 reach = sinc_reach(r);
-    const SincRate q = sinc_rate(r);
-    const ma_uint64 whole = r->rate_in / r->rate_out, part = r->rate_in % r->rate_out;
+    SincRate q = sinc_rate(r);
+    ma_uint64 whole = r->rate_in / r->rate_out, part = r->rate_in % r->rate_out;
     while (made < cap_out) {
         while (r->count < r->t_int + reach + 1 && used < cap_in) {
             if (r->count == SINC_CAP) sinc_compact(r);
@@ -867,7 +922,19 @@ static ma_result sinc_on_process(void* ud, ma_resampling_backend* b, const void*
             r->t_frac -= r->rate_out;
             r->t_int++;
         }
+        /* Move only after an output frame, including across short input
+         * blocks. The antialias kernel follows the rate as it crosses 1. */
+        if (r->left) {
+            r->left--;
+            sinc_pitch_rate(r);
+            reach = sinc_reach(r);
+            q = sinc_rate(r);
+            whole = r->rate_in / r->rate_out;
+            part = r->rate_in % r->rate_out;
+        }
     }
+    if (moving) atomic_store_explicit(&r->current,
+        (float)(r->to - r->step * r->left), memory_order_relaxed);
     *n_in = used;
     *n_out = made;
     return MA_SUCCESS;
@@ -884,7 +951,10 @@ static ma_uint64 sinc_on_latency_out(void* ud, const ma_resampling_backend* b) {
     return (ma_uint64)sinc_reach(r) * r->rate_out / r->rate_in;
 }
 
-/* The source frames process() takes to make `n` output frames: each frame
+/* Counts at the current rate. A glide is installed only on a sound node:
+ * it pulls from its processing cache until process() produces the output
+ * it needs. No converter or group relies on a fixed-rate count for it.
+ * The source frames process() takes to make `n` output frames: each frame
  * it takes either extends the history or, when it is behind every kernel,
  * moves t back one, so it takes (t_last + reach + 1) - count. */
 static ma_result sinc_on_required_in(void* ud, const ma_resampling_backend* b, ma_uint64 n,
@@ -1582,7 +1652,6 @@ static const ma_data_source_vtable g_stream_vtable = {
 #define FX_DIFF            4      /* all-pass stages of a tap's diffusion */
 #define FX_DIFF_G          0.5
 #define FX_DIFF_OWN        0.06   /* a tap's own lengths are within this of the full ones */
-#define FX_DIRTY           4      /* in the triple buffer's index: a new set */
 
 /* A stage's coefficients: a1 a2 a3 run the filter, m0 m1 m2 mix its input,
  * band-pass and low-pass into the output. The identity's mix is 1 0 0. */
@@ -1961,12 +2030,6 @@ static void fx_take(SourceFx* fx) {
  * `jump` when the count is new to it, and otherwise glides from where the
  * pan is, so a glide asked right after a `pan` starts from that pan even
  * when no block ran between the two. */
-typedef struct {
-    float     jump, to;
-    ma_uint32 jumps;
-    ma_uint32 frames;        /* of the glide; 0: at once */
-} PanSet;
-
 /* The mixer's side. The pan of the next frame is to - step * left, so a
  * glide ends on `to` exactly, whatever the blocks. */
 typedef struct {
@@ -1985,9 +2048,9 @@ typedef struct {
     ma_uint32       voice;    /* counts an engine's sounds, for the diffusion's lengths;
                                  a twin has its origin's */
     _Atomic(SourceFx*) fx;    /* made by the first filter or tap */
-    PanSet          want;     /* the program's side, under g_engine_lock */
+    GlideSet        want;     /* the program's side, under g_engine_lock */
     int             back;
-    PanSet          slot[3];  /* the triple buffer, as SourceFx's */
+    GlideSet        slot[3];  /* the triple buffer, as SourceFx's */
     atomic_int      mid;
     int             front;    /* the mixer's side */
     PanRun          run;
@@ -2055,7 +2118,7 @@ static inline void pan_frame(int mono, const PanGains* g, float l, float r, floa
 static void pan_take(PanNode* p) {
     if (!(atomic_load_explicit(&p->mid, memory_order_relaxed) & FX_DIRTY)) return;
     p->front = atomic_exchange_explicit(&p->mid, p->front, memory_order_acq_rel) & 3;
-    const PanSet* t = &p->slot[p->front];
+    const GlideSet* t = &p->slot[p->front];
     PanRun* r = &p->run;
     double from = t->jumps != r->jumps ? (double)t->jump
                                        : (double)r->to - r->step * (double)r->left;
@@ -3157,6 +3220,17 @@ static void gen_fill_pass(int worker) {
     gen_unlock();
 }
 
+static SincResampler* sound_sinc(const AudioSound* s) {
+    const ma_resampler* r = &s->sound.engineNode.resampler;
+    return r->pBackendVTable == &g_sinc_vtable ? (SincResampler*)r->pBackend : NULL;
+}
+
+static float sound_pitch(const AudioSound* s) {
+    SincResampler* r = sound_sinc(s);
+    float wanted = r ? atomic_load(&r->target) : 0.0f;
+    return wanted > 0.0f ? wanted : ma_sound_get_pitch(&s->sound);
+}
+
 /* The most render mixes between two fills of the headless generators, 0 when
  * there are none: half the shortest ring, and no more than its fastest reader
  * makes of the whole blocks the ring holds. A sound pulls SOUND_BLOCK_FRAMES
@@ -3175,7 +3249,10 @@ static ma_uint32 gen_render_chunk(void) {
         for (StreamSource* r = g->q->readers; r; r = r->next) {
             const AudioSound* s = (const AudioSound*)((const char*)r - offsetof(AudioSound, stream));
             if (!s->have_sound) continue;
-            double pitch = (double)ma_sound_get_pitch(&s->sound);
+            double pitch = sound_pitch(s);
+            /* While falling the next pull can still run at the old rate. */
+            SincResampler* rate = sound_sinc(s);
+            if (rate) pitch = fmax(pitch, atomic_load(&rate->current));
             if (pitch > fastest) fastest = pitch;
         }
         pthread_mutex_unlock(&g->q->lock);
@@ -3567,6 +3644,25 @@ static void twin_take(AudioSound* s) {
     twin_take_resampler(&b->engineNode.resampler, &a->engineNode.resampler);
     b->engineNode.oldPitch        = a->engineNode.oldPitch;
     b->engineNode.oldDopplerPitch = a->engineNode.oldDopplerPitch;
+    SincResampler* f = sound_sinc(o);
+    SincResampler* t = sound_sinc(s);
+    if (f && atomic_load(&f->target) > 0.0f) {
+        /* Carry a glide over to a twin taking the same note. Its own
+         * pending command, if any, still takes precedence at the mix. */
+        if (atomic_load(&t->target) > 0.0f) {
+            sinc_pitch_take(f);
+            t->step = f->step;
+            t->left = f->left;
+            t->to = f->to;
+            if (!(atomic_load(&t->mid) & FX_DIRTY) && t->to != atomic_load(&t->target)) {
+                t->left = 0;
+                t->to = atomic_load(&t->target);
+            }
+            sinc_pitch_rate(t);
+            atomic_store(&t->current, (float)(t->to - t->step * t->left));
+            b->engineNode.oldPitch = ma_sound_get_pitch(b);
+        } else b->engineNode.oldPitch = 0.0f;
+    }
     ma_atomic_exchange_32(&b->atEnd, ma_atomic_load_32(&a->atEnd));
     /* What it reads next. */
     if (s->have_stream) {
@@ -3713,7 +3809,14 @@ static void* audio_twin_impl(void* sound) {
     if (!sound_attach(s, ds)) { sound_free(s); return NULL; }
     /* How the first reads its samples; where and how loud it is heard is
      * the twin's own from the start. */
-    ma_sound_set_pitch(&s->sound, ma_sound_get_pitch(&o->sound));
+    SincResampler* rate = sound_sinc(s);
+    if (rate && atomic_load(&sound_sinc(o)->target) > 0.0f) {
+        rate->want.to = sound_pitch(o);
+        /* A seek before play gives the twin a cursor of its own. */
+        rate->to = rate->want.to;
+        sinc_pitch_rate(rate);
+        atomic_store(&rate->target, rate->want.to);
+    } else ma_sound_set_pitch(&s->sound, sound_pitch(o));
     if (!o->have_stream) ma_sound_set_looping(&s->sound, ma_sound_is_looping(&o->sound));
 
     pthread_mutex_lock(&g_twin_lock);
@@ -3925,16 +4028,53 @@ static double audio_get_pan_impl(void* sound) {
     return (double)ma_atomic_float_get(&((AudioSound*)sound)->pan.pan);
 }
 
-static int audio_set_pitch_impl(void* sound, double ratio) {
+static int audio_pitch_ms_impl(void* sound, double ratio, int64_t ms) {
     if (!sound) { g_audio_err = "audio: null source"; return 0; }
     if (!(ratio > 0.0)) { g_audio_err = "audio: pitch ratio must be > 0"; return 0; }
-    ma_sound_set_pitch(&((AudioSound*)sound)->sound, (float)ratio);
+    if (ms < 0) { g_audio_err = "audio: pitch glide length must be >= 0"; return 0; }
+    AudioSound* s = (AudioSound*)sound;
+    SincResampler* r = sound_sinc(s);
+    if (!r) {
+        if (ms) { g_audio_err = "audio: pitch glides need RESAMPLER_SINC"; return 0; }
+        ma_sound_set_pitch(&s->sound, (float)ratio);
+        return 1;
+    }
+    float rate = r->base * (float)ratio;
+    if (!(rate >= 0.0000005 && rate < 4294967.0f)) {
+        g_audio_err = "audio: rate outside the resampler's pitch range";
+        return 0;
+    }
+    double frames = floor((double)ms * ma_engine_get_sample_rate(&g_engine) / 1000.0 + 0.5);
+    engine_lock();
+    if (!ms && !r->want.to) {
+        ma_sound_set_pitch(&s->sound, (float)ratio);
+        engine_unlock();
+        return 1;
+    }
+    /* Control thread publishes the complete command as for pan_ms.
+     * The first glide starts at the last immediate request, even when
+     * the engine has yet to apply that request. */
+    if (!r->want.to || !ms) {
+        r->want.jump = ms ? ma_sound_get_pitch(&s->sound) : (float)ratio;
+        r->want.jumps++;
+        atomic_store(&r->current, r->want.jump);
+    }
+    r->want.to = (float)ratio;
+    r->want.frames = frames < 4294967295.0 ? (ma_uint32)frames : 4294967295u;
+    r->slot[r->back] = r->want;
+    r->back = atomic_exchange_explicit(&r->mid, r->back | FX_DIRTY, memory_order_acq_rel) & 3;
+    atomic_store(&r->target, r->want.to);
+    engine_unlock();
     return 1;
+}
+
+static int audio_set_pitch_impl(void* sound, double ratio) {
+    return audio_pitch_ms_impl(sound, ratio, 0);
 }
 
 static double audio_get_pitch_impl(void* sound) {
     if (!sound) return 1.0;
-    return (double)ma_sound_get_pitch(&((AudioSound*)sound)->sound);
+    return sound_pitch((AudioSound*)sound);
 }
 
 static int audio_set_looping_impl(void* sound, int on) {
@@ -4352,6 +4492,7 @@ AUDIO_ON(int,     0,    set_pan, (void* sound, double pan), (sound, pan), sound,
 AUDIO_ON(int,     0,    pan_ms, (void* sound, double pan, int64_t ms), (sound, pan, ms), sound, NULL)
 AUDIO_ON(double,  0.0,  get_pan, (void* sound), (sound), sound, NULL)
 AUDIO_ON(int,     0,    set_pitch, (void* sound, double ratio), (sound, ratio), sound, NULL)
+AUDIO_ON(int,     0,    pitch_ms, (void* sound, double ratio, int64_t ms), (sound, ratio, ms), sound, NULL)
 AUDIO_ON(double,  1.0,  get_pitch, (void* sound), (sound), sound, NULL)
 AUDIO_ON(int,     0,    set_looping, (void* sound, int on), (sound, on), sound, NULL)
 AUDIO_ON(int,     0,    is_looping, (void* sound), (sound), sound, NULL)

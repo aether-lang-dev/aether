@@ -38,6 +38,7 @@
     <li><a href="#pan_ms">pan_ms</a></li>
     <li><a href="#get_pan">get_pan</a></li>
     <li><a href="#pitch">pitch</a></li>
+    <li><a href="#pitch_ms">pitch_ms</a></li>
     <li><a href="#get_pitch">get_pitch</a></li>
     <li><a href="#looping">looping</a></li>
     <li><a href="#is_looping">is_looping</a></li>
@@ -326,11 +327,17 @@
       <p class="signature"><span class="sig-params">src: ptr, ratio: float</span></p>
       <p class="doc">Set the playback-rate ratio: 2.0 plays an octave up in half the time, 0.5 an octave down in twice. Doppler, an engine note, variation between repeats of a clip. It is played to the nearest millionth, so a slow glide has no steps in it. A ratio &lt;= 0 is refused (false, see `last_error`).</p>
     </div>
+    <div class="function" id="pitch_ms" data-name="pitch_ms">
+      <h3 class="function-name">pitch_ms <span class="kind">fn</span></h3>
+      <pre class="usage"><code>pitch_ms(src, ratio, ms) <span class="arrow">-&gt;</span> bool</code></pre>
+      <p class="signature"><span class="sig-params">src: ptr, ratio: float, ms: long</span></p>
+      <p class="doc">With RESAMPLER_SINC, move the playback rate linearly to ratio over ms milliseconds of output. A new move starts from the rate reached so far. Zero ms is pitch on either resampler. A negative duration, a rate outside the resampler's range or a glide on RESAMPLER_LINEAR returns false.</p>
+    </div>
     <div class="function" id="get_pitch" data-name="get_pitch">
       <h3 class="function-name">get_pitch <span class="kind">fn</span></h3>
       <pre class="usage"><code>get_pitch(src) <span class="arrow">-&gt;</span> float</code></pre>
       <p class="signature"><span class="sig-params">src: ptr</span></p>
-      <p class="doc">The pitch ratio last applied (1.0 by default).</p>
+      <p class="doc">The pitch ratio last asked for (1.0 by default), even during a glide.</p>
     </div>
     <div class="function" id="looping" data-name="looping">
       <h3 class="function-name">looping <span class="kind">fn</span></h3>

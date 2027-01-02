@@ -223,6 +223,10 @@ fn test_setting() -> int {
     fails = fails + ck(audio.resampler() == audio.RESAMPLER_SINC, "and keeps its own")
     audio.close()
     fails = fails + ck(audio.set_resampler(audio.RESAMPLER_LINEAR), "closed again, it is set")
+    src = play_tones(audio.RESAMPLER_LINEAR, 48000, 1.0, 1000.0, 2000.0)
+    if src == null { return fails + ck(false, "linear source") }
+    fails = fails + ck(audio.pitch_ms(src, 0.75, 0) && !audio.pitch_ms(src, 0.9, 50) && audio.get_pitch(src) == 0.75, "linear takes a jump but refuses a glide")
+    done(src)
     if fails == 0 { println("ok setting") }
     return fails
 }
@@ -404,6 +408,84 @@ fn test_glide() -> int {
     return fails
 }
 
+// A 1 kHz source made at 44.1 kHz. Integrate the requested rate
+// independently, one 48 kHz output frame at a time. Check both sides of
+// unity, including a reversal halfway through and an interrupted glide.
+fn test_pitch_ms(block: int) -> int {
+    if !audio.set_resampler(audio.RESAMPLER_SINC) || !audio.open_headless(48000, 2) {
+        return ck(false, "pitch_ms opens")
+    }
+    pcm, n = two_tones(8192, 44100, 1000.0, 1000.0)
+    src, err = audio.load_pcm(pcm, n, 44100, 1, audio.FORMAT_S16)
+    if err != "" { audio.close(); return ck(false, "pitch_ms: ${err}") }
+    fails = 0
+    _ = audio.pan(src, 0.0 - 1.0)
+    _ = audio.play(src)
+    _ = audio.pitch(src, 0.75)
+    phase = 0.0
+    worst = 0.0
+    starts = [0.75, 1.125, 0.625, 1.25]
+    ends = [1.5, 0.625, 1.5, 1.25]
+    lengths = [480, 1440, 240, 480]
+    for segment in 0..4 {
+        to = ends[segment]
+        duration = 20 as long
+        if segment == 3 { duration = 0 as long }
+        fails = fails + ck(audio.pitch_ms(src, to, duration) && audio.get_pitch(src) == to, "target ${to}")
+        if segment == 0 {
+            fails = fails + ck(!audio.pitch_ms(src, 0.0, 1) && !audio.pitch_ms(src, 1.0, 0 - 1) && audio.get_pitch(src) == to, "refused move keeps target")
+        }
+        pos = 0
+        while pos < lengths[segment] {
+            size = block
+            if size > lengths[segment] - pos { size = lengths[segment] - pos }
+            if block < 100 && segment == 1 { _ = audio.pitch_ms(src, to, duration) }
+            fails = fails + ck(audio.render(size) == size, "render pitch glide")
+            for i in 0..size {
+                if segment != 0 || pos > 32 {
+                    expect = 0.5 * math.sin(2.0 * math.pi() * phase / 48.0)
+                    error = absf(audio.rendered_sample(i, 0) - expect)
+                    if error > worst { worst = error }
+                }
+                rate = to
+                if pos < 960 { rate = starts[segment] + (to - starts[segment]) * (pos as float) / 960.0 }
+                phase = phase + rate
+                pos = pos + 1
+            }
+        }
+    }
+    done(src)
+    println("pitch_ms: worst sample error ${worst} rendering ${block} frames at a time")
+    return fails + ck(worst < 0.0005, "pitch_ms follows integrated rate")
+}
+
+// A cut to a second microphone during the glide. A new pitch on that
+// microphone can then move away from the original.
+fn test_pitch_twin() -> int {
+    src = play_tones(audio.RESAMPLER_SINC, 48000, 1.25, 500.0, 1200.0)
+    if src == null { return ck(false, "gliding source") }
+    _ = audio.pan(src, 0.0 - 1.0)
+    _ = audio.pitch_ms(src, 0.75, 20)
+    _ = audio.render(317)
+    twin, err = audio.twin(src)
+    if err != "" { done(src); return ck(false, "twin: ${err}") }
+    _ = audio.pan(twin, 1.0)
+    _ = audio.play(twin)
+    _ = audio.render(700)
+    worst = 0.0
+    for k in 0..700 {
+        apart = absf(audio.rendered_sample(k, 0) - audio.rendered_sample(k, 1))
+        if apart > worst { worst = apart }
+    }
+    _ = audio.pitch(twin, 1.5)
+    _ = audio.render(200)
+    split = 0.0
+    for k in 0..200 { split = split + absf(audio.rendered_sample(k, 0) - audio.rendered_sample(k, 1)) }
+    audio.unload(twin)
+    done(src)
+    return ck(worst < 0.000001 && split > 1.0, "twin takes the same glide (${worst}), then has its own pitch (${split})")
+}
+
 main() {
     fails = 0
     fails = fails + test_setting()
@@ -413,6 +495,9 @@ main() {
     fails = fails + test_moving_pitch()
     fails = fails + test_fine_pitch()
     fails = fails + test_glide()
+    fails = fails + test_pitch_ms(1440)
+    fails = fails + test_pitch_ms(37)
+    fails = fails + test_pitch_twin()
     fails = fails + test_group()
     if fails > 0 {
         println("${fails} failure(s)")

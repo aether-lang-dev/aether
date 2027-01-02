@@ -91,6 +91,18 @@ A program that places its sources once a frame gives it the frame's length.
 To start from somewhere else, call `pan` first. A source whose pan is not
 moving mixes to the bit as it did.
 
+With `RESAMPLER_SINC`, `pitch_ms(src, ratio, ms)` changes the playback
+rate over that many milliseconds of output (#4344). A passing engine can
+move from the start of a frame to the end without a pitch step every tick.
+Call `pitch` first for an immediate starting note, then give `pitch_ms`
+the rate at the end of the interval. A target known only at the current
+tick arrives one glide later. The mixer does no prediction.
+
+A different target starts at the reached rate. Repeating the current
+target lets the move finish. `get_pitch` reports the requested ratio.
+A duration of zero behaves like `pitch` on either resampler. A positive
+duration with the default linear resampler returns false.
+
 ```aether,fragment
 import std.audio
 
