@@ -4820,7 +4820,13 @@ static void emit_lib_metadata_c_string_literal(FILE* out, const char* s) {
     if (!s) { fputs("\"\"", out); return; }
     fputc('"', out);
     for (const char* p = s; *p; p++) {
-        if (*p == '\\' || *p == '"') fputc('\\', out);
+        switch (*p) {
+            case '\n': fputs("\\n", out); continue;
+            case '\t': fputs("\\t", out); continue;
+            case '\r': fputs("\\r", out); continue;
+            case '\\': case '"': fputc('\\', out); break;
+            default: break;
+        }
         fputc(*p, out);
     }
     fputc('"', out);
@@ -4994,70 +5000,114 @@ static ASTNode* lib_const_inlined(ASTNode* e, ASTNode* program, int depth) {
  * generated C computes in (an `int` wraps at 32 bits). What it does not
  * fold to a literal (an operator it leaves to the C compiler, a duration)
  * stays "", as docs/emit-lib.md says. */
-static int emit_lib_const_value_literal(FILE* out, ASTNode* val, Type* t);
+static char* lib_const_literal_text(ASTNode* val, Type* t) {
+    CgText b = {NULL, 0, 0};
+    if (!val || val->type != AST_LITERAL || !val->value || !t) return NULL;
+    if (t->kind == TYPE_STRING) {
+        /* A quoted, escaped Aether string literal, so the stub's `const
+         * NAME = "..."` is one: a backslash and a quote are escaped for it. */
+        cg_text_put(&b, "\"");
+        for (const char* p = val->value; *p; p++) {
+            unsigned char ch = (unsigned char)*p;
+            char one[8];
+            if (*p == '\\' || *p == '"') snprintf(one, sizeof(one), "\\%c", *p);
+            else if (*p != '\n' && *p != '\t' && *p != '\r' && (ch < 0x20 || ch == 0x7F))
+                snprintf(one, sizeof(one), "\\x%02x", ch);
+            else snprintf(one, sizeof(one), "%c", *p);
+            cg_text_put(&b, one);
+        }
+        cg_text_put(&b, "\"");
+        return b.s;
+    }
+    if (t->kind == TYPE_BOOL || t->kind == TYPE_INT || t->kind == TYPE_INT64 ||
+        t->kind == TYPE_FLOAT || t->kind == TYPE_LONGDOUBLE) {
+        /* Numeric / bool literal: the source token is already a valid Aether
+         * literal (incl. 0x / 0o / 0b prefixes, which Aether re-accepts). */
+        cg_text_put(&b, val->value);
+        return b.s;
+    }
+    return NULL;
+}
 
-static int emit_lib_const_value(FILE* out, ASTNode* program, ASTNode* val, Type* t) {
-    if (!val || !t) return 0;
-    if (val->type == AST_LITERAL) return emit_lib_const_value_literal(out, val, t);
+/* The constant's value as the catalog records it; the caller frees it. */
+static char* lib_const_value_text(ASTNode* program, ASTNode* val, Type* t) {
+    if (!val || !t) return NULL;
+    if (val->type == AST_LITERAL) return lib_const_literal_text(val, t);
     ASTNode* folded = optimize_constant_folding(lib_const_inlined(val, program, 0));
-    int ok = folded && folded->type == AST_LITERAL && emit_lib_const_value_literal(out, folded, t);
+    char* text = folded ? lib_const_literal_text(folded, t) : NULL;
     /* A negative number, `-1` or `-1.5`, is a minus over a literal, which
      * the fold leaves as it is: the catalog recorded "" and the importer's
      * stub read `const ALL_LAYERS =` with no value (Ae3D's physics). */
-    if (!ok && folded && folded->type == AST_UNARY_EXPRESSION && folded->value &&
+    if (!text && folded && folded->type == AST_UNARY_EXPRESSION && folded->value &&
         strcmp(folded->value, "-") == 0 && folded->child_count == 1 && folded->children[0] &&
         folded->children[0]->type == AST_LITERAL && folded->children[0]->value &&
         (t->kind == TYPE_INT || t->kind == TYPE_INT64 || t->kind == TYPE_FLOAT ||
          t->kind == TYPE_LONGDOUBLE)) {
         const char* lit = folded->children[0]->value;
-        char* neg = (char*)aether_xrealloc(NULL, strlen(lit) + 2);
-        if (lit[0] == '-') strcpy(neg, lit + 1);
-        else { neg[0] = '-'; strcpy(neg + 1, lit); }
-        emit_lib_metadata_c_string_literal(out, neg);
-        free(neg);
-        ok = 1;
+        CgText b = {NULL, 0, 0};
+        if (lit[0] != '-') cg_text_put(&b, "-");
+        cg_text_put(&b, lit[0] == '-' ? lit + 1 : lit);
+        text = b.s;
     }
     free_ast_node(folded);
-    return ok;
+    return text;
 }
 
-static int emit_lib_const_value_literal(FILE* out, ASTNode* val, Type* t) {
-    if (!val || val->type != AST_LITERAL || !val->value || !t) return 0;
-    if (t->kind == TYPE_STRING) {
-        /* Re-emit as a quoted, escaped Aether string literal — the whole
-         * quoted form goes into the catalog `value` field, so the stub's
-         * `const NAME = "..."` is syntactically a string literal. */
-        fputc('"', out);            /* opening quote of the C-string field   */
-        fputc('\\', out); fputc('"', out);  /* opening quote of the Aether literal */
-        for (const char* p = val->value; *p; p++) {
-            unsigned char ch = (unsigned char)*p;
-            switch (*p) {
-                case '\n': fputs("\\n", out); break;
-                case '\t': fputs("\\t", out); break;
-                case '\r': fputs("\\r", out); break;
-                /* Backslash and double-quote must survive BOTH the C-string
-                 * field and the inner Aether literal, so escape twice. */
-                case '\\': fputs("\\\\\\\\", out); break;
-                case '"':  fputs("\\\\\\\"", out); break;
-                default:
-                    if (ch < 0x20 || ch == 0x7F) fprintf(out, "\\\\x%02x", ch);
-                    else fputc(*p, out);
-                    break;
-            }
-        }
-        fputc('\\', out); fputc('"', out);  /* closing quote of the Aether literal */
-        fputc('"', out);            /* closing quote of the C-string field   */
-        return 1;
+/* ---- The catalog's plain copy ----
+ *
+ * The tables aether_lib_meta() returns are reached through pointers the
+ * loader fills in, so reading them means loading the library, and a library
+ * built for another machine cannot be loaded here. This is the same catalog
+ * as one run of text fields, each ended by a NUL, which `ae` finds in the
+ * file (ae_catalog_read in tools/ae.c, which reads the fields in the order
+ * emit_lib_plain_catalog writes them). In C it is a struct of char arrays: C
+ * compilers limit the length of one string literal. */
+typedef struct { CgText members; CgText inits; CgText lit; size_t len; int chunks; } PlainCatalog;
+
+static void plain_flush(PlainCatalog* p) {
+    if (!p->len) return;
+    char m[64];
+    snprintf(m, sizeof(m), " char c%d[%lu];", p->chunks++, (unsigned long)p->len);
+    cg_text_put(&p->members, m);
+    cg_text_put(&p->inits, "    ");
+    cg_text_put(&p->inits, p->lit.s);
+    cg_text_put(&p->inits, ",\n");
+    p->lit.len = 0;
+    p->lit.s[0] = '\0';
+    p->len = 0;
+}
+
+/* A field; NULL is a field of its own, apart from "". */
+static void plain_put(PlainCatalog* p, const char* s) {
+    if (!s) s = "\001";
+    cg_text_put(&p->lit, p->len ? " \"\\0\" \"" : "\"");
+    for (const char* c = s; *c; c++) {
+        char one[8];
+        if (*c == '\\' || *c == '"') snprintf(one, sizeof(one), "\\%c", *c);
+        else if ((unsigned char)*c < 0x20) snprintf(one, sizeof(one), "\\%03o", (unsigned char)*c);
+        else snprintf(one, sizeof(one), "%c", *c);
+        cg_text_put(&p->lit, one);
     }
-    if (t->kind == TYPE_BOOL || t->kind == TYPE_INT || t->kind == TYPE_INT64 ||
-        t->kind == TYPE_FLOAT || t->kind == TYPE_LONGDOUBLE) {
-        /* Numeric / bool literal: the source token is already a valid Aether
-         * literal (incl. 0x / 0o / 0b prefixes, which Aether re-accepts).
-         * Emit it as the C-string field via the shared escaper. */
-        emit_lib_metadata_c_string_literal(out, val->value);
-        return 1;
-    }
-    return 0;
+    cg_text_put(&p->lit, "\"");
+    p->len += strlen(s) + 1;
+    if (p->len >= 2000) plain_flush(p);
+}
+
+static void plain_int(PlainCatalog* p, int n) {
+    char b[16];
+    snprintf(b, sizeof(b), "%d", n);
+    plain_put(p, b);
+}
+
+/* The program's value of a macro the C is compiled with. */
+static void plain_macro(PlainCatalog* p, const char* macro) {
+    plain_flush(p);
+    char m[128];
+    snprintf(m, sizeof(m), " char c%d[sizeof(%s)];", p->chunks++, macro);
+    cg_text_put(&p->members, m);
+    cg_text_put(&p->inits, "    ");
+    cg_text_put(&p->inits, macro);
+    cg_text_put(&p->inits, ",\n");
 }
 
 /* ---- #2297: struct records and source signatures (schema 1.3) ----
@@ -5900,7 +5950,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         "    const char* const* quote_trees;\n"
         "    int enum_count; const char* const* enum_names;\n"
         "    const char* const* enum_modules; const char* const* enum_source_names;\n"
-        "    const char* const* enum_members; };\n\n");
+        "    const char* const* enum_members; const void* plain; };\n\n");
 
     fprintf(gen->output,
         "static const struct _AetherLibFn _aether_lib_fns[] = {\n");
@@ -6000,6 +6050,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
     int*         rec_line = (int*)malloc(sizeof(int) * max_records);
     ASTNode**    rec_fn   = (ASTNode**)malloc(sizeof(ASTNode*) * max_records);  /* builder's own fn */
     const char** rec_mod  = (const char**)malloc(sizeof(char*) * max_records);  /* #2349 module, or "" */
+    ASTNode**    rec_owner = (ASTNode**)calloc((size_t)max_records, sizeof(ASTNode*));  /* a literal's function */
 
     int cap_arr_next = 0;
     /* 1 + 2: per candidate, builder flag then closure-typed params. */
@@ -6109,6 +6160,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         rec_line[clo_count]  = (cnode && cnode->line) ? cnode->line : owner->line;
         rec_fn[clo_count]    = NULL;
         rec_mod[clo_count]   = "";
+        rec_owner[clo_count] = owner;
         {
             /* A literal inside a package builder belongs to its module and
              * is named by the builder's bare name (#2349). */
@@ -6176,12 +6228,11 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
             fprintf(gen->output, ", ");
             emit_lib_metadata_c_string_literal(gen->output, const_type[i]);
             fprintf(gen->output, ", ");
-            if (!emit_lib_const_value(gen->output, program, cd->children[0], cd->node_type)) {
-                /* The type is one a record renders (gated above), but the
-                 * initializer folds to no literal (emit_lib_const_value):
-                 * never a malformed record, the value is "". */
-                fputs("\"\"", gen->output);
-            }
+            /* "" when the initializer folds to no literal
+             * (lib_const_value_text): never a malformed record. */
+            char* value = lib_const_value_text(program, cd->children[0], cd->node_type);
+            emit_lib_metadata_c_string_literal(gen->output, value);
+            free(value);
             fprintf(gen->output, " },\n");
         }
         fprintf(gen->output, "};\n\n");
@@ -6420,8 +6471,6 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
         }
         fprintf(gen->output, "};\n\n");
     }
-    fprintf(gen->output,
-        "static const struct _AetherLibMeta _aether_lib_meta = {\n");
     /* The schema was the highest feature level present ("1.0" functions,
      * "1.1" closures, "1.2" constants, "1.3" structs or source signatures,
      * "1.4" a package, "1.5" the shared runtime, "1.6" package builders,
@@ -6535,6 +6584,157 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
              qtree_count > 0 ? ",quote_trees" : "",
              package_names ? ",package_names" : "",
              enums_needed > 0 ? ",enums" : "");
+    /* The plain copy, field by field as the tables (ae_catalog_read). */
+    {
+        PlainCatalog pc;
+        memset(&pc, 0, sizeof(pc));
+        PlainCatalog* p = &pc;
+        plain_put(p, "AETHER-LIB-CATALOG");
+        plain_put(p, "1");
+        plain_put(p, schema);
+        plain_put(p, AETHER_VERSION);
+        plain_put(p, primary_src);
+        plain_int(p, fn_count);
+        for (int i = 0; i < fn_count; i++) {
+            const char* alias = "";
+            const char* name = fns[i]->value;
+            const char* mod = "";
+            lib_fn_identity(fns[i], &alias, &name, &mod);
+            ASTNode* cb = fn_c_callback_def(gen, fns[i]);
+            const char* cb_sym = cb ? c_callback_symbol(cb) : NULL;
+            char* sig = fn_signature_string(gen, fns[i]);
+            plain_put(p, name);
+            plain_put(p, cb_sym ? cb_sym : alias);
+            plain_put(p, sig);
+            plain_put(p, fns[i]->source_file ? codegen_output_path(fns[i]->source_file) : "");
+            plain_int(p, fns[i]->line);
+            free(sig);
+        }
+        plain_int(p, clo_count);
+        for (int r = 0; r < clo_count; r++) {
+            int builder = strcmp(rec_role[r], "builder") == 0;
+            char* built = NULL;
+            if (!rec_sig[r] && builder && rec_fn[r]) built = fn_signature_string(gen, rec_fn[r]);
+            plain_put(p, rec_name[r]);
+            plain_put(p, rec_role[r]);
+            plain_put(p, rec_encl[r]);
+            plain_put(p, rec_sig[r] ? rec_sig[r] : built ? built : "");
+            free(built);
+            int caps = lit_ci[r] >= 0 ? gen->closures[lit_ci[r]].capture_count : 0;
+            plain_int(p, caps);
+            for (int k = 0; k < caps; k++) {
+                const char* cap = gen->closures[lit_ci[r]].captures[k];
+                Type* ct = rec_owner[r] ? find_var_type_in_function(rec_owner[r], cap) : NULL;
+                plain_put(p, cap ? cap : "");
+                plain_put(p, ct ? type_to_string(ct) : "ptr");
+            }
+            plain_put(p, codegen_output_path(rec_src[r]));
+            plain_int(p, rec_line[r]);
+        }
+        plain_int(p, const_count);
+        for (int i = 0; i < const_count; i++) {
+            const char* name = const_public_name(consts[i]);
+            const char* mod = "";
+            int gate = 0;
+            lib_const_identity(consts[i], &name, &mod, &gate);
+            char* value = lib_const_value_text(program, consts[i]->children[0], consts[i]->node_type);
+            plain_put(p, name);
+            plain_put(p, const_type[i]);
+            plain_put(p, value ? value : "");
+            free(value);
+        }
+        plain_int(p, struct_count);
+        for (int i = 0; i < struct_count; i++) {
+            ASTNode* sd = structs[i];
+            int nf = 0;
+            for (int f = 0; f < sd->child_count; f++)
+                if (sd->children[f] && sd->children[f]->type == AST_STRUCT_FIELD) nf++;
+            plain_put(p, sd->value);
+            plain_put(p, sd->annotation ? sd->annotation : "");
+            plain_int(p, nf);
+            for (int f = 0; f < sd->child_count; f++) {
+                ASTNode* fld = sd->children[f];
+                if (!fld || fld->type != AST_STRUCT_FIELD) continue;
+                const char* ft = cg_type_source_sig(fld->node_type);
+                plain_put(p, fld->value);
+                plain_put(p, ft ? ft : "");
+                plain_put(p, (fld->annotation && strcmp(fld->annotation, "using") == 0) ? "using" : "");
+            }
+            plain_put(p, sd->source_file ? codegen_output_path(sd->source_file) : "");
+            plain_int(p, sd->line);
+        }
+        plain_int(p, src_sig_needed);
+        for (int i = 0; src_sig_needed && i < fn_count; i++)
+            plain_put(p, src_sigs[i] ? src_sigs[i] : "");
+        /* The module of each function, constant and closure. */
+        plain_int(p, pkg_lib);
+        for (int i = 0; pkg_lib && i < fn_count; i++) {
+            const char* alias = NULL;
+            const char* name = NULL;
+            const char* mod = "";
+            lib_fn_identity(fns[i], &alias, &name, &mod);
+            plain_put(p, mod ? mod : "");
+        }
+        for (int i = 0; pkg_lib && i < const_count; i++) {
+            const char* name = NULL;
+            const char* mod = "";
+            int gate = 0;
+            lib_const_identity(consts[i], &name, &mod, &gate);
+            plain_put(p, mod ? mod : "");
+        }
+        for (int r = 0; pkg_lib && r < clo_count; r++) plain_put(p, rec_mod[r] ? rec_mod[r] : "");
+        plain_put(p, gen->lib_shared_runtime ? "shared" : NULL);
+        plain_int(p, lib_runs_actors ? 1 : 0);
+        plain_int(p, config_unused_any);
+        for (int r = 0; config_unused_any && r < clo_count; r++)
+            plain_int(p, strcmp(rec_role[r], "builder") == 0 && builder_never_uses_config(rec_fn[r]));
+        plain_put(p, strings_returned ? lib_string_release_symbol(gen) : NULL);
+        plain_put(p, lib_outcome_symbol(gen));
+        plain_int(p, AETHER_HOST_ABI);
+        plain_macro(p, "AETHER_RUNTIME_ABI_ID");
+        plain_put(p, requires);
+        plain_int(p, needs_own_runtime);   /* required of an ELF library only (below) */
+        plain_int(p, struct_modules);
+        for (int i = 0; struct_modules && i < struct_count; i++) {
+            const char* owner = module_struct_owner(structs[i]->value);
+            plain_put(p, owner ? owner : "");
+            plain_put(p, ast_struct_source_name(structs[i]->value));
+        }
+        plain_int(p, factories_any);
+        for (int r = 0; factories_any && r < clo_count; r++) {
+            const char* f = strcmp(rec_role[r], "builder") == 0
+                            ? lib_builder_factory(gen, rec_fn[r]) : NULL;
+            plain_put(p, f ? f : "");
+        }
+        plain_int(p, dt_count);
+        for (int k = 0; k < dt_count; k++) {
+            plain_put(p, dt_names[k]);
+            plain_put(p, dt_bases[k]);
+            plain_put(p, dt_modules[k]);
+        }
+        plain_int(p, em_count);
+        for (int k = 0; k < em_count; k++) plain_put(p, em_mods[k]);
+        plain_int(p, qtree_count > 0);
+        for (int i = 0; qtree_count > 0 && i < fn_count; i++) plain_put(p, qtrees[i]);
+        plain_int(p, enums.count);
+        for (int k = 0; k < enums.count; k++) {
+            plain_put(p, enums.v[k].cname);
+            plain_put(p, enums.v[k].module);
+            plain_put(p, enums.v[k].name);
+            plain_put(p, enums.v[k].members);
+        }
+        plain_put(p, "END");
+        plain_flush(p);
+        fprintf(gen->output, "/* The catalog as text, which `ae` reads from the file without loading it. */\n"
+                "struct _AetherLibPlain {%s };\n"
+                "static const struct _AetherLibPlain _aether_lib_plain = {\n%s};\n\n",
+                pc.members.s, pc.inits.s);
+        free(pc.members.s);
+        free(pc.inits.s);
+        free(pc.lit.s);
+    }
+    fprintf(gen->output,
+        "static const struct _AetherLibMeta _aether_lib_meta = {\n");
     fprintf(gen->output, "    \"%s\", \"", schema);
     fprintf(gen->output, "%s", AETHER_VERSION);   /* the aetherc that wrote it */
     fprintf(gen->output, "\", ");
@@ -6587,7 +6787,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
                 " _aether_lib_enum_source_names, _aether_lib_enum_members\n", enums.count);
     else
         fprintf(gen->output, "    , 0, NULL, NULL, NULL, NULL\n");
-    fprintf(gen->output, "};\n\n");
+    fprintf(gen->output, "    , &_aether_lib_plain\n};\n\n");
 
     /* #996 --emit=csrc: serialize the identical catalog as JSON alongside the
      * C struct. Driven by the same fns[]/closure/const tables emitted above, so
@@ -6843,7 +7043,7 @@ static void emit_lib_metadata(CodeGenerator* gen, ASTNode* program) {
     free(cfns);
     free(lit_ci); free(cap_arr_id); free(rec_name); free(rec_role);
     free(rec_encl); free(rec_sig); free(rec_src); free(rec_line);
-    free(rec_fn); free(rec_mod);
+    free(rec_fn); free(rec_mod); free(rec_owner);
     free(consts); free(const_type);
     if (export_names) free(export_names);
 

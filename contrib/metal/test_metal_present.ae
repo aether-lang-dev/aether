@@ -262,7 +262,7 @@ main() {
             fill_triangle(t, 0.0, 1.0, 1.0)
             spec.assert_eq(metal.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), metal.OK, "draw")
             spec.assert_eq(metal.present(sc, t), metal.OK, "present")
-            spec.assert_eq(metal.pixel(t, 0, 0), -1, "pixel() refused")
+            spec.assert_eq_long(metal.pixel(t, 0, 0), -1, "pixel() refused")
             spec.assert_true(string.index_of(metal.last_error(), "readback is off") >= 0, "says why")
             spec.assert_eq(metal.target_set_readback(t, 1), metal.OK, "readback on")
             spec.assert_eq(metal.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), metal.OK, "draw")

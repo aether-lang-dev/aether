@@ -157,15 +157,15 @@ main() {
             spec.assert_true(metal.green(bottom_left) > metal.red(bottom_left), "green near the bottom-left one")
         }
         spec.it_when(ready, "bounds-checks pixel()", reason) callback {
-            spec.assert_eq(metal.pixel(target, -1, 0), -1, "negative x")
-            spec.assert_eq(metal.pixel(target, 0, 64), -1, "y past the height")
-            spec.assert_eq(metal.pixel(target, 64, 0), -1, "x past the width")
+            spec.assert_eq_long(metal.pixel(target, -1, 0), -1, "negative x")
+            spec.assert_eq_long(metal.pixel(target, 0, 64), -1, "y past the height")
+            spec.assert_eq_long(metal.pixel(target, 64, 0), -1, "x past the width")
         }
         spec.it_when(ready, "gives a bit-identical frame on a repeated draw", reason) callback {
             metal.draw(target, pipe, 0.0, 0.0, 0.0, 1.0)
             before = metal.pixel(target, 32, 32)
             spec.assert_eq(metal.draw(target, pipe, 0.0, 0.0, 0.0, 1.0), metal.OK, "again")
-            spec.assert_eq(metal.pixel(target, 32, 32), before, "identical")
+            spec.assert_eq_long(metal.pixel(target, 32, 32), before, "identical")
         }
         spec.it_when(ready, "takes a new clear colour", reason) callback {
             spec.assert_eq(metal.draw(target, pipe, 1.0, 0.0, 0.0, 1.0), metal.OK, "red clear")

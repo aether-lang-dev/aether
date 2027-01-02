@@ -1,0 +1,28 @@
+// Something in every table of a catalog a single-module library can have.
+exports(greet, Box, mk, area, LIMIT, NAME, Color, pick, twice, adder, panel)
+
+import std.map
+
+const LIMIT = -7
+const NAME = "a\"b\\c"
+
+enum Color { Red, Green = 5 }
+
+struct Box { w: int, h: int }
+
+greet(n: string, times: int = 1) -> string { return "hi ${n} ${times}" }
+
+mk(w: int, h: int) -> Box { return Box { w: w, h: h } }
+
+area(b: Box) -> int { return b.w * b.h }
+
+pick(c: Color) -> int { return c as int }
+
+twice(f: fn(int) -> int, n: int) -> int { return call(f, call(f, n)) }
+
+adder(n: int) -> int {
+    add = | k: int | -> k + n
+    return call(add, 2)
+}
+
+builder panel(w: int) -> int { return w }

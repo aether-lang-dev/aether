@@ -148,7 +148,7 @@ threefish_encrypt(c: *SkeinCtx) {
                 x1 = c.tf_out[2 * j + 1]
                 y0 = x0 + x1
                 rot = SKEIN_ROT[(round % 8) * 4 + j]
-                y1 = bits.rotl64(x1, rot) ^ y0
+                y1 = bits.rotl64(x1, rot as int) ^ y0
                 c.tf_out[2 * j] = y0
                 c.tf_out[2 * j + 1] = y1
                 j = j + 1

@@ -106,7 +106,7 @@ main() {
 
     b = 0 - 2147483648
     b = b - 1
-    expect(b, 2147483647, "INT_MIN - 1 wraps to INT_MAX")
+    expect(b as int, 2147483647, "INT_MIN - 1 wraps to INT_MAX")
 
     c = 65536
     c = c * 65536

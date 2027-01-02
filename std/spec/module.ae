@@ -1178,7 +1178,7 @@ run_summary(fw: ptr) -> int {
     // (AE_SPEC_REPORT). `ae test --format=<fmt>` sets both per child and
     // aggregates; a plain `ae run foo.ae` from a terminal sets neither,
     // so this block is skipped and human output is the only output.
-    _emit_report(fw, passed, failed, skipped)
+    _emit_report(fw, passed as int, failed as int, skipped as int)
 
     ref_free(passed_ref)
     ref_free(failed_ref)

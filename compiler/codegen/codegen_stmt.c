@@ -5236,7 +5236,7 @@ void emit_trailing_block_body(CodeGenerator* gen, ASTNode* body) {
  * `void (*)(void*)`, as the context stack records it (#2810). Any other
  * factory's object belongs to its builder's protocol, which the compiler
  * cannot release for it. */
-static const char* builder_config_release(CodeGenerator* gen, const char* builder_name) {
+const char* builder_config_release(CodeGenerator* gen, const char* builder_name) {
     const char* factory = get_builder_factory(gen, builder_name);
     if (!factory) return NULL;
     size_t n = strlen(factory);
@@ -7511,22 +7511,6 @@ static void collect_value_struct_temps(CodeGenerator* gen, ASTNode* e, int kept,
     }
 }
 
-/* A call with a trailing block (a builder) is emitted twice by the
- * declaration paths, so a temporary in it would be assigned twice. */
-static int has_trailing_block_call(ASTNode* e) {
-    if (!e || e->type == AST_CLOSURE) return 0;
-    if (e->type == AST_FUNCTION_CALL) {
-        for (int i = 0; i < e->child_count; i++) {
-            ASTNode* c = e->children[i];
-            if (c && c->type == AST_CLOSURE && c->value && strcmp(c->value, "trailing") == 0)
-                return 1;
-        }
-    }
-    for (int i = 0; i < e->child_count; i++)
-        if (has_trailing_block_call(e->children[i])) return 1;
-    return 0;
-}
-
 /* #2582: the temporaries of a declaration's initializer, an assignment's
  * value or a return's values. The expression statement collects its own
  * (collect_stmt_struct_temps). A return in main() leaves through
@@ -7538,17 +7522,17 @@ static int statement_value_struct_temps(CodeGenerator* gen, ASTNode* stmt,
                                         ASTNode*** nodes, int* count, int* cap) {
     switch (stmt->type) {
         case AST_VARIABLE_DECLARATION:
-            if (stmt->child_count < 1 || has_trailing_block_call(stmt->children[0])) return 0;
+            if (stmt->child_count < 1) return 0;
             collect_value_struct_temps(gen, stmt->children[0], TEMP_KEPT, nodes, count, cap);
             break;
         case AST_ASSIGNMENT:
-            if (stmt->child_count < 2 || has_trailing_block_call(stmt->children[1])) return 0;
+            if (stmt->child_count < 2) return 0;
             collect_value_struct_temps(gen, stmt->children[1], TEMP_KEPT, nodes, count, cap);
             break;
         case AST_TUPLE_DESTRUCTURE: {
             /* `a, b = f(...)`: the last child is the value. */
             ASTNode* v = stmt->child_count >= 2 ? stmt->children[stmt->child_count - 1] : NULL;
-            if (!v || has_trailing_block_call(v)) return 0;
+            if (!v) return 0;
             collect_value_struct_temps(gen, v, TEMP_KEPT, nodes, count, cap);
             break;
         }
@@ -7558,7 +7542,7 @@ static int statement_value_struct_temps(CodeGenerator* gen, ASTNode* stmt,
             for (int i = 0; i < stmt->child_count; i++) {
                 ASTNode* v = stmt->children[i];
                 if (!v || v->type == AST_MATCH_STATEMENT || !v->node_type ||
-                    v->node_type->kind == TYPE_VOID || has_trailing_block_call(v)) return 0;
+                    v->node_type->kind == TYPE_VOID) return 0;
             }
             for (int i = 0; i < stmt->child_count; i++)
                 collect_value_struct_temps(gen, stmt->children[i], TEMP_KEPT, nodes, count, cap);
@@ -9001,6 +8985,16 @@ static void emit_return_value(CodeGenerator* gen, ASTNode* stmt) {
         gen->current_func_return_type->is_result) {
         ASTNode* v = stmt->children[0];
         if (!(v->node_type && v->node_type->kind == TYPE_TUPLE)) {
+            /* An array is filled in after, as `return v, ""` does
+             * (emit_tuple_array_fills): C initialises no array from another,
+             * and a call's `string[2]` became the array's first element. */
+            Type* arr0 = tuple_return_array_at(gen, 0);
+            TempSeq seq;
+            const char* res = NULL;
+            if (arr0) {
+                seq_open(gen, &seq);
+                res = seq_let(gen, &seq, get_c_type(gen->current_func_return_type), "_ae_rt");
+            }
             fprintf(gen->output, "(%s){ ._0 = ",
                     get_c_type(gen->current_func_return_type));
             /* When position 0 of this `T!` is classified heap, EVERY
@@ -9016,8 +9010,8 @@ static void emit_return_value(CodeGenerator* gen, ASTNode* stmt) {
                           function_def_returns_heap_at(gen, returning_function(gen), 0);
             if (wrap_v0) {
                 emit_uniform_heap_return_expr(gen, v);
-            } else if (tuple_return_array_at(gen, 0)) {
-                generate_expression(gen, v);
+            } else if (arr0) {
+                fprintf(gen->output, "{0}");
             } else {
                 /* The value slot of `return v` is the one `return v, ""`
                  * builds: a struct or a sum takes a reference of its own
@@ -9041,6 +9035,13 @@ static void emit_return_value(CodeGenerator* gen, ASTNode* stmt) {
             fprintf(gen->output, wrap_v1
                     ? ", ._1 = aether_uniform_heap_str((const char*)(\"\"), 0) }"
                     : ", ._1 = \"\" }");
+            if (arr0) {
+                seq_next(gen, &seq);
+                emit_array_fill(gen, cg_internf("%s._0", res), v, arr0);
+                seq_next(gen, &seq);
+                fprintf(gen->output, "%s", res);
+                seq_close(gen, &seq);
+            }
             return;
         }
     }
@@ -9697,10 +9698,6 @@ static int stmt_runs_builder(CodeGenerator* gen) {
            !(builder_call_configured(call) && call_may_return_from(call));
 }
 
-static void emit_builder_args_prelude(CodeGenerator* gen, ASTNode* call) {
-    ctl_builder_args(gen, call);
-}
-
 /* The part of builder call `call` its statement runs ahead of it: a fresh
  * config pushed as the context, the trailing block run to fill it, then the
  * arguments (#2798). Returns the config's C name, which the statement's own
@@ -9729,7 +9726,7 @@ static const char* emit_builder_prelude(CodeGenerator* gen, ASTNode* call) {
     fprintf(gen->output, "_aether_ctx_push(%s);\n", cfg);
     ASTNode* block = trailing_dsl_block(gen, call);
     if (block) emit_builder_block_body(gen, block, cfg, call->value);
-    emit_builder_args_prelude(gen, call);
+    ctl_builder_args(gen, call, cfg);
     return cfg;
 }
 
@@ -11986,8 +11983,77 @@ int codegen_slice_range_proven(CodeGenerator* gen, ASTNode* slice) {
     return !hi || (range_min(gen, ranges, hi, &least) && least >= start.hi);
 }
 
+/* Where `stmt`, which stores the value of `call` and runs its block, is a
+ * store whose own code leaves the block out: a string stored in a field, and
+ * an actor's state of any type. The place read back, which the block has as
+ * its context; NULL for any other statement. The caller frees it. */
+static ASTNode* store_read_back(CodeGenerator* gen, ASTNode* stmt, ASTNode* call) {
+    if ((stmt->type == AST_VARIABLE_DECLARATION || stmt->type == AST_ASSIGNMENT) && stmt->value &&
+        strcmp(stmt->value, "_") != 0 && is_actor_state_var(gen, stmt->value) &&
+        !is_var_declared(gen, stmt->value)) {
+        ASTNode* name = create_ast_node(AST_IDENTIFIER, stmt->value, stmt->line, stmt->column);
+        name->node_type = clone_type(call->node_type);
+        return name;
+    }
+    if (stmt->type != AST_EXPRESSION_STATEMENT || !call->node_type ||
+        call->node_type->kind != TYPE_STRING) return NULL;
+    ASTNode* set = stmt->children[0];
+    if (set->type != AST_BINARY_EXPRESSION || set->child_count != 2 || set->children[1] != call ||
+        set->children[0]->type != AST_MEMBER_ACCESS ||
+        codegen_expr_has_side_effects(set->children[0])) return NULL;
+    return clone_ast_node(set->children[0]);
+}
+
+/* A plain function's call with a trailing block that `stmt` stores or throws
+ * away, where the call's value can be no context (call_value_is_context):
+ * the statement runs with the plain call, and the block after it with no
+ * context, or with the value it stored (store_read_back). A string thrown away by `f() { ... }` is freed once the block
+ * that has it as its context is done, which `_ = f() { ... }` sees to: as a
+ * statement of its own the call leaked it. 1 when `stmt` was one of these. */
+static int emit_call_then_block(CodeGenerator* gen, ASTNode* stmt) {
+    ASTNode* call = stmt_trailing_call(gen, stmt);
+    ASTNode* block = call ? trailing_dsl_block(gen, call) : NULL;
+    if (!block || block->child_count == 0 ||
+        (call->value && is_builder_func_reg(gen, call->value))) return 0;
+    ASTNode* place = NULL;
+    if (call_value_is_context(gen, call) && !(place = store_read_back(gen, stmt, call))) {
+        if (stmt->type != AST_EXPRESSION_STATEMENT || stmt->children[0] != call ||
+            !call->node_type || call->node_type->kind != TYPE_STRING ||
+            !discarded_string_owned(gen, call)) return 0;
+        ASTNode* as_discard = create_ast_node(AST_VARIABLE_DECLARATION, "_", stmt->line, stmt->column);
+        add_child(as_discard, call);
+        generate_statement(gen, as_discard);
+        as_discard->child_count = 0;   /* the call is the statement's */
+        free_ast_node(as_discard);
+        return 1;
+    }
+    int at = 0;
+    while (call->children[at]->type != AST_CLOSURE || !call->children[at]->value ||
+           strcmp(call->children[at]->value, "trailing") != 0) at++;
+    ASTNode* trailing = call->children[at];
+    for (int i = at; i + 1 < call->child_count; i++) call->children[i] = call->children[i + 1];
+    call->child_count--;
+    generate_statement(gen, stmt);
+    for (int i = call->child_count; i > at; i--) call->children[i] = call->children[i - 1];
+    call->children[at] = trailing;
+    call->child_count++;
+    print_indent(gen);
+    fprintf(gen->output, "_aether_ctx_push((void*)");
+    if (place) {
+        fprintf(gen->output, "(intptr_t)(");
+        generate_expression(gen, place);
+        fprintf(gen->output, "));\n");
+        free_ast_node(place);
+    } else {
+        fprintf(gen->output, "0);\n");
+    }
+    emit_trailing_block_body(gen, block);
+    return 1;
+}
+
 void generate_statement(CodeGenerator* gen, ASTNode* stmt) {
     if (!stmt) return;
+    if (emit_call_then_block(gen, stmt)) return;
     const IndexRange* saved_range = gen->index_range;
     IndexRange ranges[RANGE_GUARD_MAX];
     int nranges = stmt->type == AST_RETURN_STATEMENT
@@ -12980,9 +13046,8 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                      !(drhs->value && is_builder_func_reg(gen, drhs->value)))
                         ? trailing_dsl_block(gen, drhs) : NULL;
                 TypeKind dk = drhs->node_type ? drhs->node_type->kind : TYPE_UNKNOWN;
-                if (dblock && (dk == TYPE_INT || dk == TYPE_INT64 || dk == TYPE_BOOL ||
-                               dk == TYPE_PTR || dk == TYPE_ACTOR_REF ||
-                               (dk == TYPE_STRING && !is_owned_opt_string_call(gen, drhs)))) {
+                if (dblock && dk != TYPE_UNKNOWN && dk != TYPE_VOID &&
+                    call_value_is_context(gen, drhs)) {
                     print_indent(gen);
                     fprintf(gen->output, "{ %s _ae_od = ", get_c_type(drhs->node_type));
                     generate_expression(gen, drhs);
@@ -15915,8 +15980,12 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                             "aether_string_data((const void*)_ae_returned._1)[0])) {\n");
                     gen->indent_level++;
                     print_indent(gen);
-                    fprintf(gen->output, "%s result = _ae_returned._0;\n",
-                            get_c_type(frt->tuple_types[0]));
+                    if (is_sized_array_param(frt->tuple_types[0]))
+                        fprintf(gen->output, "%s* result = _ae_returned._0;\n",
+                                get_c_type(frt->tuple_types[0]->element_type));
+                    else
+                        fprintf(gen->output, "%s result = _ae_returned._0;\n",
+                                get_c_type(frt->tuple_types[0]));
                 } else {
                     fprintf(gen->output, "{\n");
                     gen->indent_level++;
@@ -16525,8 +16594,7 @@ static void generate_statement_body(CodeGenerator* gen, ASTNode* stmt) {
                      * emitted before the expression statement's own
                      * temporaries were opened, so the struct leaked. */
                     ValueTemps store_vt;
-                    int has_store_vt = !has_trailing_block_call(inner->children[1]) &&
-                                       value_temps_open_expr(gen, inner->children[1], TEMP_KEPT,
+                    int has_store_vt = value_temps_open_expr(gen, inner->children[1], TEMP_KEPT,
                                                              &store_vt);
                     /* #2798: the constructs in the value run once its
                      * temporaries are open, whichever store takes it: the
@@ -17452,6 +17520,20 @@ ASTNode* push_operand_exit_free(CodeGenerator* gen, ASTNode* e, const char* name
     else
         return NULL;
     return gen->defer_stack[gen->defer_count - 1];
+}
+
+/* A builder call's config `cfg`, filled by its block, while the arguments
+ * are evaluated: an exit before the builder takes it releases it. NULL when
+ * no release is known for it. */
+ASTNode* push_builder_config_hold(CodeGenerator* gen, ASTNode* call, const char* cfg) {
+    const char* release = builder_config_release(gen, call->value);
+    if (!release) return NULL;
+    ASTNode* carrier = create_ast_node(AST_EXPRESSION_STATEMENT, NULL, call->line, call->column);
+    if (carrier->annotation) free(carrier->annotation);
+    carrier->annotation = heap_strf("builder_cfg_release:%s:%s", cfg, release);
+    codegen_own_node(gen, carrier);
+    push_defer(gen, carrier);
+    return carrier;
 }
 
 void drop_defer(CodeGenerator* gen, ASTNode* carrier) {

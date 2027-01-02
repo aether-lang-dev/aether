@@ -3487,6 +3487,59 @@ static void rename_refs_before_binding_in(ASTNode* scope, const char* prefix,
     names_free(&bound);
 }
 
+/* The same for a module constant. A read of `SIZE` ahead of the body's own
+ * `SIZE = 7` is the constant's: left bare, it reached the C as a name not yet
+ * declared. A loop runs again, so a name its body binds may be read there
+ * from the pass before: inside such a loop the read stays the local's.
+ * `to`: the merged name of each of `names`. */
+static void rename_consts_before_binding(ASTNode* node, const ModuleNames* names,
+                                         const ModuleNames* to, ModuleNames* bound) {
+    if (!node || node->type == AST_OFFSETOF) return;
+    if (node->type == AST_WHILE_LOOP || node->type == AST_FOR_LOOP)
+        collect_local_names(node, bound);
+    /* A literal's field (`Font { size: 2 }`) is no binding. */
+    int fields = node->type == AST_STRUCT_LITERAL || node->type == AST_PATTERN_STRUCT;
+    for (int i = 0; i < node->child_count; i++) {
+        ASTNode* c = node->children[i];
+        if (fields && c && c->type == AST_ASSIGNMENT) {
+            for (int j = 0; j < c->child_count; j++)
+                rename_consts_before_binding(c->children[j], names, to, bound);
+        } else {
+            rename_consts_before_binding(c, names, to, bound);
+        }
+    }
+    if (!node->value) return;
+    if (node->type == AST_VARIABLE_DECLARATION || node->type == AST_PATTERN_VARIABLE ||
+        node->type == AST_CONST_DECLARATION || node->type == AST_CLOSURE_PARAM) {
+        if (!names_has(bound, node->value)) names_add(bound, node->value);
+        return;
+    }
+    if (node->type != AST_IDENTIFIER || names_has(bound, node->value)) return;
+    for (int i = 0; i < names->count; i++) {
+        if (strcmp(names->names[i], node->value) != 0) continue;
+        free(node->source_name);   /* as written, for a contract's message */
+        node->source_name = node->value;
+        node->value = strdup(to->names[i]);
+        return;
+    }
+}
+
+/* For the names of `locals` that are constants of `consts`, in `scope`. */
+static void rename_consts_before_binding_in(ASTNode* scope, const char* prefix,
+                                            const ModuleNames* consts,
+                                            const ModuleNames* locals) {
+    ModuleNames names = {0}, to = {0}, bound = {0};
+    for (int i = 0; locals && i < locals->count; i++) {
+        if (!names_has(consts, locals->names[i])) continue;
+        names_add(&names, aether_intern(locals->names[i]));
+        names_add(&to, aether_internf("%s_%s", prefix, locals->names[i]));
+    }
+    if (names.count > 0) rename_consts_before_binding(scope, &names, &to, &bound);
+    names_free(&names);
+    names_free(&to);
+    names_free(&bound);
+}
+
 /* Is `name`, in a body renamed under `prefix`, a module-level `var` the
  * rename binds? One of `consts`, the module's own when the body is the
  * module's, the imported ones when it is an importer's: a `var` the module
@@ -3635,8 +3688,8 @@ static void rename_intra_module_refs(ASTNode* node, const char* prefix,
     }
 
     /* #937: a bare-name WRITE to a module-level `var` (`counter = n`) is
-     * parsed as an AST_VARIABLE_DECLARATION / AST_ASSIGNMENT whose target
-     * name is in node->value (not a child AST_IDENTIFIER), so the identifier
+     * parsed as an AST_VARIABLE_DECLARATION / AST_ASSIGNMENT (`counter += n`,
+     * an AST_COMPOUND_ASSIGNMENT) whose target name is in node->value (not a child AST_IDENTIFIER), so the identifier
      * branch below never sees it — the write target stays bare `counter` and
      * codegen emits a shadowing local (`int counter = n;`) instead of a store
      * to the shared `<prefix>_counter` static, losing the write across the
@@ -3644,7 +3697,8 @@ static void rename_intra_module_refs(ASTNode* node, const char* prefix,
      * write-steering fires. Gated on `global_var` (NOT plain consts): a
      * `const` lowers to a `#define`, and a `name = expr` against it is a real
      * shadowing local that must stay local. */
-    if ((node->type == AST_VARIABLE_DECLARATION || node->type == AST_ASSIGNMENT) &&
+    if ((node->type == AST_VARIABLE_DECLARATION || node->type == AST_ASSIGNMENT ||
+         node->type == AST_COMPOUND_ASSIGNMENT) &&
         node->value && bound_module_var(prefix, consts, node->value)) {
         char* prefixed = mod_strf("%s_%s", prefix, node->value);
         free(node->value);
@@ -3707,7 +3761,10 @@ static void rename_intra_module_refs(ASTNode* node, const char* prefix,
        so this EXTENDS local_names rather than replacing it: parameters and
        body-locals of the closure are appended to whatever the enclosing
        function already contributed. */
-    if (node->type == AST_CLOSURE || node->type == AST_QUOTE) {
+    /* An actor's handler is such a scope too: `Go(x) -> { SIZE = x ... }`
+     * beside an imported constant SIZE read the constant. */
+    if (node->type == AST_CLOSURE || node->type == AST_QUOTE || node->type == AST_RECEIVE_ARM ||
+        node->type == AST_TIMEOUT_ARM) {
         /* The closure's own bindings, then the enclosing scope's, as many
          * as there are (#3545: they were capped at 128, and a local past the
          * cap was taken for a same-named module function). */
@@ -3723,6 +3780,7 @@ static void rename_intra_module_refs(ASTNode* node, const char* prefix,
                     names_add(&own, clo.names[i]);
             }
             rename_refs_before_binding_in(node, prefix, funcs, &own);
+            rename_consts_before_binding_in(node, prefix, consts, &own);
             names_free(&own);
         }
         for (int i = 0; locals && i < locals->count; i++) {
@@ -3737,6 +3795,21 @@ static void rename_intra_module_refs(ASTNode* node, const char* prefix,
             rename_intra_module_refs(node->children[i], prefix, funcs, consts, &kept);
         }
         names_free(&kept);
+        return;
+    }
+
+    /* An actor's state is in scope in each of its handlers. */
+    if (node->type == AST_ACTOR_DEFINITION) {
+        ModuleNames with = {0};
+        for (int i = 0; locals && i < locals->count; i++) names_add(&with, locals->names[i]);
+        for (int i = 0; i < node->child_count; i++) {
+            const ASTNode* st = node->children[i];
+            if (st && st->type == AST_STATE_DECLARATION && st->value && !names_has(&with, st->value))
+                names_add(&with, aether_intern(st->value));
+        }
+        for (int i = 0; i < node->child_count; i++)
+            rename_intra_module_refs(node->children[i], prefix, funcs, consts, &with);
+        names_free(&with);
         return;
     }
 
@@ -3761,7 +3834,10 @@ static void rename_intra_module_refs(ASTNode* node, const char* prefix,
      * had every read of the parameter renamed to `<prefix>_main_class` -- the
      * setter's ADDRESS interpolated, compared with 1, or passed as an int
      * (aeb asks/builder-local-resolves-to-module-function.md). */
-    if (node->type == AST_FUNCTION_DEFINITION || node->type == AST_BUILDER_FUNCTION) {
+    /* And `main`, the one body that is always the program's: `SIZE = 7` there
+     * beside an imported constant SIZE was a local nothing read. */
+    if (node->type == AST_FUNCTION_DEFINITION || node->type == AST_BUILDER_FUNCTION ||
+        node->type == AST_MAIN_FUNCTION) {
         ModuleNames nested = {0};
         collect_local_names(node, &nested);
         /* #937: collect_local_names counts a bare `var = expr` write as a
@@ -3778,6 +3854,7 @@ static void rename_intra_module_refs(ASTNode* node, const char* prefix,
         }
         names_free(&nested);
         rename_refs_before_binding_in(node, prefix, funcs, &kept);
+        rename_consts_before_binding_in(node, prefix, consts, &kept);
         for (int i = 0; i < node->child_count; i++) {
             rename_intra_module_refs(node->children[i], prefix, funcs, consts, &kept);
         }
@@ -4034,6 +4111,16 @@ static int program_has_sum(ASTNode* program, const char* name) {
 // the selection list is computed at typecheck time from the source
 // module's exports, not stored on the AST. Most ports use the explicit
 // selective form, so deferring glob to a follow-up PR.
+static int scope_binds_name(ASTNode* node, const char* name);
+
+/* What a per-symbol import alias stands for. */
+enum { ALIAS_OF_FUNCTION = 0, ALIAS_OF_CONST, ALIAS_OF_VAR };
+
+static int alias_kind(const ModuleNames* consts, const char* ns, const char* name) {
+    if (!names_has(consts, name)) return ALIAS_OF_FUNCTION;
+    return name_is_module_global_var(ns, name) ? ALIAS_OF_VAR : ALIAS_OF_CONST;
+}
+
 /* Rename references bound through a per-symbol import alias
  * (`import X (name as alias)`) inside a cloned module body: bare
  * `alias(...)` calls become `<ns>_<name>(...)`; when the aliased
@@ -4043,6 +4130,44 @@ static void rename_aliased_import_refs(ASTNode* node, const char* alias,
                                        const char* prefixed, int is_const) {
     if (!node) return;
     if (node->type == AST_OFFSETOF) return;   /* #2320: its field is a member name */
+    /* A module's `var` is one cell, which a store through the alias writes as
+     * one through its own name does (#937); only a parameter hides it. */
+    if (is_const == ALIAS_OF_VAR) {
+        for (int i = 0; i < node->child_count; i++) {
+            const ASTNode* c = node->children[i];
+            if (c && (c->type == AST_PATTERN_VARIABLE || c->type == AST_CLOSURE_PARAM) &&
+                c->value && strcmp(c->value, alias) == 0) return;
+        }
+        if ((node->type == AST_VARIABLE_DECLARATION || node->type == AST_ASSIGNMENT ||
+             node->type == AST_COMPOUND_ASSIGNMENT) &&
+            node->value && strcmp(node->value, alias) == 0) {
+            free(node->value);
+            node->value = strdup(prefixed);
+        }
+    }
+    /* A scope that binds the alias itself (`f(Z: int)` beside `import m (SIZE
+     * as Z)`) means its own, from that binding on. */
+    if (is_const == ALIAS_OF_CONST &&
+        (node->type == AST_FUNCTION_DEFINITION || node->type == AST_BUILDER_FUNCTION ||
+         node->type == AST_MAIN_FUNCTION || node->type == AST_CLOSURE ||
+         node->type == AST_RECEIVE_ARM || node->type == AST_TIMEOUT_ARM) &&
+        scope_binds_name(node, alias)) {
+        ModuleNames names = {0}, to = {0}, bound = {0};
+        names_add(&names, alias);
+        names_add(&to, prefixed);
+        rename_consts_before_binding(node, &names, &to, &bound);
+        names_free(&names);
+        names_free(&to);
+        names_free(&bound);
+        return;
+    }
+    if (is_const && node->type == AST_ACTOR_DEFINITION) {
+        for (int i = 0; i < node->child_count; i++) {
+            const ASTNode* st = node->children[i];
+            if (st && st->type == AST_STATE_DECLARATION && st->value &&
+                strcmp(st->value, alias) == 0) return;   /* its own state */
+        }
+    }
     if (node->type == AST_FUNCTION_CALL && node->value &&
         strcmp(node->value, alias) == 0) {
         free(node->value);
@@ -4052,8 +4177,16 @@ static void rename_aliased_import_refs(ASTNode* node, const char* alias,
         free(node->value);
         node->value = strdup(prefixed);
     }
+    /* A struct literal's or pattern's field is a member name. */
+    int fields = node->type == AST_STRUCT_LITERAL || node->type == AST_PATTERN_STRUCT;
     for (int i = 0; i < node->child_count; i++) {
-        rename_aliased_import_refs(node->children[i], alias, prefixed, is_const);
+        ASTNode* c = node->children[i];
+        if (fields && c && c->type == AST_ASSIGNMENT) {
+            for (int j = 0; j < c->child_count; j++)
+                rename_aliased_import_refs(c->children[j], alias, prefixed, is_const);
+        } else {
+            rename_aliased_import_refs(c, alias, prefixed, is_const);
+        }
     }
 }
 
@@ -4519,7 +4652,7 @@ static void apply_inherited_selective_imports(ASTNode* clone, ASTNode* mod_ast) 
                  * so aliased entries get a dedicated pass here). */
                 if (sel->annotation &&
                     strncmp(sel->annotation, "select_alias:", 13) == 0) {
-                    int is_const = names_has(sub_consts, sel->value);
+                    int is_const = alias_kind(sub_consts, sub_ns, sel->value);
                     char* prefixed = is_const ? mod_strf("%s_%s", sub_ns, sel->value)
                                               : merged_function_name(sub_ns, sub_mod->ast, sel->value);
                     rename_aliased_import_refs(clone, sel->annotation + 13, prefixed, is_const);
@@ -4936,6 +5069,24 @@ static int ss_cands_of_kind(ScopedStruct** cands, int n, int is_enum) {
     return kept;
 }
 
+/* The type an import of the file binds under the name `name` with `as`
+ * (`import m (Job as Work)`), NULL when none does. */
+static ScopedStruct* ss_aliased_pick(const SsScope* sc, const char* name) {
+    for (int i = 0; sc->scope_ast && i < sc->scope_ast->child_count; i++) {
+        ASTNode* imp = sc->scope_ast->children[i];
+        if (!imp || imp->type != AST_IMPORT_STATEMENT || !imp->value) continue;
+        for (int k = 0; k < imp->child_count; k++) {
+            const ASTNode* sel = imp->children[k];
+            if (!sel || !sel->value || !sel->annotation ||
+                strncmp(sel->annotation, "select_alias:", 13) != 0 ||
+                strcmp(sel->annotation + 13, name) != 0) continue;
+            ScopedStruct* s = ss_of_module(module_find(imp->value), sel->value);
+            if (s) return s;
+        }
+    }
+    return NULL;
+}
+
 /* The struct or enum a name written in `sc` resolves to, or NULL when it is
  * no module-scoped type (then the name is left as written). `member_of`:
  * the name is the `Kind` of `Kind.A`, an enum's. */
@@ -4950,6 +5101,8 @@ static ScopedStruct* ss_resolve_as(const SsScope* sc, const char* name, const ch
     ScopedStruct* own = ss_find(sc->self, name);
     if (own) return own;
     if (ss_ast_has_other_type(sc->scope_ast, name)) return NULL;
+    ScopedStruct* aliased = ss_aliased_pick(sc, name);
+    if (aliased) return aliased;
 
     /* The modules the file imports. A selective import naming `name` picks
      * that module outright. */
@@ -5065,7 +5218,12 @@ static void ss_rewrite_enum_member(const SsScope* sc, ASTNode* n) {
     ASTNode* base = n->child_count > 0 ? n->children[0] : NULL;
     if (!base || !base->value) return;
     if (base->type == AST_IDENTIFIER) {
-        if (strmap_has(&g_ss_enum_names, base->value))
+        /* An enum picked under another name (`import m (Kind as K)`, `K.A`);
+         * a struct's is no enum's, and the value of that name stays. */
+        ScopedStruct* aliased = ss_aliased_pick(sc, base->value);
+        if (aliased && aliased->is_enum && !ss_find(sc->self, base->value))
+            ss_rename(&base->value, aliased);
+        else if (strmap_has(&g_ss_enum_names, base->value))
             ss_rename(&base->value,
                       ss_resolve_as(sc, base->value, NULL, base->line, base->column, 1));
         return;
@@ -6263,7 +6421,7 @@ void module_merge_into_program(ASTNode* program) {
             if (top->is_imported) continue;
             rename_intra_module_refs(top, ns, &sel_funcs, &sel_consts, NULL);
             for (int a = 0; a < alias_to.count; a++) {
-                int is_const = names_has(module_const_names(mod), alias_to.names[a]);
+                int is_const = alias_kind(module_const_names(mod), ns, alias_to.names[a]);
                 char* prefixed = is_const ? mod_strf("%s_%s", ns, alias_to.names[a])
                                           : merged_function_name_ns(ns, alias_to.names[a]);
                 rename_aliased_import_refs(top, alias_from.names[a], prefixed, is_const);

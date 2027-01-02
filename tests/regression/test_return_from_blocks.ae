@@ -62,15 +62,15 @@ main() {
         got = string.concat(got, "${n}: ${a} | ${e} | ${trace}\n")
     }
     want = <<WANT
-0: c!a!b! o!hold h!px l!m! rpy hold |  | abcefghjlmB1oqB3sB5sB5d
+0: c!a!b! o!hold h!px l!m! rpy hold |  | abcefghjlmB1oB2qB3sB5sB5d
 1:  | bs a! | abd
 2:  | bp h!p | abcefghd
 3:  | bv j! | abcefghjd
 4:  | ps l! | abcefghjlmd
-5:  | pv q! | abcefghjlmB1oqd
-6:  | pp rp | abcefghjlmB1oqB3d
+5:  | pv q! | abcefghjlmB1oB2qd
+6:  | pp rp | abcefghjlmB1oB2qB3d
 7:  | chk | abcefghjlmB1od
-8: c!a!b! o!hold h!px l!m! rpy hold |  | abcefghjlmB1oqB3sB5sB5d
+8: c!a!b! o!hold h!px l!m! rpy hold |  | abcefghjlmB1oB2qB3sB5sB5d
 WANT
     if string.trim(got) != string.trim(want) {
         println("FAIL, got:")

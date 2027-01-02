@@ -67,7 +67,7 @@ generate() -> {
     while k < 13 {
         shift = 60 - 5 * k
         slice = (value >> shift) & 31
-        bytes.set(out, k, string.char_at_n(ALPHA, 32, slice))
+        bytes.set(out, k, string.char_at_n(ALPHA, 32, slice as int))
         k = k + 1
     }
     return bytes.finish(out, 13), ""

@@ -747,7 +747,7 @@ After `as` the parser also accepts a primitive **value cast**: `n as int` and ot
 | `string` → C `const char*` (passing a `string` to a C extern, or through a `fn(...)` pointer) | Implicit. The auto-unwrap injects `aether_string_data(arg)` at call sites for `string`-typed extern parameters, and for `string` parameters of a typed function pointer (a cast local, a `fn(...)` parameter, a struct field). |
 | `int` → `string` | `string.from_int(n)` (and `string.from_long(n)`, `string.from_float(f)`). |
 | C `const char*` → Aether `string` | Assignment to a `string`-typed variable, or a `return` from a function declared `-> string`. The place takes the value as it takes any string: C's characters are copied into a counted string the place owns, and a counted string behind the pointer is retained. An extern declared `-> string @heap` hands over a string the caller adopts without a copy. |
-| `int` ↔ `int64` / `byte` ↔ `int` | Implicit safe widenings (`byte → int`, `int → int64`). The narrowing direction (`int → byte`) requires a literal-range check and truncates non-literals at runtime. See [§ `byte`](#byte-unsigned-8-bit). Spelled out with `as`, `b as int` widens a `byte` (always 0 to 255, it is unsigned) and `n as byte` keeps the low 8 bits, as for `uint8`. |
+| `int` ↔ `int64` / `byte` ↔ `int` | Implicit safe widenings (`byte → int`, `int → int64`). A `long` given to an `int` parameter keeps its low 32 bits and is [warned about](#a-long-given-to-an-int-parameter-w1016). The narrowing direction (`int → byte`) requires a literal-range check and truncates non-literals at runtime. See [§ `byte`](#byte-unsigned-8-bit). Spelled out with `as`, `b as int` widens a `byte` (always 0 to 255, it is unsigned) and `n as byte` keeps the low 8 bits, as for `uint8`. |
 | `float` → `int` | Into an **explicitly** typed slot (`int k = 4.5`, an `int` parameter or field, an element of `int[N] xs`) the value truncates toward zero, and saturates at the type's range, NaN giving 0, as `f as int` does ([Integer edge cases](#integer-edge-cases-division-shifts-and-float-conversion)). Into a slot whose `int` type was **inferred** (`r = 0` then `r = 2.5`; `xs = [1, 2]` then `xs[0] = 7.5`) it is a compile error naming the fix (the same rule as a 64-bit value into an inferred `int`), because the truncation was never chosen. |
 | `uint32` → `int` | Explicit slots convert as in C. Into an **inferred** `int` (`k = 5` then `k = some_uint32`) it is the same narrowing error: values past 2³¹ do not fit. Annotate `uint32 k = ...` to keep it unsigned. |
 | Reinterpret a raw `ptr` as a typed struct view, function pointer, or array | `expr as *StructName`, `expr as fn(...) -> R`, or `expr as T[]` (the only `as` forms for values). |
@@ -5317,6 +5317,15 @@ observer holds its closure until `unobserve` / `unobserve_all` releases it;
 remove observers before freeing the object. The attribute combines with a
 leading `@derive(...)`.
 
+### Comparing Whole Values
+
+`==` and `!=` compare numbers, strings, pointers, enums and optionals of these.
+Two arrays, slices, structs, tuples or sums are not compared whole: `a == b` is
+a compile error, where two fixed-size arrays used to compare their addresses.
+Compare the elements in a loop, the fields one by one, or generate a struct's
+comparison with `@derive(eq)`. An array or a slice still compares with `null`
+and with a pointer.
+
 ### `@derive(eq)` synthesize an equality helper for a struct
 
 Annotate a struct definition with `@derive(eq)` and the compiler synthesizes `int <StructName>_eq(<StructName> a, <StructName> b)` automatically, a field-by-field `==` chain that returns `1` when every field matches, `0` otherwise:
@@ -6342,7 +6351,7 @@ new name, or the function's result, without a value is warned about:
 main() {
     for x in 1..3 {
         let w: int = match x {
-            2 -> { if x == 2 { 1 } else { 5 } }
+            2 -> { if x == 2 { println("two") } else { println("other") } }
             // warning[W1013]: this arm of the `match` gives 'w' no value: 'w' is
             // first bound here, and starts at its type's zero value
             _ -> 3
@@ -6353,12 +6362,35 @@ main() {
 ```
 ```output
 3
+two
 0
 ```
 
-An `if` statement gives no value, whatever its branches hold. As the arm itself
-it is an expression and does: `2 -> if x == 2 { 1 } else { 5 }`. Or end the arm
-with a value, or leave with `return`, `break` or `continue`.
+End the arm with a value, or leave with `return`, `break` or `continue`. An
+`if` that ends the arm's block gives the arm's value when it has an `else` and
+each branch ends in a value or leaves; the branches may hold statements first:
+
+```aether,run
+size(kind: string, n: int) -> string {
+    return match kind {
+        "box" -> {
+            m = n * 2
+            if m > 9 {
+                over = m - 9
+                "big by ${over}"
+            } else { "small" }
+        }
+        _ -> "unknown"
+    }
+}
+
+main() { println("${size("box", 6)}, ${size("box", 1)}") }
+```
+```output
+big by 3, small
+```
+
+A call is such a value when it names a function that returns one.
 
 ### A Push Nothing Sees [W1014]
 
@@ -6415,6 +6447,31 @@ took it
 Pass the pointer the function is for. A function that is to take a closure
 declares the parameter `fn`, or opens it with `unbox_closure`. What goes to a C
 function, or is kept or captured, may be opened there and is not warned about.
+
+### A `long` Given to an `int` Parameter [W1016]
+
+The parameter takes the low 32 bits, and a value past 2147483647 arrives as
+another number. The call is warned about:
+
+```aether,run
+half(n: int) -> int { return n / 2 }
+
+main() {
+    long bytes = 5000000000
+    println(half(bytes))
+    // warning[W1016]: argument 1 ('n') of 'half' is an int: a long given to it
+    // keeps only its low 32 bits
+}
+```
+```output
+352516352
+```
+
+Declare the parameter `long`, or write `half(bytes as int)` where the value is
+known to fit. Nothing is said of a value that shows it fits (`n & 0xFF`,
+`n % 10`, a constant), of a function that works on the low bits
+(`bits.rotr32`, `bytes.set`), or of `ref_get`, which reads every cell as a
+`long`.
 
 ## Match Expressions
 

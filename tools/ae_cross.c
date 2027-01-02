@@ -1891,6 +1891,19 @@ int run_cross_build(const char* c_file, const char* out_file,
     char* objlist = NULL;
     size_t objlist_cap = 0;
     size_t obj_pos = 0;
+    /* The compiled libraries the program imports, then AETHER_LDFLAGS_EXTRA,
+     * last on the link as on the native one. aether.toml's link_flags stay
+     * out: they name this machine's libraries. */
+    const char* env_link = getenv("AETHER_LDFLAGS_EXTRA");
+    char* user_link = cross_strdup_printf("%s %s", ae_import_link_flags(), env_link ? env_link : "");
+    /* The name an ELF library gives itself (ae_library_soname). */
+    const char* soname = emit_lib ? ae_library_soname(out_file) : NULL;
+    char* soname_flag = soname ? cross_strdup_printf(" \"-Wl,-soname,%s\"", soname)
+                               : cross_strdup_printf("%s", "");
+    if (!user_link || !soname_flag) {
+        fprintf(stderr, "Error: out of memory building the cross-compile command.\n");
+        return 1;
+    }
     if (!cross_buf_reserve(&objlist, &objlist_cap, 1)) {
         fprintf(stderr, "Error: out of memory building the cross-compile command.\n");
         return 1;
@@ -2164,6 +2177,9 @@ int run_cross_build(const char* c_file, const char* out_file,
                 fprintf(stderr, "Error: archiving the static library for %s failed.\n", ztriple);
                 break;
             }
+            if (ae_import_link_flags()[0])
+                fprintf(stderr, "Warning: %s imports compiled libraries, which a static library cannot "
+                                "hold; link them beside it:%s\n", out_file, ae_import_link_flags());
             rc = 0;
             break;
         }
@@ -2193,10 +2209,10 @@ int run_cross_build(const char* c_file, const char* out_file,
              * symbols (casper's cap_*, openssl's SSL_*, …), so they must
              * follow it on the link line for ld.lld's single-pass resolution. */
             w = cross_cmd_fmt(&cmd, &cmd_cap,
-                "%s %s %s %s %s %s %s %s %s \"%s\" %s \"%s/libaether.a\" %s %s -lm -o \"%s\"",
-                cc_cmd, sysroot_flag, fbsd_lib_flags, fbsd_size_link, fbsd_link,
+                "%s %s %s%s %s %s %s %s %s %s \"%s\" %s \"%s/libaether.a\" %s %s -lm -o \"%s\" %s",
+                cc_cmd, sysroot_flag, fbsd_lib_flags, soname_flag, fbsd_size_link, fbsd_link,
                 opt, feature_defs, tc_include_flags(), ae_includes,
-                c_file, ex, objdir, fbsd_platform_libs, crossbuild_libs, out_file) ? 1 : -1;
+                c_file, ex, objdir, fbsd_platform_libs, crossbuild_libs, out_file, user_link) ? 1 : -1;
         } else {
             /* Tier A (linux/macos/windows): compact form + any CROSSBUILD_SYSROOT
              * Tier-2 libs AND the Windows system libs after libaether.a (it
@@ -2254,6 +2270,7 @@ int run_cross_build(const char* c_file, const char* out_file,
              * beside it, and `-o appw` gave `appw.dll.lib`. A consumer
              * linking against libapp.dll looks for libapp.lib, so the
              * import library is the DLL's own stem + `.lib`. */
+            const char* elf_name = "";
             char pe_lib_flags[2600];
             const char* elf_pe_lib_flags = "";
             if (emit_lib && !is_apple && !strstr(ztriple, "wasm")) {
@@ -2263,18 +2280,21 @@ int run_cross_build(const char* c_file, const char* out_file,
                     size_t il = strlen(implib);
                     if (il >= 4 && strcasecmp(implib + il - 4, ".dll") == 0)
                         implib[il - 4] = '\0';
-                    /* -DAETHER_LIB_META_WEAK=: PE cannot export a weak
-                     * definition, and this DLL is one TU, so the catalog
-                     * entry point is strong here (#2297). */
+                    /* -DAETHER_LIB_META_WEAK= and -DAETHER_WEAK_DEF=: PE
+                     * cannot export a weak definition, and this DLL is one
+                     * TU, so the catalog's entry point, the outcome
+                     * accessors and the string release are strong here, as
+                     * on the native path (#2297). */
                     snprintf(pe_lib_flags, sizeof(pe_lib_flags),
                              "-shared -fPIC -Wl,--export-all-symbols "
-                             "-DAETHER_LIB_META_WEAK= "
+                             "-DAETHER_LIB_META_WEAK= -DAETHER_WEAK_DEF= "
                              "-Wl,--out-implib,\"%s.lib\"", implib);
                     elf_pe_lib_flags = pe_lib_flags;
                 } else {
                     /* -Bsymbolic: the library binds the runtime it carries
                      * to itself, not to an importing program's (#3481). */
                     elf_pe_lib_flags = "-shared -fPIC -Wl,-Bsymbolic";
+                    elf_name = soname_flag;
                 }
             }
             /* --size strips at link time as well as suppressing debug info
@@ -2293,16 +2313,16 @@ int run_cross_build(const char* c_file, const char* out_file,
                 : (is_apple ? "-Wl,-x -Wl,-dead_strip"
                             : "-Wl,--strip-all -Wl,--gc-sections");
             w = cross_cmd_fmt(&cmd, &cmd_cap,
-                "%s %s %s %s%s %s%s %s %s %s %s %s \"%s\" %s \"%s/libaether.a\" %s %s -o \"%s\" -lm",
+                "%s %s %s %s%s %s%s%s %s %s %s %s %s \"%s\" %s \"%s/libaether.a\" %s %s -o \"%s\" -lm %s",
                 cc_cmd, sysroot_flag, apple_lib_flags, wasi_model,
-                wasm_lib_flags ? wasm_lib_flags : "", elf_pe_lib_flags,
+                wasm_lib_flags ? wasm_lib_flags : "", elf_pe_lib_flags, elf_name,
                 /* A shared library ae links carries no entry point; the weak
                  * main() a library build of a program defines is for an
                  * object someone links into an executable (codegen.c,
                  * emit_lib_weak_main). A static library keeps it. */
                 (emit_lib && !emit_staticlib) ? " -DAETHER_NO_LIB_MAIN" : "", size_link,
                 opt, feature_defs, tc_include_flags(), ae_includes, c_file, ex, objdir,
-                crossbuild_libs, win_platform_libs, out_file) ? 1 : -1;
+                crossbuild_libs, win_platform_libs, out_file, user_link) ? 1 : -1;
             free(wasm_lib_flags);
         }
         if (w < 0) {
@@ -2319,6 +2339,8 @@ int run_cross_build(const char* c_file, const char* out_file,
     free(cmd);
     free(objlist);
     free(scoped_ex);
+    free(user_link);
+    free(soname_flag);
 
     /* Best-effort removal of the temp object tree. A failure here does not
        affect the build result, but the status must be consumed: glibc marks

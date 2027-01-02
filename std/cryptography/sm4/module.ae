@@ -139,7 +139,7 @@ new_ctx(key: byte[], encrypt: int) -> ptr {
     i = 4
     while i < 32 {
         prev = (enc_rk[i - 3] ^ enc_rk[i - 2] ^ enc_rk[i - 1] ^ CK[i]) & 0xFFFFFFFF
-        enc_rk[i] = (enc_rk[i - 4] ^ t_key(prev)) & 0xFFFFFFFF
+        enc_rk[i] = (enc_rk[i - 4] ^ t_key(prev as int)) & 0xFFFFFFFF
         i = i + 1
     }
 
@@ -185,7 +185,7 @@ process_block(ctx: ptr, in16: ptr) -> ptr {
     i = 0
     while i < 32 {
         long t = (x1 ^ x2 ^ x3 ^ c.rk[i]) & 0xFFFFFFFF
-        long nx = (x0 ^ t_round(t)) & 0xFFFFFFFF
+        long nx = (x0 ^ t_round(t as int)) & 0xFFFFFFFF
         x0 = x1
         x1 = x2
         x2 = x3

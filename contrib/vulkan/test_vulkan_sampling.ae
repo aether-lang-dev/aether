@@ -177,19 +177,19 @@ main() {
             spec.assert_eq(vulkan.set_target(pipe, 0, src), vulkan.OK, "bound (${vulkan.last_error()})")
             spec.assert_eq(vulkan.draw(dst, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.OK,
                 "dst samples src (${vulkan.last_error()})")
-            spec.assert_eq(vulkan.pixel(dst, 4, 4), 4278190335, "dst reads src's red")
+            spec.assert_eq_long(vulkan.pixel(dst, 4, 4), 4278190335, "dst reads src's red")
 
             // The newest frame, without rebinding.
             spec.assert_eq(vulkan.draw(src, null, 0.0, 1.0, 0.0, 1.0), vulkan.OK, "src drawn green")
             spec.assert_eq(vulkan.draw(dst, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.OK, "dst again")
-            spec.assert_eq(vulkan.pixel(dst, 4, 4), 16711935, "dst reads src's newest frame")
+            spec.assert_eq_long(vulkan.pixel(dst, 4, 4), 16711935, "dst reads src's newest frame")
 
             // A resize replaces src's images; the binding follows them.
             spec.assert_eq(vulkan.target_resize(src, 16, 16), vulkan.OK, "src resized")
             spec.assert_eq(vulkan.draw(src, null, 0.0, 0.0, 1.0, 1.0), vulkan.OK, "src drawn blue")
             spec.assert_eq(vulkan.draw(dst, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.OK,
                 "dst after the resize (${vulkan.last_error()})")
-            spec.assert_eq(vulkan.pixel(dst, 4, 4), 65535, "dst reads src at its new size")
+            spec.assert_eq_long(vulkan.pixel(dst, 4, 4), 65535, "dst reads src at its new size")
 
             // A material does the same, and two materials read two targets.
             other = vulkan.target_create(dev, 8, 8)
@@ -201,7 +201,7 @@ main() {
             spec.assert_eq(vulkan.material_set_target(m, 0, other), vulkan.OK, "material bound")
             spec.assert_eq(vulkan.draw_material(dst, pipe, m, 0.0, 0.0, 0.0, 1.0), vulkan.OK,
                 "draw with the material")
-            spec.assert_eq(vulkan.pixel(dst, 4, 4), 4294967295, "the material reads the white target")
+            spec.assert_eq_long(vulkan.pixel(dst, 4, 4), 4294967295, "the material reads the white target")
 
             vulkan.material_destroy(m)
             vulkan.pipeline_destroy(pipe)
@@ -392,7 +392,7 @@ main() {
             spec.assert_true(mp != null, "the pipeline writing three outputs (${vulkan.last_error()})")
             write_big_triangle(g)
             spec.assert_eq(vulkan.draw(g, mp, 0.0, 0.0, 0.0, 1.0), vulkan.OK, "drawn (${vulkan.last_error()})")
-            spec.assert_eq(vulkan.pixel(g, 1, 1), 4278190335, "attachment 0, the interpolated red")
+            spec.assert_eq_long(vulkan.pixel(g, 1, 1), 4278190335, "attachment 0, the interpolated red")
             spec.assert_eq(near(vulkan.pixel_value_at(g, 1, 1, 1, 0), 0.25), 1, "attachment 1, red 0.25")
             spec.assert_eq(near(vulkan.pixel_value_at(g, 1, 1, 1, 2), 0.75), 1, "attachment 1, blue 0.75")
             spec.assert_eq(near(vulkan.pixel_value_at(g, 2, 1, 1, 0), 2.0), 1,
@@ -432,7 +432,7 @@ main() {
             msp = vulkan.pipeline_create(dev, ms, mvs, mvl, mfs, mfl)
             write_big_triangle(ms)
             spec.assert_eq(vulkan.draw(ms, msp, 0.0, 0.0, 0.0, 1.0), vulkan.OK, "drawn (${vulkan.last_error()})")
-            spec.assert_eq(vulkan.pixel(ms, 1, 1), 4278190335, "attachment 0 resolved")
+            spec.assert_eq_long(vulkan.pixel(ms, 1, 1), 4278190335, "attachment 0 resolved")
             spec.assert_eq(near(vulkan.pixel_value_at(ms, 1, 1, 1, 1), 0.5), 1, "attachment 1 resolved")
             spec.assert_eq(near(vulkan.pixel_value_at(ms, 2, 1, 1, 0), 2.0), 1, "attachment 2 resolved")
 
@@ -483,17 +483,17 @@ main() {
 
             _ = vulkan.push_float(out, 0, 0.25)
             spec.assert_eq(vulkan.draw(out, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.OK, "slice 0")
-            spec.assert_eq(vulkan.pixel(out, 0, 0), 4278190335, "slice 0 top left: red")
-            spec.assert_eq(vulkan.pixel(out, 1, 0), 16711935, "slice 0 top right: green")
-            spec.assert_eq(vulkan.pixel(out, 0, 1), 65535, "slice 0 bottom left: blue")
-            spec.assert_eq(vulkan.pixel(out, 1, 1), 4294902015, "slice 0 bottom right: yellow")
+            spec.assert_eq_long(vulkan.pixel(out, 0, 0), 4278190335, "slice 0 top left: red")
+            spec.assert_eq_long(vulkan.pixel(out, 1, 0), 16711935, "slice 0 top right: green")
+            spec.assert_eq_long(vulkan.pixel(out, 0, 1), 65535, "slice 0 bottom left: blue")
+            spec.assert_eq_long(vulkan.pixel(out, 1, 1), 4294902015, "slice 0 bottom right: yellow")
 
             _ = vulkan.push_float(out, 0, 0.75)
             spec.assert_eq(vulkan.draw(out, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.OK, "slice 1")
-            spec.assert_eq(vulkan.pixel(out, 0, 0), 16777215, "slice 1 top left: cyan")
-            spec.assert_eq(vulkan.pixel(out, 1, 0), 4278255615, "slice 1 top right: magenta")
-            spec.assert_eq(vulkan.pixel(out, 0, 1), 4294967295, "slice 1 bottom left: white")
-            spec.assert_eq(vulkan.pixel(out, 1, 1), 673720575, "slice 1 bottom right: grey")
+            spec.assert_eq_long(vulkan.pixel(out, 0, 0), 16777215, "slice 1 top left: cyan")
+            spec.assert_eq_long(vulkan.pixel(out, 1, 0), 4278255615, "slice 1 top right: magenta")
+            spec.assert_eq_long(vulkan.pixel(out, 0, 1), 4294967295, "slice 1 bottom left: white")
+            spec.assert_eq_long(vulkan.pixel(out, 1, 1), 673720575, "slice 1 bottom right: grey")
 
             spec.assert_true(vulkan.texture_create_3d(dev, 2, 2, 0, 0, 0) == null,
                 "zero slices are refused")

@@ -1,0 +1,42 @@
+// Two forms of a slice that did not compile (both from slint-ports).
+//
+// `f([][..])`, an empty literal sliced, was written as a slice of nothing C
+// could take the address of. And `p.ts[0].ls.len` had no type: a field of an
+// element was looked up before the element's type was known, so `n - 1` on it
+// was an error while printing it was not.
+
+extern exit(code: int)
+
+struct L { n: int }
+struct T { ls: L[] }
+struct P { ts: T[] }
+
+count(a: int[]) -> int { return a.len }
+last_of(ts: T[]) -> int { return ts[0].ls.len - 1 }
+last_in(p: *P) -> int { return p.ts[0].ls.len - 1 }
+
+check(got: int, want: int, what: string) {
+    if got != want {
+        println("FAIL ${what}: ${got}, not ${want}")
+        exit(1)
+    }
+}
+
+main() {
+    check(count([][..]), 0, "an empty literal sliced")
+    check(count([4, 5][..]), 2, "a literal sliced")
+
+    p = heap.new(P)
+    p.ts.push(T {})
+    check(p.ts[0].ls.len - 1, -1, "len of an empty field slice, less 1")
+    p.ts[0].ls.push(L { n: 1 })
+    p.ts[0].ls.push(L { n: 2 })
+    k = p.ts[0].ls.len - 1
+    check(k, 1, "len less 1, in a declaration")
+    k = p.ts[0].ls.len * 3
+    check(k, 6, "len times 3, in an assignment")
+    check(last_in(p), 1, "through a typed pointer")
+    check(last_of([T {}][..]), -1, "of a parameter")
+    heap.free(p)
+    println("PASS: slice_expr_forms")
+}

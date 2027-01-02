@@ -258,7 +258,7 @@ main() {
             fill_triangle(t, 0.0, 1.0, 1.0)
             spec.assert_eq(d3d12.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), d3d12.OK, "draw")
             spec.assert_eq(d3d12.present(sc, t), d3d12.OK, "present")
-            spec.assert_eq(d3d12.pixel(t, 0, 0), -1, "pixel() refused")
+            spec.assert_eq_long(d3d12.pixel(t, 0, 0), -1, "pixel() refused")
             spec.assert_true(string.index_of(d3d12.last_error(), "readback is off") >= 0, "says why")
             spec.assert_eq(d3d12.target_set_readback(t, 1), d3d12.OK, "readback on")
             spec.assert_eq(d3d12.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), d3d12.OK, "draw")

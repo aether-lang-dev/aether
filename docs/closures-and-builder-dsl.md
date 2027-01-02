@@ -526,7 +526,9 @@ return value onto a **builder context stack** before executing the block, and po
 when the block is left, however it is left: falling off the end, a `return` from
 inside it, or a `break`/`continue` to a loop outside it. The pop runs after the
 block's own `defer`s. Library functions can access the current context via
-`builder_context()`.
+`builder_context()`. A value that is no number or pointer (a struct, a tuple, an
+optional, a sum, an array, a closure) cannot be a context: the block of such a
+call runs after it with a null one.
 
 This enables automatic parent-child wiring without the caller specifying parents:
 

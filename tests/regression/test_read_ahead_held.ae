@@ -42,7 +42,7 @@ actor Sink {
     }
 }
 
-fn check(is: int, want: int, what: string) {
+fn check(is: long, want: long, what: string) {
     if is != want {
         println("FAIL #4305: ${what}: ${is}, expected ${want}")
         exit(1)

@@ -20,7 +20,7 @@ struct Named {
 
 var held: int[] = []
 
-fn check(got: int, want: int, what: string) {
+fn check(got: long, want: long, what: string) {
     if got != want {
         println("FAIL #4314: ${what}: ${got}, expected ${want}")
         exit(1)

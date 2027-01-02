@@ -67,7 +67,7 @@ check(label: string, ok: bool) -> int {
 
 // Whether `ms` is well under the 5 s timeout. The time is printed only when
 // it is not: a PASS line reads the same on every run and at every -O level.
-at_once(label: string, ms: int) -> int {
+at_once(label: string, ms: long) -> int {
     if ms >= 2000 {
         println("  FAIL ${label}: took ${ms} ms")
         return 1

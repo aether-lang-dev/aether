@@ -149,15 +149,15 @@ main() {
             spec.assert_true(d3d12.green(bottom_left) > d3d12.red(bottom_left), "green near the bottom-left one")
         }
         spec.it_when(ready, "bounds-checks pixel()", reason) callback {
-            spec.assert_eq(d3d12.pixel(target, -1, 0), -1, "negative x")
-            spec.assert_eq(d3d12.pixel(target, 0, 64), -1, "y past the height")
-            spec.assert_eq(d3d12.pixel(target, 64, 0), -1, "x past the width")
+            spec.assert_eq_long(d3d12.pixel(target, -1, 0), -1, "negative x")
+            spec.assert_eq_long(d3d12.pixel(target, 0, 64), -1, "y past the height")
+            spec.assert_eq_long(d3d12.pixel(target, 64, 0), -1, "x past the width")
         }
         spec.it_when(ready, "gives a bit-identical frame on a repeated draw", reason) callback {
             d3d12.draw(target, pipe, 0.0, 0.0, 0.0, 1.0)
             before = d3d12.pixel(target, 32, 32)
             spec.assert_eq(d3d12.draw(target, pipe, 0.0, 0.0, 0.0, 1.0), d3d12.OK, "again")
-            spec.assert_eq(d3d12.pixel(target, 32, 32), before, "identical")
+            spec.assert_eq_long(d3d12.pixel(target, 32, 32), before, "identical")
         }
         spec.it_when(ready, "takes a new clear colour", reason) callback {
             spec.assert_eq(d3d12.draw(target, pipe, 1.0, 0.0, 0.0, 1.0), d3d12.OK, "red clear")

@@ -389,7 +389,7 @@ main() {
             fill_triangle(t, 0.0, 1.0, 1.0)
             spec.assert_eq(vulkan.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.OK, "draw")
             spec.assert_eq(vulkan.present(sc, t), vulkan.OK, "present")
-            spec.assert_eq(vulkan.pixel(t, 0, 0), -1, "pixel() refused")
+            spec.assert_eq_long(vulkan.pixel(t, 0, 0), -1, "pixel() refused")
             spec.assert_true(string.index_of(vulkan.last_error(), "readback is off") >= 0, "says why")
             spec.assert_eq(vulkan.target_set_readback(t, 1), vulkan.OK, "readback on")
             spec.assert_eq(vulkan.draw(t, pipe, 0.0, 0.0, 0.0, 1.0), vulkan.OK, "draw")

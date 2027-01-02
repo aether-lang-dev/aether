@@ -12,7 +12,7 @@ extern exit(code: int)
 
 struct Row { xs: int[] tag: int }
 
-fn check(got: int, want: int, what: string) {
+fn check(got: long, want: long, what: string) {
     if got != want {
         println("FAIL #4308: ${what}: ${got}, expected ${want}")
         exit(1)
