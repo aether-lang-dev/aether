@@ -104,6 +104,21 @@ main() {
     check_int("lower keeps an invalid byte", string.length(unicode.lower(string.concat("AB", ff))), 3)
     check("lower lowers around an invalid byte", unicode.lower(string.concat(string.concat("A", ff), "B")), string.concat(string.concat("a", ff), "b"))
 
+    // upper: Unicode's full uppercase mapping.
+    check("upper café", unicode.upper("café"), "CAFÉ")
+    check("upper sharp s is two letters", unicode.upper("straße é"), "STRASSE É")
+    check("upper capital sharp s stays", unicode.upper("STRAẞE"), "STRAẞE")
+    check("upper ligature", unicode.upper("ﬁn ﬃ"), "FIN FFI")
+    check("upper to three code points", unicode.upper("\u{390}"), "\u{399}\u{308}\u{301}")
+    check("upper first entry past U+FFFF", unicode.upper("𝾕"), "SS")
+    check("upper iota subscript", unicode.upper("ᾳ"), "ΑΙ")
+    check("upper both sigmas", unicode.upper("σς"), "ΣΣ")
+    check("upper i is plain I (no locale)", unicode.upper("iı"), "II")
+    check("upper titlecase digraph", unicode.upper("ǅ"), "Ǆ")
+    check("upper leaves uncased text alone", unicode.upper("日本 42"), "日本 42")
+    check("upper empty", unicode.upper(""), "")
+    check("upper around an invalid byte", unicode.upper(string.concat(string.concat("ß", ff), "b")), string.concat(string.concat("SS", ff), "B"))
+
     // utf8proc 2.12 (Unicode 18). U+1C89 CYRILLIC CAPITAL LETTER TJE is from
     // Unicode 16, so 2.9 (Unicode 15.1) left it as it was.
     check("lower knows Unicode 16 letters", unicode.lower("Ᲊ"), "ᲊ")

@@ -548,3 +548,16 @@ int64_t sqlite_last_insert_rowid_raw(void* db) {
     if (!db) return 0;
     return (int64_t)sqlite3_last_insert_rowid((sqlite3*)db);
 }
+
+/* How long a call waits for another connection's lock before it fails with
+ * SQLITE_BUSY. 0 or less: not at all, SQLite's default. */
+int sqlite_busy_timeout_raw(void* db, int ms) {
+    if (!db) return SQLITE_MISUSE;
+    return sqlite3_busy_timeout((sqlite3*)db, ms);
+}
+
+/* 1 inside a transaction, however it was begun. SQLite's own record, so it is
+ * right after an error that rolled the transaction back by itself. */
+int sqlite_in_transaction_raw(void* db) {
+    return db && !sqlite3_get_autocommit((sqlite3*)db);
+}

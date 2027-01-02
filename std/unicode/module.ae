@@ -11,6 +11,7 @@
 //   unicode.fold_accents("café")            // "cafe"
 //   unicode.casefold("STRASSE")             // "strasse"  (ß folds to ss too)
 //   unicode.lower("CAFÉ")                   // "café"  (one code point at a time)
+//   unicode.upper("straße")              // "STRASSE"
 //   unicode.nfc(s) / unicode.nfd(s)         // normalize
 //   unicode.grapheme_len("é")               // 1, even if é is e + U+0301
 //   unicode.grapheme_substring("a👨‍👩‍👧b", 1, 1)  // the family emoji, whole
@@ -23,7 +24,7 @@
 import std.string
 
 exports(
-    nfc, nfd, fold_accents, casefold, lower,
+    nfc, nfd, fold_accents, casefold, lower, upper,
     grapheme_len, grapheme_substring,
     equals_ignore_case, equals_fold_accents
 )
@@ -33,6 +34,7 @@ extern aether_unicode_nfd(input: string) -> string @heap
 extern aether_unicode_fold_accents(input: string) -> string @heap
 extern aether_unicode_casefold(input: string) -> string @heap
 extern aether_unicode_lower(input: string) -> string @heap
+extern aether_unicode_upper(input: string) -> string @heap
 extern aether_unicode_grapheme_len(input: string) -> int
 extern aether_unicode_grapheme_substring(input: string, start: int, count: int) -> string @heap
 
@@ -52,6 +54,11 @@ casefold(s: string) -> string { return aether_unicode_casefold(s) }
 // a final 'Σ' is 'σ' and 'İ' is 'i'. Not renormalized: lower, then nfc, to
 // compare. Owned string.
 lower(s: string) -> string { return aether_unicode_lower(s) }
+
+// Uppercase by Unicode's full mapping: "café" -> "CAFÉ", and a letter whose
+// capital is two or three, "straße" -> "STRASSE". No locale, so Turkish 'i' is
+// 'I'. Not renormalized, as for lower. Owned string.
+upper(s: string) -> string { return aether_unicode_upper(s) }
 
 // Number of grapheme clusters (user-perceived characters). A combining
 // sequence (e + U+0301) or an emoji ZWJ sequence counts as one.

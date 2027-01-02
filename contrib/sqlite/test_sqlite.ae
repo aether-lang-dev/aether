@@ -20,7 +20,9 @@
 // runs it for other targets.
 
 import contrib.sqlite
+import std.fs
 import std.mem
+import std.os
 import std.spec
 import std.string
 
@@ -29,6 +31,14 @@ fn exec_pair(db: ptr, bad: string, good: string) -> int {
     e = sqlite.exec(db, bad)
     o = sqlite.exec(db, good)
     return string.length(e) + string.length(o)
+}
+
+// The values in table n, in order.
+fn values_of(db: ptr) -> string {
+    rs, err = sqlite.query(db, "SELECT group_concat(v) FROM (SELECT v FROM n ORDER BY v)")
+    if err != "" { return err }
+    defer sqlite.free(rs)
+    return string.copy(sqlite.cell(rs, 0, 0))
 }
 
 // The v3 authorizer: refuse what reaches past the connection's own file
@@ -371,6 +381,102 @@ main() {
             spec.assert_true(sqlite.column_int64(sst, 1) == 9007199254740993, "a value past 2^53 survives exactly")
             _f2 = sqlite.finalize(sst)
             spec.assert_str_eq(sqlite.close(tdb), "", "close")
+        }
+
+        spec.it_when(have_sqlite, "begin/commit/rollback nest, each ending the innermost begin", reason) callback {
+            ndb, nerr = sqlite.open(":memory:")
+            spec.assert_str_eq(nerr, "", "open a connection")
+            spec.assert_str_eq(sqlite.exec(ndb, "CREATE TABLE n (v INTEGER)"), "", "CREATE TABLE n")
+            spec.assert_false(sqlite.in_transaction(ndb), "none is open at first")
+            spec.assert_str_eq(sqlite.begin(ndb), "", "begin")
+            spec.assert_true(sqlite.in_transaction(ndb), "one is open")
+            spec.assert_str_eq(sqlite.exec(ndb, "INSERT INTO n VALUES (1)"), "", "at depth 1")
+            spec.assert_str_eq(sqlite.begin(ndb), "", "begin inside it")
+            spec.assert_str_eq(sqlite.exec(ndb, "INSERT INTO n VALUES (2)"), "", "at depth 2")
+            spec.assert_str_eq(sqlite.begin(ndb), "", "and again")
+            spec.assert_str_eq(sqlite.exec(ndb, "INSERT INTO n VALUES (4)"), "", "at depth 3")
+            spec.assert_str_eq(sqlite.rollback(ndb), "", "roll depth 3 back")
+            spec.assert_str_eq(values_of(ndb), "1,2", "only depth 3 is undone")
+            spec.assert_str_eq(sqlite.commit(ndb), "", "commit depth 2")
+            spec.assert_true(sqlite.in_transaction(ndb), "depth 1 is still open")
+            spec.assert_str_eq(sqlite.begin(ndb), "", "a second one inside depth 1")
+            spec.assert_str_eq(sqlite.exec(ndb, "INSERT INTO n VALUES (8)"), "", "in it")
+            spec.assert_str_eq(sqlite.rollback(ndb), "", "roll it back")
+            spec.assert_str_eq(sqlite.commit(ndb), "", "commit depth 1")
+            spec.assert_false(sqlite.in_transaction(ndb), "none is open")
+            spec.assert_str_eq(values_of(ndb), "1,2", "depths 1 and 2 are kept")
+
+            spec.assert_str_eq(sqlite.begin(ndb), "", "begin another")
+            spec.assert_str_eq(sqlite.begin(ndb), "", "and one inside it")
+            spec.assert_str_eq(sqlite.exec(ndb, "INSERT INTO n VALUES (16)"), "", "in the inner one")
+            spec.assert_str_eq(sqlite.commit(ndb), "", "commit the inner one")
+            spec.assert_str_eq(sqlite.rollback(ndb), "", "roll the outer one back")
+            spec.assert_str_eq(values_of(ndb), "1,2", "the inner commit went with the outer rollback")
+
+            // An error that rolls the whole transaction back by itself.
+            spec.assert_str_eq(sqlite.begin(ndb), "", "begin")
+            spec.assert_str_eq(sqlite.begin(ndb), "", "begin inside it")
+            spec.assert_not_eq(string.length(sqlite.exec(ndb, "INSERT OR ROLLBACK INTO u VALUES (1)")), 0, "no such table: nothing rolled back")
+            spec.assert_str_eq(sqlite.exec(ndb, "CREATE TABLE u (v INTEGER UNIQUE); INSERT INTO u VALUES (1)"), "", "a unique column")
+            spec.assert_not_eq(string.length(sqlite.exec(ndb, "INSERT OR ROLLBACK INTO u VALUES (1)")), 0, "OR ROLLBACK ends the transaction")
+            spec.assert_false(sqlite.in_transaction(ndb), "SQLite rolled all of it back")
+            spec.assert_str_eq(sqlite.rollback(ndb), "", "the inner rollback has nothing to do")
+            spec.assert_str_eq(sqlite.rollback(ndb), "", "nor the outer one")
+            spec.assert_not_eq(string.length(sqlite.commit(ndb)), 0, "a commit with none open is an error")
+
+            // A transaction the caller began in SQL ends by the same words.
+            spec.assert_str_eq(sqlite.exec(ndb, "BEGIN"), "", "a plain BEGIN")
+            spec.assert_str_eq(sqlite.commit(ndb), "", "commit ends it")
+            spec.assert_false(sqlite.in_transaction(ndb), "none is open")
+
+            spec.assert_not_eq(string.length(sqlite.begin(null)), 0, "begin refuses a null db")
+            spec.assert_not_eq(string.length(sqlite.commit(null)), 0, "so does commit")
+            spec.assert_not_eq(string.length(sqlite.rollback(null)), 0, "and rollback")
+            spec.assert_str_eq(sqlite.close(ndb), "", "close")
+        }
+
+        spec.it_when(have_sqlite, "begin takes the write lock, and busy_timeout waits for it", reason) callback {
+            dir, derr = fs.make_temp_dir("", "aether_sqlite")
+            spec.assert_str_eq(derr, "", "a directory of its own")
+            path = "${dir}/busy.db"
+            one, e1 = sqlite.open(path)
+            two, e2 = sqlite.open(path)
+            spec.assert_str_eq("${e1}${e2}", "", "two connections to one file")
+            spec.assert_str_eq(sqlite.begin(one), "", "the first takes the lock")
+            t0 = os.now_monotonic_ms()
+            spec.assert_str_eq(sqlite.begin(two), "database is locked", "the second is refused")
+            t1 = os.now_monotonic_ms()
+            spec.assert_str_eq(sqlite.busy_timeout(two, 300), "", "busy_timeout")
+            spec.assert_str_eq(sqlite.begin(two), "database is locked", "still refused")
+            t2 = os.now_monotonic_ms()
+            spec.assert_true(t2 - t1 >= 250, "but after waiting (${t2 - t1} ms, ${t1 - t0} ms without)")
+            spec.assert_str_eq(sqlite.commit(one), "", "the first lets go")
+            spec.assert_str_eq(sqlite.begin(two), "", "and the second begins")
+            spec.assert_str_eq(sqlite.rollback(two), "", "rollback")
+
+            // A reader in the way fails the outermost commit, not what is open.
+            spec.assert_str_eq(sqlite.exec(two, "CREATE TABLE n (v INTEGER); INSERT INTO n VALUES (1)"), "", "a table to read")
+            spec.assert_str_eq(sqlite.busy_timeout(two, 0), "", "no waiting")
+            st, serr = sqlite.prepare(one, "SELECT v FROM n")
+            spec.assert_str_eq(serr, "", "prepare")
+            spec.assert_eq(sqlite.next_row(st, one), 1, "the first is reading")
+            spec.assert_str_eq("${sqlite.begin(two)}${sqlite.begin(two)}", "", "begin, and one inside it")
+            spec.assert_str_eq(sqlite.exec(two, "INSERT INTO n VALUES (2)"), "", "insert")
+            spec.assert_str_eq(sqlite.commit(two), "", "the inner commit")
+            spec.assert_str_eq(sqlite.commit(two), "database is locked", "the outer one fails")
+            spec.assert_true(sqlite.in_transaction(two), "and is still open")
+            spec.assert_str_eq(sqlite.rollback(two), "", "it can be rolled back")
+            spec.assert_false(sqlite.in_transaction(two), "and is then over")
+            spec.assert_str_eq(sqlite.begin(two), "", "begin again")
+            spec.assert_str_eq(sqlite.exec(two, "INSERT INTO n VALUES (4)"), "", "insert")
+            spec.assert_str_eq(sqlite.commit(two), "database is locked", "fails again")
+            sqlite.finalize(st)
+            spec.assert_str_eq(sqlite.commit(two), "", "and succeeds when the reader is done")
+            spec.assert_str_eq(values_of(two), "1,4", "what was committed is there")
+            spec.assert_not_eq(string.length(sqlite.busy_timeout(null, 1)), 0, "a null db is refused")
+            spec.assert_str_eq("${sqlite.close(one)}${sqlite.close(two)}", "", "close both")
+            fs.delete(path)
+            fs.delete_dir(dir)
         }
 
         spec.it_when(have_sqlite, "prepare rejects malformed SQL", reason) callback {

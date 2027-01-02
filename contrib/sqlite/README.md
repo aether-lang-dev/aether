@@ -183,13 +183,53 @@ main() {
   name with its prefix, `$` `:` or `@`; 0 when there is none).
 - `last_insert_rowid(db) -> long`.
 
-## Still out of scope (v4 candidates)
+## v4: waiting for a lock, and transactions that nest
+
+```aether
+import contrib.sqlite
+
+// Safe to call by itself or from inside another transaction.
+move_funds(db: ptr, from_id: int, to_id: int, amount: int) -> string {
+    err = sqlite.begin(db)
+    if err != "" { return err }
+    err = sqlite.exec(db, "UPDATE account SET held = held - ${amount} WHERE id = ${from_id}")
+    if err == "" { err = sqlite.exec(db, "UPDATE account SET held = held + ${amount} WHERE id = ${to_id}") }
+    if err != "" {
+        sqlite.rollback(db)
+        return err
+    }
+    return sqlite.commit(db)
+}
+
+main() {
+    db, _ = sqlite.open("bank.db")
+    sqlite.busy_timeout(db, 250)
+    println(move_funds(db, 1, 2, 50))
+    sqlite.close(db)
+}
+```
+
+- `busy_timeout(db, ms) -> err`: wait up to `ms` milliseconds for another
+  connection's lock before failing with "database is locked". SQLite's default
+  is not to wait; 0 goes back to that.
+- `begin(db)`, `commit(db)`, `rollback(db)`, each `-> err`. A `begin` inside a
+  transaction makes a savepoint, and each `commit` or `rollback` ends the
+  innermost `begin`. A nested `commit` lasts only if the outer one commits.
+- The outermost `begin` is `BEGIN IMMEDIATE`, which takes the write lock at
+  once. For a transaction that only reads, use `sqlite.exec(db, "BEGIN")`;
+  `commit` and `rollback` end that too.
+- When the outermost `commit` fails, the transaction is still open: try again or
+  roll back. After an error that made SQLite roll back by itself (a full disk),
+  `rollback` has nothing to do and returns `""`.
+- `in_transaction(db) -> bool`.
+- The savepoints are all named `aether_nested`; do not use that name in SQL.
+
+## Still out of scope (v5 candidates)
 
 - **`for_each_row(stmt) { … }` block-passing DSL sugar.** Needs Aether language-level support for closure-passing. The minor shape (`sqlite.next_row(stmt, db) -> int`) has shipped and removes the doubled-`step()` foot-gun, but a true block form is still future work.
-- **Transactions as first-class.** `sqlite.exec(db, "BEGIN")` / `"COMMIT"` / `"ROLLBACK"` is idiomatic SQLite C API too.
 - **Pragmas as named primitives.** `set_pragma(db, "journal_mode", "WAL")` is just `exec` underneath.
 - **Migrations helper.** Generic enough to belong here, opinionated enough that real users (e.g. the subversion port's `wc/db_schema.ae` migration with PRAGMA introspection) hand-roll their own.
-- **User-defined aggregate functions** via `sqlite3_create_function`. Niche; v4 candidate at most.
+- **User-defined aggregate functions** via `sqlite3_create_function`. Niche; v5 candidate at most.
 
 ## Build
 

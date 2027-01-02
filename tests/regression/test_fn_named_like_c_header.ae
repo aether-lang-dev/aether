@@ -1,0 +1,47 @@
+// Regression: a function named like anything else the C headers declare
+// compiles and is called.
+//
+// `daylight(x: int) -> int` reached C under that name, beside <time.h>'s
+// variable of it ("redeclared as different kind of symbol"). Others met a
+// function, a type or a macro, some on one platform only: `mergesort` and
+// `encrypt` on macOS, `strrev` on Windows. `environ` compiled, and then took
+// the place of the C library's variable.
+
+import std.os
+
+extern exit(code: int)
+
+daylight(x: int) -> int { return x + 1 }
+timezone(x: int) -> int { return x + 2 }
+tzname(s: string) -> string { return "tz-${s}" }
+environ(x: int) -> int { return x + 3 }
+signgam(x: int) -> int { return x + 4 }
+optarg(x: int) -> int { return x + 5 }
+stdin(x: int) -> int { return x + 6 }
+nice(s: string) -> string { return "nice-${s}" }
+mergesort(a: int, b: int) -> int { return a * b }
+encrypt(s: string) -> string { return "enc-${s}" }
+strrev(s: string, n: int) -> int { return n }
+likely(a: int, b: int) -> int { return a - b }
+uint(a: string) -> string { return a }
+
+main() {
+    total = daylight(1) + timezone(1) + environ(1) + signgam(1) + optarg(1) + stdin(1)
+    total = total + mergesort(6, 7) + strrev("abc", 3) + likely(9, 4)
+    text = "${tzname("a")} ${nice("b")} ${encrypt("c")} ${uint("d")}"
+    if total != 27 + 42 + 3 + 5 || text != "tz-a nice-b enc-c d" {
+        println("FAIL: got ${total}, ${text}")
+        exit(1)
+    }
+    /* The environment is still the C library's own. */
+    if os.getenv("PATH") == "" {
+        println("FAIL: PATH is empty")
+        exit(1)
+    }
+    f = daylight
+    if call(f, 4) != 5 {
+        println("FAIL: as a value")
+        exit(1)
+    }
+    println("PASS: names from the C headers are the program's own")
+}
