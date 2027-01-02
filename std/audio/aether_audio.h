@@ -71,6 +71,9 @@ int    aether_audio_pan_ms(void* sound, double pan, int64_t ms);
 /* Playback-rate ratio (> 0): 2.0 plays an octave up at double speed, 0.5 an
  * octave down at half. A ratio <= 0 is refused. */
 int    aether_audio_set_pitch(void* sound, double ratio);
+/* On RESAMPLER_SINC, glide to this playback rate over ms output time.
+ * Zero is set_pitch on either resampler. get_pitch reads the target. */
+int    aether_audio_pitch_ms(void* sound, double ratio, int64_t ms);
 double aether_audio_get_pitch(void* sound);
 
 /* Loop back to the start on reaching the end (engines, rain, wind). */

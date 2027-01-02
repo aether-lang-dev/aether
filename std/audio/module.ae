@@ -35,7 +35,7 @@ exports(
     FORMAT_U8, FORMAT_S16, FORMAT_S24, FORMAT_S32, FORMAT_F32,
     play, pause, stop, is_playing,
     volume, get_volume,
-    pan, pan_ms, get_pan, pitch, get_pitch, looping, is_looping, fade_ms,
+    pan, pan_ms, get_pan, pitch, pitch_ms, get_pitch, looping, is_looping, fade_ms,
     seek_ms, position_ms, duration_ms,
     channels, sample_rate, played_frames,
     group_new, group_free, group_volume, group_get_volume, set_group,
@@ -76,6 +76,7 @@ extern aether_audio_set_pan(sound: ptr, pan: float) -> int
 extern aether_audio_pan_ms(sound: ptr, pan: float, ms: long) -> int
 extern aether_audio_get_pan(sound: ptr) -> float
 extern aether_audio_set_pitch(sound: ptr, ratio: float) -> int
+extern aether_audio_pitch_ms(sound: ptr, ratio: float, ms: long) -> int
 extern aether_audio_get_pitch(sound: ptr) -> float
 extern aether_audio_set_looping(sound: ptr, on: int) -> int
 extern aether_audio_is_looping(sound: ptr) -> int
@@ -578,7 +579,15 @@ pitch(src: ptr, ratio: float) -> bool {
     return aether_audio_set_pitch(src, ratio) == 1
 }
 
-// The pitch ratio last applied (1.0 by default).
+// With RESAMPLER_SINC, move the playback rate linearly to ratio over ms
+// milliseconds of output. A new move starts from the rate reached so far.
+// Zero ms is pitch on either resampler. A negative duration, a rate
+// outside the resampler's range or a glide on RESAMPLER_LINEAR returns false.
+pitch_ms(src: ptr, ratio: float, ms: long) -> bool {
+    return aether_audio_pitch_ms(src, ratio, ms) == 1
+}
+
+// The pitch ratio last asked for (1.0 by default), even during a glide.
 get_pitch(src: ptr) -> float { return aether_audio_get_pitch(src) }
 
 // Loop back to the start on reaching the end: engines, rain, wind,
