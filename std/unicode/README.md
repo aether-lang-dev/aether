@@ -15,6 +15,7 @@ import std.unicode
 unicode.fold_accents("café")           // "cafe"  (strip combining marks)
 unicode.casefold("STRASSE")            // "strasse"  (ß folds to ss too)
 unicode.lower("CAFÉ")                  // "café"  (simple mapping, per code point)
+unicode.upper("straße")                // "STRASSE"  (full mapping)
 unicode.nfc(s)  /  unicode.nfd(s)      // normalize (composed / decomposed)
 unicode.grapheme_len("é")              // 1, even when é is e + U+0301
 unicode.grapheme_substring("café", 3, 1)   // the é, whole, never split
@@ -40,6 +41,11 @@ unicode.equals_fold_accents("Café", "cafe")       // 1
   `toLowerCase()` on one character at a time gives the same, `İ` aside. The
   result is not renormalized (`T` + U+0308 lowers to `t` + U+0308, which NFC
   composes to `ẗ`), so to compare, `nfc(lower(s))`.
+- **Uppercasing**: `upper`, Unicode's full uppercase mapping, including the
+  letters whose capital is two or three code points: `"café"` → `"CAFÉ"`,
+  `"straße"` → `"STRASSE"`, `"ﬁn"` → `"FIN"`. It gives what JavaScript's
+  `toUpperCase()` does. No locale, so a Turkish `i` becomes `I` (not `İ`), and
+  the result is not renormalized.
 - **Grapheme clusters**: `grapheme_len` and `grapheme_substring` count and
   slice *user-perceived characters*, never splitting a combining sequence or an
   emoji ZWJ sequence.
@@ -61,5 +67,5 @@ utf8proc statically; carry it over when updating.
 
 ## Exports
 
-`nfc`, `nfd`, `fold_accents`, `casefold`, `lower`, `grapheme_len`, `grapheme_substring`,
+`nfc`, `nfd`, `fold_accents`, `casefold`, `lower`, `upper`, `grapheme_len`, `grapheme_substring`,
 `equals_ignore_case`, `equals_fold_accents`.

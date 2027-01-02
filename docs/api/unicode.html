@@ -20,6 +20,7 @@
     <li><a href="#fold_accents">fold_accents</a></li>
     <li><a href="#casefold">casefold</a></li>
     <li><a href="#lower">lower</a></li>
+    <li><a href="#upper">upper</a></li>
     <li><a href="#grapheme_len">grapheme_len</a></li>
     <li><a href="#grapheme_substring">grapheme_substring</a></li>
     <li><a href="#equals_ignore_case">equals_ignore_case</a></li>
@@ -161,6 +162,12 @@
       <pre class="usage"><code>lower(s) <span class="arrow">-&gt;</span> string</code></pre>
       <p class="signature"><span class="sig-params">s: string</span></p>
       <p class="doc">Lowercase by Unicode's simple mapping, one code point at a time: &quot;CAFÉ&quot; -&gt; &quot;café&quot;, &quot;STRAẞE&quot; -&gt; &quot;straße&quot;. No context, locale or one-to-many mapping, so a final 'Σ' is 'σ' and 'İ' is 'i'. Not renormalized: lower, then nfc, to compare. Owned string.</p>
+    </div>
+    <div class="function" id="upper" data-name="upper">
+      <h3 class="function-name">upper <span class="kind">fn</span></h3>
+      <pre class="usage"><code>upper(s) <span class="arrow">-&gt;</span> string</code></pre>
+      <p class="signature"><span class="sig-params">s: string</span></p>
+      <p class="doc">Uppercase by Unicode's full mapping: &quot;café&quot; -&gt; &quot;CAFÉ&quot;, and a letter whose capital is two or three, &quot;straße&quot; -&gt; &quot;STRASSE&quot;. No locale, so Turkish 'i' is 'I'. Not renormalized, as for lower. Owned string.</p>
     </div>
     <div class="function" id="grapheme_len" data-name="grapheme_len">
       <h3 class="function-name">grapheme_len <span class="kind">fn</span></h3>
