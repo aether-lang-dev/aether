@@ -46,6 +46,13 @@
 //   sqlite.bind_parameter_index(stmt, name) -> int  // "$id" / ":id" / "@id"; 0 if none
 //   sqlite.last_insert_rowid(db)        -> long
 //
+// v4 surface (additive — waiting for a lock, and transactions that nest):
+//   sqlite.busy_timeout(db, ms)         -> err
+//   sqlite.begin(db)                    -> err     // inside another: a savepoint
+//   sqlite.commit(db)                   -> err
+//   sqlite.rollback(db)                 -> err
+//   sqlite.in_transaction(db)           -> bool
+//
 // Constants exported below so callers don't redeclare them (SQLite's own
 // numbers, from sqlite3.h):
 //   SQLITE_OK = 0, SQLITE_ROW = 100, SQLITE_DONE = 101;
@@ -92,6 +99,8 @@
 // library when it could not. A static libsqlite3 carries no NEEDED entry
 // for libm the way the shared one does, so its math functions name -lm.
 @link("-laether_sqlite -lsqlite3 -lm")
+
+import std.string
 
 exports(
     SQLITE_OK, SQLITE_ROW, SQLITE_DONE,
@@ -143,7 +152,9 @@ exports(
     set_authorizer, clear_authorizer, limit, enable_load_extension,
     column_count, column_name, column_type, column_double, column_int64,
     bind_double, bind_int64, bind_parameter_count, bind_parameter_index,
-    last_insert_rowid
+    last_insert_rowid,
+    sqlite_busy_timeout_raw, sqlite_in_transaction_raw,
+    busy_timeout, begin, commit, rollback, in_transaction
 )
 
 // ---- Raw externs ----
@@ -611,4 +622,72 @@ bind_parameter_index(stmt: ptr, name: string) -> int {
 // if none yet).
 last_insert_rowid(db: ptr) -> long {
     return sqlite_last_insert_rowid_raw(db)
+}
+
+// =================================================================
+// v4: waiting for a lock, and transactions that nest
+// =================================================================
+
+extern sqlite_busy_timeout_raw(db: ptr, ms: int) -> int
+extern sqlite_in_transaction_raw(db: ptr) -> int
+
+// Wait up to `ms` milliseconds for another connection's lock before a
+// statement fails with "database is locked". Without it SQLite does not
+// wait; 0 turns waiting off again. Returns "" or the reason it was refused.
+busy_timeout(db: ptr, ms: int) -> string {
+    rc = sqlite_busy_timeout_raw(db, ms)
+    if rc != SQLITE_OK { return "busy_timeout failed" }
+    return ""
+}
+
+// Whether a transaction is open, by begin or by a BEGIN of the caller's.
+in_transaction(db: ptr) -> bool {
+    return sqlite_in_transaction_raw(db) != 0
+}
+
+// The savepoint every nested begin makes. SQLite keeps a stack of savepoints
+// and takes the innermost of a name, so one name serves every depth and the
+// connection needs no count beside it that an error could leave wrong.
+const NESTED = "aether_nested"
+
+// Run `nested` on the innermost nested begin, or `outer` when there is none
+// and the transaction itself is what is open.
+fn end_innermost(db: ptr, nested: string, outer: string) -> string {
+    err = exec(db, nested)
+    if string.starts_with(err, "no such savepoint") == 1 { return exec(db, outer) }
+    return err
+}
+
+// Begin a transaction, or, inside one, a part of it that can be rolled back
+// by itself (a savepoint). Each begin takes one commit or rollback:
+//
+//   err = sqlite.begin(db)
+//   if err != "" { return err }
+//   err = sqlite.exec(db, "INSERT ...")
+//   if err != "" { sqlite.rollback(db)  return err }
+//   return sqlite.commit(db)
+//
+// so a function written this way can be called from inside another's
+// transaction. The outermost is BEGIN IMMEDIATE: it takes the write lock at
+// once, waiting as busy_timeout says, where a plain BEGIN can fail at a
+// later write. Use exec(db, "BEGIN") for a transaction that only reads.
+begin(db: ptr) -> string {
+    if in_transaction(db) { return exec(db, "SAVEPOINT ${NESTED}") }
+    return exec(db, "BEGIN IMMEDIATE")
+}
+
+// Keep what was done since the innermost begin. Inside another transaction
+// it lasts only if that one commits. When the outermost commit fails (the
+// database is locked, a deferred foreign key is not met) the transaction is
+// still open: try again, or roll back.
+commit(db: ptr) -> string {
+    return end_innermost(db, "RELEASE ${NESTED}", "COMMIT")
+}
+
+// Undo what was done since the innermost begin. Some errors (a full disk)
+// make SQLite roll the whole transaction back itself; there is nothing left
+// to undo then, and this returns "".
+rollback(db: ptr) -> string {
+    if db != null && !in_transaction(db) { return "" }
+    return end_innermost(db, "ROLLBACK TO ${NESTED}; RELEASE ${NESTED}", "ROLLBACK")
 }
