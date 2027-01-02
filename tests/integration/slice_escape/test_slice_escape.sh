@@ -1298,5 +1298,77 @@ case "$out" in
        fails=$((fails + 1)) ;;
 esac
 
+# A closure that is passed on is called from anywhere, so a parameter it stores
+# may be a view of the function's storage: only when the function has some. A
+# closure stored from `done: fn` in one with no array was refused.
+cat > "$TMP/passed_on_no_storage.ae" <<'AE'
+import std.heap
+
+struct W { tell: fn }
+struct H { ask: fn }
+
+made(w: @keep *W) -> H {
+    return H { ask: |done: @keep fn| { w.tell = done } }
+}
+
+nested(w: @keep *W) -> H {
+    return H { ask: |done: @keep fn| {
+            set = |d: @keep fn| { w.tell = d }
+            set(done)
+        } }
+}
+
+main() {
+    w = heap.new(W)
+    h = made(w)
+    f = h.ask
+    call(f, |k: int| { println("told ${k}") })
+    call(w.tell, 7)
+    h2 = nested(w)
+    g = h2.ask
+    call(g, |k: int| { println("nested ${k}") })
+    call(w.tell, 8)
+}
+AE
+out=$(cd "$TMP" && AETHER_HOME="$ROOT" "$AE" run passed_on_no_storage.ae 2>&1)
+case "$out" in
+    *"told 7"*"nested 8"*) ;;
+    *) echo "  [FAIL] passed_on_no_storage: not \"told 7\" and \"nested 8\":"
+       echo "$out" | sed 's/^/        /'
+       fails=$((fails + 1)) ;;
+esac
+
+# With an array of its own, it may be: `give` calls the closure with one.
+cat > "$TMP/passed_on_storage.ae" <<'AE'
+give(set: fn, xs: int[]) { call(set, xs) }
+
+pick() -> int[] {
+    let arr: int[3] = [1, 2, 3]
+    let v: int[] = make([]int, 2)
+    give(|s: int[]| { v = s }, arr)
+    return v
+}
+
+main() { println("${pick().len}") }
+AE
+refused passed_on_storage 7:12 "'pick' returns a slice of its own storage (\`v\`, which holds a slice of it)"
+
+# The array may be a closure's own, which the closure nested in it is given.
+cat > "$TMP/passed_on_inner_storage.ae" <<'AE'
+pick() -> int[] {
+    let v: int[] = make([]int, 2)
+    outer = || {
+        let arr: int[3] = [1, 2, 3]
+        inner = |s: int[]| { v = s }
+        inner(arr)
+    }
+    outer()
+    return v
+}
+
+main() { println("${pick().len}") }
+AE
+refused passed_on_inner_storage 9:12 "'pick' returns a slice of its own storage (\`v\`, which holds a slice of it)"
+
 [ "$fails" -eq 0 ] || exit 1
 echo "  [PASS] slice_escape: a slice of a function's own storage stays in it"

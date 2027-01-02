@@ -67,6 +67,7 @@ typedef struct Frame {
     StrMap ever;      /* paths that held a view at some point of the walk */
     Views* try_states; /* in a `try` body: what held a view after any statement of it */
     struct EscMemo* memo; /* the loops walked, by what they start from (flow_loop) */
+    int storage;      /* has_storage's answer: 1 yes, -1 no, 0 not asked yet */
 } Frame;
 
 /* ---- the path sets ---- */
@@ -951,14 +952,39 @@ static void closure_bound_views(Frame* f, ASTNode* n, StrMap* own, Views* j, Str
     for (int i = 0; i < n->child_count; i++) closure_bound_views(f, n->children[i], own, j, out);
 }
 
+/* Is there an array in `n` that a slice could view: an array literal, or a
+ * fixed-size array, those of the closures in it included? */
+static int storage_in(ASTNode* n) {
+    if (!n) return 0;
+    if (n->type == AST_ARRAY_LITERAL && n->child_count > 0) return 1;
+    if ((n->type == AST_VARIABLE_DECLARATION || n->type == AST_PATTERN_VARIABLE ||
+         n->type == AST_CLOSURE_PARAM) && is_sized_array_type(n->node_type))
+        return 1;
+    for (int i = 0; i < n->child_count; i++)
+        if (storage_in(n->children[i])) return 1;
+    return 0;
+}
+
+/* Could anyone be holding a view of the frame's storage to call a closure
+ * with? Not when the frame has no array to view and none of its names holds
+ * a view (`j`; a slice parameter does while kept_params asks about it). */
+static int has_storage(Frame* f, const Views* j) {
+    if (!f->storage) f->storage = storage_in(f->owner) ? 1 : -1;
+    if (f->storage > 0) return 1;
+    for (int i = 0; i < strmap_count(j); i++)
+        if (strmap_value_at(j, i)) return 1;
+    return 0;
+}
+
 /* Which of the closure's own names (in `own`) may hold a view of the
  * frame's storage: a parameter the closure is called with a view for (or
  * any parameter that can hold one, when the closure is passed on, stored,
  * or not bound to a name, so its callers are not all here; a nested
- * closure's parameters too), and a local of its own bound to one. Each is
- * added to `j`; the others are taken out of it, where the frame has a name
- * of theirs that holds a view. */
+ * closure's parameters too; none when the frame has no storage to view), and
+ * a local of its own bound to one. Each is added to `j`; the others are taken
+ * out of it, where the frame has a name of theirs that holds a view. */
 static void closure_views(Frame* f, ASTNode* lit, const char* name, StrMap* own, Views* j) {
+    int storage = has_storage(f, j);
     for (int i = 0; i < strmap_count(own); i++) views_clear(j, strmap_key_at(own, i));
     int reads = 0;
     if (name) called_with_view(f, frame_body(f->owner), name, -1, j, &reads);
@@ -968,7 +994,7 @@ static void closure_views(Frame* f, ASTNode* lit, const char* name, StrMap* own,
         if (!p || p->type != AST_CLOSURE_PARAM || !p->value) continue;
         int view;
         if (!name || reads > 0) {
-            view = may_hold_view(p->node_type);
+            view = storage && may_hold_view(p->node_type);
         } else {
             int r = 0;
             view = called_with_view(f, frame_body(f->owner), name, pos, j, &r);
@@ -979,7 +1005,7 @@ static void closure_views(Frame* f, ASTNode* lit, const char* name, StrMap* own,
     /* A nested closure's parameters: their callers are in this closure. */
     for (int i = 0; i < strmap_count(own); i++) {
         ASTNode* d = strmap_value_at(own, i);
-        if (d && d->type == AST_CLOSURE_PARAM && !views_touch(j, d->value) &&
+        if (storage && d && d->type == AST_CLOSURE_PARAM && !views_touch(j, d->value) &&
             may_hold_view(d->node_type)) {
             int top = 0;
             for (int k = 0; k < lit->child_count; k++)
