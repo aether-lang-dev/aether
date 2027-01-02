@@ -815,6 +815,12 @@ void map_free(HashMap* map) {
     aether_caps_free(map, sizeof(HashMap));
 }
 
+_Static_assert(sizeof(MapKeys) == sizeof(AetherStringArray) &&
+                   offsetof(MapKeys, keys) == offsetof(AetherStringArray, strings) &&
+                   offsetof(MapKeys, count) == offsetof(AetherStringArray, count) &&
+                   sizeof(((MapKeys*)0)->count) == sizeof(((AetherStringArray*)0)->count),
+               "string_array_get reads a MapKeys as an AetherStringArray");
+
 MapKeys* map_keys_raw(HashMap* map) {
     if (!map) return NULL;
 
@@ -845,7 +851,7 @@ MapKeys* map_keys_raw(HashMap* map) {
 
 void map_keys_free(MapKeys* keys) {
     if (!keys) return;
-    aether_caps_free(keys->keys, (size_t)keys->count * sizeof(AetherString*));
+    aether_caps_free(keys->keys, keys->count * sizeof(AetherString*));
     aether_caps_free(keys, sizeof(MapKeys));
 }
 
@@ -864,12 +870,12 @@ void map_keys_free(MapKeys* keys) {
  * trapping, so a bad index is a visible null instead of a wild read. */
 int map_keys_size_raw(MapKeys* keys) {
     if (!keys) return 0;
-    return keys->count;
+    return (int)keys->count;
 }
 
 AetherString* map_keys_get_raw(MapKeys* keys, int index) {
     if (!keys || !keys->keys) return NULL;
-    if (index < 0 || index >= keys->count) return NULL;
+    if (index < 0 || (size_t)index >= keys->count) return NULL;
     return keys->keys[index];
 }
 

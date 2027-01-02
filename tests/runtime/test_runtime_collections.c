@@ -120,6 +120,12 @@ TEST_CATEGORY(map_keys, TEST_CATEGORY_COLLECTIONS) {
     ASSERT_NOT_NULL(keys);
     ASSERT_EQ(2, keys->count);
 
+    /* A snapshot read as the string array it is laid out as. */
+    AetherStringArray* as_array = (AetherStringArray*)keys;
+    ASSERT_EQ(2, string_array_size(as_array));
+    ASSERT_NOT_NULL(string_array_get(as_array, 1));
+    ASSERT_NULL(string_array_get(as_array, 2));
+
     map_keys_free(keys);
     map_free(map);
 }
