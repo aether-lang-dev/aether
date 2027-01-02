@@ -8133,8 +8133,9 @@ static int is_control_construct(CodeGenerator* gen, ASTNode* e) {
         if (!block || block->child_count == 0 || !trailing_call_c_type(gen, e)) return 0;
         /* A call generate_expression wraps before it reaches the block (its
          * arguments evaluated in order, its result taken as owned or
-         * copied, a statement's struct temporary) is left as it is: the
-         * wrap reads what the call does inside it. */
+         * copied) is left as it is: the wrap reads what the call does
+         * inside it. A struct result the statement holds in a temporary of
+         * its own moves into that where it is read (ctl_lookup's reader). */
         OrderOps room;
         order_ops_init(&room, order_operand_room(e));
         int n = order_operands(e, room.ops, room.cap);
@@ -8145,8 +8146,7 @@ static int is_control_construct(CodeGenerator* gen, ASTNode* e) {
         order_ops_free(&room);
         if (ordered) return 0;
         return !call_returns_view_of_temp(gen, e) &&
-               !call_returns_tuple_view_of_temp(gen, e) && !expr_is_c_view_of_slice(gen, e) &&
-               !stmt_struct_temp_of(e);
+               !call_returns_tuple_view_of_temp(gen, e) && !expr_is_c_view_of_slice(gen, e);
     }
     return 0;
 }
