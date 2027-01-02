@@ -1,0 +1,13 @@
+// One declaration reached twice, a name nothing uses bare, and an alias that
+// tells two apart.
+import one(who)
+import passes_on(who)
+import one(SIZE)
+import two(SIZE)
+import two(who as who_two)
+import std.list(list_free)
+import std.collections(list_free)
+
+main() {
+    println("${who()} ${who_two()} ${one.SIZE} ${two.SIZE}")
+}

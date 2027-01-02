@@ -99,9 +99,12 @@ int map_size(HashMap* map);
 void map_clear(HashMap* map);
 void map_free(HashMap* map);
 
+/* Laid out as an AetherStringArray (std/string/aether_string.h), so that
+ * string_array_get and string_array_size read a snapshot too. With an `int`
+ * count they read four bytes past it that nothing had set. */
 typedef struct {
     AetherString** keys;
-    int count;
+    size_t count;
 } MapKeys;
 
 // Allocates a MapKeys snapshot; caller frees with map_keys_free. Returns

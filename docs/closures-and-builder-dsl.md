@@ -180,7 +180,7 @@ result = call(doubler, 21)    // 42
 
 A `fn` with no signature, a parameter `f: fn` or a struct's field, says nothing of
 what the closure takes and returns. The place the result goes into says it: a typed
-binding (`let s: string = call(f)`), a cast (`call(f) as *P`), a `return`, an argument,
+binding (`let s: string = call(f)`), a cast (`call(f) as *P`, `call(f) as bool`), a `return`, an argument,
 a field, each also through the branches of an `if` or a `match`. With nothing to say it,
 as in `s = call(f)`, the result is an `int`, and the compiler warns. An array given to
 such a closure reaches a slice parameter (`names: string[]`) with its length.

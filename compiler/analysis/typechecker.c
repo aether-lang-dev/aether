@@ -7342,6 +7342,174 @@ children:
     return var_count;
 }
 
+/* [W1014]: `l.xs.push(v)` where `l` is a struct parameter grows the
+ * function's own copy of `l`; the caller's `l.xs` does not see it. Nothing is
+ * wrong with that while the function goes on to use `l` (`return l` hands the
+ * grown one back), so only a push after which it does not is warned of: it
+ * does nothing at all, where a slice parameter's is refused (E0901). */
+typedef struct {
+    const char* name;
+    int at;              /* the node being visited, in reading order */
+    int last_use;        /* the last that reads the parameter past a push */
+    ASTNode* push;       /* the last push into it, and where that ends */
+    int push_end;
+    int spared;          /* re-bound, or read at no known time */
+} LostPush;
+
+/* Is `call` a push into a slice that the by-value struct `name` holds,
+ * through structs held by value all the way? */
+static int pushes_into_value(const ASTNode* call, const char* name) {
+    if (call->type != AST_FUNCTION_CALL || !call->value ||
+        strcmp(call->value, "__slice_push") != 0 || call->child_count != 2) return 0;
+    const ASTNode* p = call->children[0];
+    if (!p || p->type != AST_MEMBER_ACCESS) return 0;
+    while (p && p->type == AST_MEMBER_ACCESS) {
+        p = p->child_count > 0 ? p->children[0] : NULL;
+        if (!p || !p->node_type || p->node_type->kind != TYPE_STRUCT) return 0;
+    }
+    return p && p->type == AST_IDENTIFIER && p->value && strcmp(p->value, name) == 0;
+}
+
+static void lost_push_walk(ASTNode* n, LostPush* w) {
+    if (!n) return;
+    w->at++;
+    if (n->type == AST_IDENTIFIER && n->value && strcmp(n->value, w->name) == 0)
+        w->last_use = w->at;
+    if (n->type == AST_VARIABLE_DECLARATION && n->value && strcmp(n->value, w->name) == 0)
+        w->spared = 1;
+    if (pushes_into_value(n, w->name)) {
+        lost_push_walk(n->children[1], w);
+        w->push = n;
+        w->push_end = ++w->at;
+        return;
+    }
+    int start = w->at;
+    const ASTNode* before = w->push;
+    for (int i = 0; i < n->child_count; i++) lost_push_walk(n->children[i], w);
+    if (w->last_use <= start) return;
+    /* A closure or a deferred statement that reads it may run after any
+     * push; round a loop, what is read before the push is read after it. */
+    if (n->type == AST_CLOSURE || n->type == AST_DEFER_STATEMENT) w->spared = 1;
+    if ((n->type == AST_FOR_LOOP || n->type == AST_WHILE_LOOP) && w->push != before)
+        w->last_use = ++w->at;
+}
+
+static void warn_lost_pushes(ASTNode* fn, ASTNode* body) {
+    for (int i = 0; i + 1 < fn->child_count; i++) {
+        ASTNode* p = fn->children[i];
+        if (!ast_is_param_node(p) || !p->value || !p->node_type ||
+            p->node_type->kind != TYPE_STRUCT) continue;
+        LostPush w = { p->value, 0, 0, NULL, 0, 0 };
+        lost_push_walk(body, &w);
+        /* A contract (`ensures l.xs.len > 0`) reads it at the return. */
+        for (int k = 0; w.push && k + 1 < fn->child_count; k++)
+            if (!ast_is_param_node(fn->children[k])) lost_push_walk(fn->children[k], &w);
+        if (!w.push || w.spared || w.last_use > w.push_end) continue;
+        AetherError warn = {
+            .filename = w.push->source_file ? w.push->source_file : g_tc_file,
+            .source_code = NULL, .line = w.push->line, .column = w.push->column,
+            .message = aether_internf("this push is lost: '%s' is the function's own copy of "
+                                      "the caller's struct, and nothing reads it afterwards",
+                                      p->value),
+            .suggestion = "take a pointer to the struct, or return the changed one",
+            .context = NULL, .code = AETHER_WARN_LOST_PUSH
+        };
+        aether_warning_report(&warn);
+        warning_count++;
+    }
+}
+
+/* [W1015]: a closure given to a `ptr` parameter goes as a box, which
+ * `unbox_closure` opens. A function that takes some other pointer there took
+ * the box for it and read whatever it holds. Warned of when the function is
+ * seen never to open it: each use of the parameter reads it as something
+ * else, or hands it to a function that does. What goes to C, is stored or is
+ * captured may be opened there, and says nothing. */
+static int call_through_value(ASTNode* call);
+static ASTNode* effect_resolve_callee(ASTNode* program, const char* name);
+static ASTNode* call_param_of(ASTNode* def, ASTNode* call, int i);
+static int ptr_param_may_hold_closure(ASTNode* program, ASTNode* def, ASTNode* p, int depth);
+
+/* call_param_of, NULL too where a builder's call that leaves out `_ctx` and
+ * a defaulted parameter does not tell which argument is which. */
+static ASTNode* call_param_known(ASTNode* def, ASTNode* call, int i) {
+    if (def->type != AST_FUNCTION_DEFINITION) return NULL;
+    if (has_ctx_first_param(def)) {
+        int nparams = 0, nargs = 0;
+        for (int c = 0; c + 1 < def->child_count; c++) nparams += ast_is_param_node(def->children[c]);
+        for (int c = 0; c < call->child_count; c++) nargs += !ast_is_trailing_block(call->children[c]);
+        if (nargs < nparams - 1) return NULL;
+    }
+    return call_param_of(def, call, i);
+}
+
+static int ptr_use_may_open(ASTNode* program, ASTNode* n, const char* name, int depth) {
+    if (!n) return 0;
+    size_t len = strlen(name);
+    if (n->type == AST_FUNCTION_CALL && n->value && strncmp(n->value, name, len) == 0 &&
+        n->value[len] == '.') return 1;
+    for (int i = 0; i < n->child_count; i++) {
+        ASTNode* c = n->children[i];
+        if (!c) continue;
+        if (c->type != AST_IDENTIFIER || !c->value || strcmp(c->value, name) != 0) {
+            if (ptr_use_may_open(program, c, name, depth)) return 1;
+            continue;
+        }
+        if (n->type == AST_PTR_AS_STRUCT_CAST || n->type == AST_PTR_AS_ARRAY_CAST ||
+            n->type == AST_PTR_AS_FN_CAST) continue;
+        if (n->type == AST_BINARY_EXPRESSION && n->value &&
+            (strcmp(n->value, "==") == 0 || strcmp(n->value, "!=") == 0)) continue;
+        if (n->type != AST_FUNCTION_CALL || call_through_value(n)) return 1;
+        ASTNode* def = effect_resolve_callee(program, n->value);
+        if (!def || ptr_param_may_hold_closure(program, def, call_param_known(def, n, i),
+                                               depth + 1)) return 1;
+    }
+    return 0;
+}
+
+static int ptr_param_may_hold_closure(ASTNode* program, ASTNode* def, ASTNode* p, int depth) {
+    if (!p || depth > 8) return 1;
+    ASTNode* body = def->children[def->child_count - 1];
+    if (!p->value || !p->node_type || p->node_type->kind != TYPE_PTR ||
+        p->node_type->element_type || !body || body->type != AST_BLOCK) return 1;
+    if (p->annotation && (annotation_has_marker(p->annotation, "keep_param") ||
+                          annotation_has_marker(p->annotation, "into_param"))) return 1;
+    for (int i = 0; i < program->child_count; i++) {   /* a clause of a set is one of several */
+        ASTNode* other = program->children[i];
+        if (other && other != def && other->type == AST_FUNCTION_DEFINITION && other->value &&
+            strcmp(other->value, def->value) == 0) return 1;
+    }
+    return ptr_use_may_open(program, body, p->value, depth);
+}
+
+static void warn_closures_as_ptr(ASTNode* program, ASTNode* n) {
+    if (!n) return;
+    for (int i = 0; i < n->child_count; i++) warn_closures_as_ptr(program, n->children[i]);
+    if (n->type != AST_FUNCTION_CALL || !n->value) return;
+    for (int i = 0; i < n->child_count; i++) {
+        ASTNode* arg = n->children[i];
+        if (!arg || ast_is_trailing_block(arg) || !arg->node_type ||
+            arg->node_type->kind != TYPE_FUNCTION || arg->node_type->is_fnptr) continue;
+        /* A named function goes as its address. */
+        if (arg->type == AST_IDENTIFIER && effect_resolve_callee(program, arg->value)) continue;
+        if (call_through_value(n)) return;
+        ASTNode* def = effect_resolve_callee(program, n->value);
+        ASTNode* p = def ? call_param_known(def, n, i) : NULL;
+        if (!p || ptr_param_may_hold_closure(program, def, p, 0)) continue;
+        AetherError warn = {
+            .filename = arg->source_file ? arg->source_file : g_tc_file,
+            .source_code = NULL, .line = arg->line, .column = arg->column,
+            .message = aether_internf("a closure is given to '%s', a `ptr` that '%s' does not "
+                                      "read as a closure", p->value, n->value),
+            .suggestion = "pass the pointer it is for; to take a closure, declare the "
+                          "parameter `fn`, or open it with `unbox_closure`",
+            .context = NULL, .code = AETHER_WARN_CLOSURE_AS_PTR
+        };
+        aether_warning_report(&warn);
+        warning_count++;
+    }
+}
+
 static void check_unused_variables(ASTNode* body, const char** global_names,
                                    int global_count) {
     if (!body) return;
@@ -10152,12 +10320,16 @@ static int typecheck_program_checked(ASTNode* program) {
     // as an alias. Names with a leading underscore in the short part are
     // treated as private and skipped. Issue #171 (P1).
     reset_import_aliases();  // Reset for fresh compilation
-    for (int i = 0; i < program->child_count; i++) {
-        ASTNode* child = program->children[i];
+    /* The names picked by name first: each wins over a glob's, whichever
+     * import is written first. */
+    for (int pass = 0; pass < 2 * program->child_count; pass++) {
+        int globs = pass >= program->child_count;
+        ASTNode* child = program->children[pass % program->child_count];
         if (child->type != AST_IMPORT_STATEMENT || !child->value) continue;
 
         int is_glob = (child->annotation
                        && strcmp(child->annotation, "glob_import") == 0);
+        if (is_glob != globs) continue;
 
         // Selective imports need at least one identifier child to do anything;
         // glob imports drive their own loop off the symbol table.
@@ -10219,6 +10391,8 @@ static int typecheck_program_checked(ASTNode* program) {
                  * with its own `bytes` failed to build. A selective import
                  * names the clash explicitly and stays an error (E1000). */
                 if (program_defines_own(program, local_name)) continue;
+                /* Bound already, by an import that picks it by name. */
+                if (strmap_has(&import_aliases, local_name)) continue;
             } else {
                 ASTNode* sel = child->children[k];
                 if (!sel || sel->type != AST_IDENTIFIER) continue;
@@ -10442,6 +10616,7 @@ static int typecheck_program_checked(ASTNode* program) {
         if ((child->type == AST_FUNCTION_DEFINITION || child->type == AST_BUILDER_FUNCTION) && child->child_count > 0) {
             ASTNode* body = child->children[child->child_count - 1];
             check_unused_variables(body, global_var_names, global_var_count);
+            warn_lost_pushes(child, body);
             check_unreachable_code(body);
             scoped_check_bindings(body, body);  // #521
             iso_check_function(child, body);    // #479 Isolated[T] move check
@@ -10466,6 +10641,7 @@ static int typecheck_program_checked(ASTNode* program) {
         } else if (child->type == AST_EXTERN_FUNCTION) {
             check_param_modes(program, child);
         }
+        if (child->type != AST_IMPORT_STATEMENT) warn_closures_as_ptr(program, child);
     }
     g_tc_file = NULL;
     g_keep_scope = NULL;
@@ -21630,6 +21806,11 @@ int typecheck_expression(ASTNode* expr, SymbolTable* table) {
             if (expr->child_count > 0) {
                 typecheck_expression(expr->children[0], table);
                 if (expr->node_type) erased_calls_take_slot(expr->children[0], expr->node_type);
+                /* `call(f) as bool` says what the call gives, as `let b: bool
+                 * = call(f)` does: read as the int an erased call is without
+                 * a context, it was a cast of a number to a bool, refused. */
+                if (expr->node_type && expr->node_type->kind == TYPE_BOOL)
+                    erased_calls_in_value(expr->children[0], expr->node_type, table);
             }
             /* #2304: `s as ptr` on a slice is its element pointer, the
              * coercion a slice gets in any raw-pointer slot. */

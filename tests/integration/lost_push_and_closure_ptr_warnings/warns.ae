@@ -1,0 +1,62 @@
+struct Lane { xs: int[] }
+struct Box { l: Lane }
+struct S { n: int }
+
+// W1014: pushes into the function's own copy
+lost(l: Lane) { l.xs.push(1) }
+deep(b: Box) { if b.l.xs.len < 5 { b.l.xs.push(1) } }
+back(l: Lane) -> Lane {
+    l.xs.push(1)
+    return l
+}
+round_loop(l: Lane) -> int {
+    n = 0
+    for (i = 0; i < 3; i++) {
+        n = n + l.xs.len
+        l.xs.push(i)
+    }
+    return n
+}
+at_exit(l: Lane) {
+    defer println("${l.xs.len}")
+    l.xs.push(1)
+}
+promised(l: Lane) -> int ensures l.xs.len > 0 {
+    l.xs.push(1)
+    return 0
+}
+pointed(l: *Lane) { l.xs.push(1) }
+
+// W1015: a closure where another pointer goes
+ignores(c: ptr) { println("took it") }
+as_struct(c: ptr) {
+    if c == null { return }
+    s = c as *S
+    println("${s.n}")
+}
+hands_on(c: ptr) { as_struct(c) }
+opens(c: ptr) {
+    f = unbox_closure(c)
+    call(f)
+}
+hands_to_opener(c: ptr) { opens(c) }
+captures(c: ptr) {
+    g = || { opens(c) }
+    call(g)
+}
+in_block(_ctx: ptr, f: fn) { call(f) }
+block_with_default(_ctx: ptr, label: string, f: fn, n: int = 0) { call(f) }
+hello() { println("hello") }
+
+main() {
+    f = || { println("f") }
+    ignores(|| { println("x") })
+    hands_on(null)
+    if f == null { hands_on(f) }
+    opens(f)
+    hands_to_opener(f)
+    captures(f)
+    ignores(hello)
+    in_block(null, f)
+    block_with_default(null, "a", f)
+}

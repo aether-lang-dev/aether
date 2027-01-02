@@ -1610,6 +1610,9 @@ void program_index_reset(void) {
     strmap_free(&ix->import_externs);
     strmap_free(&ix->c_callbacks);
     strmap_free(&ix->clause_scopes);
+    strmap_free(&ix->scope_nodes);
+    strmap_free(&ix->scope_outers);
+    ix->scopes_built = 0;
     strmap_free(&ix->def_children);
     strmap_free(&ix->def_sets);
     strmap_free(&ix->fn_globals);

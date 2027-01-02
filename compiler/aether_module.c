@@ -4417,8 +4417,13 @@ static void apply_inherited_selective_imports(ASTNode* clone, ASTNode* mod_ast) 
      * whole top level for each declaration cloned out of it made the merge
      * of a large module grow with the square of its size. */
     DeclIndex* dix = decl_index(mod_ast);
-    for (int ii = 0; ii < dix->import_count; ii++) {
-        ASTNode* imp = dix->imports[ii];
+    /* The names picked by name first, then the globs': each pass renames the
+     * bare uses it finds, and a name picked by name wins over a glob's, as
+     * in a program. In the order written, `import p (*)` ahead of `import q
+     * (who)` took `who`, and p's ran. */
+    for (int pass = 0; pass < 2 * dix->import_count; pass++) {
+        int globs = pass >= dix->import_count;
+        ASTNode* imp = dix->imports[pass % dix->import_count];
         if (!imp->value) continue;
 
         // #896: a glob import (`import M (*)`) brings every exported name of M
@@ -4429,6 +4434,7 @@ static void apply_inherited_selective_imports(ASTNode* clone, ASTNode* mod_ast) 
         // identifier children; a glob has none.
         int is_glob = (imp->annotation &&
                        strcmp(imp->annotation, "glob_import") == 0);
+        if (is_glob != globs) continue;
         if (!is_glob && !import_has_selection(imp)) continue;
 
         // Resolve the import path to the merged-name prefix the
@@ -5700,6 +5706,7 @@ typedef struct {
     StrMap names;          /* name -> the ASTNode* of the first glob that binds it */
     StrMap clashes;        /* name -> the ASTNode* of the second */
     ModuleNames locals;    /* what the declaration being walked binds */
+    int picked;            /* the names imports pick by name, not the globs' */
 } GlobClash;
 
 static void glob_clash_note(GlobClash* g, ASTNode* imp, AetherModule* m, const char* name) {
@@ -5712,22 +5719,70 @@ static void glob_clash_note(GlobClash* g, ASTNode* imp, AetherModule* m, const c
     }
 }
 
+/* The name a selective import's child `sel` binds in its file, its alias
+ * (`import m (who as w)`) or its own; NULL when it picks none. */
+static const char* import_pick_local(const ASTNode* sel) {
+    if (!sel || sel->type != AST_IDENTIFIER || !sel->value) return NULL;
+    if (sel->annotation && strcmp(sel->annotation, "module_alias") == 0) return NULL;
+    if (sel->annotation && strncmp(sel->annotation, "select_alias:", 13) == 0)
+        return sel->annotation + 13;
+    return sel->value;
+}
+
+/* What import `imp` picks under the local name `name`, or NULL. */
+static const ASTNode* import_pick_of(const ASTNode* imp, const char* name) {
+    for (int k = 0; k < imp->child_count; k++) {
+        const char* local = import_pick_local(imp->children[k]);
+        if (local && strcmp(local, name) == 0) return imp->children[k];
+    }
+    return NULL;
+}
+
 /* Is `name` the local name of one of the file's selective imports? */
 static int file_selects_name(const ASTNode* scope_ast, const char* name) {
     for (int i = 0; i < scope_ast->child_count; i++) {
         const ASTNode* imp = scope_ast->children[i];
-        if (!imp || imp->type != AST_IMPORT_STATEMENT) continue;
-        for (int k = 0; k < imp->child_count; k++) {
-            const ASTNode* sel = imp->children[k];
-            if (!sel || sel->type != AST_IDENTIFIER || !sel->value) continue;
-            const char* local = sel->value;
-            if (sel->annotation && strcmp(sel->annotation, "module_alias") == 0) continue;
-            if (sel->annotation && strncmp(sel->annotation, "select_alias:", 13) == 0)
-                local = sel->annotation + 13;
-            if (strcmp(local, name) == 0) return 1;
-        }
+        if (imp && imp->type == AST_IMPORT_STATEMENT && import_pick_of(imp, name)) return 1;
     }
     return 0;
+}
+
+/* The C name of the function, constant or extern that module `m` exports as
+ * `name`, NULL when it is none of them (a type is ss_resolve's). Two imports
+ * that reach one declaration, one of them by a re-export or two externs of
+ * one C function, give one name. */
+static const char* import_pick_c_name(AetherModule* m, const char* name) {
+    AetherModule* origin = module_resolve_reexport(m, name);
+    if (origin) m = origin;
+    if (!m->ast) return NULL;
+    const char* ns = module_namespace_of(m->name);
+    if (names_has(module_func_names(m), name)) {
+        char* joined = merged_function_name(ns, m->ast, name);
+        const char* c_name = aether_intern(joined);
+        free(joined);
+        return c_name;
+    }
+    if (names_has(module_const_names(m), name) || module_extern_short_name(m->ast, ns, name))
+        return aether_internf("%s_%s", ns, name);
+    return (ast_decl_kinds(m->ast, name) & DECL_EXTERN) ? aether_intern(name) : NULL;
+}
+
+/* `import p (who)` beside `import q (who)`: the first was taken, with no
+ * word of it. */
+static void picked_clash_note(GlobClash* g, ASTNode* imp, const char* local) {
+    if (module_defines_own_name(g->scope_ast, local)) return;
+    ASTNode* first = strmap_get(&g->names, local);
+    if (!first) {
+        strmap_put(&g->names, local, imp);
+        return;
+    }
+    if (strmap_has(&g->clashes, local)) return;
+    AetherModule* a = module_find(first->value);
+    AetherModule* b = module_find(imp->value);
+    if (!a || !b || a == b) return;
+    const char* an = import_pick_c_name(a, import_pick_of(first, local)->value);
+    const char* bn = import_pick_c_name(b, import_pick_of(imp, local)->value);
+    if (an && bn && strcmp(an, bn) != 0) strmap_put(&g->clashes, local, imp);
 }
 
 static void glob_clash_locals(const ASTNode* n, ModuleNames* out) {
@@ -5738,16 +5793,37 @@ static void glob_clash_locals(const ASTNode* n, ModuleNames* out) {
     for (int i = 0; i < n->child_count; i++) glob_clash_locals(n->children[i], out);
 }
 
+/* An import's pick as it is written: `who`, or `who as w`. */
+static const char* import_pick_written(const ASTNode* sel) {
+    const char* local = import_pick_local(sel);
+    return local == sel->value ? sel->value : aether_internf("%s as %s", sel->value, local);
+}
+
 static void glob_clash_report(const GlobClash* g, const ASTNode* n) {
     const ASTNode* a = strmap_get(&g->names, n->value);
     const ASTNode* b = strmap_get(&g->clashes, n->value);
-    const char* msg = aether_internf(
-        "'%s' is ambiguous here: `import %s (*)` and `import %s (*)` both bring one in",
-        n->value, a->value, b->value);
-    const char* hint = aether_internf(
-        "write %s.%s or %s.%s, or import the one you mean by its name: `import %s (%s)`",
-        import_written_prefix((ASTNode*)a), n->value, import_written_prefix((ASTNode*)b), n->value,
-        a->value, n->value);
+    const char* msg;
+    const char* hint;
+    if (g->picked) {
+        const ASTNode* pa = import_pick_of(a, n->value);
+        const ASTNode* pb = import_pick_of(b, n->value);
+        const char* bp = import_written_prefix((ASTNode*)b);
+        msg = aether_internf(
+            "'%s' is ambiguous here: `import %s (%s)` and `import %s (%s)` both bring one in",
+            n->value, a->value, import_pick_written(pa), b->value, import_pick_written(pb));
+        hint = aether_internf(
+            "write %s.%s or %s.%s, or give one another name: `import %s (%s as %s_%s)`",
+            import_written_prefix((ASTNode*)a), pa->value, bp, pb->value,
+            b->value, pb->value, bp, pb->value);
+    } else {
+        msg = aether_internf(
+            "'%s' is ambiguous here: `import %s (*)` and `import %s (*)` both bring one in",
+            n->value, a->value, b->value);
+        hint = aether_internf(
+            "write %s.%s or %s.%s, or import the one you mean by its name: `import %s (%s)`",
+            import_written_prefix((ASTNode*)a), n->value, import_written_prefix((ASTNode*)b),
+            n->value, a->value, n->value);
+    }
     AetherError e = { g->file, NULL, n->line, n->column, msg, hint, NULL,
                       n->type == AST_FUNCTION_CALL ? AETHER_ERR_UNDEFINED_FUNC
                                                    : AETHER_ERR_UNDEFINED_VAR };
@@ -5779,7 +5855,7 @@ static void glob_clash_walk(const GlobClash* g, ASTNode* n, const GlobRecv* recv
         n->type == AST_SEAL_DIRECTIVE) return;
     if ((n->type == AST_IDENTIFIER || n->type == AST_FUNCTION_CALL) && n->value &&
         strmap_has(&g->clashes, n->value) && !names_has(&g->locals, n->value) &&
-        !file_selects_name(g->scope_ast, n->value) &&
+        (g->picked || !file_selects_name(g->scope_ast, n->value)) &&
         !(n->annotation && strcmp(n->annotation, "ufcs") == 0)) {
         /* `free(xs)` of a slice is the builtin's in a module's own body
          * (#3116), which its argument's type tells and nothing here can. */
@@ -5806,8 +5882,36 @@ static void glob_clash_walk(const GlobClash* g, ASTNode* n, const GlobRecv* recv
     }
 }
 
+/* Reports each use in the file of a name that clashes, and frees `g`. */
+static void clash_walk_file(GlobClash* g) {
+    for (int i = 0; strmap_count(&g->clashes) > 0 && i < g->scope_ast->child_count; i++) {
+        ASTNode* top = g->scope_ast->children[i];
+        if (!top || top->type == AST_IMPORT_STATEMENT || top->is_imported) continue;
+        if (!g->self && top->source_file) g->file = top->source_file;
+        glob_clash_locals(top, &g->locals);
+        glob_clash_walk(g, top, NULL);
+        names_free(&g->locals);
+        memset(&g->locals, 0, sizeof(g->locals));
+    }
+    strmap_free(&g->names);
+    strmap_free(&g->clashes);
+}
+
+static void check_picked_clashes(ASTNode* scope_ast, AetherModule* self) {
+    GlobClash g = { scope_ast, self, self ? self->file_path : NULL, {0}, {0}, {0}, 1 };
+    for (int i = 0; i < scope_ast->child_count; i++) {
+        ASTNode* imp = scope_ast->children[i];
+        if (!imp || imp->type != AST_IMPORT_STATEMENT || !imp->value) continue;
+        for (int k = 0; k < imp->child_count; k++) {
+            const char* local = import_pick_local(imp->children[k]);
+            if (local) picked_clash_note(&g, imp, local);
+        }
+    }
+    clash_walk_file(&g);
+}
+
 static void check_glob_clashes(ASTNode* scope_ast, AetherModule* self) {
-    GlobClash g = { scope_ast, self, self ? self->file_path : NULL, {0}, {0}, {0} };
+    GlobClash g = { scope_ast, self, self ? self->file_path : NULL, {0}, {0}, {0}, 0 };
     int globs = 0;
     for (int i = 0; i < scope_ast->child_count; i++) {
         ASTNode* imp = scope_ast->children[i];
@@ -5835,17 +5939,7 @@ static void check_glob_clashes(ASTNode* scope_ast, AetherModule* self) {
                 glob_clash_note(&g, imp, m, d->value + len + 1);
         }
     }
-    for (int i = 0; strmap_count(&g.clashes) > 0 && i < scope_ast->child_count; i++) {
-        ASTNode* top = scope_ast->children[i];
-        if (!top || top->type == AST_IMPORT_STATEMENT || top->is_imported) continue;
-        if (!g.self && top->source_file) g.file = top->source_file;
-        glob_clash_locals(top, &g.locals);
-        glob_clash_walk(&g, top, NULL);
-        names_free(&g.locals);
-        memset(&g.locals, 0, sizeof(g.locals));
-    }
-    strmap_free(&g.names);
-    strmap_free(&g.clashes);
+    clash_walk_file(&g);
 }
 
 void module_merge_into_program(ASTNode* program) {
@@ -5853,9 +5947,12 @@ void module_merge_into_program(ASTNode* program) {
     decl_index_drop(program);   /* #3546: indexed afresh for this merge */
 
     check_glob_clashes(program, NULL);
+    check_picked_clashes(program, NULL);
     for (int mi = 0; mi < global_module_registry->module_count; mi++) {
         AetherModule* m = global_module_registry->modules[mi];
-        if (m && m->ast && m->ast != program) check_glob_clashes(m->ast, m);
+        if (!m || !m->ast || m->ast == program) continue;
+        check_glob_clashes(m->ast, m);
+        check_picked_clashes(m->ast, m);
     }
 
     /* Module-scoped structs: name each struct of each module, then resolve
