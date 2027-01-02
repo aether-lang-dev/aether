@@ -14,6 +14,41 @@ cut while your branch is open cannot fold your entry into the released section.
 
 ## [current]
 
+## [0.1062.0]
+
+### Added
+
+- **Two new warnings.** W1014: a push into a slice of a struct parameter, the
+  function's own copy, that nothing reads afterwards (`add(l: Lane) {
+  l.xs.push(1) }`), so it does nothing. W1015: a closure given to a `ptr`
+  parameter of a function that never opens it with `unbox_closure`, which
+  compiled without a word and read the closure's box as some other pointer.
+
+### Fixed
+
+- **`call(f) as bool` takes the closure's result as a bool**, where `f` is a
+  bare `fn`, as `call(f) as string` and `let b: bool = call(f)` do. It was
+  refused as a cast of an int to a bool (E0200).
+
+- **In a module, a name imported by name wins over a star written ahead of
+  it.** `import p (*)` then `import q (who)` ran p's `who`, with no word of
+  it, where a program ran q's. Two selective imports of one name (`import p
+  (who)`, `import q (who)`) took the first in silence; a use of the name is now
+  the error that two stars give (E0301). Write `p.who()`, or `import q (who as
+  q_who)`. Two imports that reach one declaration are no clash.
+
+- **`string_array_get` on a `map.keys_raw` snapshot no longer reads four bytes
+  nothing set.** The snapshot's count was an `int` where a string array's is a
+  `size_t`, so an index past the end might not be refused. The two are laid
+  out alike now, and the build checks it.
+
+### Performance
+
+- **Code generation no longer walks the whole program for each closure's
+  captures.** Which closure a scope is, and which scope a closure sits in, come
+  from one walk. An application with some hundreds of closures generates its C
+  in 2.1 s, from 11.3 s.
+
 ## [0.1061.0]
 
 ### Added
